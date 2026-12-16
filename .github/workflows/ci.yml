@@ -59,8 +59,7 @@ jobs:
       - *node
       - *pnpm
       - *install
-      - &rust
-        run: rustup toolchain install --no-self-update
+      - run: rustup toolchain install --no-self-update
       - name: Install the pinned dependency auditor
         run: |
           read -r version target digest < <(node --input-type=module -e '
@@ -82,7 +81,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - *checkout
+      - &program-key
+        name: Identify Rust build inputs
+        id: programs
+        run: python3 .github/rust-ci.py key
+      - &restore-programs
+        name: Restore compiled programs for these exact inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: restore
+        with:
+          key: ${{ steps.programs.outputs.key }}
+          path: .cache/verification
       - &native-tools
+        if: &build steps.restore.outputs.cache-hit != 'true'
         name: Start installing Linux build dependencies
         run: |
           sudo mkdir -p /etc/systemd/resolved.conf.d
@@ -95,14 +106,23 @@ jobs:
               apt-get -o Acquire::Retries=3 update -qq
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"
             ' -- "${packages[@]}"
-      - *node
-      - *rust
+      - &build-node
+        if: *build
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - &build-rust
+        if: *build
+        run: rustup toolchain install --no-self-update
       - &rust-cache
+        if: *build
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
       - &require-native-tools
+        if: *build
         name: Require Linux build dependencies
         timeout-minutes: 11
         run: |
@@ -114,7 +134,26 @@ jobs:
           [[ $state == active ]]
       # Keep the exporter on the standalone application feature set, without workspace test support.
       - name: Verify generated public wire types
-        run: node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          if [[ $CACHE_HIT == true ]]; then
+            python3 .github/rust-ci.py execute
+          else
+            node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
+          fi
+      - &stage
+        name: Collect compiled programs after successful verification
+        id: stage
+        if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        run: python3 .github/rust-ci.py stage
+      - &save
+        name: Save compiled programs
+        if: steps.stage.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.programs.outputs.key }}
+          path: .cache/verification
 
   # Test the API and desktop together. New members run here by default.
   # The excluded crates normally enable Tokio's test utilities for the workspace.
@@ -127,27 +166,35 @@ jobs:
         --exclude axial-resource --features tokio/test-util
     steps:
       - *checkout
-      - *native-tools
       - *node
-      - *rust
-      - *rust-cache
       - *pnpm
       - *install
       - name: Build and verify the interface embedded by the API
         run: |
           pnpm --dir frontend run build
           node frontend/verify-generation.mjs
+      - *program-key
+      - *restore-programs
+      - *native-tools
+      - *build-rust
+      - *rust-cache
       - *require-native-tools
       - &test
         name: Run locked Rust tests and doctests
         env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
           RUST_TEST_NOCAPTURE: 1
           RUST_BACKTRACE: 1
         run: |
           read -ra packages <<< "$TEST_PACKAGES"
           log="$RUNNER_TEMP/application-tests.log"
-          if node scripts/cargo-target.mjs run -- cargo test --locked "${packages[@]}" > "$log" 2>&1; then
-            awk '/Finished .* profile|Running unittests|Doc-tests|^test result:/' "$log"
+          if [[ $CACHE_HIT == true ]]; then
+            command=(python3 .github/rust-ci.py execute)
+          else
+            command=(node scripts/cargo-target.mjs run -- cargo test --locked "${packages[@]}")
+          fi
+          if "${command[@]}" > "$log" 2>&1; then
+            awk '/Finished .* profile|Running |Doc-tests|^test result:/' "$log"
           else
             status=$?
             tail -n 70 "$log"
@@ -155,6 +202,8 @@ jobs:
             grep -A 6 "^thread '.*panicked at" "$log" | cut -c 1-2000 | head -n 200 || true
             exit "$status"
           fi
+      - *stage
+      - *save
       - &failure-log
         name: Preserve failed Rust test output
         if: failure()
@@ -172,12 +221,16 @@ jobs:
       TEST_PACKAGES: -p axial-app --features axial-app/test-support
     steps:
       - *checkout
+      - *program-key
+      - *restore-programs
       - *native-tools
-      - *node
-      - *rust
+      - *build-node
+      - *build-rust
       - *rust-cache
       - *require-native-tools
       - *test
+      - *stage
+      - *save
       - *failure-log
 
   libraries:
@@ -188,10 +241,14 @@ jobs:
         --features axial-minecraft/test-support,axial-resource/test-support
     steps:
       - *checkout
-      - *node
-      - *rust
+      - *program-key
+      - *restore-programs
+      - *build-node
+      - *build-rust
       - *rust-cache
       - *test
+      - *stage
+      - *save
       - *failure-log
 
   application:
