@@ -12,84 +12,129 @@ concurrency:
   group: verification-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   delivery-contracts:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - &node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26.13.0
       - name: Test release rejection and evidence behavior
-        shell: bash
-        run: |
-          status=0
-          node --test scripts/release/*.test.mjs acceptance/native/*.test.mjs > "$RUNNER_TEMP/delivery-tests.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/delivery-tests.log"
-          exit "$status"
-  application:
+        run: node --test scripts/release/*.test.mjs acceptance/native/*.test.mjs 2>&1 | tail -n 70
+
+  frontend:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *node
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 26.13.0
-      - name: Prepare pinned tools and native keyring build dependencies
+          package_json_file: frontend/package.json
+          cache: true
+          cache_dependency_path: frontend/pnpm-lock.yaml
+      - &install
+        run: pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+      - name: Check semantic and asset policies
+        run: |
+          pnpm --dir frontend run lint:semantic
+          node scripts/verify-assets.mjs
+      - name: Typecheck and test retained interface
+        run: node frontend/test/run.mjs 2>&1 | tail -n 70
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - *pnpm
+      - *install
+      - run: rustup toolchain install --no-self-update
+      - name: Install the pinned dependency auditor
+        run: |
+          read -r version target digest < <(node --input-type=module -e '
+            import { readToolchainIdentity } from "./scripts/toolchain.mjs";
+            const { release, linux_archive } = readToolchainIdentity().cargo_deny;
+            console.log(release, linux_archive.target, linux_archive.sha256);
+          ')
+          package="cargo-deny-$version-$target"
+          archive="$RUNNER_TEMP/$package.tar.gz"
+          curl -fsSL --retry 3 --max-time 60 -o "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$package.tar.gz"
+          echo "$digest  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" --strip-components=1 "$package/cargo-deny"
+          test "$(cargo deny --version)" = "cargo-deny $version"
+      - name: Check dependency policy
+        run: node scripts/dependency-policy.mjs check
+
+  wire-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - &native-tools
+        name: Install pinned Rust while refreshing Linux package indexes
         run: |
           sudo mkdir -p /etc/systemd/resolved.conf.d
           printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
           sudo systemctl restart systemd-resolved
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
-          rustup toolchain install 1.93.1 --profile minimal
-          npm install --global pnpm@11.28.10
-          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
-      - name: Check semantic and asset policies
-        shell: bash
-        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq &
+          apt_pid=$!
           status=0
-          pnpm --dir frontend run lint:semantic > "$RUNNER_TEMP/source-policies.log" 2>&1 && node scripts/verify-assets.mjs >> "$RUNNER_TEMP/source-policies.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/source-policies.log"
+          rustup toolchain install --no-self-update || status=$?
+          wait "$apt_pid"
           exit "$status"
-      - name: Check dependency policy with the pinned auditor
-        shell: bash
-        run: |
-          status=0
-          cargo install cargo-deny --version '=0.20.2' --locked > "$RUNNER_TEMP/dependencies.log" 2>&1 && test "$(cargo deny --version)" = 'cargo-deny 0.20.2' && node scripts/dependency-policy.mjs check >> "$RUNNER_TEMP/dependencies.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/dependencies.log"
-          exit "$status"
-      - name: Build retained interface
-        shell: bash
-        run: |
-          status=0
-          pnpm --dir frontend run build > "$RUNNER_TEMP/frontend-build.log" 2>&1 && node frontend/verify-generation.mjs >> "$RUNNER_TEMP/frontend-build.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/frontend-build.log"
-          exit "$status"
+      - &rust-cache
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' }}
+      - run: sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends pkg-config libdbus-1-dev
+      # Keep the exporter on the standalone application feature set, without workspace test support.
       - name: Verify generated public wire types
-        shell: bash
+        run: node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
+
+  workspace:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - *native-tools
+      - *rust-cache
+      - name: Install native build dependencies
         run: |
-          status=0
-          node scripts/cargo-target.mjs run -- cargo run -p axial-app --example export_contracts -- --check > "$RUNNER_TEMP/wire-contracts.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/wire-contracts.log"
-          exit "$status"
-      - name: Test launcher core and local API
-        shell: bash
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - *pnpm
+      - *install
+      - name: Build and verify the interface embedded by the API
+        run: |
+          pnpm --dir frontend run build
+          node frontend/verify-generation.mjs
+      - name: Test the Rust workspace including the desktop shell
         env:
           RUST_TEST_NOCAPTURE: 1
           RUST_BACKTRACE: 1
         run: |
-          status=0
-          node scripts/cargo-target.mjs run -- cargo test -p axial-app -p axial-api -p axial-fs -p axial-minecraft -p axial-resource --lib > "$RUNNER_TEMP/application-tests.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/application-tests.log"
-          if [ "$status" -ne 0 ]; then
+          log="$RUNNER_TEMP/application-tests.log"
+          if node scripts/cargo-target.mjs run -- cargo test --workspace --locked > "$log" 2>&1; then
+            awk '/Finished .* profile|Running unittests|Doc-tests|^test result:/' "$log"
+          else
+            status=$?
+            tail -n 70 "$log"
             echo "--- test panics ---"
-            grep -A 6 "^thread '.*panicked at" "$RUNNER_TEMP/application-tests.log" | cut -c 1-2000 | head -n 200 || true
+            grep -A 6 "^thread '.*panicked at" "$log" | cut -c 1-2000 | head -n 200 || true
+            exit "$status"
           fi
-          exit "$status"
       - name: Preserve failed core test output
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -98,10 +143,13 @@ jobs:
           path: ${{ runner.temp }}/application-tests.log
           if-no-files-found: ignore
           retention-days: 7
-      - name: Typecheck and test retained interface
-        shell: bash
-        run: |
-          status=0
-          node frontend/test/run.mjs > "$RUNNER_TEMP/frontend-tests.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/frontend-tests.log"
-          exit "$status"
+
+  application:
+    needs: [delivery-contracts, frontend, dependencies, wire-contracts, workspace]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every verification job to pass
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS"
