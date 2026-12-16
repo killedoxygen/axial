@@ -82,26 +82,34 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - *checkout
-      - *node
       - &native-tools
-        name: Install pinned Rust while refreshing Linux package indexes
+        name: Start installing Linux build dependencies
         run: |
           sudo mkdir -p /etc/systemd/resolved.conf.d
           printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
           sudo systemctl restart systemd-resolved
-          sudo apt-get -o Acquire::Retries=3 update -qq &
-          apt_pid=$!
-          status=0
-          rustup toolchain install --no-self-update || status=$?
-          wait "$apt_pid"
-          exit "$status"
+          read -ra packages <<< "pkg-config libdbus-1-dev ${DESKTOP_PACKAGES:-}"
+          sudo systemd-run --unit=axial-build-deps --no-block --remain-after-exit \
+            --property=Type=oneshot --property=TimeoutStartSec=10min \
+            --setenv=DEBIAN_FRONTEND=noninteractive bash -ec '
+              apt-get -o Acquire::Retries=3 update -qq
+              apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"
+            ' -- "${packages[@]}"
+      - *node
+      - *rust
       - &rust-cache
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
-      - &dbus
-        run: sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends pkg-config libdbus-1-dev
+      - &require-native-tools
+        name: Require Linux build dependencies
+        run: |
+          while [[ $(systemctl show axial-build-deps -p ActiveState --value) == activating ]]; do
+            sleep 1
+          done
+          sudo journalctl -u axial-build-deps --no-pager
+          systemctl is-active --quiet axial-build-deps
       # Keep the exporter on the standalone application feature set, without workspace test support.
       - name: Verify generated public wire types
         run: node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
@@ -111,24 +119,23 @@ jobs:
   workspace:
     runs-on: ubuntu-24.04
     env:
+      DESKTOP_PACKAGES: libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       TEST_PACKAGES: >-
         --workspace --exclude axial-app --exclude axial-fs --exclude axial-minecraft
         --exclude axial-resource --features tokio/test-util
     steps:
       - *checkout
-      - *node
       - *native-tools
+      - *node
+      - *rust
       - *rust-cache
-      - name: Install native build dependencies
-        run: |
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - *pnpm
       - *install
       - name: Build and verify the interface embedded by the API
         run: |
           pnpm --dir frontend run build
           node frontend/verify-generation.mjs
+      - *require-native-tools
       - &test
         name: Run locked Rust tests and doctests
         env:
@@ -163,10 +170,11 @@ jobs:
       TEST_PACKAGES: -p axial-app --features axial-app/test-support
     steps:
       - *checkout
-      - *node
       - *native-tools
+      - *node
+      - *rust
       - *rust-cache
-      - *dbus
+      - *require-native-tools
       - *test
       - *failure-log
 
