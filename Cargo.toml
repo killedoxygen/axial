@@ -81,6 +81,10 @@ debug = "line-tables-only"
 [profile.dev.package.sha1]
 opt-level = 3
 
+# Large content transactions verify the full payload with SHA-512 at each boundary.
+[profile.test.package.sha2]
+opt-level = 3
+
 [profile.dev-full]
 inherits = "dev"
 debug = "full"
