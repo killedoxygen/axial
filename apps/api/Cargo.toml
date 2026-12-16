@@ -38,7 +38,6 @@ sha2.workspace = true
 axial-app = { workspace = true, features = ["test-support"] }
 axial-minecraft = { workspace = true, features = ["test-support"] }
 axial-resource = { workspace = true, features = ["test-support"] }
-ed25519-dalek.workspace = true
 hex.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true

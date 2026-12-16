@@ -23,7 +23,6 @@ tracing.workspace = true
 axial-fs.workspace = true
 axial-resource.workspace = true
 axial-minecraft.workspace = true
-ed25519-dalek.workspace = true
 base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true

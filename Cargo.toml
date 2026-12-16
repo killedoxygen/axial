@@ -21,7 +21,6 @@ axum = { version = "0.8.6", features = ["macros"] }
 base64 = "0.22.1"
 chrono = { version = "0.4.44", default-features = true, features = ["clock", "serde"] }
 dirs = "=6.0.0"
-ed25519-dalek = "2.2.0"
 flate2 = "1.1.5"
 futures-util = "0.3.32"
 include_dir = "0.7.4"
