@@ -104,12 +104,14 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - &require-native-tools
         name: Require Linux build dependencies
+        timeout-minutes: 11
         run: |
-          while [[ $(systemctl show axial-build-deps -p ActiveState --value) == activating ]]; do
+          # Package upgrades can restart systemd during a status read.
+          until state=$(systemctl show axial-build-deps -p ActiveState --value) && [[ $state != activating ]]; do
             sleep 1
           done
           sudo journalctl -u axial-build-deps --no-pager
-          systemctl is-active --quiet axial-build-deps
+          [[ $state == active ]]
       # Keep the exporter on the standalone application feature set, without workspace test support.
       - name: Verify generated public wire types
         run: node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
