@@ -11,9 +11,8 @@ import sys
 
 root = Path.cwd()
 cache = root / ".cache/verification"
-job = os.environ["GITHUB_JOB"]
+job = os.environ.get("TEST_SUITE", os.environ["GITHUB_JOB"])
 args = os.environ.get("TEST_PACKAGES", "").split()
-cargo = ["node", "scripts/cargo-target.mjs", "run", "--", "cargo"]
 
 
 def output(name, value):
@@ -25,7 +24,9 @@ def key():
     # Keep paths and mode bits in the identity, including fixtures used by include_str!.
     paths = [".", ":!docs", ":!.vscode"]
     if job != "workspace":
-        paths.append(":!frontend")
+        paths.extend([":!frontend", ":!apps/*/src/**"])
+    if job == "libraries":
+        paths.extend([":!core/app/src", ":!core/app/examples"])
     digest = hashlib.sha256(subprocess.check_output(["git", "ls-files", "-s", "-z", "--", *paths]))
     for item in [job, str(root), os.environ["ImageOS"], os.environ["ImageVersion"], *args]:
         digest.update(item.encode() + b"\0")
@@ -50,25 +51,33 @@ def stage():
     if job == "wire-contracts":
         programs = [(root, root / "target/debug/examples/export_contracts")]
     else:
-        test = [*cargo, "test", "--locked", *args]
-        # Rustdoc owns its own harness. A nonempty or unknown inventory needs Cargo every time.
-        docs = subprocess.check_output([*test, "--doc", "--", "--list"], text=True)
-        inventory = [line for line in docs.splitlines() if line.strip()]
-        if not inventory or any(line != "0 tests, 0 benchmarks" for line in inventory):
+        # Cargo emits the compiler inventory before running the native test harnesses.
+        log = Path(os.environ["RUNNER_TEMP"], "application-tests.log").read_text(errors="replace")
+        artifacts, finished, tests = log.partition('{"reason":"build-finished","success":true}')
+        if not finished:
+            return
+        # Rustdoc has its own harness. Keep any nonempty or unknown inventory under Cargo.
+        docs = re.split(r"(?m)^ +Doc-tests \S+$", tests)[1:]
+        if not docs or any(not re.fullmatch(
+            r"\s*running 0 tests\s+test result: ok\. 0 passed; 0 failed; 0 ignored; "
+            r"0 measured; 0 filtered out; finished in [0-9.]+s\s*", doc
+        ) for doc in docs):
             print("Keeping doctests under Cargo")
             return
-        artifacts = subprocess.check_output(
-            [*test, "--no-run", "--message-format=json-render-diagnostics"], text=True
-        )
         programs = []
         for line in artifacts.splitlines():
+            if not line.startswith('{"reason":"compiler-artifact"'):
+                continue
             item = json.loads(line)
-            if item["reason"] != "compiler-artifact" or not item["profile"]["test"]:
+            if not item["profile"]["test"]:
                 continue
             if not item["executable"] or item["target"]["kind"] not in (["lib"], ["bin"]):
                 print("Keeping custom and integration targets under Cargo")
                 return
             programs.append((Path(item["manifest_path"]).parent, Path(item["executable"])))
+        if len(programs) != tests.count("     Running unittests "):
+            print("Keeping unmatched test inventory under Cargo")
+            return
     if not programs:
         return
     (cache / "lib").mkdir(parents=True)
@@ -82,15 +91,35 @@ def stage():
     output("ready", "true")
 
 
+def partition(binary, cwd):
+    total = int(os.environ.get("PARTITIONS", 1))
+    if total == 1:
+        return [binary]
+    index = int(os.environ["PARTITION"])
+    listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=cwd, text=True)
+    names = []
+    for line in listing.splitlines():
+        name, _, kind = line.rpartition(": ")
+        if not name or kind not in ("test", "benchmark"):
+            raise ValueError(f"unrecognized libtest entry: {line}")
+        names.append(name)
+    if not 0 <= index < total or len(names) != len(set(names)):
+        raise ValueError("invalid test partition")
+    selected = sorted(names)[index::total]
+    print(f"Partition {index + 1}/{total} selected {len(selected)} of {len(names)}", flush=True)
+    return [binary, "--exact", *selected] if selected else []
+
+
 def execute():
     programs = json.loads((cache / "programs.json").read_text())
     if not programs:
         raise ValueError("empty program inventory")
     for cwd, name in programs:
         print(f"Running {name} in {cwd}", flush=True)
-        command = [cache / name]
-        if job == "wire-contracts":
-            command.append("--check")
+        binary = cache / name
+        command = [binary, "--check"] if job == "wire-contracts" else partition(binary, root / cwd)
+        if not command:
+            continue
         env = os.environ.copy()
         if job == "workspace":
             env["LD_LIBRARY_PATH"] = str(cache / "lib")

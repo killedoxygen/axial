@@ -34,6 +34,10 @@ jobs:
 
   frontend:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - *checkout
       - *node
@@ -46,10 +50,13 @@ jobs:
       - &install
         run: pnpm --dir frontend install --frozen-lockfile --ignore-scripts
       - name: Check semantic and asset policies
+        if: matrix.shard == 1
         run: |
           pnpm --dir frontend run lint:semantic
           node scripts/verify-assets.mjs
       - name: Typecheck and test retained interface
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/${{ strategy.job-total }}
         run: node frontend/test/run.mjs 2>&1 | tail -n 70
 
   dependencies:
@@ -191,7 +198,7 @@ jobs:
           if [[ $CACHE_HIT == true ]]; then
             command=(python3 .github/rust-ci.py execute)
           else
-            command=(node scripts/cargo-target.mjs run -- cargo test --locked "${packages[@]}")
+            command=(node scripts/cargo-target.mjs run -- cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
           fi
           if "${command[@]}" > "$log" 2>&1; then
             awk '/Finished .* profile|Running |Doc-tests|^test result:/' "$log"
@@ -209,16 +216,56 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: core-test-failure-${{ github.job }}
+          name: core-test-failure-${{ github.job }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/application-tests.log
           if-no-files-found: ignore
           retention-days: 7
 
+  # Only split compiled programs. A cache miss needs a single Cargo build per suite.
+  partitions:
+    runs-on: ubuntu-24.04
+    outputs:
+      app: ${{ steps.app.outputs.cache-hit == 'true' && '[0,1,2]' || '[0]' }}
+      libraries: ${{ steps.libraries.outputs.cache-hit == 'true' && '[0,1]' || '[0]' }}
+    steps:
+      - *checkout
+      - id: app-key
+        env:
+          TEST_SUITE: app
+          TEST_PACKAGES: &app-packages -p axial-app --features axial-app/test-support
+        run: python3 .github/rust-ci.py key
+      - id: app
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          key: ${{ steps.app-key.outputs.key }}
+          path: .cache/verification
+      - id: libraries-key
+        env:
+          TEST_SUITE: libraries
+          TEST_PACKAGES: &library-packages >-
+            -p axial-fs -p axial-minecraft -p axial-resource
+            --features axial-minecraft/test-support,axial-resource/test-support
+        run: python3 .github/rust-ci.py key
+      - id: libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          key: ${{ steps.libraries-key.outputs.key }}
+          path: .cache/verification
+
   # Preserve the test-support features normally enabled by the workspace's dev-dependencies.
   app:
     runs-on: ubuntu-24.04
+    needs: partitions
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.partitions.outputs.app) }}
     env:
-      TEST_PACKAGES: -p axial-app --features axial-app/test-support
+      TEST_PACKAGES: *app-packages
+      PARTITION: ${{ matrix.part }}
+      PARTITIONS: ${{ strategy.job-total }}
     steps:
       - *checkout
       - *program-key
@@ -235,10 +282,15 @@ jobs:
 
   libraries:
     runs-on: ubuntu-24.04
+    needs: partitions
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.partitions.outputs.libraries) }}
     env:
-      TEST_PACKAGES: >-
-        -p axial-fs -p axial-minecraft -p axial-resource
-        --features axial-minecraft/test-support,axial-resource/test-support
+      TEST_PACKAGES: *library-packages
+      PARTITION: ${{ matrix.part }}
+      PARTITIONS: ${{ strategy.job-total }}
     steps:
       - *checkout
       - *program-key
@@ -252,7 +304,7 @@ jobs:
       - *failure-log
 
   application:
-    needs: [delivery-contracts, frontend, dependencies, wire-contracts, workspace, app, libraries]
+    needs: [delivery-contracts, frontend, dependencies, wire-contracts, workspace, partitions, app, libraries]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
