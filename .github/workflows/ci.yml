@@ -25,8 +25,8 @@ jobs:
         with:
           persist-credentials: false
       - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
+        uses: &setup-node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: &node-version
           node-version: 26.13.0
           package-manager-cache: false
       - name: Test release rejection and evidence behavior
@@ -94,7 +94,7 @@ jobs:
         run: python3 .github/rust-ci.py key
       - &restore-programs
         name: Restore compiled programs for these exact inputs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: &restore-cache actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: restore
         with:
           key: ${{ steps.programs.outputs.key }}
@@ -115,10 +115,8 @@ jobs:
             ' -- "${packages[@]}"
       - &build-node
         if: *build
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.13.0
-          package-manager-cache: false
+        uses: *setup-node
+        with: *node-version
       - &build-rust
         if: *build
         run: rustup toolchain install --no-self-update
@@ -201,7 +199,7 @@ jobs:
             command=(node scripts/cargo-target.mjs run -- cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
           fi
           if "${command[@]}" > "$log" 2>&1; then
-            awk '/Finished .* profile|Running |Doc-tests|^test result:/' "$log"
+            awk '/Finished .* profile|^ *Running |Doc-tests|^Partition |^test result:/' "$log"
           else
             status=$?
             tail -n 70 "$log"
@@ -225,8 +223,8 @@ jobs:
   partitions:
     runs-on: ubuntu-24.04
     outputs:
-      app: ${{ steps.app.outputs.cache-hit == 'true' && '[0,1,2]' || '[0]' }}
-      libraries: ${{ steps.libraries.outputs.cache-hit == 'true' && '[0,1]' || '[0]' }}
+      app: ${{ steps.app.outputs.cache-hit == 'true' && '[0,1,2,3,4]' || '[0]' }}
+      libraries: ${{ steps.libraries.outputs.cache-hit == 'true' && '[0,1,2]' || '[0]' }}
     steps:
       - *checkout
       - id: app-key
@@ -235,7 +233,7 @@ jobs:
           TEST_PACKAGES: &app-packages -p axial-app --features axial-app/test-support
         run: python3 .github/rust-ci.py key
       - id: app
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *restore-cache
         with:
           lookup-only: true
           key: ${{ steps.app-key.outputs.key }}
@@ -248,7 +246,7 @@ jobs:
             --features axial-minecraft/test-support,axial-resource/test-support
         run: python3 .github/rust-ci.py key
       - id: libraries
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: *restore-cache
         with:
           lookup-only: true
           key: ${{ steps.libraries-key.outputs.key }}
