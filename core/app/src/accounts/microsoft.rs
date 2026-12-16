@@ -2,7 +2,6 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
 };
-use chrono::{DateTime, Utc};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer};
 use rand::{RngCore, rngs::OsRng};
 use reqwest::{Client, StatusCode, header::HeaderMap};
@@ -10,6 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::OnceLock, time::Duration};
+use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc2822};
 use uuid::Uuid;
 
 const MICROSOFT_CLIENT_ID: &str = "00000000402b5328";
@@ -187,7 +187,7 @@ impl MicrosoftLoginFlow {
 }
 
 pub async fn begin_login() -> Result<MicrosoftLoginFlow, MicrosoftAuthError> {
-    let current_date = Utc::now();
+    let current_date = UtcDateTime::now();
     let device_pair = DeviceTokenPair::new(current_date).await?;
 
     let verifier = generate_oauth_challenge();
@@ -399,7 +399,7 @@ struct DeviceTokenPair {
 }
 
 impl DeviceTokenPair {
-    async fn new(current_date: DateTime<Utc>) -> Result<Self, MicrosoftAuthError> {
+    async fn new(current_date: UtcDateTime) -> Result<Self, MicrosoftAuthError> {
         let key = DeviceProofKey::new()?;
         let token = device_token(&key, current_date).await?;
         Ok(Self { token, key })
@@ -490,7 +490,7 @@ struct OAuthToken {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: u64,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
 }
 
 #[derive(Debug, Deserialize)]
@@ -498,8 +498,6 @@ struct OAuthToken {
 struct SisuAuthorize {
     title_token: DeviceToken,
     user_token: DeviceToken,
-    #[serde(skip)]
-    current_date: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -519,7 +517,7 @@ struct MinecraftEntitlement {
 
 async fn device_token(
     key: &DeviceProofKey,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
 ) -> Result<DeviceToken, MicrosoftAuthError> {
     let response = send_signed_request(
         None,
@@ -556,7 +554,7 @@ async fn sisu_authenticate(
     pair: &DeviceTokenPair,
     challenge: &str,
     state: &str,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
 ) -> Result<(String, String), MicrosoftAuthError> {
     let response: SignedRequestResponse<RedirectUri> = send_signed_request(
         None,
@@ -661,14 +659,18 @@ async fn minecraft_session_from_oauth(
     device_pair: &DeviceTokenPair,
     session_id: Option<&str>,
 ) -> Result<MicrosoftMinecraftSession, MicrosoftAuthError> {
-    let authorized = sisu_authorize(
+    let SignedRequestResponse {
+        body: authorized,
+        current_date,
+        ..
+    } = sisu_authorize(
         session_id,
         &oauth.access_token,
         device_pair,
         oauth.current_date,
     )
     .await?;
-    let xsts = xsts_authorize(&authorized, device_pair, authorized.current_date).await?;
+    let xsts = xsts_authorize(&authorized, device_pair, current_date).await?;
     let minecraft = minecraft_token(&xsts).await?;
     let profile = ProfileClient::default()
         .owned_profile(&minecraft.access_token)
@@ -679,7 +681,7 @@ async fn minecraft_session_from_oauth(
             MicrosoftAuthStep::MinecraftToken,
         ));
     }
-    let now = Utc::now().timestamp().max(0) as u64;
+    let now = UtcDateTime::now().unix_timestamp().max(0) as u64;
     Ok(MicrosoftMinecraftSession {
         microsoft_access_token: oauth.access_token,
         microsoft_refresh_token: oauth.refresh_token,
@@ -698,9 +700,9 @@ async fn sisu_authorize(
     session_id: Option<&str>,
     access_token: &str,
     pair: &DeviceTokenPair,
-    current_date: DateTime<Utc>,
-) -> Result<SisuAuthorize, MicrosoftAuthError> {
-    let response: SignedRequestResponse<SisuAuthorize> = send_signed_request(
+    current_date: UtcDateTime,
+) -> Result<SignedRequestResponse<SisuAuthorize>, MicrosoftAuthError> {
+    send_signed_request(
         None,
         SISU_AUTHORIZE_ENDPOINT,
         "/authorize",
@@ -726,18 +728,13 @@ async fn sisu_authorize(
         MicrosoftAuthStep::SisuAuthorize,
         current_date,
     )
-    .await?;
-
-    Ok(SisuAuthorize {
-        current_date: response.current_date,
-        ..response.body
-    })
+    .await
 }
 
 async fn xsts_authorize(
     authorize: &SisuAuthorize,
     pair: &DeviceTokenPair,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
 ) -> Result<DeviceToken, MicrosoftAuthError> {
     let response = send_signed_request(
         None,
@@ -840,7 +837,7 @@ pub(crate) async fn minecraft_profile(
 
 struct SignedRequestResponse<T> {
     headers: HeaderMap,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
     body: T,
 }
 
@@ -851,13 +848,13 @@ async fn send_signed_request<T: DeserializeOwned>(
     raw_body: serde_json::Value,
     key: &DeviceProofKey,
     step: MicrosoftAuthStep,
-    current_date: DateTime<Utc>,
+    current_date: UtcDateTime,
 ) -> Result<SignedRequestResponse<T>, MicrosoftAuthError> {
     let authorization_bytes =
         authorization.map_or_else(Vec::new, |value| value.as_bytes().to_vec());
     let body = serde_json::to_vec(&raw_body)
         .map_err(|_| MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step))?;
-    let file_time = ((current_date.timestamp() as u128) + 11_644_473_600) * 10_000_000;
+    let file_time = ((current_date.unix_timestamp() as u128) + 11_644_473_600) * 10_000_000;
 
     let mut signature_payload = Vec::new();
     signature_payload.extend_from_slice(&1_u32.to_be_bytes());
@@ -967,12 +964,13 @@ fn auth_client() -> Result<&'static Client, MicrosoftAuthError> {
         .map_err(Clone::clone)
 }
 
-fn get_date_header(headers: &HeaderMap) -> DateTime<Utc> {
+fn get_date_header(headers: &HeaderMap) -> UtcDateTime {
     headers
         .get(reqwest::header::DATE)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
-        .map_or_else(Utc::now, |value| value.with_timezone(&Utc))
+        .and_then(|value| OffsetDateTime::parse(value, &Rfc2822).ok())
+        .and_then(OffsetDateTime::checked_to_utc)
+        .unwrap_or_else(UtcDateTime::now)
 }
 
 fn generate_oauth_challenge() -> String {
@@ -1037,6 +1035,16 @@ pub fn validate_profile(profile: &MinecraftProfile) -> Result<(), MicrosoftAuthE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_http_date_preserves_epoch_seconds() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::DATE,
+            "Sun, 06 Nov 1994 08:49:37 GMT".parse().unwrap(),
+        );
+        assert_eq!(get_date_header(&headers).unix_timestamp(), 784111777);
+    }
 
     #[test]
     fn device_proof_signature_verifies_against_the_published_key() {

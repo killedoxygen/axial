@@ -177,12 +177,12 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
         .consent_change()
         .await
         .publish(true, Some(&ID.to_uppercase()));
-    let captured_after = chrono::Utc::now();
+    let captured_after = time::UtcDateTime::now();
     assert!(telemetry.emit(TelemetryEvent::AppStarted {
         state_inspector: true
     }));
     assert!(telemetry.report_frontend_error(frontend_report()));
-    let captured_before = chrono::Utc::now();
+    let captured_before = time::UtcDateTime::now();
     fixture.reply("200 OK", "", "{}");
     assert_eq!(telemetry.flush_once().await, 2);
     let body = fixture.request().await;
@@ -209,10 +209,15 @@ async fn collector_receives_only_closed_properties_and_capture_timestamp() {
     );
     for event in batch {
         assert_eq!(event.as_object().unwrap().len(), 3);
-        let timestamp =
-            chrono::DateTime::parse_from_rfc3339(event["timestamp"].as_str().unwrap()).unwrap();
-        assert!(timestamp.timestamp_millis() >= captured_after.timestamp_millis());
-        assert!(timestamp.timestamp_millis() <= captured_before.timestamp_millis());
+        let timestamp = crate::timestamp::parse(event["timestamp"].as_str().unwrap()).unwrap();
+        assert!(
+            timestamp.unix_timestamp_nanos() / 1_000_000
+                >= captured_after.unix_timestamp_nanos() / 1_000_000
+        );
+        assert!(
+            timestamp.unix_timestamp_nanos() / 1_000_000
+                <= captured_before.unix_timestamp_nanos() / 1_000_000
+        );
     }
     assert!(!body.to_string().contains(PRIVATE));
 }

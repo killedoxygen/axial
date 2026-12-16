@@ -2042,7 +2042,7 @@ impl<'de> Deserialize<'de> for InstanceSetupExecuteRequest {
 }
 
 fn now_ms() -> u64 {
-    chrono::Utc::now().timestamp_millis().max(0) as u64
+    (time::UtcDateTime::now().unix_timestamp_nanos().max(0) / 1_000_000) as u64
 }
 
 fn content_fingerprint(resolution: &ContentResolution) -> InstanceResult<String> {

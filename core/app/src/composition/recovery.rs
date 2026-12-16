@@ -489,7 +489,7 @@ impl CompositionService {
             .instances
             .admit(id)
             .map_err(|_| CompositionError::InstanceUnavailable)?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamp::now();
         let command = PerformanceOperationStatus {
             id: uuid::Uuid::new_v4().to_string(),
             instance_id: id.to_string(),
@@ -883,7 +883,7 @@ impl CompositionService {
                 }
                 .into();
                 status.error = failure.map(ToString::to_string);
-                status.updated_at = chrono::Utc::now().to_rfc3339();
+                status.updated_at = crate::timestamp::now();
                 status
             });
             if let Some(status) = &command {
@@ -1371,7 +1371,7 @@ mod tests {
         expected: ExpectedComposition,
         result: Option<CompletedComposition>,
     ) -> (CompositionService, PendingOperation) {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamp::now();
         let command = PerformanceOperationStatus {
             id: uuid::Uuid::new_v4().to_string(),
             instance_id: admitted.record().instance.id.to_string(),

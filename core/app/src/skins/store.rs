@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-
 use crate::media::{
     SKIN_PNG_MAX_BYTES, SkinVariant, is_valid_normalized_skin_cache_png, texture_key,
 };
@@ -122,7 +120,7 @@ impl SavedSkinStore {
             if !unchanged_profile {
                 clear_texture_accounts(transaction, &key)?;
             }
-            let now = Utc::now().to_rfc3339();
+            let now = crate::timestamp::now();
             let record = SavedSkinRecord {
                 texture_key: key.clone(),
                 name,
@@ -159,7 +157,7 @@ impl SavedSkinStore {
             if changed_profile {
                 clear_texture_accounts(transaction, key)?;
             }
-            snapshot.record.updated_at = Utc::now().to_rfc3339();
+            snapshot.record.updated_at = crate::timestamp::now();
             validate_record(&snapshot.record)?;
             let revision = next_revision(transaction)?;
             transaction.execute(
@@ -203,7 +201,7 @@ impl SavedSkinStore {
                 source: old.record.source,
                 cape_id,
                 created_at: old.record.created_at,
-                updated_at: Utc::now().to_rfc3339(),
+                updated_at: crate::timestamp::now(),
                 applied_at: None,
                 byte_size: png.len(),
             };
@@ -254,7 +252,7 @@ impl SavedSkinStore {
             transaction.execute(
                 "INSERT INTO saved_skin_accounts(account_id,texture_key,applied_at) VALUES (?1,?2,?3)
                  ON CONFLICT(account_id) DO UPDATE SET texture_key=excluded.texture_key,applied_at=excluded.applied_at",
-                params![account_id, key, Utc::now().to_rfc3339()],
+                params![account_id, key, crate::timestamp::now()],
             )?;
             Ok(true)
         })
@@ -453,7 +451,7 @@ fn validate_record(record: &SavedSkinRecord) -> Result<(), SkinLibraryError> {
     .into_iter()
     .flatten()
     {
-        if timestamp.len() > 64 || DateTime::parse_from_rfc3339(timestamp).is_err() {
+        if timestamp.len() > 64 || crate::timestamp::parse(timestamp).is_none() {
             return Err(SkinLibraryError::InvalidData);
         }
     }

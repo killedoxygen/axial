@@ -16,6 +16,7 @@ use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
 use serde::Deserialize;
 use sha1::{Digest as _, Sha1};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::datetime};
 
 use super::{ProfileInstallProof, ProfileLibraryProof};
 
@@ -297,15 +298,18 @@ pub(crate) fn validate_profile_mappings(
         mappings_missing |= required.is_none();
     }
     if mappings_missing {
-        let release_time = chrono::DateTime::parse_from_rfc3339(&authenticated_base.release_time)
-            .map_err(|_| {
-            LoaderError::InvalidProfile(
-                "Quilt mapping omission requires an authenticated base release time".to_string(),
-            )
-        })?;
+        let text = &authenticated_base.release_time;
+        let release_time = OffsetDateTime::parse(text, &Rfc3339)
+            .ok()
+            .filter(|_| matches!(text.as_bytes().get(10), Some(b'T' | b't' | b' ')))
+            .ok_or_else(|| {
+                LoaderError::InvalidProfile(
+                    "Quilt mapping omission requires an authenticated base release time"
+                        .to_string(),
+                )
+            })?;
         // Match Quilt Meta's MinecraftMeta.isObfuscated release-time boundary.
-        let unobfuscated_since = chrono::DateTime::parse_from_rfc3339("2025-12-16T00:00:00Z")
-            .expect("valid Quilt unobfuscated release boundary");
+        let unobfuscated_since = datetime!(2025-12-16 0:00 UTC);
         if release_time < unobfuscated_since {
             return Err(LoaderError::InvalidProfile(
                 "Quilt profile requires both mappings for an obfuscated Minecraft base".to_string(),

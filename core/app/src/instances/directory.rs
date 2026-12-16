@@ -549,7 +549,7 @@ impl Registry {
         let mut instance = source.instance.clone();
         instance.id = new_id;
         instance.name = name;
-        instance.created_at = chrono::Utc::now().to_rfc3339();
+        instance.created_at = crate::timestamp::now();
         instance.last_played_at.clear();
         instance.art_seed = new_art_seed(&instance.id);
         self.reserve(tx, instance, library_id)

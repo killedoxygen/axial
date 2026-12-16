@@ -144,7 +144,7 @@ impl SessionSnapshot {
             session_id,
             instance_id,
             revision: 1,
-            launched_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
             phase: SessionPhase::Starting,
             started_at_ms: None,
             pid: None,
@@ -319,9 +319,8 @@ impl ObservedSettlement {
     pub(super) fn validate(&self) -> bool {
         let time = |value: &str| {
             value.len() == 24
-                && chrono::DateTime::parse_from_rfc3339(value).is_ok_and(|time| {
-                    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == value
-                })
+                && crate::timestamp::parse(value)
+                    .is_some_and(|time| crate::timestamp::millis(time) == value)
         };
         axial_minecraft::portable_path::PortableFileName::new_exact(&format!(
             "{}.json",
@@ -443,8 +442,7 @@ impl SessionEntry {
                 state.observation = Some(ObservedSettlement {
                     version_id: self.version_id.clone(),
                     launched_at: state.snapshot.launched_at.clone(),
-                    ended_at: chrono::Utc::now()
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    ended_at: crate::timestamp::millis(time::UtcDateTime::now()),
                     process,
                     boot_observed: evidence.boot_observed,
                     failure_classes: evidence.failure_classes,

@@ -793,7 +793,11 @@ impl ResourceService {
                             .map_err(read_error)?
                             .open_or_create_child("worlds")
                             .map_err(read_error)?;
-                        let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+                        let timestamp = time::UtcDateTime::now()
+                            .format(time::macros::format_description!(
+                                "[year][month][day]T[hour][minute][second]Z"
+                            ))
+                            .map_err(|_| ResourceError::InvalidName)?;
                         let final_names = (1..=worlds::BACKUP_NAME_ATTEMPTS)
                             .map(|attempt| worlds::backup_name(&name, &timestamp, attempt))
                             .collect::<Vec<_>>();

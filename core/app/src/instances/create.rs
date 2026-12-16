@@ -1274,7 +1274,7 @@ fn build_instance(
         id,
         name,
         version_id: target.version_id.clone(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::timestamp::now(),
         last_played_at: String::new(),
         settings,
         java_selection: None,

@@ -291,7 +291,7 @@ mod tests {
             ]
         );
         // A folder's icon address needs a revision; a folder without one has none.
-        assert!(chrono::DateTime::parse_from_rfc3339(&listed[2].modified_at).is_ok());
+        assert!(crate::timestamp::parse(&listed[2].modified_at).is_some());
         assert_eq!(listed[3].modified_at, "");
         assert_eq!(
             pack_icon(&root, "Painted").unwrap(),

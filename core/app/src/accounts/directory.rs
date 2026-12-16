@@ -121,7 +121,7 @@ impl AccountDirectory {
             let id = AccountId::parse(&format!("offline-{uuid}"))?;
             if !snapshot.accounts.iter().any(|a| a.account_id == id) {
                 check_capacity(snapshot)?;
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = crate::timestamp::now();
                 snapshot.accounts.push(AccountRecord {
                     account_id: id.clone(),
                     kind: AccountKind::Offline,
@@ -351,7 +351,7 @@ fn rename_offline(
     account.offline_uuid = Some(uuid);
     account.account_revision = revision;
     account.profile_revision = revision;
-    account.updated_at = chrono::Utc::now().to_rfc3339();
+    account.updated_at = crate::timestamp::now();
     if snapshot.active_account_id.as_ref() == Some(id) {
         select_identity(snapshot, Some(next_id));
     }
@@ -569,7 +569,7 @@ fn upsert_microsoft(
     if prior.is_some_and(|a| identity.credential_revision < a.credential_revision) {
         return Err(AccountError::StaleCapture);
     }
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::timestamp::now();
     let profile_changed =
         prior.is_none_or(|a| a.minecraft_profile.as_ref() != Some(&identity.profile));
     let record = AccountRecord {
@@ -608,7 +608,7 @@ fn upsert_microsoft(
 }
 
 fn valid_timestamp(value: &str) -> bool {
-    value.len() <= 64 && chrono::DateTime::parse_from_rfc3339(value).is_ok()
+    value.len() <= 64 && crate::timestamp::parse(value).is_some()
 }
 
 fn validate_snapshot(snapshot: &AccountSnapshot) -> Result<(), AccountError> {

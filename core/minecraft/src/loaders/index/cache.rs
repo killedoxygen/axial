@@ -1,10 +1,9 @@
 use crate::loaders::types::{
     CachedCatalog, LOADER_CATALOG_SCHEMA_VERSION, LoaderAvailability, LoaderCatalogState,
-    LoaderError, LoaderProviderFailureKind,
+    LoaderError, LoaderProviderFailureKind, catalog_time_ms,
 };
 use crate::managed::fs::{ManagedDir, ManagedDirectoryIdentity, ManagedLibraryOperation};
 use crate::portable_path::PortableFileName;
-use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -38,7 +37,7 @@ where
         return Ok(cached);
     }
 
-    let checked_at_ms = Utc::now().timestamp_millis();
+    let checked_at_ms = catalog_time_ms();
     let cached = read_cache::<T>(operation, &cache_name);
     match live_fetch().await {
         Ok(value) => {
@@ -109,7 +108,7 @@ pub fn resolve_fresh_cached<T>(
 where
     T: serde::Serialize + serde::de::DeserializeOwned,
 {
-    let checked_at_ms = Utc::now().timestamp_millis();
+    let checked_at_ms = catalog_time_ms();
     let cached = fresh_memory_cache::<T>(operation, &cache_name, ttl).or_else(|| {
         let cached = read_cache::<T>(operation, &cache_name).ok()?;
         if !is_cache_fresh(cached.fetched_at_ms, ttl) {
@@ -274,7 +273,7 @@ fn open_or_create_loader_catalog(
 }
 
 fn is_cache_fresh(fetched_at_ms: i64, ttl: Duration) -> bool {
-    let now = Utc::now().timestamp_millis();
+    let now = catalog_time_ms();
     fetched_at_ms >= 0 && fetched_at_ms <= now && ((now - fetched_at_ms) as u128) < ttl.as_millis()
 }
 
@@ -564,7 +563,7 @@ mod tests {
     #[test]
     fn future_or_negative_timestamps_are_not_fresh() {
         assert!(!is_cache_fresh(
-            Utc::now().timestamp_millis() + 60_000,
+            catalog_time_ms() + 60_000,
             Duration::from_secs(120)
         ));
         assert!(!is_cache_fresh(-1, Duration::from_secs(u64::MAX)));

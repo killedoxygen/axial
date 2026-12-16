@@ -426,9 +426,8 @@ fn safe_detail(value: &str, redactor: &Redactor) -> Option<String> {
 }
 
 fn canonical_time(value: &str) -> Result<String, ReportError> {
-    let value = chrono::DateTime::parse_from_rfc3339(value).map_err(|_| ReportError::Invalid)?;
-    let value = value.with_timezone(&chrono::Utc);
-    let text = value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let value = crate::timestamp::parse(value).ok_or(ReportError::Invalid)?;
+    let text = crate::timestamp::millis(value);
     if text.len() != 24 {
         return Err(ReportError::Invalid);
     }

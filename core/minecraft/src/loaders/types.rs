@@ -8,7 +8,6 @@ use crate::known_good::{
 };
 use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use thiserror::Error;
@@ -265,11 +264,17 @@ pub struct CachedCatalog<T> {
 
 pub const LOADER_CATALOG_SCHEMA_VERSION: u32 = 10;
 
+pub(super) fn catalog_time_ms() -> i64 {
+    time::UtcDateTime::now()
+        .unix_timestamp_nanos()
+        .div_euclid(1_000_000) as i64
+}
+
 impl<T> CachedCatalog<T> {
     pub fn new(value: T) -> Self {
         Self {
             schema_version: LOADER_CATALOG_SCHEMA_VERSION,
-            fetched_at_ms: Utc::now().timestamp_millis(),
+            fetched_at_ms: catalog_time_ms(),
             value,
         }
     }

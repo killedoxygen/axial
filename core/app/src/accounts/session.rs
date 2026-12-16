@@ -581,7 +581,7 @@ fn check_expected(
 }
 
 pub(crate) fn now_seconds() -> u64 {
-    chrono::Utc::now().timestamp().max(0) as u64
+    time::UtcDateTime::now().unix_timestamp().max(0) as u64
 }
 
 #[cfg(test)]

@@ -192,7 +192,7 @@ impl ManifestEntry {
             size,
             dependencies,
             enabled: true,
-            installed_at: chrono::Utc::now().to_rfc3339(),
+            installed_at: crate::timestamp::now(),
             title,
             pack_installation: None,
             version_number: None,
@@ -221,7 +221,7 @@ impl ManifestEntry {
             size: None,
             dependencies: Vec::new(),
             enabled: true,
-            installed_at: chrono::Utc::now().to_rfc3339(),
+            installed_at: crate::timestamp::now(),
             title,
             pack_installation: None,
             version_number: None,
@@ -357,7 +357,7 @@ impl ManifestEntry {
             }
         }
         validate_text(&self.installed_at, 64)?;
-        if chrono::DateTime::parse_from_rfc3339(&self.installed_at).is_err() {
+        if crate::timestamp::parse(&self.installed_at).is_none() {
             return Err(invalid("invalid content installation timestamp"));
         }
         if self.title.as_ref().is_some_and(|title| title.len() > 1024) {

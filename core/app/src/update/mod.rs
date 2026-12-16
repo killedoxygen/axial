@@ -240,7 +240,7 @@ impl UpdateService {
             notes_url,
             checksum_url: None,
             action_label: "Download update".into(),
-            checked_at: chrono::Utc::now().to_rfc3339(),
+            checked_at: crate::timestamp::now(),
         });
         inner.active = None;
         inner.snapshot.flow.phase = UpdatePhase::Idle;

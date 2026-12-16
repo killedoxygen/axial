@@ -35,8 +35,6 @@ use axial_minecraft::download::{
     TransferPublicationOutcome, VerifiedCreateOnly, VerifiedTransferDiscardOutcome,
 };
 #[cfg(any(test, feature = "test-support"))]
-use chrono::Utc;
-#[cfg(any(test, feature = "test-support"))]
 use futures_util::FutureExt;
 #[cfg(any(test, feature = "test-support"))]
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -692,6 +690,6 @@ pub(super) fn state_from_plan(
             })
             .collect(),
         installed_mods,
-        installed_at: Utc::now().to_rfc3339(),
+        installed_at: crate::timestamp::now(),
     }
 }

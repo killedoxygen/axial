@@ -717,7 +717,7 @@ fn persisted_candidate_rejects_aggregate_budget_before_source_copy() {
     let snapshot = RollbackSnapshot {
         id: candidate_id.to_string(),
         schema_version: ROLLBACK_SCHEMA_VERSION,
-        created_at: Utc::now().to_rfc3339(),
+        created_at: crate::timestamp::now(),
         target: RollbackSnapshotState::ManagedStateAbsent,
         artifacts: vec![
             test_rollback_artifact("first.jar", MANAGED_ARTIFACT_MAX_BYTES),
@@ -927,7 +927,7 @@ fn test_state(installed_mods: Vec<InstalledMod>) -> CompositionState {
         graph_sha512: String::new(),
         dependency_edges: Vec::<ManagedDependencyStateEdge>::new(),
         installed_mods,
-        installed_at: Utc::now().to_rfc3339(),
+        installed_at: crate::timestamp::now(),
     };
     state.graph_sha512 = crate::composition::plan::canonical_state_graph_digest(&state)
         .expect("canonical test state graph");
@@ -941,7 +941,7 @@ fn test_root(name: &str) -> PathBuf {
         .join(format!(
             "axial-performance-state-{name}-{}-{}",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            time::UtcDateTime::now().unix_timestamp_nanos()
         ))
         .join("managed")
 }

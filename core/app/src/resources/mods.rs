@@ -333,7 +333,7 @@ mod tests {
             assert!(
                 entries
                     .iter()
-                    .all(|entry| chrono::DateTime::parse_from_rfc3339(&entry.modified_at).is_ok())
+                    .all(|entry| crate::timestamp::parse(&entry.modified_at).is_some())
             );
             assert_eq!(
                 std::fs::read(mods.join("README.txt")).unwrap(),

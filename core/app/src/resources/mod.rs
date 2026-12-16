@@ -13,14 +13,7 @@ pub use service::{
 };
 
 fn timestamp(nanoseconds: u64) -> String {
-    i64::try_from(nanoseconds / 1_000_000_000)
-        .ok()
-        .and_then(|seconds| {
-            chrono::DateTime::<chrono::Utc>::from_timestamp(
-                seconds,
-                (nanoseconds % 1_000_000_000) as u32,
-            )
-        })
-        .map(|time| time.to_rfc3339())
+    time::UtcDateTime::from_unix_timestamp_nanos(i128::from(nanoseconds))
+        .map(crate::timestamp::rfc3339)
         .unwrap_or_default()
 }

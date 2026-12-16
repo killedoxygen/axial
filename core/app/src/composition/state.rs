@@ -11,8 +11,6 @@ use axial_resource::{
     PhysicalIoClass, PhysicalWorkError, PhysicalWorkRequest, process_physical_work,
 };
 #[cfg(any(test, feature = "test-support"))]
-use chrono::Utc;
-#[cfg(any(test, feature = "test-support"))]
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -896,7 +894,7 @@ fn save_rollback_snapshot_target(
     let snapshot = RollbackSnapshot {
         id: id.clone(),
         schema_version: ROLLBACK_SCHEMA_VERSION,
-        created_at: Utc::now().to_rfc3339(),
+        created_at: crate::timestamp::now(),
         target,
         artifacts,
     };
@@ -3201,7 +3199,11 @@ fn new_rollback_snapshot_id() -> String {
     OsRng.fill_bytes(&mut nonce);
     format!(
         "{}-{}",
-        Utc::now().format("%Y%m%dT%H%M%S%9fZ"),
+        time::UtcDateTime::now()
+            .format(time::macros::format_description!(
+                "[year][month][day]T[hour][minute][second][subsecond digits:9]Z"
+            ))
+            .expect("UTC snapshot timestamp"),
         hex::encode(nonce)
     )
 }

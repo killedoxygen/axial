@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 pub(super) struct QueuedEvent {
     event: TelemetryEvent,
-    timestamp: chrono::DateTime<chrono::Utc>,
+    timestamp: time::UtcDateTime,
 }
 
 impl QueuedEvent {
@@ -17,16 +17,13 @@ impl QueuedEvent {
     pub(super) fn new(event: TelemetryEvent) -> Self {
         Self {
             event,
-            timestamp: chrono::Utc::now(),
+            timestamp: time::UtcDateTime::now(),
         }
     }
 
     pub(super) fn batch_item(self, identity: &str, environment: &str) -> Value {
         let mut item = self.event.batch_item(identity, environment);
-        item["timestamp"] = json!(
-            self.timestamp
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        );
+        item["timestamp"] = json!(crate::timestamp::millis(self.timestamp));
         item
     }
 }
