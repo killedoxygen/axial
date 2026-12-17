@@ -729,6 +729,29 @@ struct ReleaseKeychain(&'static str);
 
 #[cfg(target_os = "macos")]
 impl ReleaseKeychain {
+    // A translated parent defaults to the Intel slice, which has a different
+    // Keychain identity. Keep the hardware-native owner across launcher builds.
+    #[cfg(target_arch = "x86_64")]
+    fn translated() -> Result<bool, CredentialError> {
+        let mut flag = 0i32;
+        let mut size = std::mem::size_of_val(&flag);
+        // SAFETY: the kernel receives a writable int and its actual capacity.
+        let result = unsafe {
+            libc::sysctlbyname(
+                c"sysctl.proc_translated".as_ptr(),
+                std::ptr::addr_of_mut!(flag).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        match result {
+            0 if size == std::mem::size_of_val(&flag) && matches!(flag, 0 | 1) => Ok(flag == 1),
+            -1 if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) => Ok(false),
+            _ => Err(CredentialError::Unavailable),
+        }
+    }
+
     fn request(
         &self,
         action: &str,
@@ -746,7 +769,14 @@ impl ReleaseKeychain {
 
         let unavailable = CredentialError::Unavailable;
         let executable = std::env::current_exe().map_err(|_| unavailable)?;
-        let path = executable.with_file_name("axial-keychain");
+        let helper = "axial-keychain";
+        #[cfg(target_arch = "x86_64")]
+        let helper = if Self::translated()? {
+            "axial-keychain-arm64"
+        } else {
+            helper
+        };
+        let path = executable.with_file_name(helper);
         let proof = option_env!("AXIAL_KEYCHAIN_TICKET").ok_or(unavailable)?;
         let requirement = self.0.parse().map_err(|_| unavailable)?;
         let url = CFURL::from_path(&path, false).ok_or(unavailable)?;
@@ -1604,7 +1634,10 @@ mod tests {
         assert!(written.is_ok() && updated.is_ok(), "Synthetic write failed");
         assert!(matches!(observed, Ok(Some(value)) if value == bytes));
         assert!(matches!(reopened, Ok(Some(value)) if value == replacement));
-        assert!(removed.is_ok() && repeated_cleanup.is_ok(), "Cleanup failed");
+        assert!(
+            removed.is_ok() && repeated_cleanup.is_ok(),
+            "Cleanup failed"
+        );
         assert!(matches!(absent, Ok(None)), "Synthetic item remains");
     }
 

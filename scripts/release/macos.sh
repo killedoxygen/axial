@@ -48,12 +48,24 @@ portable="$release/bundle/portable"
   cargo tauri build --target "$CANDIDATE_TARGET" --config platform/tauri.macos.json \
     --config '{"bundle":{"createUpdaterArtifacts":false},"build":{"beforeBuildCommand":""}}' -- --locked
   mkdir -p "$portable"
-  install -m 755 "$helper" "$app/Contents/MacOS/axial-keychain"
-  install -m 755 "$helper" "$portable/axial-keychain"
+  # A native launcher restarted by a translated parent can inherit its CPU
+  # preference. Ship only the chosen slice at each path, preserving its CDHash.
+  owners=("$tmp/axial-keychain")
+  if [[ "$CANDIDATE_TARGET" == x86_64-apple-darwin ]]; then
+    lipo "$helper" -thin x86_64 -output "$tmp/axial-keychain"
+    lipo "$helper" -thin arm64 -output "$tmp/axial-keychain-arm64"
+    owners+=("$tmp/axial-keychain-arm64")
+  else
+    lipo "$helper" -thin arm64 -output "$tmp/axial-keychain"
+  fi
+  install -m 755 "${owners[@]}" "$portable/"
+  install -m 755 "${owners[@]}" "$app/Contents/MacOS/"
   sign=("$tmp/$tool/rcodesign" sign --pem-file "$tmp/key" --pem-file "$tmp/cert" --timestamp-url none --code-signature-flags runtime)
   "${sign[@]}" --binary-identifier com.killedoxygen.axial "$release/axial-desktop" "$portable/axial"
-  "${sign[@]}" --exclude Contents/MacOS/axial-keychain "$app"
-  cmp "$helper" "$app/Contents/MacOS/axial-keychain"
+  "${sign[@]}" --exclude 'Contents/MacOS/axial-keychain*' "$app"
+  for owner in "${owners[@]}"; do
+    cmp "$owner" "$app/Contents/MacOS/${owner##*/}"
+  done
   codesign --verify --deep --strict "$app"
   codesign --verify --strict "$portable/axial"
 )

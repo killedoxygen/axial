@@ -123,7 +123,8 @@ test("macOS packaging accepts either supported binary architecture", async (t) =
   const platform = hostPlatform() === "macos-arm64" ? "macos-amd64" : "macos-arm64";
   const binary = path.join(root, "synthetic-header");
   await writeFile(binary, header(platform));
-  await writeFile(path.join(root, "axial-keychain"), "owner", { mode: 0o755 });
+  const helpers = platform === "macos-amd64" ? ["axial-keychain", "axial-keychain-arm64"] : ["axial-keychain"];
+  for (const name of helpers) await writeFile(path.join(root, name), name, { mode: 0o755 });
   await mkdir(path.join(root, "dmg"));
   await writeFile(path.join(root, "dmg", "Axial.dmg"), "disk image fixture only");
   await mkdir(path.join(root, "macos", "Axial.app"), { recursive: true });
@@ -134,8 +135,10 @@ test("macOS packaging accepts either supported binary architecture", async (t) =
   });
   const updater = manifest.files.find((item) => item.role === "updater");
   const portable = manifest.files.find((item) => item.role === "portable-archive");
-  const helper = await promisify(execFile)("tar", ["-xOzf", path.join(output, portable.name), "axial-keychain"]);
-  assert.equal(helper.stdout, "owner");
+  for (const name of helpers) {
+    const helper = await promisify(execFile)("tar", ["-xOzf", path.join(output, portable.name), name]);
+    assert.equal(helper.stdout, name);
+  }
   const unpacked = await promisify(execFile)("tar", ["-xOzf", path.join(output, updater.name), "Axial.app/fixture"], { encoding: "buffer" });
   assert.deepEqual(unpacked.stdout, header(platform));
 });

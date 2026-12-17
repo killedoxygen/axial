@@ -77,11 +77,12 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
           }
         } else {
           const entries = [executableName];
-          if (platform.startsWith("macos")) {
-            const helper = path.join(path.dirname(binary), "axial-keychain");
+          if (platform.startsWith("macos")) entries.push("axial-keychain");
+          if (platform === "macos-amd64") entries.push("axial-keychain-arm64");
+          for (const name of entries.slice(1)) {
+            const helper = path.join(path.dirname(binary), name);
             await regularFile(helper);
-            await copyFile(helper, path.join(work, "axial-keychain"));
-            entries.push("axial-keychain");
+            await copyFile(helper, path.join(work, name));
           }
           await exec("tar", ["-czf", destination, "-C", work, ...entries], { timeout: 60000, maxBuffer: 8192 });
         }
