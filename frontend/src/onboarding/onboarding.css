@@ -124,15 +124,14 @@ html[data-desktop-chrome='mac-overlay'] .cp-ob-stage::before {
   background: var(--accent);
 }
 
-/* Starts at a fixed height so the headline holds its place from screen to screen. */
 .cp-ob-body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  justify-content: safe center;
   width: var(--ob-col);
   min-height: 0;
-  padding-top: clamp(24px, calc(40vh - 170px), 420px);
+  padding-block: 16px;
   overflow-y: auto;
   animation: cp-ob-rise 360ms var(--ease-out) both;
 }
@@ -396,10 +395,6 @@ html[data-desktop-chrome='custom-frameless'] .cp-ob-pane > .cp-mark {
 
   .cp-ob-head {
     display: block;
-  }
-
-  .cp-ob-body {
-    padding-top: clamp(16px, 8vh, 64px);
   }
 
   .cp-ob-heading h1 {
