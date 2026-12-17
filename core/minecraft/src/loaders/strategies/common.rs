@@ -1801,8 +1801,8 @@ mod tests {
     use crate::runtime::ManagedRuntimeCache;
     #[cfg(unix)]
     use crate::runtime::{RuntimeId, TestRuntimeSourceDescriptor, acquire_test_runtime_source};
+    use crate::test_fs::snapshot_tree;
     use sha1::{Digest as _, Sha1};
-    use std::collections::BTreeMap;
     use std::fs;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -7366,50 +7366,6 @@ esac
             let link = root.join("runtime/reconstruction/lib/runtime-link");
             fs::write(link, b"runtime-link-surrogate").expect("runtime link sentinel");
         }
-    }
-
-    fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-        fn visit(root: &Path, path: &Path, snapshot: &mut BTreeMap<PathBuf, Vec<u8>>) {
-            let metadata = fs::symlink_metadata(path).expect("snapshot metadata");
-            let relative = path.strip_prefix(root).expect("snapshot relative path");
-            if !relative.as_os_str().is_empty() {
-                let entry = if metadata.is_dir() {
-                    vec![b'd']
-                } else if metadata.is_file() {
-                    let mut entry = vec![b'f'];
-                    entry.extend(fs::read(path).expect("snapshot file"));
-                    entry
-                } else if metadata.file_type().is_symlink() {
-                    let mut entry = vec![b'l'];
-                    entry.extend(
-                        fs::read_link(path)
-                            .expect("snapshot symlink")
-                            .to_string_lossy()
-                            .as_bytes(),
-                    );
-                    entry
-                } else {
-                    vec![b'o']
-                };
-                snapshot.insert(relative.to_path_buf(), entry);
-            }
-            if metadata.is_dir() {
-                let mut children = fs::read_dir(path)
-                    .expect("snapshot directory")
-                    .map(|entry| entry.expect("snapshot entry").path())
-                    .collect::<Vec<_>>();
-                children.sort();
-                for child in children {
-                    visit(root, &child, snapshot);
-                }
-            }
-        }
-
-        let mut snapshot = BTreeMap::new();
-        if root.exists() {
-            visit(root, root, &mut snapshot);
-        }
-        snapshot
     }
 
     fn profile_record() -> LoaderBuildRecord {

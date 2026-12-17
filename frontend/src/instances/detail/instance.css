@@ -13,31 +13,11 @@
   overflow-y: scroll;
 }
 .cp-instance > .cp-vista {
-  /* A shallow picture of its own off the panel's top-right corner: the building whole, the land to either side
-     of it, and the water's edge. The name, the facts and Launch keep nearly bare panel; the picture is whole
-     only past the middle, and gone by the pane's first row. */
-  --vista-left-from: 2%;
-  --vista-left-to: 70%;
-  --vista-foot-from: 50%;
-  /* So does the tabs' row, in a long low lens. */
-  --vista-clear: radial-gradient(
-    ellipse 1000px 70px at 0 236px,
-    oklch(0 0 0 / 0) 68%,
-    oklch(0 0 0 / 0.06) 71.2%,
-    oklch(0 0 0 / 0.15) 74.4%,
-    oklch(0 0 0 / 0.28) 77.6%,
-    oklch(0 0 0 / 0.43) 80.8%,
-    oklch(0 0 0 / 0.59) 84%,
-    oklch(0 0 0 / 0.74) 87.2%,
-    oklch(0 0 0 / 0.86) 90.4%,
-    oklch(0 0 0 / 0.94) 93.6%,
-    oklch(0 0 0 / 0.985) 96.8%,
-    oklch(0 0 0 / 1) 100%
-  );
-  width: 76%;
+  width: min(92%, 1550px);
   height: 288px;
-  aspect-ratio: auto;
-  object-position: right top;
+  mask-image:
+    linear-gradient(to right, transparent 4%, #0004 24%, #000 60%),
+    linear-gradient(to bottom, #000 50%, #000a 65%, #0002 80%, transparent 94%);
 }
 
 .cp-instance-head {
@@ -121,10 +101,6 @@
   line-height: 1.45;
 }
 .cp-install-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   color: var(--text-mute);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -209,8 +185,10 @@
   white-space: nowrap;
 }
 /* A line about the pane's state: loading, a refusal, a cut. */
-.cp-resource-note {
+.cp-resource-note:not(.cp-notice) {
   display: flex;
+}
+.cp-resource-note {
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;

@@ -4,38 +4,21 @@ import { SelectField } from '../ui/Select';
 import { Icon } from '../ui/Icons';
 import { Popover } from '../ui/Popover';
 import { listJavaRuntimes } from '../instances/api';
-import type { JavaRuntimeResult } from '../generated/JavaRuntimeResult';
 import type { JavaSelection } from '../generated/JavaSelection';
-
-type JavaRuntime = JavaRuntimeResult;
 
 const MANAGED_VALUE = '';
 const CUSTOM_VALUE = '__custom__';
 
-let runtimeCache: JavaRuntime[] | null = null;
-let runtimeRequest: Promise<JavaRuntime[]> | null = null;
+let runtimeRequest: Promise<string[]> | null = null;
 
-async function loadRuntimes(): Promise<JavaRuntime[]> {
-  if (runtimeCache) return runtimeCache;
-  runtimeRequest ??= (async () => {
-    try {
-      const valid = (await listJavaRuntimes()).runtimes.filter((runtime) => runtime.path);
-      if (valid.length > 0) runtimeCache = valid;
-      return valid;
-    } catch {
-      return [];
-    } finally {
+function loadRuntimes(): Promise<string[]> {
+  runtimeRequest ??= listJavaRuntimes()
+    .then(({ runtimes }) => runtimes.map((runtime) => runtime.component))
+    .catch(() => [])
+    .finally(() => {
       runtimeRequest = null;
-    }
-  })();
+    });
   return runtimeRequest;
-}
-
-function runtimeLabel(runtime: JavaRuntime): string {
-  const major = /(\d+)/.exec(runtime.component)?.[1];
-  const name = major ? `Java ${major}` : runtime.component || 'Java runtime';
-  const tail = runtime.path.split(/[\\/]/).filter(Boolean).slice(-2).join('/');
-  return tail ? `${name} (…/${tail})` : name;
 }
 
 export function JavaPathField({
@@ -55,30 +38,25 @@ export function JavaPathField({
   label?: string;
   selection?: JavaSelection;
 }): JSX.Element {
-  const [runtimes, setRuntimes] = useState<JavaRuntime[]>(runtimeCache ?? []);
+  const [runtimes, setRuntimes] = useState<string[] | null>(null);
   const component = selection?.kind === 'component' ? selection.component : undefined;
   const trimmed = value.trim();
-  const matchesDetected = runtimes.some((runtime) => runtime.path === trimmed);
+  const matchesDetected = runtimes?.includes(trimmed);
   const matchesComponent = component !== undefined && (trimmed === '' || trimmed === component);
-  const isCustom = trimmed.length > 0 && !matchesDetected && !matchesComponent;
+  const isCustom = runtimes !== null && trimmed.length > 0 && !matchesDetected && !matchesComponent;
   const savedCustom = selection?.kind === 'custom' && trimmed === '';
-  const [customOpen, setCustomOpen] = useState(selection ? false : isCustom);
+  const [customOpen, setCustomOpen] = useState(false);
   const edited = useRef(false);
 
   useEffect(() => {
-    if (runtimeCache) return;
     let alive = true;
     void loadRuntimes().then((list) => {
-      if (alive && list.length > 0) setRuntimes(list);
+      if (alive) setRuntimes(list);
     });
     return () => {
       alive = false;
     };
   }, []);
-
-  useEffect(() => {
-    if (!selection && isCustom) setCustomOpen(true);
-  }, [isCustom, selection?.kind]);
 
   useEffect(() => {
     if (selection) {
@@ -92,9 +70,10 @@ export function JavaPathField({
 
   const options = useMemo(() => {
     const base = [{ value: MANAGED_VALUE, label: selection ? 'Inherit global Java' : 'Managed (automatic)' }];
-    const selected = component ? [{ value: component, label: component }] : [];
-    const detected = runtimes.map((runtime) => ({ value: runtime.path, label: runtimeLabel(runtime) }));
-    return [...base, ...selected, ...detected, { value: CUSTOM_VALUE, label: 'Custom path…' }];
+    const components = new Set(runtimes);
+    if (component) components.add(component);
+    const detected = [...components].map((value) => ({ value, label: value }));
+    return [...base, ...detected, { value: CUSTOM_VALUE, label: 'Custom path…' }];
   }, [runtimes, Boolean(selection), component]);
 
   const handleSelect = (next: string): void => {
@@ -123,7 +102,7 @@ export function JavaPathField({
           <Icon name="folder" size={15} />
           <input
             type="text"
-            value={value}
+            value={matchesDetected ? '' : value}
             placeholder={savedCustom ? 'Saved custom path (hidden). Type to replace.' : '/path/to/java'}
             autocomplete="off"
             spellcheck={false}
@@ -134,7 +113,7 @@ export function JavaPathField({
               onChange((event.currentTarget as HTMLInputElement).value);
             }}
             onBlur={() => {
-              if (selection && !edited.current) return;
+              if (!edited.current) return;
               edited.current = false;
               onCommit?.(value.trim());
             }}

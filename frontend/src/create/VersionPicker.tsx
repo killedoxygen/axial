@@ -10,8 +10,7 @@ import { LoaderLogo } from './loader-logos';
 import type { CreateForm } from './use-create-form';
 import { CHANNEL_LABEL, loaderKeyFromSourceId, type VersionDownloadState, type VersionRowModel } from './versions';
 import { defaultNameFor, type Channel } from './defaults';
-import { caution, heed } from '../app/caution';
-import { habit } from '../app/habits';
+import { enterCreates } from './confirmation';
 
 const INSTALLED_LABEL: Record<Exclude<VersionDownloadState, 'none'>, string> = {
   full: 'Installed',
@@ -23,17 +22,6 @@ function installedTitle(row: VersionRowModel): string {
     ? 'Base Minecraft version is installed; loader still needs download'
     : 'Already installed';
 }
-
-/* Someone filtering the list may press Enter to pick a version, not to make an instance of it. Whoever has created
-   this way a few times knows what the key does. */
-const enterCreates = caution<VersionRowModel>({
-  id: 'create.enter-creates',
-  area: 'create',
-  applies: () => habit('create.quick') < 3,
-  held: (row) => `${defaultNameFor(loaderKeyFromSourceId(row.sourceId), row.id)} selected`,
-  why: 'Not created, in case you were only picking.',
-  proceed: 'Create it',
-});
 
 const LIST_ID = 'cp-cr-version-list';
 const rowId = (row: VersionRowModel): string => `cp-cr-version-${row.selectionId}`;
@@ -95,7 +83,8 @@ export function VersionPicker({
   const enter = (row: VersionRowModel | null): void => {
     if (!row?.createEnabled) return;
     const create = (): void => (latest.current ? latest.current(row) : quickCreate(row));
-    accept(row, versions.loaderNamed || heed(enterCreates, row, create));
+    const name = defaultNameFor(loaderKeyFromSourceId(row.sourceId), row.id);
+    accept(row, versions.loaderNamed || enterCreates(name, create));
   };
 
   useEffect(() => {

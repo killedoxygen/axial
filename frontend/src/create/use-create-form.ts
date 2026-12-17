@@ -3,7 +3,14 @@ import { nextArtSeed } from '../ui/InstanceVisual';
 import { harmoniousTilePalette, seedForTileHue } from '../ui/look-guardian';
 import { useTheme } from '../app/use-theme';
 import { config, systemInfo } from '../settings/state';
-import { closeCreate, createDraft, createModpack, createQuick, type CreateDraftItem } from '../app/route';
+import {
+  beginCreateIntent,
+  closeCreate,
+  createDraft,
+  createModpack,
+  createQuick,
+  type CreateDraftItem,
+} from '../app/route';
 import { firstTime, habit, noteHabit } from '../app/habits';
 import { loaderBuilds as fetchLoaderBuilds } from './api';
 import { contentCompatibility, planInstanceSetup } from '../content/api';
@@ -13,19 +20,20 @@ import { recheck, staging } from '../discover/fit';
 import { addPicksTo } from '../discover/make';
 import { selectionOf, unstageAll } from '../discover/state';
 import { errMessage, toast } from '../app/toast';
-import { getMemoryRecommendation } from '../ui/MemoryField';
 import { hashStr } from '../app/tokens';
 import { Sound } from '../app/sound';
 import { createInstance } from './create-instance';
+import { dismissCreateOffer } from './confirmation';
 import type { CreateNotice } from '../generated/CreateNotice';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
 import type { CreateOption } from '../generated/CreateOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
-import type { PresetOption } from '../generated/PresetOption';
-import { buildWindowPresets, detectMaxScreenSize, type ScreenSize, type WindowPresetSpec } from '../ui/screen-presets';
+import { heapGuidance, isAutomaticMemory } from '../settings/memory';
+import { instancePresets } from '../launch/jvm-presets';
+import { buildWindowPresets } from '../ui/screen-presets';
 import { defaultIconFor, defaultNameFor, LOADER_LABELS, type Channel, type LoaderKey } from './defaults';
-import { cachedView, fetchView, storeView } from './catalog';
+import { cachedView, fetchView } from './catalog';
 import { useVersionSearch } from './find';
 import {
   CHANNEL_ORDER,
@@ -71,18 +79,22 @@ export function useCreateForm() {
   const [queuedCreate, setQueuedCreate] = useState<string | null>(quick?.selectionId ?? null);
   const submittingRef = useRef(false);
   const loadRequestRef = useRef(0);
-  const loadedCreateViewSourceRef = useRef<CreateSourceId | null>(null);
   const sourceKey = loaderKeyFromSourceId(sourceId);
 
-  const totalGB = systemInfo.value?.total_memory_mb ? Math.floor(systemInfo.value.total_memory_mb / 1024) : 16;
-  const memoryRec = getMemoryRecommendation(totalGB);
-  const [memoryGB, setMemoryGB] = useState<number>(memoryRec.rec);
+  const [memoryOverride, setMemoryGB] = useState<number | null>(null);
+  const defaults = config.value ?? backendView?.defaults;
+  const guidance = heapGuidance(systemInfo.value, defaults);
+  const memoryGB = memoryOverride ?? guidance.initialMb / 1024;
   const [paletteSeedOverride, setPaletteSeedOverride] = useState<number | null>(null);
   const [jvmPreset, setJvmPreset] = useState('');
-  const [presetOptions, setPresetOptions] = useState<PresetOption[]>([]);
+  const presetOptions = instancePresets(
+    backendView?.preset_options ?? [],
+    config.value?.jvm_preset ?? backendView?.defaults.jvm_preset_id,
+  );
   const [optimizeChoice, setOptimizeChoice] = useState<boolean | null>(null);
   const [loaderChoice, setLoaderChoice] = useState<string | null>(null);
   const [loaderBuilds, setLoaderBuilds] = useState<CreateLoaderBuildsView | null>(null);
+  const [buildAttempt, retryBuilds] = useState(0);
   const [loaderBuildsError, setLoaderBuildsError] = useState<string | null>(null);
 
   const [draftCandidates, setDraftCandidates] = useState<CompatCandidate[] | null>(null);
@@ -127,86 +139,21 @@ export function useCreateForm() {
     return new Set(draftCandidates.map((candidate) => loaderKeyFromWire(candidate.loader)));
   }, [openDraft, draftCandidates]);
 
-  const [screenMax, setScreenMax] = useState<ScreenSize>(() => ({
-    w: typeof window !== 'undefined' && window.screen ? window.screen.width : 1920,
-    h: typeof window !== 'undefined' && window.screen ? window.screen.height : 1080,
-  }));
-  useEffect(() => {
-    let cancelled = false;
-    void detectMaxScreenSize().then((s) => {
-      if (!cancelled) setScreenMax(s);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const windowPresets: WindowPresetSpec[] = useMemo(() => buildWindowPresets(screenMax), [screenMax]);
-  const [windowPresetId, setWindowPresetId] = useState<string>('default');
-  useEffect(() => {
-    if (!windowPresets.some((p) => p.id === windowPresetId)) {
-      setWindowPresetId('default');
-    }
-  }, [windowPresets, windowPresetId]);
+  const windowPresets = useMemo(() => buildWindowPresets(), []);
+  const [windowPresetId, setWindowPresetId] = useState('default');
 
-  const applyCreateView = (source: CreateSourceId, res: CreateView, applyMutableDefaults = true): void => {
-    loadedCreateViewSourceRef.current = source;
+  const applyCreateView = (source: CreateSourceId, view: CreateView): void => {
     setAppliedSource(source);
-    setBackendView(res);
-    const options = res.preset_options;
-    setPresetOptions(options);
-    const selectableOptions = options;
-    const defaultPresetId = res.defaults.jvm_preset_id;
-    const defaultOption =
-      selectableOptions.find((option) => option.id === defaultPresetId) ??
-      selectableOptions.find((option) => option.default) ??
-      selectableOptions[0];
-    if (defaultOption) {
-      setJvmPreset((current) =>
-        selectableOptions.some((option) => option.id === current) ? current : defaultOption.id,
-      );
+    setBackendView(view);
+    const enabled = view.sources.filter((option) => option.enabled);
+    if (!enabled.some((option) => option.id === source) && enabled.length) {
+      const fallback = enabled.find((option) => option.id === view.defaults.source_id) ?? enabled[0];
+      setSourceId(fallback.id as CreateSourceId);
     }
-    if (applyMutableDefaults) {
-      const defaultMaxMemoryMb = res.defaults.max_memory_mb;
-      if (typeof defaultMaxMemoryMb === 'number' && Number.isFinite(defaultMaxMemoryMb) && defaultMaxMemoryMb > 0) {
-        setMemoryGB(Math.max(1, Math.round((defaultMaxMemoryMb / 1024) * 2) / 2));
-      }
-      const defaultWindowWidth = res.defaults.window_width;
-      const defaultWindowHeight = res.defaults.window_height;
-      if (
-        typeof defaultWindowWidth === 'number' &&
-        Number.isFinite(defaultWindowWidth) &&
-        defaultWindowWidth > 0 &&
-        typeof defaultWindowHeight === 'number' &&
-        Number.isFinite(defaultWindowHeight) &&
-        defaultWindowHeight > 0
-      ) {
-        const defaultWindowPreset = windowPresets.find(
-          (preset) => preset.w === defaultWindowWidth && preset.h === defaultWindowHeight,
-        );
-        setWindowPresetId(defaultWindowPreset?.id ?? 'default');
-      }
-    }
-    const defaultSource = res.defaults.source_id;
-    const sources = res.sources.filter((option) => option.enabled);
-    const nextSource = sources.find((option) => option.id === defaultSource) ?? sources[0];
-    if (nextSource)
-      setSourceId((current) =>
-        sources.some((option) => option.id === current) ? current : (nextSource.id as CreateSourceId),
-      );
-    const defaultChannel = normalizeChannel(res.defaults.channel_id);
-    setChannel((current) => (CHANNEL_ORDER.includes(current) ? current : defaultChannel));
   };
 
-  const loadCreateView = async (source: CreateSourceId = sourceId, providedView?: CreateView): Promise<void> => {
-    const requestId = loadRequestRef.current + 1;
-    loadRequestRef.current = requestId;
-    if (providedView) {
-      storeView(source, providedView);
-      applyCreateView(source, providedView);
-      setViewLoading(false);
-      setViewError(null);
-      return;
-    }
+  const loadCreateView = async (source: CreateSourceId = sourceId): Promise<void> => {
+    const requestId = ++loadRequestRef.current;
     const cached = cachedView(source);
     if (cached) applyCreateView(source, cached);
     setViewLoading(!cached);
@@ -214,16 +161,10 @@ export function useCreateForm() {
     try {
       const res = await fetchView(source);
       if (requestId !== loadRequestRef.current) return;
-      applyCreateView(source, res, !cached);
+      applyCreateView(source, res);
     } catch (err: unknown) {
       if (requestId !== loadRequestRef.current) return;
-      // A failed background refresh keeps showing the cached view.
-      if (!cached) {
-        if (loadedCreateViewSourceRef.current === source) loadedCreateViewSourceRef.current = null;
-        setBackendView(null);
-        setPresetOptions([]);
-        setViewError(errMessage(err));
-      }
+      setViewError(errMessage(err));
     } finally {
       if (requestId === loadRequestRef.current) setViewLoading(false);
     }
@@ -232,7 +173,7 @@ export function useCreateForm() {
   useEffect(() => {
     if (openDraft && draftCandidates === null && !draftError) return;
     if (openDraft && draftCandidates?.length === 0) return;
-    if (openDraft && loadedCreateViewSourceRef.current === sourceId) return;
+    if (openDraft && appliedSource === sourceId) return;
     void loadCreateView(sourceId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceId, draftCandidates, draftError]);
@@ -240,14 +181,8 @@ export function useCreateForm() {
   const sourceOptions = useMemo<CreateOption[]>(() => backendView?.sources ?? [], [backendView]);
   const channelOptions = useMemo<CreateOption[]>(() => backendView?.channels ?? [], [backendView]);
 
-  useEffect(() => {
-    if (sourceOptions.some((option) => option.id === sourceId)) return;
-    const fallback = sourceOptions.find((option) => option.enabled);
-    if (fallback) setSourceId(fallback.id as CreateSourceId);
-  }, [sourceOptions, sourceId]);
-
   const backendRows = useMemo<CreateVersionRow[]>(() => backendView?.versions ?? [], [backendView]);
-  const notices = useMemo<CreateNotice[]>(() => backendView?.notices ?? [], [backendView]);
+  const notices: CreateNotice[] = backendView?.defaults.source_id === sourceId ? backendView.notices : [];
 
   const availableForSource = useMemo(
     () => backendRows.filter((row) => row.source_id === sourceId),
@@ -402,7 +337,7 @@ export function useCreateForm() {
     return () => {
       cancelled = true;
     };
-  }, [sourceKey, sourceId, mcVersionId]);
+  }, [sourceKey, sourceId, mcVersionId, buildAttempt]);
 
   const loaderOptions = useMemo(() => {
     if (!currentLoaderBuilds) return [];
@@ -429,8 +364,12 @@ export function useCreateForm() {
 
   const optimizeOption = backendView?.optimize_option ?? null;
   const autoOptimize = optimizeChoice ?? optimizeOption?.default_enabled ?? false;
-  const windowPreset = windowPresets.find((p) => p.id === windowPresetId) ??
-    windowPresets[windowPresets.length - 1] ?? { id: 'default', label: 'Default', w: 0, h: 0 };
+  const windowPreset = windowPresets.find((p) => p.id === windowPresetId)!;
+  const windowSize = windowPreset.w
+    ? `${windowPreset.w} × ${windowPreset.h}`
+    : defaults?.window_width
+      ? `Global (${defaults.window_width} × ${defaults.window_height})`
+      : 'Game default';
   const presetOption =
     presetOptions.find((option) => option.id === jvmPreset) ?? presetOptions.find((option) => option.default) ?? null;
 
@@ -438,6 +377,8 @@ export function useCreateForm() {
     if (submittingRef.current || !canCreate) return;
     const trimmed = name.trim();
     if (!trimmed || !createSelectionId) return;
+    dismissCreateOffer();
+    const isCurrent = beginCreateIntent();
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -459,19 +400,19 @@ export function useCreateForm() {
           );
           if (setup.plan.conflicts.length > 0 || !setup.plan_id) {
             const detail = setup.plan.conflicts[0]?.detail ?? 'No installable setup is available.';
-            toast(`Cannot create this setup: ${detail}`, 'error');
+            toast(`Cannot create this setup: ${detail}`, 'err');
             return;
           }
           setupPlanId = setup.plan_id;
           setupSelectionId = setup.selection_id;
         } catch (error) {
-          toast(`Could not validate this setup: ${errMessage(error)}`, 'error');
+          toast(`Could not validate this setup: ${errMessage(error)}`, 'err');
           return;
         }
       }
-      const winSpec = windowPresets.find((p) => p.id === windowPresetId);
-      const dims = winSpec && winSpec.id !== 'default' ? { w: winSpec.w, h: winSpec.h } : null;
+      if (!isCurrent()) return;
       const result = await createInstance({
+        openIfCurrent: isCurrent,
         name: trimmed,
         selectionId: setupSelectionId ?? createSelectionId,
         icon: defaultIconFor(identityKey),
@@ -479,10 +420,10 @@ export function useCreateForm() {
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {
-          max_memory_mb: Math.round(memoryGB * 1024),
+          ...(memoryOverride !== null ? { max_memory_mb: Math.round(memoryOverride * 1024) } : {}),
           art_seed: previewSeed,
-          ...(dims ? { window_width: dims.w, window_height: dims.h } : {}),
-          jvm_preset_id: jvmPreset,
+          ...(windowPreset.w ? { window_width: windowPreset.w, window_height: windowPreset.h } : {}),
+          ...(jvmPreset ? { jvm_preset_id: jvmPreset } : {}),
           ...(optimizeOption ? { auto_optimize: autoOptimize } : {}),
         },
       });
@@ -506,7 +447,7 @@ export function useCreateForm() {
           ...(draft ?? []).filter((item) => !held.includes(item)).map(selectionOf),
         ]);
       }
-      closeCreate();
+      if (isCurrent()) closeCreate();
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -517,7 +458,7 @@ export function useCreateForm() {
     if (row.sourceId !== sourceId) {
       // Found through search, so its view is cached: apply it with the switch, leaving no render without rows.
       const view = cachedView(row.sourceId);
-      if (view) applyCreateView(row.sourceId, view, false);
+      if (view) applyCreateView(row.sourceId, view);
       setSourceId(row.sourceId);
     }
     // Another version's builds are fetched afresh; their failure no longer speaks for this one.
@@ -591,6 +532,7 @@ export function useCreateForm() {
       shown: !pack && sourceKey !== 'vanilla' && mcVersionId != null,
       loaded: currentLoaderBuilds,
       error: loaderBuildsError,
+      retry: () => retryBuilds((attempt) => attempt + 1),
       options: loaderOptions,
       value: loaderChoice ?? currentLoaderBuilds?.auto.selection_id ?? '',
       choose: (next: string) => setLoaderChoice(next === currentLoaderBuilds?.auto.selection_id ? null : next),
@@ -613,11 +555,12 @@ export function useCreateForm() {
     },
     options: {
       memoryGB,
+      automaticMemory: memoryOverride === null && isAutomaticMemory(defaults),
       setMemoryGB,
-      totalGB,
-      memoryRec: memoryRec.rec,
+      guidance,
       windowPresets,
       windowPreset,
+      windowSize,
       setWindowPresetId,
       presetOptions,
       presetOption,

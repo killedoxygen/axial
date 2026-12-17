@@ -215,7 +215,7 @@ export function useSavedSkinEditWorkflow() {
         cancelEdit();
         if (shouldApplyEditedSkin) {
           try {
-            toast(await applySavedSkin(savedTextureKey, { capture }));
+            await applySavedSkin(savedTextureKey, { capture });
           } catch (err) {
             void refreshWardrobe();
             if (isWardrobeContextCurrent(capture))

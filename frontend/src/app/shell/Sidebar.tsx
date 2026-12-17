@@ -319,8 +319,9 @@ export function Sidebar(): JSX.Element {
       <RailButton icon="home" label="Home" target={{ name: 'home' }} />
       <RailButton icon="stack" label="Instances" target={{ name: 'instances' }} />
       <RailButton icon="compass" label="Discover" target={{ name: 'discover' }} />
-      <RailTray />
-      <div class="cp-rail-spacer" />
+      <div class="cp-rail-slot">
+        <RailTray />
+      </div>
       <RailButton icon="settings" label="Settings" target={{ name: 'settings' }} />
       <UserTrigger />
     </aside>

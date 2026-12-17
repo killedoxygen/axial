@@ -24,6 +24,65 @@ pub enum FailureClass {
     StartupStalled,
 }
 
+const PIXEL_ERROR: &str = "org.lwjgl.LWJGLException: Pixel format not accelerated";
+
+#[derive(Default)]
+pub(super) enum GlCheck {
+    #[default]
+    Disabled,
+    Legacy,
+    Header,
+    PostRender,
+    Startup,
+    Initializing,
+    InvalidEnum,
+    CheckGlError,
+}
+
+impl GlCheck {
+    pub(super) fn for_version(version: &str) -> Self {
+        // These clients call System.exit(0) on a GL error. Later clients log it and continue.
+        const EXIT_ON_GL_ERROR: &str = "
+            b1.5_01 b1.5 b1.4_01 b1.4 b1.3_01 b1.3b b1.2_02 b1.2_01 b1.2
+            b1.1_02 b1.1_01 b1.0.2 b1.0_01 b1.0
+            a1.2.6 a1.2.5 a1.2.4_01 a1.2.3_04 a1.2.3_02 a1.2.3_01 a1.2.3 a1.2.2b a1.2.2a
+            a1.2.1_01 a1.2.1 a1.2.0_02 a1.2.0_01 a1.2.0 a1.1.2_01 a1.1.2 a1.1.0
+            a1.0.17_04 a1.0.17_02 a1.0.16 a1.0.15 a1.0.14 a1.0.11 a1.0.5_01 a1.0.4
+            c0.30_01c c0.0.13a c0.0.13a_03 c0.0.11a";
+        const WINDOWS_STARTUP: &str = "
+            1.7.2 1.7.1 1.7 13w43a 13w42b 13w42a 13w41b 13w41a 13w39b 13w39a
+            13w38c 13w38b 13w38a 13w37b 13w37a 13w36b 13w36a";
+        let listed = |ids: &str| ids.split_ascii_whitespace().any(|id| id == version);
+        if listed(EXIT_ON_GL_ERROR) {
+            Self::Legacy
+        } else if listed(WINDOWS_STARTUP) {
+            Self::Startup
+        } else {
+            Self::Disabled
+        }
+    }
+
+    pub(super) fn observe(&mut self, line: &str) -> bool {
+        use GlCheck::*;
+        const CHECK: &str = "at org.lwjgl.opengl.Util.checkGLError(Util.java:59)";
+        const SWAP: &str = "at org.lwjgl.opengl.WindowsContextImplementation.setSwapInterval(WindowsContextImplementation.java:113)";
+        *self = match (&*self, line) {
+            (Disabled, _) => return false,
+            (Header, "@ Post render") => PostRender,
+            (PostRender, "1280: Invalid enum") => return true,
+            (Legacy | Header | PostRender, "########## GL ERROR ##########") => Header,
+            (Legacy | Header | PostRender, _) => Legacy,
+            (_, "Description: Initializing game") => Initializing,
+            (Initializing, PIXEL_ERROR) => return true,
+            (Initializing, "org.lwjgl.opengl.OpenGLException: Invalid enum (1280)") => InvalidEnum,
+            (InvalidEnum, frame) if frame.trim_start() == CHECK => CheckGlError,
+            (CheckGlError, frame) if frame.trim_start() == SWAP => return true,
+            _ => Startup,
+        };
+        false
+    }
+}
+
 /// Captured evidence contains no command arguments, paths, credentials, or raw output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchEvidence {
@@ -31,6 +90,7 @@ pub struct LaunchEvidence {
     pub failure_classes: Vec<FailureClass>,
     pub(super) graphics_api_unavailable: bool,
     pub(super) graphics_window_creation_failed: bool,
+    pub(super) pixel_format_refused: bool,
 }
 
 impl LaunchEvidence {
@@ -39,9 +99,14 @@ impl LaunchEvidence {
         self.observe_failure(classify_startup_failure_text(line));
         self.graphics_api_unavailable |= line.trim() == "[LWJGL] GLFW_API_UNAVAILABLE error";
         self.graphics_window_creation_failed |= is_uncaught_glfw_window_failure(line);
-        if self.graphics_api_unavailable && self.graphics_window_creation_failed {
+        // Old clients retry once before showing the persistent driver error.
+        let pixel_error = line.trim() == PIXEL_ERROR;
+        if self.graphics_api_unavailable && self.graphics_window_creation_failed
+            || pixel_error && self.pixel_format_refused
+        {
             self.observe_failure(FailureClass::GraphicsUnavailable);
         }
+        self.pixel_format_refused |= pixel_error;
     }
 
     pub fn observe_failure(&mut self, class: FailureClass) {
@@ -105,16 +170,6 @@ impl SessionOutcome {
     }
 
     pub fn summary(&self) -> &'static str {
-        if self.reason == SessionExitReason::StartupFailed
-            && self.failure_class == Some(FailureClass::GraphicsUnavailable)
-        {
-            return "The game could not create a window because OpenGL is unavailable.";
-        }
-        if self.reason == SessionExitReason::StartupFailed
-            && self.failure_class == Some(FailureClass::MissingDependency)
-        {
-            return "A mod needs another mod or loader version that isn't installed, so the game could not start.";
-        }
         match self.reason {
             SessionExitReason::SpawnFailed => "The game process could not be started.",
             SessionExitReason::CleanExit => "The game closed normally.",
@@ -123,7 +178,15 @@ impl SessionOutcome {
             }
             SessionExitReason::LauncherStopped => "The game was stopped from the launcher.",
             SessionExitReason::StartupStalled => "Game startup did not complete.",
-            SessionExitReason::StartupFailed => "The game could not finish starting.",
+            SessionExitReason::StartupFailed => match self.failure_class {
+                Some(FailureClass::GraphicsUnavailable) => {
+                    "The game could not start because OpenGL is unavailable or incompatible."
+                }
+                Some(FailureClass::MissingDependency) => {
+                    "A mod needs another mod or loader version that isn't installed, so the game could not start."
+                }
+                _ => "The game could not finish starting.",
+            },
             SessionExitReason::CrashedBeforeBoot => "The game exited unexpectedly during startup.",
             SessionExitReason::CrashedAfterBoot => "The game exited unexpectedly after startup.",
             SessionExitReason::UnknownExit => {
@@ -150,70 +213,51 @@ pub fn classify_session_outcome(
     } else {
         classify_launch_failure(&evidence.failure_classes, facts.exit_code)
     };
+    use SessionExitReason::*;
+    use SessionOutcomeKind::{Clean, Failed, Stopped, Unknown};
     let abnormal = facts.signal.is_some() || facts.exit_code.is_some_and(|code| code != 0);
     let (kind, reason) = if stalled {
-        (
-            SessionOutcomeKind::Failed,
-            SessionExitReason::StartupStalled,
-        )
-    } else if facts.stop_requested
-        && !(!evidence.boot_observed && failure_class == Some(FailureClass::MissingDependency))
+        (Failed, StartupStalled)
+    } else if failure_class == Some(FailureClass::GraphicsUnavailable)
+        || (!evidence.boot_observed && failure_class == Some(FailureClass::MissingDependency))
     {
-        (
-            SessionOutcomeKind::Stopped,
-            SessionExitReason::LauncherStopped,
-        )
+        // A startup error dialog can keep the JVM alive until the user stops it.
+        (Failed, StartupFailed)
     } else if facts.stop_requested {
-        // Fabric keeps the JVM alive on its incompatible-mods dialog, so this
-        // stop ends a start that had already failed.
-        (SessionOutcomeKind::Failed, SessionExitReason::StartupFailed)
-    } else if failure_class == Some(FailureClass::GraphicsUnavailable) {
-        (SessionOutcomeKind::Failed, SessionExitReason::StartupFailed)
+        (Stopped, LauncherStopped)
     } else if evidence.boot_observed && facts.exit_code == Some(0) && !abnormal {
-        (
-            SessionOutcomeKind::Clean,
-            if facts.was_running {
-                SessionExitReason::ExternalUserClosed
-            } else {
-                SessionExitReason::CleanExit
-            },
-        )
+        let reason = if facts.was_running {
+            ExternalUserClosed
+        } else {
+            CleanExit
+        };
+        (Clean, reason)
     } else if evidence.boot_observed && abnormal {
-        (
-            SessionOutcomeKind::Failed,
-            SessionExitReason::CrashedAfterBoot,
-        )
+        (Failed, CrashedAfterBoot)
     } else if !evidence.boot_observed
         && failure_class.is_some_and(|class| class != FailureClass::Unknown)
     {
-        (SessionOutcomeKind::Failed, SessionExitReason::StartupFailed)
+        (Failed, StartupFailed)
     } else if abnormal {
-        (
-            SessionOutcomeKind::Failed,
-            SessionExitReason::CrashedBeforeBoot,
-        )
+        (Failed, CrashedBeforeBoot)
     } else {
-        (SessionOutcomeKind::Unknown, SessionExitReason::UnknownExit)
+        (Unknown, UnknownExit)
     };
     let mut outcome = SessionOutcome {
         kind,
         reason,
-        failure_class: if kind == SessionOutcomeKind::Failed {
-            failure_class
-        } else {
-            None
-        },
+        failure_class: failure_class.filter(|_| kind == SessionOutcomeKind::Failed),
         summary: String::new(),
     };
     outcome.summary = outcome.summary().to_owned();
     Some(outcome)
 }
 
-/// Preserve the existing evidence markers; a generic render-thread line is insufficient.
 pub fn boot_marker_detected(text: &str) -> bool {
     ["Setting user:", "LWJGL Version", "Minecraft Launcher"]
         .iter()
         .any(|marker| text.contains(marker))
+        || text.trim() == "OpenAL initialized."
         || (text.contains("[Render thread")
             && text.contains("Created:")
             && (text.contains("textures/atlas/") || text.contains("-atlas")))
@@ -342,17 +386,9 @@ pub fn classify_launch_failure(
             .iter()
             .copied()
             .filter(|class| *class != FailureClass::StartupStalled)
-            .reduce(stronger_failure_class)
+            .min_by_key(|class| failure_class_precedence(*class))
             .unwrap_or(FailureClass::Unknown),
     )
-}
-
-fn stronger_failure_class(left: FailureClass, right: FailureClass) -> FailureClass {
-    if failure_class_precedence(left) <= failure_class_precedence(right) {
-        left
-    } else {
-        right
-    }
 }
 
 fn failure_class_precedence(class: FailureClass) -> u8 {
@@ -487,60 +523,33 @@ mod tests {
             boot_observed: true,
             ..Default::default()
         };
-        for facts in [
-            SessionExitFacts {
-                process_exited: false,
-                ..exit_facts()
-            },
-            SessionExitFacts {
-                tree_settled: false,
-                ..exit_facts()
-            },
-            SessionExitFacts {
-                outputs_drained: false,
-                ..exit_facts()
-            },
-        ] {
-            assert!(classify_session_outcome(facts, &evidence).is_none());
+        let complete = exit_facts();
+        let classify = |facts| classify_session_outcome(facts, &evidence);
+        let mut no_exit = complete;
+        no_exit.process_exited = false;
+        let mut live_tree = complete;
+        live_tree.tree_settled = false;
+        let mut pending_output = complete;
+        pending_output.outputs_drained = false;
+        for facts in [no_exit, live_tree, pending_output] {
+            assert!(classify(facts).is_none());
         }
-        assert_eq!(
-            classify_session_outcome(exit_facts(), &evidence)
-                .unwrap()
-                .kind,
-            SessionOutcomeKind::Clean
-        );
+        assert_eq!(classify(complete).unwrap().kind, SessionOutcomeKind::Clean);
     }
 
     #[test]
     fn zero_exit_before_boot_is_unknown_and_stop_is_not_a_crash() {
-        assert_eq!(
-            classify_session_outcome(exit_facts(), &LaunchEvidence::default())
-                .unwrap()
-                .reason,
-            SessionExitReason::UnknownExit
-        );
-        let facts = SessionExitFacts {
+        let evidence = LaunchEvidence::default();
+        let reason = |facts| classify_session_outcome(facts, &evidence).unwrap().reason;
+        assert_eq!(reason(exit_facts()), SessionExitReason::UnknownExit);
+        let mut signalled = SessionExitFacts {
             exit_code: None,
             signal: Some(9),
-            stop_requested: true,
             ..exit_facts()
         };
-        assert_eq!(
-            classify_session_outcome(facts, &LaunchEvidence::default())
-                .unwrap()
-                .reason,
-            SessionExitReason::LauncherStopped
-        );
-        let facts = SessionExitFacts {
-            stop_requested: false,
-            ..facts
-        };
-        assert_eq!(
-            classify_session_outcome(facts, &LaunchEvidence::default())
-                .unwrap()
-                .reason,
-            SessionExitReason::CrashedBeforeBoot
-        );
+        assert_eq!(reason(signalled), SessionExitReason::CrashedBeforeBoot);
+        signalled.stop_requested = true;
+        assert_eq!(reason(signalled), SessionExitReason::LauncherStopped);
     }
 
     #[test]
@@ -574,12 +583,9 @@ mod tests {
                 .summary
                 .starts_with("A mod needs another mod or loader version")
         );
-        let booted = LaunchEvidence {
-            boot_observed: true,
-            ..evidence
-        };
+        evidence.boot_observed = true;
         assert_eq!(
-            classify_session_outcome(facts, &booted).unwrap().reason,
+            classify_session_outcome(facts, &evidence).unwrap().reason,
             SessionExitReason::LauncherStopped
         );
     }
@@ -601,88 +607,72 @@ mod tests {
             SessionExitReason::StartupStalled
         );
     }
+    fn assert_class(expected: FailureClass, lines: &[&str]) {
+        for line in lines {
+            assert_eq!(classify_startup_failure_text(line), expected, "{line:?}");
+        }
+    }
+
     #[test]
     fn startup_failure_text_classification_is_bounded_to_failure_class() {
+        use FailureClass::*;
+        assert_class(
+            Unknown,
+            &[
+                "FATAL ERROR in native method: [LWJGL] Thread[#41,Worker-Main-2,5,main]: No context is current or a function that is not available in the current context was called. The JVM will abort execution.",
+                "[LWJGL] No context is current or a function that is not available in the current context was called.",
+                "at com.mojang.renderpearl.backend.opengl.GlBackend.createDevice(GlBackend.java:68)",
+                "[main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running",
+                "[EARLYDISPLAY/]: If this message is the only thing at the bottom of your log before a crash, you probably have a driver issue.",
+                "This troubleshooting guide requires Java knowledge",
+                "The Example mod must precede another mod in the load order",
+                "ordinary launcher output",
+            ],
+        );
         for (output, expected) in [
             (
                 "Unrecognized VM option '-XX:+UseZGC' in /home/alice/.axial/instances/secret",
-                FailureClass::JvmUnsupportedOption,
+                JvmUnsupportedOption,
             ),
             (
                 "java.lang.UnsupportedClassVersionError: compiled by a more recent version of the Java Runtime",
-                FailureClass::JavaRuntimeMismatch,
+                JavaRuntimeMismatch,
             ),
-            (
-                "Mod Example requires Java 17 or later",
-                FailureClass::JavaRuntimeMismatch,
-            ),
+            ("Mod Example requires Java 17 or later", JavaRuntimeMismatch),
             (
                 "UnlockExperimentalVMOptions must precede 'UseZGC'",
-                FailureClass::JvmOptionOrdering,
+                JvmOptionOrdering,
             ),
             (
                 "Caused by: java.lang.NoClassDefFoundError: org/lwjgl/glfw/GLFW",
-                FailureClass::ClasspathModuleConflict,
+                ClasspathModuleConflict,
             ),
             (
                 "java.lang.UnsatisfiedLinkError: Failed to locate library: lwjgl.dll",
-                FailureClass::ClasspathModuleConflict,
+                ClasspathModuleConflict,
             ),
             (
                 "java.lang.SecurityException: class net.minecraft.SomeClass signer information does not match signer information of other classes in the same package",
-                FailureClass::LauncherManagedArtifactSignature,
+                LauncherManagedArtifactSignature,
             ),
             (
                 "Exception in thread \"main\" java.lang.SecurityException: Invalid signature file digest for Manifest main attributes",
-                FailureClass::LauncherManagedArtifactSignature,
+                LauncherManagedArtifactSignature,
             ),
             (
                 "java.lang.SecurityException: SHA-256 digest error for net/minecraft/client/Minecraft.class",
-                FailureClass::LauncherManagedArtifactSignature,
+                LauncherManagedArtifactSignature,
             ),
             (
                 "FATAL ERROR in native method: [LWJGL] Thread[#3,Render thread,5,main]: No context is current or a function that is not available in the current context was called. The JVM will abort execution.",
-                FailureClass::GraphicsUnavailable,
-            ),
-            (
-                "FATAL ERROR in native method: [LWJGL] Thread[#41,Worker-Main-2,5,main]: No context is current or a function that is not available in the current context was called. The JVM will abort execution.",
-                FailureClass::Unknown,
-            ),
-            (
-                "[LWJGL] No context is current or a function that is not available in the current context was called.",
-                FailureClass::Unknown,
-            ),
-            (
-                "at com.mojang.renderpearl.backend.opengl.GlBackend.createDevice(GlBackend.java:68)",
-                FailureClass::Unknown,
-            ),
-            (
-                "[main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running",
-                FailureClass::Unknown,
-            ),
-            (
-                "[EARLYDISPLAY/]: If this message is the only thing at the bottom of your log before a crash, you probably have a driver issue.",
-                FailureClass::Unknown,
-            ),
-            (
-                "This troubleshooting guide requires Java knowledge",
-                FailureClass::Unknown,
-            ),
-            (
-                "The Example mod must precede another mod in the load order",
-                FailureClass::Unknown,
+                GraphicsUnavailable,
             ),
             (
                 "cpw.mods.modlauncher.api.IncompatibleEnvironmentException: failed to load transformation service",
-                FailureClass::LoaderBootstrapFailure,
+                LoaderBootstrapFailure,
             ),
-            ("ordinary launcher output", FailureClass::Unknown),
         ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                expected,
-                "{output:?}"
-            );
+            assert_class(expected, &[output]);
         }
     }
 
@@ -690,8 +680,10 @@ mod tests {
     fn glfw_api_diagnostics_require_an_uncaught_window_failure_in_either_stream_order() {
         const API: &str = "[LWJGL] GLFW_API_UNAVAILABLE error";
         const FATAL: &str = "<log4j:Message><![CDATA[[java.lang.ThreadGroup:uncaughtException:1052]: java.lang.RuntimeException: Failed to create the GLFW window]]></log4j:Message>";
-        for lines in [[API, FATAL], [FATAL, API]] {
+        let graphics = FailureClass::GraphicsUnavailable;
+        for (lines, stop_requested) in [([API, FATAL], false), ([FATAL, API], true)] {
             let mut evidence = LaunchEvidence::default();
+            evidence.observe_line("Setting user: player");
             evidence.observe_failure(FailureClass::LoaderBootstrapFailure);
             for line in lines {
                 evidence.observe_line(line);
@@ -699,18 +691,17 @@ mod tests {
             let outcome = classify_session_outcome(
                 SessionExitFacts {
                     exit_code: Some(1),
+                    stop_requested,
                     ..exit_facts()
                 },
                 &evidence,
             )
             .unwrap();
-            assert_eq!(
-                outcome.failure_class,
-                Some(FailureClass::GraphicsUnavailable)
-            );
+            assert_eq!(outcome.reason, SessionExitReason::StartupFailed);
+            assert_eq!(outcome.failure_class, Some(graphics));
             assert_eq!(
                 outcome.summary,
-                "The game could not create a window because OpenGL is unavailable."
+                "The game could not start because OpenGL is unavailable or incompatible."
             );
         }
         for lines in [
@@ -735,91 +726,72 @@ mod tests {
             for line in lines {
                 evidence.observe_line(line);
             }
-            assert!(
-                !evidence
-                    .failure_classes
-                    .contains(&FailureClass::GraphicsUnavailable)
-            );
+            assert!(!evidence.failure_classes.contains(&graphics));
         }
     }
 
     #[test]
     fn startup_failure_text_classifies_only_exact_memory_failures() {
-        for output in [
-            "Exception in thread \"Render thread\" java.lang.OutOfMemoryError: Java heap space",
-            "java.lang.OutOfMemoryError: GC overhead limit exceeded",
-            "GC overhead limit exceeded",
-            "# There is insufficient memory for the Java Runtime Environment to continue.",
-            "# Native memory allocation (malloc) failed to allocate 1048576 bytes. Error detail: AllocateHeap",
-            "# Native memory allocation (mmap) failed to map 65536 bytes. Error detail: committing reserved memory.",
-            "# Out of Memory Error (allocation.cpp:44)",
-        ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                FailureClass::OutOfMemory,
-                "expected OOM classification for {output:?}"
-            );
-        }
-        for output in [
-            "[main/INFO] Loading MemoryLeakFix 1.1.5 and ModernFix",
-            "[main/INFO] Allocated memory: 4096 MiB",
-            "Memory settings saved successfully",
-            "Native memory allocation completed",
-            "Out of Memory Error is the title of this troubleshooting guide",
-            "# Out of Memory Error handling is enabled",
-        ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                FailureClass::Unknown,
-                "unexpected OOM classification for {output:?}"
-            );
-        }
+        assert_class(
+            FailureClass::OutOfMemory,
+            &[
+                "Exception in thread \"Render thread\" java.lang.OutOfMemoryError: Java heap space",
+                "java.lang.OutOfMemoryError: GC overhead limit exceeded",
+                "GC overhead limit exceeded",
+                "# There is insufficient memory for the Java Runtime Environment to continue.",
+                "# Native memory allocation (malloc) failed to allocate 1048576 bytes. Error detail: AllocateHeap",
+                "# Native memory allocation (mmap) failed to map 65536 bytes. Error detail: committing reserved memory.",
+                "# Out of Memory Error (allocation.cpp:44)",
+            ],
+        );
+        assert_class(
+            FailureClass::Unknown,
+            &[
+                "[main/INFO] Loading MemoryLeakFix 1.1.5 and ModernFix",
+                "[main/INFO] Allocated memory: 4096 MiB",
+                "Memory settings saved successfully",
+                "Native memory allocation completed",
+                "Out of Memory Error is the title of this troubleshooting guide",
+                "# Out of Memory Error handling is enabled",
+            ],
+        );
     }
 
     #[test]
     fn dependency_and_transformation_text_markers_are_narrow() {
-        for output in [
-            "Caused by: net.minecraftforge.fml.common.MissingModsException: missing mods",
-            "cpw.mods.fml.common.MissingModsException: missing mods",
-            "Missing or unsupported mandatory dependencies:",
-            "- Mod 'Example' requires library 1.0, which is missing!",
-            "\t - Mod 'Sodium Extra' (sodium-extra) 0.9.5 requires version 0.20.1 or later of mod 'Fabric Loader' (fabricloader), but only the wrong version is present: 0.19.3!",
-            "net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!",
-            "<log4j:Throwable><![CDATA[net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!",
-            "- Mod 'Sodium' (sodium) 0.8.13 is incompatible with any version before 0.8.7 of mod 'Sodium Extra' (sodium-extra), yet a conflicting version is present: 0.6.0!",
-        ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                FailureClass::MissingDependency,
-                "{output:?}"
-            );
-        }
-        for output in [
-            "Caused by: org.spongepowered.asm.mixin.transformer.throwables.MixinApplyError: failed",
-            "org.spongepowered.asm.mixin.injection.throwables.InjectionError: failed",
-            "Failed to load coremod example.CorePlugin",
-            "Error loading coremod example.CorePlugin",
-        ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                FailureClass::ModTransformationFailure,
-                "{output:?}"
-            );
-        }
-        for output in [
-            "Missing dependency documentation loaded",
-            "- Mod 'Example' recommends library 1.0, which is missing!",
-            "net.minecraftforge.fml.common.MissingModsExceptionHelper: decoy",
-            "[main/INFO] Loading mixin configuration example.mixins.json",
-            "org.spongepowered.asm.mixin.transformer.MixinTransformer running",
-            "Failed to load coremodel example.Model",
-        ] {
-            assert_eq!(
-                classify_startup_failure_text(output),
-                FailureClass::Unknown,
-                "{output:?}"
-            );
-        }
+        assert_class(
+            FailureClass::MissingDependency,
+            &[
+                "Caused by: net.minecraftforge.fml.common.MissingModsException: missing mods",
+                "cpw.mods.fml.common.MissingModsException: missing mods",
+                "Missing or unsupported mandatory dependencies:",
+                "- Mod 'Example' requires library 1.0, which is missing!",
+                "\t - Mod 'Sodium Extra' (sodium-extra) 0.9.5 requires version 0.20.1 or later of mod 'Fabric Loader' (fabricloader), but only the wrong version is present: 0.19.3!",
+                "net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!",
+                "<log4j:Throwable><![CDATA[net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!",
+                "- Mod 'Sodium' (sodium) 0.8.13 is incompatible with any version before 0.8.7 of mod 'Sodium Extra' (sodium-extra), yet a conflicting version is present: 0.6.0!",
+            ],
+        );
+        assert_class(
+            FailureClass::ModTransformationFailure,
+            &[
+                "Caused by: org.spongepowered.asm.mixin.transformer.throwables.MixinApplyError: failed",
+                "org.spongepowered.asm.mixin.injection.throwables.InjectionError: failed",
+                "Failed to load coremod example.CorePlugin",
+                "Error loading coremod example.CorePlugin",
+            ],
+        );
+        assert_class(
+            FailureClass::Unknown,
+            &[
+                "Missing dependency documentation loaded",
+                "- Mod 'Example' recommends library 1.0, which is missing!",
+                "net.minecraftforge.fml.common.MissingModsExceptionHelper: decoy",
+                "[main/INFO] Loading mixin configuration example.mixins.json",
+                "org.spongepowered.asm.mixin.transformer.MixinTransformer running",
+                "Failed to load coremodel example.Model",
+            ],
+        );
     }
 
     #[test]

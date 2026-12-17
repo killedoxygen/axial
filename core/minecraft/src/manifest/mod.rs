@@ -472,6 +472,15 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    fn make_stale(path: impl AsRef<std::path::Path>) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn stale_persistent_cache_falls_back_when_synchronous_refresh_fails() {
         let root = temp_dir("manifest-cache-swr");
@@ -479,10 +488,7 @@ mod tests {
         write_persistent_manifest_cache(&operation, sample_manifest_body("1.21.8").as_bytes())
             .await
             .expect("write cache");
-        fs::File::open(root.join("cache").join(MANIFEST_CACHE_NAME))
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
-            .unwrap();
+        make_stale(root.join("cache").join(MANIFEST_CACHE_NAME));
         let manifest = fetch_version_manifest_cached_with(
             &operation,
             std::future::pending(),
@@ -508,10 +514,7 @@ mod tests {
                 write_persistent_manifest_cache(&operation, body.as_bytes())
                     .await
                     .unwrap();
-                fs::File::open(&path)
-                    .unwrap()
-                    .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
-                    .unwrap();
+                make_stale(&path);
                 assert_eq!(
                     read_cached_manifest_bytes(&operation).unwrap(),
                     (body.as_bytes().to_vec(), false)
@@ -553,10 +556,7 @@ mod tests {
         write_persistent_manifest_cache(&operation, sample_manifest_body("1.21.8").as_bytes())
             .await
             .expect("write cache");
-        fs::File::open(root.join("cache").join(MANIFEST_CACHE_NAME))
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
-            .unwrap();
+        make_stale(root.join("cache").join(MANIFEST_CACHE_NAME));
         let server = serve(vec![response(
             "200 OK",
             &[],

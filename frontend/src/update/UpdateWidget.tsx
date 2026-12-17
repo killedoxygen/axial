@@ -2,7 +2,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Meter, Ring } from '../ui/Atoms';
 import { Face } from '../ui/Face';
-import { Icon, type IconName } from '../ui/Icons';
+import { Icon } from '../ui/Icons';
 import {
   updateInfo,
   applyUpdateAndRestart,
@@ -25,12 +25,6 @@ function displayVersion(version: string): string {
   return version.startsWith('v') || version.startsWith('V') ? version : `v${version}`;
 }
 
-function triggerIcon(phase: UpdateFlow['phase']): IconName {
-  if (phase === 'downloading' || phase === 'applying') return 'download';
-  if (phase === 'ready' || phase === 'restart-pending') return 'refresh';
-  return 'arrow-up';
-}
-
 function triggerText(flow: UpdateFlow): string {
   if (updateRestartRequested.value) return 'Restarting';
   switch (flow.phase) {
@@ -41,6 +35,8 @@ function triggerText(flow: UpdateFlow): string {
     case 'ready':
     case 'restart-pending':
       return 'Restart';
+    case 'failed':
+      return 'Update failed';
     default:
       return 'Update';
   }
@@ -57,6 +53,8 @@ function triggerLabel(flow: UpdateFlow, latest: string): string {
       return `Restart to update to ${latest}`;
     case 'restart-pending':
       return 'Restart to finish updating';
+    case 'failed':
+      return 'Update failed. Show recovery options';
     default:
       return `Update ${latest} available`;
   }
@@ -106,10 +104,10 @@ function UpdateCard({ latest, onClose }: { latest: string; onClose: () => void }
           : null;
     head = (
       <div class="cp-update-card-head">
-        <Face size={32} eyes={failed ? 'x' : staged ? 'happy' : 'open'} tone={failed ? 'err' : undefined} />
+        <Face size={32} tone={failed ? 'err' : staged ? 'ok' : 'info'} />
         <div class="cp-update-card-id">
           <strong>{title}</strong>
-          {sub && <span data-tone={failed ? 'error' : undefined}>{sub}</span>}
+          {sub && <span data-tone={failed ? 'err' : undefined}>{sub}</span>}
         </div>
       </div>
     );
@@ -229,7 +227,7 @@ export function UpdateWidget(): JSX.Element | null {
 
   const latest = displayVersion(flow.version || updateInfo.value?.latest_version || '');
   const label = triggerLabel(flow, latest);
-  const icon = triggerIcon(flow.phase);
+  const failed = flow.phase === 'failed' && !updateRestartRequested.value;
   const text = triggerText(flow);
 
   return (
@@ -237,15 +235,20 @@ export function UpdateWidget(): JSX.Element | null {
       <button
         class="cp-update-dock"
         data-open={open}
+        data-tone={failed ? 'err' : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
         title={label}
         onClick={() => setOpen((o) => !o)}
       >
-        <span class="cp-update-dock-icon" key={icon}>
-          <Icon name={icon} size={15} stroke={2.2} />
-        </span>
+        {failed ? (
+          <Face tone="err" size={24} />
+        ) : busy ? (
+          <Ring progress={flow.phase === 'downloading' ? flow.percent : null} />
+        ) : (
+          <Icon name={staged ? 'refresh' : 'arrow-up'} size={15} stroke={2.2} />
+        )}
         <span class="cp-update-dock-label">{text}</span>
       </button>
       {open && <UpdateCard latest={latest} onClose={() => setOpen(false)} />}

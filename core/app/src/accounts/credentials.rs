@@ -11,13 +11,7 @@ const MAX_TOKEN_BYTES: usize = 24 * 1024;
 
 /// A provider credential bundle. Deliberately does not implement `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Credentials {
-    microsoft_access_token: String,
-    microsoft_refresh_token: Option<String>,
-    microsoft_expires_at: u64,
-    minecraft_access_token: String,
-    minecraft_expires_at: u64,
-}
+pub struct Credentials(KeyringCredentials);
 
 impl Credentials {
     pub fn new(
@@ -35,41 +29,44 @@ impl Credentials {
         if microsoft_expires_at == 0 || minecraft_expires_at == 0 {
             return Err(CredentialError::Malformed);
         }
-        Ok(Self {
+        let credentials = Self(KeyringCredentials {
+            schema: 1,
             microsoft_access_token,
             microsoft_refresh_token,
             microsoft_expires_at,
             minecraft_access_token,
             minecraft_expires_at,
-        })
+        });
+        credentials.encode_for_keyring()?;
+        Ok(credentials)
     }
 
     pub(crate) fn microsoft_refresh_token(&self) -> Option<&str> {
-        self.microsoft_refresh_token.as_deref()
+        self.0.microsoft_refresh_token.as_deref()
     }
 
     pub fn microsoft_expires_at(&self) -> u64 {
-        self.microsoft_expires_at
+        self.0.microsoft_expires_at
     }
 
     pub(crate) fn minecraft_access_token(&self) -> &str {
-        &self.minecraft_access_token
+        &self.0.minecraft_access_token
     }
 
     pub fn minecraft_expires_at(&self) -> u64 {
-        self.minecraft_expires_at
+        self.0.minecraft_expires_at
+    }
+
+    pub(super) fn ready(&self, owned: bool, now: u64) -> bool {
+        owned && self.minecraft_expires_at().saturating_sub(now) > 30
+    }
+
+    pub(super) fn selectable(&self, owned: bool, now: u64) -> bool {
+        self.ready(owned, now) || self.microsoft_refresh_token().is_some()
     }
 
     pub(super) fn encode_for_keyring(&self) -> Result<Vec<u8>, CredentialError> {
-        let encoded = serde_json::to_vec(&KeyringCredentials {
-            schema: 1,
-            microsoft_access_token: self.microsoft_access_token.clone(),
-            microsoft_refresh_token: self.microsoft_refresh_token.clone(),
-            microsoft_expires_at: self.microsoft_expires_at,
-            minecraft_access_token: self.minecraft_access_token.clone(),
-            minecraft_expires_at: self.minecraft_expires_at,
-        })
-        .map_err(|_| CredentialError::Malformed)?;
+        let encoded = serde_json::to_vec(&self.0).map_err(|_| CredentialError::Malformed)?;
         if encoded.len() > MAX_CREDENTIAL_BYTES {
             return Err(CredentialError::Malformed);
         }
@@ -100,15 +97,15 @@ impl fmt::Debug for Credentials {
         formatter
             .debug_struct("Credentials")
             .field("tokens", &"[redacted]")
-            .field("microsoft_expires_at", &self.microsoft_expires_at)
-            .field("minecraft_expires_at", &self.minecraft_expires_at)
+            .field("microsoft_expires_at", &self.0.microsoft_expires_at)
+            .field("minecraft_expires_at", &self.0.minecraft_expires_at)
             .finish()
     }
 }
 
 // This encoding is reachable only through the OS-keyring adapter. It must never
 // be added to public exports, metadata, profile export, logs, or HTTP responses.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyringCredentials {
     schema: u8,

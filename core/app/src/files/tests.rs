@@ -78,7 +78,7 @@ fn empty_stage_payload_still_claims_its_only_writer() {
     let temp = temporary();
     let owner = fixture(temp.path());
     let root = owner.admit().unwrap().files().unwrap();
-    let mut stage = match root.stage(&PortableName::new_exact("payload").unwrap()) {
+    let mut stage = match root.stage_in_build(&PortableName::new_exact("payload").unwrap()) {
         StageCreateOutcome::Created(stage) => stage,
         outcome => panic!("unexpected create: {outcome:?}"),
     };

@@ -146,7 +146,7 @@ effect(() => {
       })
       .catch((error: unknown) => {
         if (!stillStaged()) return;
-        toast(`${pack.title} could not be read: ${errMessage(error)}`, 'error');
+        toast(`${pack.title} could not be read: ${errMessage(error)}`, 'err');
         unstage(pack.canonical_id);
       })
       .finally(() => reading.delete(held));

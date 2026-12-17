@@ -73,7 +73,7 @@ function registerNativeCloseBlockedToast(): void {
       typeof record.error === 'string' && record.error.trim()
         ? record.error.trim()
         : 'Close is blocked while installs or launches are active.';
-    toast(message, 'error');
+    toast(message, 'err');
   }).catch((err: unknown) => {
     console.error('Failed to register native close guard listener', err);
   });

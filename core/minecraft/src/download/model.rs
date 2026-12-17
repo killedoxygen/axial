@@ -796,9 +796,7 @@ pub enum DownloadError {
     RuntimeSource(RuntimeSourceFailure),
     #[error("java runtime {component} is not available for {platform}")]
     RuntimeUnavailableForPlatform { component: String, platform: String },
-    #[error(
-        "java runtime {component} needs Rosetta 2 on this Mac: run `softwareupdate --install-rosetta --agree-to-license` in Terminal"
-    )]
+    #[error("java runtime {component} needs Rosetta 2 on this Mac")]
     RuntimeRosettaRequired { component: String },
     #[error("download integrity: {0}")]
     Integrity(String),

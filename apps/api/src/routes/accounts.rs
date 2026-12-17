@@ -1,8 +1,11 @@
 use super::error::{ApiError, ApiResult, Extracted, account_failure};
 use axial_app::accounts::{
     model::AccountPreconditions,
+    selection::CapturedAccount,
     session::AuthService,
-    view::{AccountCommandResponse, AccountListResponse, AccountRemovedResponse},
+    view::{
+        AccountCommandResponse, AccountListResponse, AccountRemovedResponse, ProfileRefreshResponse,
+    },
 };
 use axum::{
     Json, Router,
@@ -33,6 +36,8 @@ pub fn router(auth: Arc<AuthService>, sign_in_available: bool) -> Router {
             patch(rename).delete(remove),
         )
         .route("/api/v1/accounts/{account_id}/select", post(select))
+        .route("/api/v1/auth/refresh", post(refresh))
+        .route("/api/v1/auth/profile/sync", post(sync))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(Accounts {
             auth,
@@ -63,6 +68,40 @@ fn invalid_request() -> ApiError {
         "Invalid account request.".into(),
         "account_input_invalid",
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SelectionQuery {
+    pub(super) expected_account_id: String,
+    pub(super) expected_selection_revision: u64,
+}
+
+type Selection = Result<Json<SelectionQuery>, JsonRejection>;
+
+fn selected(auth: &AuthService, request: Selection) -> Result<CapturedAccount, ApiError> {
+    let expected = request.or_refuse(invalid_request)?;
+    Ok(auth.directory().with_selected_account(
+        &expected.expected_account_id,
+        expected.expected_selection_revision,
+        Clone::clone,
+    )?)
+}
+
+async fn refresh(
+    State(Accounts { auth, .. }): State<Accounts>,
+    request: Selection,
+) -> ApiResult<ProfileRefreshResponse> {
+    let capture = auth.refresh(selected(&auth, request)?).await?;
+    Ok(Json(ProfileRefreshResponse::refreshed(&capture)))
+}
+
+async fn sync(
+    State(Accounts { auth, .. }): State<Accounts>,
+    request: Selection,
+) -> ApiResult<ProfileRefreshResponse> {
+    let capture = auth.sync_profile(selected(&auth, request)?).await?;
+    Ok(Json(ProfileRefreshResponse::synced(&capture)))
 }
 
 async fn list(State(state): State<Accounts>) -> ApiResult<AccountListResponse> {
@@ -168,6 +207,25 @@ mod tests {
         assert_eq!(accounts["sign_in_available"], false);
         assert_eq!(accounts["accounts"][0]["active"], true);
         assert_eq!(accounts["accounts"][0]["display_name"], "Notch");
+        for path in ["/api/v1/auth/refresh", "/api/v1/auth/profile/sync"] {
+            for (id, revision) in [(old_id, 2), (new_id, 1)] {
+                let (status, error) = api
+                    .response(
+                        Method::POST,
+                        path,
+                        Some(json!({
+                            "expected_account_id": id, "expected_selection_revision": revision,
+                        })),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert_eq!(error["status"], "account_changed");
+            }
+            assert_eq!(
+                api.response(Method::POST, path, Some(json!({}))).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
         let removed = api
             .request(
                 Method::DELETE,

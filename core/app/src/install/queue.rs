@@ -160,7 +160,7 @@ pub enum InstallError {
     Closed,
     #[error("Installation resolution was cancelled.")]
     Cancelled,
-    #[error("This version's Java needs Rosetta 2 on this Mac. Install Rosetta 2, then try again.")]
+    #[error("This version needs Rosetta 2. After installing it, click Retry.")]
     RosettaRequired,
     #[error("No Java runtime for this version is published for this computer.")]
     RuntimeUnavailable,
@@ -368,10 +368,11 @@ impl Phase {
             Self::Running(event) => {
                 let label = match event.phase.as_str() {
                     "version_json" => "Preparing Minecraft",
-                    "client" => "Downloading Minecraft",
+                    "client_jar" => "Downloading Minecraft",
                     "libraries" => "Downloading libraries",
                     "assets" => "Downloading assets",
-                    "runtime" | "java" => "Preparing Java",
+                    "java_runtime" | "java_runtime_ready" => "Preparing Java",
+                    "game_publish" => "Finalizing game files",
                     "processors" => "Preparing loader",
                     "content_planning" => "Planning content changes",
                     "content_download" => "Downloading content",
@@ -980,16 +981,12 @@ impl InstallQueue {
         let operation = pin
             .managed_library()
             .map_err(|_| InstallError::LibraryUnavailable)?;
-        let guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
+        let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
             .map_err(|_| InstallError::LibraryUnavailable)?;
         admission
             .validate()
             .map_err(|_| InstallError::LibraryUnavailable)?;
-        let result = self.enqueue_resolved(request, item, pin, None, false);
-        drop(guard);
-        drop(operation);
-        self.resume_queued();
-        result
+        self.enqueue_resolved(request, item, pin, None, false)
     }
 
     pub async fn retry(
@@ -3789,28 +3786,30 @@ fn content_failure(error: &MutationError) -> InstallError {
 }
 
 fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureViewModel {
+    let (state_id, title) = match error {
+        InstallError::RosettaRequired => ("rosetta_required", "Rosetta 2 required"),
+        _ => ("failed", "Installation failed"),
+    };
+    let disabled_reason = match error {
+        InstallError::ContentRequired | InstallError::ContentIncompatible => {
+            Some("Change the instance's content first.".into())
+        }
+        InstallError::RuntimeUnavailable => {
+            Some("Choose a version supported on this computer.".into())
+        }
+        _ => None,
+    };
     InstallFailureViewModel {
-        state_id: "failed".into(),
-        title: "Installation failed".into(),
+        state_id: state_id.into(),
+        title: title.into(),
         tone: Tone::Err,
         summary: error.to_string(),
         detail,
         details: Vec::new(),
-        retry_action: match error {
-            // Repeating the same request cannot succeed until the instance changes.
-            InstallError::ContentRequired | InstallError::ContentIncompatible => {
-                InstallActionViewModel {
-                    enabled: false,
-                    disabled_reason: Some("Change the instance's content first.".into()),
-                    ..InstallActionViewModel::enabled("retry", "Retry")
-                }
-            }
-            InstallError::RuntimeUnavailable => InstallActionViewModel {
-                enabled: false,
-                disabled_reason: Some("Choose a version supported on this computer.".into()),
-                ..InstallActionViewModel::enabled("retry", "Retry")
-            },
-            _ => InstallActionViewModel::enabled("retry", "Retry"),
+        retry_action: InstallActionViewModel {
+            enabled: disabled_reason.is_none(),
+            disabled_reason,
+            ..InstallActionViewModel::enabled("retry", "Retry")
         },
         dismiss_action: InstallActionViewModel::enabled("dismiss", "Dismiss"),
     }
@@ -3847,7 +3846,7 @@ fn project(state: &State) -> InstallQueueStateResponse {
         })
     });
     let total = state.queued.len();
-    let items = state
+    let items: Vec<_> = state
         .queued
         .iter()
         .enumerate()
@@ -3873,28 +3872,31 @@ fn project(state: &State) -> InstallQueueStateResponse {
                 })
         })
         .collect();
+    let (state_id, status_label) = match (active.is_some(), total) {
+        (true, _) => ("active", "Installing"),
+        (_, 0) => ("empty", "Install queue"),
+        _ => ("queued", "Install queue"),
+    };
+    // Keep the failure if a queued retry is removed, but never offer both actions at once.
+    let failures = state
+        .failures
+        .iter()
+        .filter(|f| {
+            active.iter().all(|a| a.install_item != f.install_item)
+                && !items.iter().any(|q| q.install_item == f.install_item)
+        })
+        .cloned()
+        .collect();
     InstallQueueStateResponse {
         queue_epoch: state.epoch.clone(),
         revision: state.revision,
         registry_revision: state.registry_revision,
-        failures: state.failures.iter().cloned().collect(),
+        failures,
         active,
         items,
         view_model: InstallQueueViewModel {
-            state_id: if state.active.is_some() {
-                "active"
-            } else if total > 0 {
-                "queued"
-            } else {
-                "empty"
-            }
-            .into(),
-            status_label: if state.active.is_some() {
-                "Installing"
-            } else {
-                "Install queue"
-            }
-            .into(),
+            state_id: state_id.into(),
+            status_label: status_label.into(),
             title: "Install queue".into(),
             summary: String::new(),
             queued_count: total,
@@ -3970,19 +3972,16 @@ pub(crate) mod tests {
             let view = serde_json::to_value(failure_view(cause, None)).unwrap();
             let summary = view["summary"].as_str().unwrap();
             assert_eq!(summary, expected.to_string());
+            assert_eq!(
+                view["state_id"] == "rosetta_required",
+                expected == InstallError::RosettaRequired
+            );
             assert!(!summary.contains("/private"), "{summary}");
             assert_eq!(view["retry_action"]["enabled"], retry, "{summary}");
         }
-        assert!(
-            InstallError::RosettaRequired
-                .to_string()
-                .contains("Rosetta 2")
-        );
-        assert!(
-            !InstallError::RosettaRequired
-                .to_string()
-                .contains("connection")
-        );
+        let guidance = InstallError::RosettaRequired.to_string();
+        assert!(guidance.contains("Rosetta 2"));
+        assert!(!guidance.contains("connection"));
     }
     use crate::library::LibraryOpenOutcome;
 
@@ -4196,6 +4195,9 @@ pub(crate) mod tests {
         while let Some(directory) = pending.pop() {
             for entry in std::fs::read_dir(directory).unwrap() {
                 let path = entry.unwrap().path();
+                if cfg!(windows) && path == root.join(axial_fs::ROOT_LEASE_NAME) {
+                    continue;
+                }
                 assert!(files.len() < 128, "fixture tree exceeded its bound");
                 let metadata = std::fs::symlink_metadata(&path).unwrap();
                 let bytes = if metadata.is_dir() {
@@ -5084,7 +5086,7 @@ pub(crate) mod tests {
         };
         let run = |component: LoaderComponentId, outcome: InstallOutcome| {
             let item = item(component);
-            let id = {
+            let (id, queued, active) = {
                 let mut state = queue.inner.state.lock().unwrap();
                 let id = queue
                     .admit_locked(
@@ -5093,16 +5095,20 @@ pub(crate) mod tests {
                             component_id: component,
                             build_id: item.loader.as_ref().unwrap().build_id.clone(),
                         },
-                        item,
+                        item.clone(),
                         library.admit().unwrap(),
                         None,
                         false,
                     )
                     .unwrap();
+                let queued = project(&state);
                 state.queued.retain(|queued| queued != &id);
                 state.active = Some(id.clone());
-                id
+                (id, queued, project(&state))
             };
+            for view in [queued, active] {
+                assert!(view.failures.iter().all(|f| f.install_item != item));
+            }
             let error = (outcome == InstallOutcome::Failed).then_some(InstallError::Failed);
             assert!(queue.complete(&id, outcome, error));
         };
@@ -5235,6 +5241,7 @@ pub(crate) mod tests {
         .await;
     }
 
+    #[cfg(unix)]
     pub(crate) async fn install_ready_fixture_with_client(
         queue: &InstallQueue,
         version: &str,
@@ -5296,6 +5303,7 @@ pub(crate) mod tests {
         crate::install::artifacts::tests::admitted(|workers| ready.revalidate(workers)).unwrap();
     }
 
+    #[cfg(unix)]
     pub(crate) async fn interrupted_setup_fixture(
         queue: &InstallQueue,
         work: &SetupWork,
@@ -7985,9 +7993,11 @@ pub(crate) mod tests {
     #[test]
     fn terminal_status_is_separate_from_leaf_publication_progress() {
         for (phase, label, current, total, percent) in [
+            ("client_jar", "Downloading Minecraft", 0, 1, 0),
+            ("java_runtime", "Preparing Java", 3, 10, 30),
             ("libraries", "Downloading libraries", 10, 10, 99),
-            ("game_publish", "Installing game files", 0, 1, 0),
-            ("game_publish", "Installing game files", 1, 1, 99),
+            ("game_publish", "Finalizing game files", 0, 1, 0),
+            ("game_publish", "Finalizing game files", 1, 1, 99),
         ] {
             let event = DownloadProgress {
                 phase: phase.into(),

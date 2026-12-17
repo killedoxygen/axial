@@ -66,7 +66,7 @@ export function ContentDetailView(): JSX.Element {
     return (
       <div class="cp-view-page cp-content">
         {error ? (
-          <Empty eyes="x" title="Could not load this page">
+          <Empty tone="err" title="Could not load this page">
             {error}
           </Empty>
         ) : (

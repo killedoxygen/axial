@@ -7,7 +7,6 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "allow-app-version",
     "allow-microsoft-sign-in",
     "allow-pick-skin-file",
     "allow-consume-skin-drop",
@@ -16,6 +15,7 @@
     "allow-take-content-file",
     "allow-api-transport-bootstrap",
     "allow-desktop-chrome",
+    "allow-open-rosetta-installer",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
     "allow-window-is-maximized",

@@ -137,7 +137,7 @@ function harness() {
       errMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
     },
     'ui/Dialog': { showChoice: async () => null },
-    'app/route': { navigate: () => {} },
+    'app/route': { route: { value: { name: 'instance', id: 'instance-a' } }, navigate: () => {} },
     'instances/detail/instance-actions': { openInstanceFolder: async () => {} },
     'ui/Art': { Art: 'Art' },
     'ui/Atoms': { Button: 'Button', Chip: 'Chip', Empty: 'Empty', Notice: 'Notice', Status: 'Status' },
@@ -384,7 +384,7 @@ test('lost pack response rechecks installed files without closing as success or 
   assert.equal(addButton(tree).props.disabled, true);
   assert.equal(h.closed(), 0);
   assert.equal(
-    h.notices.some(([, kind]) => kind === 'success'),
+    h.notices.some(([, kind]) => kind === 'ok'),
     false,
   );
   assert.match(text(tree), /Admission response lost/);

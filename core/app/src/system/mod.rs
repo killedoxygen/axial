@@ -1,8 +1,77 @@
 //! Host memory facts and the retained manual allocation recommendations.
 
 use serde::Serialize;
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
 use sysinfo::System;
 use ts_rs::TS;
+
+const MIB: u64 = 1024 * 1024;
+
+pub(crate) struct HostResources {
+    pub(crate) total_mb: Option<u64>,
+    pub(crate) available_mb: Option<u64>,
+    pub(crate) used_mb: Option<u64>,
+    pub(crate) cpu_threads: Option<usize>,
+    pub(crate) capacity_mb: Option<u64>,
+}
+
+impl HostResources {
+    pub(crate) fn sample(total: u64, available: u64, used: u64, limit: Option<u64>) -> Self {
+        // A missing total invalidates the sample. Zero available memory is real.
+        let total_mb = (total > 0).then_some(total);
+        Self {
+            total_mb,
+            available_mb: total_mb.map(|_| available),
+            used_mb: total_mb.map(|_| used),
+            capacity_mb: total_mb.into_iter().chain(limit).min(),
+            cpu_threads: None,
+        }
+    }
+}
+
+pub(crate) fn capture_host() -> HostResources {
+    let mut host = System::new();
+    host.refresh_memory();
+    #[cfg(target_os = "linux")]
+    let limit = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|groups| group_limit_mb(&groups, Path::new("/sys/fs/cgroup")));
+    #[cfg(not(target_os = "linux"))]
+    let limit = None;
+    let mut sample = HostResources::sample(
+        host.total_memory() / MIB,
+        host.available_memory() / MIB,
+        host.used_memory() / MIB,
+        limit,
+    );
+    sample.cpu_threads = std::thread::available_parallelism().ok().map(usize::from);
+    sample
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn group_limit_mb(membership: &str, root: &Path) -> Option<u64> {
+    let relative = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))?;
+    let group = Path::new(relative);
+    if !group
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    // cgroup v2 enforces the tightest memory.max, including enclosing slices.
+    group
+        .ancestors()
+        .take(64)
+        .filter_map(|path| {
+            let value = std::fs::read_to_string(root.join(path).join("memory.max")).ok()?;
+            value.trim().parse::<u64>().ok()
+        })
+        .min()
+        .map(|bytes| bytes / MIB)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, TS)]
 pub struct SystemResourceResponse {
@@ -14,31 +83,27 @@ pub struct SystemResourceResponse {
 
 /// A synchronous host query; HTTP callers run it on a blocking worker.
 pub fn system_resource_status() -> SystemResourceResponse {
-    let mut system = System::new();
-    system.refresh_memory();
-    from_total_memory_mb((system.total_memory() / (1024 * 1024)).max(1))
+    recommendations(capture_host())
 }
 
-fn from_total_memory_mb(total_memory_mb: u64) -> SystemResourceResponse {
-    let available = total_memory_mb.saturating_sub(2048);
+fn recommendations(host: HostResources) -> SystemResourceResponse {
+    let capacity = host.capacity_mb.unwrap_or(0);
+    let available = capacity.saturating_sub(2048);
     let (recommended_min_mb, recommended_max_mb) = if available == 0 {
         (0, 0)
     } else {
-        let max = (total_memory_mb / 2).clamp(4096, 8192).min(available);
-        let mut min = (total_memory_mb / 4)
-            .clamp(2048, 4096)
-            .min(available)
-            .min(max);
+        let max = (capacity / 2).clamp(4096, 8192).min(available);
+        let mut min = (capacity / 4).clamp(2048, 4096).min(available).min(max);
         if min < 1024 {
             min = max.min(1024);
         }
         (min, max)
     };
     SystemResourceResponse {
-        total_memory_mb,
+        total_memory_mb: host.total_mb.unwrap_or(0),
         recommended_min_mb,
         recommended_max_mb,
-        max_allocatable_gb: total_memory_mb / 1024,
+        max_allocatable_gb: capacity / 1024,
     }
 }
 
@@ -46,8 +111,16 @@ fn from_total_memory_mb(total_memory_mb: u64) -> SystemResourceResponse {
 mod tests {
     use super::*;
 
+    fn from_total_memory_mb(total: u64) -> SystemResourceResponse {
+        recommendations(HostResources::sample(total, 0, total, None))
+    }
+
     #[test]
     fn retained_recommendations_reserve_two_gibibytes_and_respect_small_hosts() {
+        let limited = recommendations(HostResources::sample(65536, 0, 65536, Some(3072)));
+        assert_eq!(limited.total_memory_mb, 65536);
+        assert_eq!(limited.max_allocatable_gb, 3);
+        assert_eq!(limited.recommended_max_mb, 1024);
         for (total, min, max) in [
             (1, 0, 0),
             (2048, 0, 0),

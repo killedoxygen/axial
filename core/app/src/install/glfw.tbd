@@ -1,0 +1,5 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '@loader_path/libglfw.3.dylib'
+...

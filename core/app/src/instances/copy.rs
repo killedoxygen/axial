@@ -117,14 +117,7 @@ pub(crate) fn copy_file(
     let mut reader = file
         .reader(limit)
         .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    let mut stage = match destination.stage(name) {
-        StageCreateOutcome::Created(stage) => stage,
-        StageCreateOutcome::NoEffect => return Err(InstanceError::DirectoryUnavailable),
-        unresolved => {
-            service.retain(NativeEffect::StageCreate(unresolved));
-            return Err(InstanceError::SettlementRequired);
-        }
-    };
+    let mut stage = new_stage(service, destination, name)?;
     let copied = stage
         .copy_from(
             &mut CancellationReader {
@@ -155,21 +148,28 @@ pub(crate) fn copy_file(
     Ok(())
 }
 
-/// Create `name` in a directory still being built, holding exactly `bytes`.
+fn new_stage(
+    service: &InstanceService,
+    destination: &ScopedDirectory,
+    name: &PortableName,
+) -> InstanceResult<crate::files::StagedFile> {
+    match destination.stage_in_build(name) {
+        StageCreateOutcome::Created(stage) => Ok(stage),
+        StageCreateOutcome::NoEffect => Err(InstanceError::DirectoryUnavailable),
+        unresolved => {
+            service.retain(NativeEffect::StageCreate(unresolved));
+            Err(InstanceError::SettlementRequired)
+        }
+    }
+}
+
 pub(crate) fn write_file(
     service: &InstanceService,
     destination: &ScopedDirectory,
     name: &PortableName,
     bytes: &[u8],
 ) -> InstanceResult<()> {
-    let mut stage = match destination.stage(name) {
-        StageCreateOutcome::Created(stage) => stage,
-        StageCreateOutcome::NoEffect => return Err(InstanceError::DirectoryUnavailable),
-        unresolved => {
-            service.retain(NativeEffect::StageCreate(unresolved));
-            return Err(InstanceError::SettlementRequired);
-        }
-    };
+    let mut stage = new_stage(service, destination, name)?;
     if stage.write_all(bytes).is_err() {
         let (discard, pin) = stage.discard().into_parts();
         if !matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {

@@ -118,47 +118,39 @@ impl_redacted_debug!(DirectoryCreatePreservation);
 
 impl DirectoryCreatePreservation {
     pub fn acknowledge_preserved(mut self) -> Result<(), Self> {
-        let authority = match self.token.authority.upgrade() {
-            Some(authority) => authority,
-            None => return Err(self),
+        let Some(authority) = self.token.authority.upgrade() else {
+            return Err(self);
         };
-        let operation = match authority.enter_directory_rebinding() {
-            Ok(operation) => operation,
-            Err(_) => return Err(self),
+        let Ok(operation) = authority.enter_directory_rebinding() else {
+            return Err(self);
         };
-        match authority.acknowledge_unclassified_directory_create(&operation, &mut self.token) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self),
-        }
+        authority
+            .acknowledge_unclassified_directory_create(&operation, &mut self.token)
+            .map_err(|_| self)
     }
 
     pub(crate) fn acknowledge_preserved_with_recovery(
         mut self,
         permit: &DrainRecoveryPermit,
     ) -> Result<(), Self> {
-        let authority = match self.token.authority.upgrade() {
-            Some(authority) => authority,
-            None => return Err(self),
+        let Some(authority) = self.token.authority.upgrade() else {
+            return Err(self);
         };
-        let operation = match authority.enter_directory_create_recovery(permit, &self.token) {
-            Ok(operation) => operation,
-            Err(_) => return Err(self),
+        let Ok(operation) = authority.enter_directory_create_recovery(permit, &self.token) else {
+            return Err(self);
         };
-        match authority.acknowledge_unclassified_directory_create(&operation, &mut self.token) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self),
-        }
+        authority
+            .acknowledge_unclassified_directory_create(&operation, &mut self.token)
+            .map_err(|_| self)
     }
 
     pub(crate) fn transfer_to_reset(mut self, permit: &DrainRecoveryPermit) -> Result<(), Self> {
-        let authority = match self.token.authority.upgrade() {
-            Some(authority) => authority,
-            None => return Err(self),
+        let Some(authority) = self.token.authority.upgrade() else {
+            return Err(self);
         };
-        match authority.transfer_unclassified_directory_create_to_reset(permit, &mut self.token) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self),
-        }
+        authority
+            .transfer_unclassified_directory_create_to_reset(permit, &mut self.token)
+            .map_err(|_| self)
     }
 }
 
@@ -1638,47 +1630,41 @@ impl Directory {
         Ok(opened)
     }
 
+    fn admit_create(&self, name: &LeafName) -> io::Result<CapabilityOperation> {
+        let authority = self.authority()?;
+        let operation = authority.enter()?;
+        self.validate(&operation)?;
+        authority.ensure_leaf_not_directory_create_reserved(&operation, self, name)?;
+        Ok(operation)
+    }
+
     pub fn create_directory(&self, name: &LeafName) -> DirectoryCreateOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => return DirectoryCreateOutcome::NoEffect(error),
-        };
-        let operation = match authority.enter() {
+        let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return DirectoryCreateOutcome::NoEffect(error),
         };
-        if let Err(error) = self.validate(&operation) {
-            return DirectoryCreateOutcome::NoEffect(error);
-        }
-        if let Err(error) =
-            authority.ensure_leaf_not_directory_create_reserved(&operation, self, name)
-        {
-            return DirectoryCreateOutcome::NoEffect(error);
-        }
-        let mut reservation = match authority.reserve_directory_create(&operation, self, name) {
-            Ok(reservation) => reservation,
-            Err(error) => return DirectoryCreateOutcome::NoEffect(error),
-        };
-        let handle = match platform::create_directory(self.inner.handle(), name.as_os_str()) {
-            Ok(handle) => handle,
+        let authority = &operation.authority;
+        // Until the native identity is known, even unrelated subtrees must be
+        // reserved. Publish the reservation and its classification together.
+        let (mut reservation, mut state) =
+            match authority.reserve_directory_create(&operation, self, name) {
+                Ok(reservation) => reservation,
+                Err(error) => return DirectoryCreateOutcome::NoEffect(error),
+            };
+        let record = state.directory_create(&reservation);
+        match platform::create_directory(self.inner.handle(), name.as_os_str()) {
+            Ok(handle) => record.attach(handle),
             Err(platform::CreateDirectoryError::NoEffect(error)) => {
-                match authority.take_directory_create(&operation, &reservation) {
-                    Ok(guard) => guard.disarm(&mut reservation, &operation),
-                    Err(settlement) => {
-                        return DirectoryCreateOutcome::AppliedUnverified(
-                            DirectoryCreateObligation {
-                                error: io::Error::other(format!(
-                                    "directory create had no native effect but its reservation did not settle: {error}; {settlement}"
-                                )),
-                                token: reservation,
-                            },
-                        );
-                    }
-                }
+                state
+                    .directory_creations
+                    .remove(&reservation.id)
+                    .expect("live reservation");
+                state.release_effect(&operation);
+                reservation.armed = false;
                 return DirectoryCreateOutcome::NoEffect(error);
             }
             Err(platform::CreateDirectoryError::CreatedUnclassified(error)) => {
-                authority.mark_directory_create_unclassified(&reservation);
+                record.phase = DirectoryCreateEffectPhase::CreatedUnclassified;
                 return DirectoryCreateOutcome::CreatedUnclassified {
                     error,
                     preservation: DirectoryCreatePreservation { token: reservation },
@@ -1686,15 +1672,15 @@ impl Directory {
             }
             #[cfg(windows)]
             Err(platform::CreateDirectoryError::AppliedUnverified { error, retained }) => {
-                authority.attach_directory_create(&reservation, retained);
+                record.attach(retained);
                 return DirectoryCreateOutcome::AppliedUnverified(DirectoryCreateObligation {
                     error,
                     token: reservation,
                 });
             }
-        };
-        authority.attach_directory_create(&reservation, handle);
-        match finish_directory_create(&authority, &operation, &mut reservation) {
+        }
+        drop(state);
+        match finish_directory_create(authority, &operation, &mut reservation) {
             Ok(directory) => DirectoryCreateOutcome::Created(directory),
             Err(error) => DirectoryCreateOutcome::AppliedUnverified(DirectoryCreateObligation {
                 error,
@@ -1752,27 +1738,16 @@ impl Directory {
     }
 
     pub(crate) fn create_file_create_only(&self, name: &LeafName) -> FileCreateOutcome {
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => return FileCreateOutcome::NoEffect(error),
-        };
-        let operation = match authority.enter() {
+        let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
-        if let Err(error) = self.validate(&operation) {
-            return FileCreateOutcome::NoEffect(error);
-        }
-        if let Err(error) =
-            authority.ensure_leaf_not_directory_create_reserved(&operation, self, name)
-        {
-            return FileCreateOutcome::NoEffect(error);
-        }
+        let authority = &operation.authority;
         let reservation = match authority.reserve_stage_create(&operation, self, name, None) {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
-        execute_stage_create(self, name, &authority, &operation, reservation)
+        execute_stage_create(self, name, authority, &operation, reservation)
     }
 
     pub fn create_stage(&self) -> FileCreateOutcome {

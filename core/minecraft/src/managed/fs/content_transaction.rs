@@ -6901,6 +6901,7 @@ mod tests {
             let checkpoint = ready.checkpoint([14; 32]).unwrap().clone();
             let private = ready.state.private.inner.path.clone();
             let config = temporary.path().join("config");
+            drop((ready, tree));
             match change {
                 "file" => std::fs::write(config.join("nested/unowned"), b"keep").unwrap(),
                 "hidden" => std::fs::write(config.join(".unowned"), b"keep").unwrap(),
@@ -6923,7 +6924,6 @@ mod tests {
                 "race" => {}
                 _ => unreachable!(),
             }
-            drop((ready, tree));
             let (tree, root) = reopen_content_root(temporary.path());
             let restored = root
                 .for_pack()
@@ -9004,6 +9004,38 @@ mod tests {
             let private = ready.state.private.inner.path.clone();
             let stage = private.join(PRIVATE_STAGE_NAME);
             match change {
+                "claim" => {
+                    let mutation = &mut ready.state.mutations[0];
+                    mutation
+                        .parent
+                        .resolved()
+                        .rename_guarded_file_no_replace(
+                            mutation.name.as_str(),
+                            mutation.old_guard.as_mut().unwrap(),
+                            &ready.state.backup,
+                            mutation.backup_name.as_str(),
+                        )
+                        .unwrap();
+                }
+                "install" => {
+                    let mutation = &ready.state.mutations[1];
+                    let payload = &mut ready.state.payloads[1];
+                    ready
+                        .state
+                        .stage
+                        .rename_guarded_file_no_replace(
+                            payload.name.as_str(),
+                            payload.guard.as_mut().unwrap(),
+                            mutation.parent.resolved(),
+                            mutation.name.as_str(),
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+            drop((ready, tree));
+            match change {
+                "claim" | "install" => {}
                 "stage_extra" => std::fs::write(stage.join("unowned"), b"keep").unwrap(),
                 "stage_extra_after_admission" => {}
                 "backup_extra" => {
@@ -9051,36 +9083,8 @@ mod tests {
                         .unwrap();
                 }
                 "new_parent" => std::fs::create_dir(temporary.path().join("config")).unwrap(),
-                "claim" => {
-                    let mutation = &mut ready.state.mutations[0];
-                    mutation
-                        .parent
-                        .resolved()
-                        .rename_guarded_file_no_replace(
-                            mutation.name.as_str(),
-                            mutation.old_guard.as_mut().unwrap(),
-                            &ready.state.backup,
-                            mutation.backup_name.as_str(),
-                        )
-                        .unwrap();
-                }
-                "install" => {
-                    let mutation = &ready.state.mutations[1];
-                    let payload = &mut ready.state.payloads[1];
-                    ready
-                        .state
-                        .stage
-                        .rename_guarded_file_no_replace(
-                            payload.name.as_str(),
-                            payload.guard.as_mut().unwrap(),
-                            mutation.parent.resolved(),
-                            mutation.name.as_str(),
-                        )
-                        .unwrap();
-                }
                 _ => unreachable!(),
             }
-            drop((ready, tree));
             let before = std::fs::read_dir(&private).unwrap().count();
             let (tree, root) = content_root(&temporary);
             let restored = root

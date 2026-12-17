@@ -1030,7 +1030,7 @@ pub(super) fn decode_intent(key: &str, payload: &[u8]) -> Result<IntentRecord, L
     Ok(record)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::launch) fn accepted_for_test(
     storage: Arc<MetadataStore>,
 ) -> (AcceptedIntent, String, InstanceId) {

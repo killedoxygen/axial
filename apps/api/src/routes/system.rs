@@ -45,7 +45,11 @@ mod tests {
         assert_eq!(result.as_object().unwrap().len(), 4);
         let total = result["total_memory_mb"].as_u64().unwrap();
         assert!(total >= 1);
-        assert_eq!(result["max_allocatable_gb"], total / 1024);
+        assert_eq!(
+            result,
+            serde_json::to_value(super::system_resource_status()).unwrap()
+        );
+        assert!(result["max_allocatable_gb"].as_u64().unwrap() <= total / 1024);
         assert!(
             result["recommended_min_mb"].as_u64().unwrap()
                 <= result["recommended_max_mb"].as_u64().unwrap()

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 const MAX_KEYS_PER_LEASE: usize = 256;
@@ -40,6 +40,7 @@ enum ArtifactAccess {
 enum Held {
     Exclusive,
     Readers(usize),
+    Observing(Weak<TargetObservation>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,6 +69,34 @@ pub struct Exclusions {
 impl Exclusions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Readiness checks share a marker. An admitted writer replaces it, so
+    /// even a completed intervening operation invalidates the old checks.
+    pub(crate) fn observe_target(
+        &self,
+        id: &str,
+    ) -> Result<Arc<TargetObservation>, ExclusionError> {
+        if !valid_identity(id) {
+            return Err(ExclusionError::InvalidIdentity);
+        }
+        let key = Key::Target(id.into());
+        let mut held = self.held.lock().expect("exclusion lock poisoned");
+        match held.get(&key) {
+            Some(Held::Observing(previous)) => {
+                if let Some(active) = previous.upgrade() {
+                    return Ok(active);
+                }
+            }
+            Some(_) => return Err(ExclusionError::Busy),
+            None => {}
+        }
+        let read = Arc::new(TargetObservation {
+            owner: self.clone(),
+            key,
+        });
+        held.insert(read.key.clone(), Held::Observing(Arc::downgrade(&read)));
+        Ok(read)
     }
 
     /// Reserve exclusive targets and exclusive artifact mutation authority.
@@ -100,17 +129,12 @@ impl Exclusions {
         self.acquire(targets, artifacts, ArtifactAccess::Read)
     }
 
-    fn acquire<I, S, A>(
+    fn acquire(
         &self,
-        targets: I,
-        artifacts: A,
+        targets: impl IntoIterator<Item = impl Into<String>>,
+        artifacts: impl IntoIterator<Item = ArtifactKey>,
         access: ArtifactAccess,
-    ) -> Result<ExclusionLease, ExclusionError>
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-        A: IntoIterator<Item = ArtifactKey>,
-    {
+    ) -> Result<ExclusionLease, ExclusionError> {
         let mut keys = BTreeSet::new();
         let requested = targets
             .into_iter()
@@ -133,7 +157,7 @@ impl Exclusions {
         }
         let mut held = self.held.lock().expect("exclusion lock poisoned");
         if keys.iter().any(|key| match (key, access, held.get(key)) {
-            (_, _, None) => false,
+            (_, _, None) | (Key::Target(_), _, Some(Held::Observing(_))) => false,
             (Key::Artifact(_), ArtifactAccess::Read, Some(Held::Readers(count))) => {
                 count.checked_add(1).is_none()
             }
@@ -146,7 +170,7 @@ impl Exclusions {
                 match held.entry(key.clone()).or_insert(Held::Readers(0)) {
                     // Overflow was checked for every key before any mutation.
                     Held::Readers(count) => *count += 1,
-                    Held::Exclusive => unreachable!("artifact conflicts were checked"),
+                    _ => unreachable!("artifact conflicts were checked"),
                 }
             } else {
                 held.insert(key.clone(), Held::Exclusive);
@@ -163,6 +187,30 @@ impl Exclusions {
 
 fn valid_identity(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_IDENTITY_BYTES && !value.chars().any(char::is_control)
+}
+
+pub(crate) struct TargetObservation {
+    owner: Exclusions,
+    key: Key,
+}
+
+impl TargetObservation {
+    fn matches(&self, held: &BTreeMap<Key, Held>) -> bool {
+        matches!(held.get(&self.key), Some(Held::Observing(read)) if std::ptr::eq(read.as_ptr(), self))
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.matches(&self.owner.held.lock().expect("exclusion lock poisoned"))
+    }
+}
+
+impl Drop for TargetObservation {
+    fn drop(&mut self) {
+        let mut held = self.owner.held.lock().expect("exclusion lock poisoned");
+        if self.matches(&held) {
+            held.remove(&self.key);
+        }
+    }
 }
 
 struct Reservation {
@@ -202,16 +250,28 @@ mod tests {
     use super::*;
     use std::{sync::Barrier, thread};
 
+    #[track_caller]
+    fn assert_busy(result: Result<ExclusionLease, ExclusionError>) {
+        assert!(matches!(result, Err(ExclusionError::Busy)));
+    }
+
     #[test]
     fn same_target_conflicts_while_unrelated_targets_progress() {
         let exclusions = Exclusions::new();
+        let read = exclusions.observe_target("instance-a").unwrap();
+        let other_read = exclusions.observe_target("instance-a").unwrap();
+        assert!(read.current() && other_read.current());
         let first = exclusions.try_acquire(["instance-a"], []).unwrap();
-        assert!(matches!(
-            exclusions.try_acquire(["instance-a"], []),
-            Err(ExclusionError::Busy)
-        ));
+        drop(read);
+        assert!(exclusions.observe_target("instance-a").is_err());
+        assert_busy(exclusions.try_acquire(["instance-a"], []));
         let other = exclusions.try_acquire(["instance-b"], []).unwrap();
         drop(first);
+        let fresh = exclusions.observe_target("instance-a").unwrap();
+        assert!(!other_read.current());
+        drop(other_read);
+        assert!(fresh.current());
+        drop(fresh);
         assert!(exclusions.try_acquire(["instance-a"], []).is_ok());
         drop(other);
     }
@@ -219,21 +279,18 @@ mod tests {
     #[test]
     fn shared_artifact_conflict_never_partially_reserves_target() {
         let exclusions = Exclusions::new();
+        let read = exclusions.observe_target("instance-b").unwrap();
         let runtime = ArtifactKey::new("physical-library-1", "java-21");
         let first = exclusions
             .try_acquire(["instance-a"], [runtime.clone()])
             .unwrap();
-        assert!(matches!(
-            exclusions.try_acquire(["instance-b"], [runtime]),
-            Err(ExclusionError::Busy)
-        ));
+        assert_busy(exclusions.try_acquire(["instance-b"], [runtime]));
+        assert!(read.current());
         assert!(exclusions.try_acquire(["instance-b"], []).is_ok());
+        let other = ArtifactKey::new("physical-library-2", "java-21");
         assert!(
             exclusions
-                .try_acquire(
-                    std::iter::empty::<String>(),
-                    [ArtifactKey::new("physical-library-2", "java-21")],
-                )
+                .try_acquire(std::iter::empty::<String>(), [other])
                 .is_ok()
         );
         drop(first);
@@ -247,10 +304,7 @@ mod tests {
             .unwrap();
         let receipt = lease.clone();
         drop(lease);
-        assert!(matches!(
-            exclusions.try_acquire(["a", "b"], []),
-            Err(ExclusionError::Busy)
-        ));
+        assert_busy(exclusions.try_acquire(["a", "b"], []));
         drop(receipt);
         assert!(exclusions.try_acquire(["a", "b"], []).is_ok());
     }
@@ -272,12 +326,8 @@ mod tests {
     #[test]
     fn lease_belongs_only_to_its_owner() {
         let exclusions = Exclusions::new();
-        let lease = exclusions
-            .try_acquire(
-                ["instance-a"],
-                [ArtifactKey::new("physical-root", "java-21")],
-            )
-            .unwrap();
+        let artifact = ArtifactKey::new("physical-root", "java-21");
+        let lease = exclusions.try_acquire(["instance-a"], [artifact]).unwrap();
         assert!(lease.belongs_to(&exclusions.clone()));
         assert!(!lease.belongs_to(&Exclusions::new()));
     }
@@ -286,33 +336,17 @@ mod tests {
     fn sessions_share_artifacts_but_keep_exclusive_targets_and_exclude_installers() {
         let exclusions = Exclusions::new();
         let artifacts = ArtifactKey::new("library", "managed-game-artifacts");
-        let first = exclusions
-            .try_acquire_read_artifacts(["instance-a"], [artifacts.clone()])
-            .unwrap();
-        let second = exclusions
-            .try_acquire_read_artifacts(["instance-b"], [artifacts.clone()])
-            .unwrap();
-        assert!(matches!(
-            exclusions.try_acquire_read_artifacts(["instance-a"], []),
-            Err(ExclusionError::Busy)
-        ));
-        assert!(matches!(
-            exclusions.try_acquire(["instance-c"], [artifacts.clone()]),
-            Err(ExclusionError::Busy)
-        ));
+        let session = |id| exclusions.try_acquire_read_artifacts([id], [artifacts.clone()]);
+        let first = session("instance-a").unwrap();
+        let second = session("instance-b").unwrap();
+        assert_busy(exclusions.try_acquire_read_artifacts(["instance-a"], []));
+        let install = || exclusions.try_acquire(["instance-c"], [artifacts.clone()]);
+        assert_busy(install());
         drop(first);
-        assert!(matches!(
-            exclusions.try_acquire(["instance-c"], [artifacts.clone()]),
-            Err(ExclusionError::Busy)
-        ));
+        assert_busy(install());
         drop(second);
-        let installer = exclusions
-            .try_acquire(["instance-c"], [artifacts.clone()])
-            .unwrap();
-        assert!(matches!(
-            exclusions.try_acquire_read_artifacts(["instance-a"], [artifacts]),
-            Err(ExclusionError::Busy)
-        ));
+        let installer = install().unwrap();
+        assert_busy(session("instance-a"));
         assert!(exclusions.try_acquire(["instance-a"], []).is_ok());
         drop(installer);
     }
@@ -328,11 +362,10 @@ mod tests {
         let writer = exclusions
             .try_acquire(["writer"], [exclusive.clone()])
             .unwrap();
-        assert!(matches!(
+        assert_busy(
             exclusions
                 .try_acquire_read_artifacts(["candidate"], [shared.clone(), exclusive.clone()]),
-            Err(ExclusionError::Busy)
-        ));
+        );
         assert!(exclusions.try_acquire(["candidate"], []).is_ok());
         drop(reader);
         assert!(exclusions.try_acquire(["reader"], [shared.clone()]).is_ok());
@@ -341,10 +374,7 @@ mod tests {
             .try_acquire_read_artifacts(["reader"], [shared.clone()])
             .unwrap();
         let untouched = ArtifactKey::new("library", "0-untouched");
-        assert!(matches!(
-            exclusions.try_acquire(["candidate"], [untouched.clone(), shared]),
-            Err(ExclusionError::Busy)
-        ));
+        assert_busy(exclusions.try_acquire(["candidate"], [untouched.clone(), shared]));
         assert!(exclusions.try_acquire(["candidate"], [untouched]).is_ok());
         drop((reader, writer));
     }
@@ -362,30 +392,18 @@ mod tests {
             .try_acquire_read_artifacts(["instance-b"], [artifacts.clone()])
             .unwrap();
         drop((first, receipt, second));
-        assert!(matches!(
-            exclusions.try_acquire(["instance-b"], [artifacts.clone()]),
-            Err(ExclusionError::Busy)
-        ));
-        assert!(matches!(
-            exclusions.try_acquire(["instance-a"], []),
-            Err(ExclusionError::Busy)
-        ));
+        assert_busy(exclusions.try_acquire(["instance-b"], [artifacts.clone()]));
+        assert_busy(exclusions.try_acquire(["instance-a"], []));
         drop(last_receipt);
         let writer = exclusions
             .try_acquire(["instance-a", "instance-b"], [artifacts.clone()])
             .unwrap();
         let writer_receipt = writer.clone();
         drop(writer);
-        assert!(matches!(
-            exclusions.try_acquire_read_artifacts(["instance-c"], [artifacts.clone()]),
-            Err(ExclusionError::Busy)
-        ));
+        let session = || exclusions.try_acquire_read_artifacts(["instance-c"], [artifacts.clone()]);
+        assert_busy(session());
         drop(writer_receipt);
-        assert!(
-            exclusions
-                .try_acquire_read_artifacts(["instance-c"], [artifacts])
-                .is_ok()
-        );
+        assert!(session().is_ok());
     }
 
     #[test]
@@ -394,47 +412,35 @@ mod tests {
         for _ in 0..16 {
             let exclusions = Exclusions::new();
             let artifacts = ArtifactKey::new("library", "managed-game-artifacts");
-            let start = Arc::new(Barrier::new(READERS + 2));
-            let readers = (0..READERS)
-                .map(|index| {
-                    let exclusions = exclusions.clone();
-                    let artifacts = artifacts.clone();
-                    let start = Arc::clone(&start);
-                    thread::spawn(move || {
-                        start.wait();
-                        exclusions
-                            .try_acquire_read_artifacts([format!("instance-{index}")], [artifacts])
-                    })
-                })
-                .collect::<Vec<_>>();
-            let writer = {
-                let exclusions = exclusions.clone();
-                let artifacts = artifacts.clone();
-                let start = Arc::clone(&start);
-                thread::spawn(move || {
-                    start.wait();
-                    exclusions.try_acquire(["installer"], [artifacts])
-                })
+            let start = Barrier::new(READERS + 2);
+            let session = |index| {
+                start.wait();
+                exclusions
+                    .try_acquire_read_artifacts([format!("instance-{index}")], [artifacts.clone()])
             };
-            start.wait();
-            // Join results retain successful leases, so none can disappear
-            // before every contender has made its admission decision.
-            let readers = readers
-                .into_iter()
-                .map(|reader| reader.join().unwrap())
-                .collect::<Vec<_>>();
-            let writer = writer.join().unwrap();
+            let (readers, writer) = thread::scope(|scope| {
+                let readers: [_; READERS] =
+                    std::array::from_fn(|i| scope.spawn(move || session(i)));
+                let writer = scope.spawn(|| {
+                    start.wait();
+                    exclusions.try_acquire(["installer"], [artifacts.clone()])
+                });
+                start.wait();
+                // Retain every successful lease until all decisions are in.
+                (
+                    readers.map(|reader| reader.join().unwrap()),
+                    writer.join().unwrap(),
+                )
+            });
             if writer.is_ok() {
-                assert!(
-                    readers
-                        .iter()
-                        .all(|result| matches!(result, Err(ExclusionError::Busy)))
-                );
+                readers.into_iter().for_each(assert_busy);
+                drop(writer);
             } else {
-                assert!(matches!(writer, Err(ExclusionError::Busy)));
+                assert_busy(writer);
                 assert!(readers.iter().all(Result::is_ok));
+                drop(readers);
             }
-            drop((writer, readers));
+
             assert!(exclusions.try_acquire(["installer"], [artifacts]).is_ok());
         }
     }

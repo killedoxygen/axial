@@ -190,6 +190,7 @@ function harness(create = false) {
 }
 
 const createArgs = {
+  openIfCurrent: () => true,
   name: 'Fixture pack',
   selectionId: 'minecraft|1.21.4',
   icon: 'stack',
@@ -318,7 +319,7 @@ for (const readFailure of [false, true]) {
     assert.equal(result.instance, undefined);
     assert.equal(h.navigation.length, 0, 'do not navigate to a deleted instance');
     assert.equal(h.requests.filter(([method]) => method === 'POST').length, 1);
-    if (readFailure) assert.ok(h.errors.length + h.notices.filter(([, kind]) => kind === 'error').length > 0);
+    if (readFailure) assert.ok(h.errors.length + h.notices.filter(([, kind]) => kind === 'err').length > 0);
   });
 }
 

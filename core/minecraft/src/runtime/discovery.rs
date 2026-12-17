@@ -10,8 +10,8 @@ use super::model::{
     JavaRuntimeInfo, JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, RuntimeInstallState,
     RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
 };
-use super::rosetta::rosetta_required_error_for_current_host;
-use crate::launch::{JavaVersion, java_component_for_major};
+use super::rosetta::binary_requires_rosetta;
+use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
 use std::path::PathBuf;
@@ -45,9 +45,8 @@ fn list_runtime_records(cache: &ManagedRuntimeCache) -> Vec<RuntimeRecord> {
     if cache.validate_projection().is_err() {
         return Vec::new();
     }
-    let components = known_runtime_components();
     let mut results = Vec::new();
-    for component in &components {
+    for &(component, _) in JAVA_RUNTIMES {
         if let Ok(Some(runtime)) = inspect_axial_cached_runtime(cache, component)
             && runtime.install_state == RuntimeInstallState::Ready
         {
@@ -84,7 +83,7 @@ pub fn preferred_runtime_component(java_version: &JavaVersion) -> String {
 }
 
 pub fn is_known_runtime_component(value: &str) -> bool {
-    known_runtime_components().contains(&value)
+    JAVA_RUNTIMES.iter().any(|&(id, _)| id == value)
 }
 
 impl ManagedRuntimeCache {
@@ -327,17 +326,6 @@ impl ManagedRuntimeComponent {
     }
 }
 
-fn known_runtime_components() -> [&'static str; 6] {
-    [
-        "java-runtime-epsilon",
-        "java-runtime-delta",
-        "java-runtime-gamma",
-        "java-runtime-beta",
-        "java-runtime-alpha",
-        "jre-legacy",
-    ]
-}
-
 pub(super) fn resolve_component_runtime(
     cache: &ManagedRuntimeCache,
     component: &RuntimeId,
@@ -380,9 +368,7 @@ fn inspect_axial_cached_runtime(
     authority
         .validate_projection()
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    if state == RuntimeInstallState::Ready
-        && rosetta_required_error_for_current_host(&java_exe, component).is_some()
-    {
+    if state == RuntimeInstallState::Ready && binary_requires_rosetta(&java_exe) {
         return Err(JavaRuntimeLookupError::RosettaRequired {
             component: component.to_string(),
         });

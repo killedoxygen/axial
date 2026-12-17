@@ -114,7 +114,7 @@ export async function verifyArtifacts(directory, source, platform) {
     const recorded = manifest.files.filter((entry) => entry.name === item.name);
     check(recorded.length === 1 && recorded[0].role === item.role && SHA.test(recorded[0].sha256), "invalid_artifact_record");
     const file = path.join(directory, item.name);
-    const info = await regularFile(file);
+    const info = await regularFile(file, item.role === "updater" ? 512 * 1024 ** 2 : undefined);
     const sha256 = await digest(file);
     check(recorded[0].bytes === info.size && recorded[0].sha256 === sha256, "artifact_digest_mismatch");
     const checksum = path.join(directory, `${item.name}.sha256`);
@@ -148,8 +148,16 @@ export async function verifyUpdaterSignature(directory, manifest, publicKeyFile)
     for (const [artifact, sig] of [[updater.name, signature.name], ["artifacts.json", "artifacts.json.sig"]]) {
       await regularFile(path.join(directory, sig), 8192);
       const decoded = path.join(work, `${sig}.decoded`);
-      await writeFile(decoded, minisignText(await readFile(path.join(directory, sig), "utf8"), "signature"), { flag: "wx" });
+      const encoded = (await readFile(path.join(directory, sig), "utf8")).trim();
+      const packet = minisignText(encoded, "signature");
+      await writeFile(decoded, packet, { flag: "wx" });
       await exec("minisign", ["-Vm", path.resolve(directory, artifact), "-p", path.join(work, "publisher.pub"), "-x", decoded], { timeout: 60000, maxBuffer: 8192 });
+      if (artifact === updater.name) {
+        check(Buffer.from(encoded, "base64").toString("base64") === encoded, "updater_signature_not_base64");
+        const [stamp, file, version, ...extra] = packet.split(/\r?\n/)[2].split("\t");
+        check(/^trusted comment: timestamp:\d+$/.test(stamp) && file === `file:${artifact}` &&
+          version === `version:${releaseIdentity(manifest.tag).version}` && !extra.length, "signed_updater_identity_mismatch");
+      }
     }
     return { publisher_key_sha256: createHash("sha256").update(key).digest("hex"), artifact_sha256: updater.sha256 };
   } finally {

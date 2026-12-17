@@ -4,7 +4,9 @@
 
 use super::{
     logs::{LogCollector, LogEntry, LogStream},
-    outcome::{SessionExitFacts, SessionOutcome, classify_session_outcome},
+    outcome::{
+        FailureClass, LaunchEvidence, SessionExitFacts, SessionOutcome, classify_session_outcome,
+    },
     prepare::PreparedSession,
     reports::{LaunchProofRecord, LaunchProofScenario, LaunchReportStore, SessionReportInput},
 };
@@ -69,8 +71,6 @@ impl LaunchAttemptTelemetry {
     }
 
     pub(super) fn observe_startup(&self, boot: bool, has_output: bool, elapsed: Duration) -> bool {
-        // The retained runner accepts a boot marker immediately, or a live
-        // process with ordinary output after its observation window.
         if boot || has_output && elapsed >= STARTUP_OBSERVATION_TIMEOUT {
             self.complete(TelemetryLaunchOutcome::Success, None);
             return true;
@@ -216,7 +216,7 @@ impl SessionSnapshot {
         let (state, label, progress) = match self.phase {
             SessionPhase::Starting if self.process_alive => ("starting", "Starting Minecraft", 65),
             SessionPhase::Starting => ("starting", "Starting Minecraft", 25),
-            SessionPhase::Running => ("running", "Playing", 100),
+            SessionPhase::Running => ("running", "Running", 100),
             SessionPhase::Stopping => ("stopping", "Stopping Minecraft", 100),
             SessionPhase::Settling => ("stopping", "Finishing session", 100),
             SessionPhase::Unresolved => ("unresolved", "Session cleanup needs attention", 100),
@@ -297,7 +297,7 @@ pub(super) struct ObservedSettlement {
     ended_at: String,
     process: SettledProcess,
     boot_observed: bool,
-    failure_classes: Vec<super::outcome::FailureClass>,
+    failure_classes: Vec<FailureClass>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,6 +313,34 @@ pub(super) enum SettledProcess {
         was_running: bool,
         spawn_failed: bool,
     },
+}
+
+impl SettledProcess {
+    fn failures(&self, version: &str, logs: &LogCollector, stalled: bool) -> Vec<FailureClass> {
+        let mut evidence = logs.evidence().clone();
+        if stalled {
+            evidence.observe_failure(FailureClass::StartupStalled);
+        } else if evidence.pixel_format_refused
+            && matches!(
+                version,
+                "13w23b" | "13w23a" | "13w22a" | "13w21b" | "13w21a" | "13w19a" | "13w18c"
+            )
+            && matches!(
+                self,
+                Self::ChildExited {
+                    exit_code: Some(-1),
+                    stop_requested: false,
+                    signal: None,
+                    spawn_failed: false,
+                    ..
+                }
+            )
+        {
+            // These clients exit on the first refusal, without the normal display retry.
+            evidence.observe_failure(FailureClass::GraphicsUnavailable);
+        }
+        evidence.failure_classes
+    }
 }
 
 impl ObservedSettlement {
@@ -340,8 +368,7 @@ impl ObservedSettlement {
                 .iter()
                 .enumerate()
                 .any(|(index, class)| {
-                    *class == super::outcome::FailureClass::Unknown
-                        || self.failure_classes[..index].contains(class)
+                    *class == FailureClass::Unknown || self.failure_classes[..index].contains(class)
                 })
             && match self.process {
                 SettledProcess::NoChild { .. } => {
@@ -385,7 +412,7 @@ impl ObservedSettlement {
                 tree_settled: true,
                 outputs_drained: true,
             },
-            &super::outcome::LaunchEvidence {
+            &LaunchEvidence {
                 boot_observed: self.boot_observed,
                 failure_classes: self.failure_classes.clone(),
                 ..Default::default()
@@ -432,20 +459,20 @@ impl SessionEntry {
         startup_stalled: bool,
     ) -> Option<SessionOutcome> {
         let (observation, first_attempt) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut state = self.lock();
             let first_attempt = state.observation.is_none();
             if state.observation.is_none() {
-                let mut evidence = state.logs.evidence().clone();
-                if startup_stalled {
-                    evidence.observe_failure(super::outcome::FailureClass::StartupStalled);
-                }
                 state.observation = Some(ObservedSettlement {
                     version_id: self.version_id.clone(),
                     launched_at: state.snapshot.launched_at.clone(),
                     ended_at: crate::timestamp::millis(time::UtcDateTime::now()),
+                    failure_classes: process.failures(
+                        &self.version_id,
+                        &state.logs,
+                        startup_stalled,
+                    ),
                     process,
-                    boot_observed: evidence.boot_observed,
-                    failure_classes: evidence.failure_classes,
+                    boot_observed: state.logs.evidence().boot_observed,
                 });
             }
             (
@@ -471,10 +498,7 @@ impl SessionEntry {
             if !durable {
                 return None;
             }
-            self.state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .report_unavailable = true;
+            self.lock().report_unavailable = true;
         }
         Some(outcome)
     }
@@ -484,7 +508,7 @@ impl SessionEntry {
             return true;
         };
         let (report, first_attempt) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut state = self.lock();
             let first_attempt = state.report.is_none();
             if first_attempt {
                 let mut report = LaunchProofRecord::from_session(SessionReportInput {
@@ -535,7 +559,7 @@ impl SessionEntry {
     }
 
     pub(super) fn publish(&self, update: impl FnOnce(&mut SessionSnapshot)) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock();
         let before = state.snapshot.clone();
         update(&mut state.snapshot);
         state.snapshot.project();
@@ -555,7 +579,7 @@ impl SessionEntry {
     }
 
     pub(super) fn output(&self, stream: LogStream, bytes: Option<&[u8]>) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock();
         let entries = match bytes {
             Some(bytes) => state.logs.push(stream, bytes),
             None => state.logs.finish_stream(stream),
@@ -581,13 +605,17 @@ impl SessionEntry {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// (boot marker observed, any output entry) for startup observation.
-    pub(super) fn startup_evidence(&self) -> (bool, bool) {
+    /// A graphics error dialog can stay alive and print output without ever starting the game.
+    pub(super) fn startup_evidence(&self) -> Option<(bool, bool)> {
         let state = self.lock();
-        (
-            state.logs.evidence().boot_observed,
-            state.logs.has_entries(),
-        )
+        let evidence = state.logs.evidence();
+        if evidence
+            .failure_classes
+            .contains(&FailureClass::GraphicsUnavailable)
+        {
+            return None;
+        }
+        Some((evidence.boot_observed, state.logs.has_entries()))
     }
 
     pub(super) fn current(&self) -> SessionSnapshot {
@@ -671,7 +699,7 @@ impl SessionManager {
         let entry = Arc::new(SessionEntry {
             state: Mutex::new(EntryState {
                 snapshot: snapshot.clone(),
-                logs: LogCollector::new(secrets),
+                logs: LogCollector::for_version(secrets, prepared.version_id()),
                 report: None,
                 process_started: None,
                 boot_duration_ms: None,
@@ -700,10 +728,7 @@ impl SessionManager {
                     .is_empty(),
             },
         });
-        let mut registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut registry = self.registry();
         if registry.closing {
             return Err(SessionError::Closing);
         }
@@ -754,10 +779,7 @@ impl SessionManager {
         if self.tasks.status().closing {
             return None;
         }
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let registry = self.registry();
         if registry.closing {
             return None;
         }
@@ -765,10 +787,7 @@ impl SessionManager {
             .current
             .get(instance_id)
             .and_then(|id| registry.sessions.get(id))?;
-        let state = entry
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let state = entry.lock();
         if state.snapshot.phase != SessionPhase::Running
             || !state.snapshot.process_alive
             || *entry.stop.borrow()
@@ -780,10 +799,7 @@ impl SessionManager {
     }
 
     pub fn snapshot_by_session_id(&self, session_id: &str) -> Option<SessionSnapshot> {
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let registry = self.registry();
         registry
             .sessions
             .get(session_id)
@@ -792,10 +808,7 @@ impl SessionManager {
     }
 
     pub fn snapshots(&self) -> Vec<SessionSnapshot> {
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let registry = self.registry();
         registry
             .current
             .values()
@@ -809,10 +822,7 @@ impl SessionManager {
     }
 
     pub(super) fn resource_use(&self) -> (usize, u64) {
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let registry = self.registry();
         registry
             .sessions
             .values()
@@ -846,27 +856,13 @@ impl SessionManager {
 
     pub fn logs(&self, instance_id: &InstanceId) -> Vec<LogEntry> {
         self.entry(instance_id)
-            .map(|entry| {
-                entry
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .logs
-                    .entries()
-            })
+            .map(|entry| entry.lock().logs.entries())
             .unwrap_or_default()
     }
 
     pub fn logs_by_session_id(&self, session_id: &str) -> Option<Vec<LogEntry>> {
         self.entry_by_session_id(session_id)
-            .map(|entry| {
-                entry
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .logs
-                    .entries()
-            })
+            .map(|entry| entry.lock().logs.entries())
             .or_else(|| {
                 self.reports
                     .as_ref()?
@@ -879,10 +875,7 @@ impl SessionManager {
 
     pub fn subscribe_logs_by_session_id(&self, session_id: &str) -> Option<SessionLogSubscription> {
         self.entry_by_session_id(session_id).map(|entry| {
-            let state = entry
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let state = entry.lock();
             let events = entry.log_events.subscribe();
             SessionLogSubscription {
                 entries: state.logs.entries(),
@@ -912,10 +905,7 @@ impl SessionManager {
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), Vec<SessionSnapshot>> {
         let mut changes = self.subscribe_changes();
         let entries = {
-            let mut registry = self
-                .registry
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut registry = self.registry();
             registry.closing = true;
             registry.sessions.values().cloned().collect::<Vec<_>>()
         };
@@ -948,11 +938,14 @@ impl SessionManager {
         }
     }
 
-    fn entry(&self, instance_id: &InstanceId) -> Option<Arc<SessionEntry>> {
-        let registry = self
-            .registry
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn entry(&self, instance_id: &InstanceId) -> Option<Arc<SessionEntry>> {
+        let registry = self.registry();
         registry
             .current
             .get(instance_id)
@@ -961,12 +954,7 @@ impl SessionManager {
     }
 
     fn entry_by_session_id(&self, session_id: &str) -> Option<Arc<SessionEntry>> {
-        self.registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .sessions
-            .get(session_id)
-            .cloned()
+        self.registry().sessions.get(session_id).cloned()
     }
 }
 
@@ -1077,6 +1065,7 @@ pub(super) async fn finish_unstarted_for_test(
 #[cfg(test)]
 mod settlement_tests {
     use super::*;
+    use LogStream::{Stderr, Stdout};
 
     const GRAPHICS_FAILURE: &[u8] = b"<log4j:Message><![CDATA[Setting user: session-secret]]></log4j:Message>\n<log4j:Message><![CDATA[LWJGL Version: 3.3.1 build 7]]></log4j:Message>\n<log4j:Message><![CDATA[Failed to create window: ]]></log4j:Message>\n<log4j:Throwable><![CDATA[enh$a: GLFW error 65542: WGL: The driver does not appear to support OpenGL\n\tat org.lwjgl.glfw.GLFW.nglfwCreateWindow(GLFW.java:2024)\n]]></log4j:Throwable>\n";
     const FORGE_GRAPHICS_FAILURE: &[u8] = concat!(
@@ -1086,51 +1075,91 @@ mod settlement_tests {
         "<log4j:Message><![CDATA[[java.lang.ThreadGroup:uncaughtException:1052]: java.lang.RuntimeException: Failed to create the GLFW window]]></log4j:Message>\n",
     ).as_bytes();
 
-    fn collect(output: &[u8]) -> LogCollector {
-        let mut logs = LogCollector::new(vec!["session-secret".into(), "enh$a".into()]);
+    const POST_RENDER: &[u8] =
+        b"########## GL ERROR ##########\r\n@ Post render\r\n1280: Invalid enum\r\n";
+
+    const PIXEL_FAILURE: &[u8] =
+        b"Setting user: session-secret\norg.lwjgl.LWJGLException: Pixel format not accelerated\n";
+
+    const SWAP_INTERVAL: &[u8] = concat!(
+        "Setting user: session-secret\nDescription: Initializing game\n\n",
+        "org.lwjgl.opengl.OpenGLException: Invalid enum (1280)\n",
+        "\tat org.lwjgl.opengl.Util.checkGLError(Util.java:59)\n",
+        "\tat org.lwjgl.opengl.WindowsContextImplementation.setSwapInterval(WindowsContextImplementation.java:113)\n",
+    ).as_bytes();
+
+    fn collect(version: &str, output: &[u8], stream: LogStream) -> LogCollector {
+        let secrets = ["session-secret", "enh$a", "Post render"].map(str::to_owned);
+        let mut logs = LogCollector::for_version(secrets.into(), version);
         for chunk in output.chunks(31) {
-            logs.push(LogStream::Stdout, chunk);
+            logs.push(stream, chunk);
         }
         logs.finish_stream(LogStream::Stdout);
         logs.finish_stream(LogStream::Stderr);
         logs
     }
 
-    fn settlement(logs: &LogCollector) -> ObservedSettlement {
+    fn settlement(logs: &LogCollector, version: &str, code: i32) -> ObservedSettlement {
+        let process = SettledProcess::ChildExited {
+            exit_code: Some(code),
+            signal: None,
+            stop_requested: false,
+            was_running: logs.evidence().boot_observed,
+            spawn_failed: false,
+        };
         ObservedSettlement {
-            version_id: "1.20.1".into(),
+            version_id: version.into(),
             launched_at: "2026-10-13T09:00:00.000Z".into(),
             ended_at: "2026-10-13T09:00:05.000Z".into(),
-            process: SettledProcess::ChildExited {
-                exit_code: Some(0),
-                signal: None,
-                stop_requested: false,
-                was_running: true,
-                spawn_failed: false,
-            },
+            failure_classes: process.failures(version, logs, false),
+            process,
             boot_observed: logs.evidence().boot_observed,
-            failure_classes: logs.evidence().failure_classes.clone(),
         }
+    }
+
+    fn read_back(observation: &ObservedSettlement, logs: &LogCollector) -> LaunchProofRecord {
+        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
+        let reports = LaunchReportStore::new(storage).unwrap();
+        let report = LaunchProofRecord::from_session(SessionReportInput {
+            session_id: "5e78e914-6048-4497-b550-6854ab586420".into(),
+            instance_id: "3e6fa5da-7b17-47f8-b7fd-0a610923d951".into(),
+            version_id: observation.version_id.clone(),
+            launched_at: observation.launched_at.clone(),
+            ended_at: observation.ended_at.clone(),
+            outcome: observation.outcome(),
+            entries: logs.entries(),
+            exit_code: observation.exit_code(),
+            boot_duration_ms: observation.boot_observed.then_some(1),
+            logs_dropped: 0,
+        });
+        reports
+            .record(
+                report.clone(),
+                &super::super::logs::Redactor::new(Vec::new()),
+            )
+            .unwrap();
+        let saved = reports.get(&report.session_id).unwrap().unwrap();
+        assert!(observation.matches_report(&saved));
+        assert_eq!(saved.session_outcome, report.session_outcome);
+        saved
     }
 
     #[test]
     fn graphics_startup_failures_survive_redaction_and_report_readback() {
-        for (output, exit_code, boot_observed, version, redacted) in [
-            (GRAPHICS_FAILURE, 0, true, "1.20.1", true),
-            (FORGE_GRAPHICS_FAILURE, 1, false, "1.16.5", false),
+        for (stream, output, exit_code, boot_observed, version, redacted) in [
+            (Stdout, GRAPHICS_FAILURE, 0, true, "1.20.1", true),
+            (Stdout, SWAP_INTERVAL, -1, true, "1.7.2", true),
+            (Stderr, PIXEL_FAILURE, -1, true, "13w23b", true),
+            (Stdout, b"Setting user: session-secret\nDescription: Initializing game\n\norg.lwjgl.LWJGLException: Pixel format not accelerated\n", -1, true, "1.7.1", true),
+            (Stdout, POST_RENDER, 0, false, "a1.2.6", true),
+            (Stdout, POST_RENDER, 0, false, "b1.3_01", true),
+            (Stdout, b"org.lwjgl.LWJGLException: Pixel format not accelerated\norg.lwjgl.LWJGLException: Pixel format not accelerated\n", 0, false, "1.0", false),
+            (Stdout, FORGE_GRAPHICS_FAILURE, 1, false, "1.16.5", false),
         ] {
-            let logs = collect(output);
+            let logs = collect(version, output, stream);
             assert_eq!(logs.evidence().boot_observed, boot_observed);
             assert!(logs.outputs_drained());
-            let mut observation = settlement(&logs);
-            observation.version_id = version.into();
-            observation.process = SettledProcess::ChildExited {
-                exit_code: Some(exit_code),
-                signal: None,
-                stop_requested: false,
-                was_running: boot_observed,
-                spawn_failed: false,
-            };
+            let observation = settlement(&logs, version, exit_code);
             assert!(observation.validate());
             let restored: ObservedSettlement =
                 serde_json::from_slice(&serde_json::to_vec(&observation).unwrap()).unwrap();
@@ -1146,44 +1175,20 @@ mod settlement_tests {
                     "kind": "failed",
                     "reason": "startup_failed",
                     "failure_class": "graphics_unavailable",
-                    "summary": "The game could not create a window because OpenGL is unavailable."
+                    "summary": "The game could not start because OpenGL is unavailable or incompatible."
                 })
             );
             assert_eq!(wire["exit_code"], exit_code);
             assert_eq!(wire["view_model"]["terminal"], true);
             assert!(snapshot.tree_settled && snapshot.output_drained);
-            let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-            let reports = LaunchReportStore::new(storage).unwrap();
-            let report = LaunchProofRecord::from_session(SessionReportInput {
-                session_id: snapshot.session_id.clone(),
-                instance_id: snapshot.instance_id.to_string(),
-                version_id: observation.version_id.clone(),
-                launched_at: observation.launched_at.clone(),
-                ended_at: observation.ended_at.clone(),
-                outcome: snapshot.outcome.unwrap(),
-                entries: logs.entries(),
-                exit_code: Some(exit_code),
-                boot_duration_ms: boot_observed.then_some(1),
-                logs_dropped: 0,
-            });
-            reports
-                .record(
-                    report.clone(),
-                    &super::super::logs::Redactor::new(Vec::new()),
-                )
-                .unwrap();
-            let saved = reports.get(&report.session_id).unwrap().unwrap();
-            assert!(observation.matches_report(&saved));
-            assert_eq!(saved.session_outcome, report.session_outcome);
+            let saved = read_back(&observation, &logs);
+            assert_eq!(saved.session_outcome, snapshot.outcome.unwrap());
             let projected =
                 SessionSnapshot::from_report(&saved, saved.instance_id.parse().unwrap());
             let notice = serde_json::to_value(projected).unwrap()["notice"].clone();
             assert_eq!(
                 notice,
-                serde_json::json!({
-                    "message": "The game could not create a window because OpenGL is unavailable.",
-                    "tone": "err"
-                })
+                serde_json::json!({"message":wire["outcome"]["summary"], "tone":"err"})
             );
             let saved_wire = serde_json::to_string(&saved).unwrap();
             assert!(!saved_wire.contains("session-secret") && !saved_wire.contains("enh$a"));
@@ -1199,16 +1204,37 @@ mod settlement_tests {
 
     #[test]
     fn benign_xml_warnings_and_recorded_clean_history_stay_clean() {
+        for (version, output) in [
+            ("1.20.1", SWAP_INTERVAL),
+            ("1.7.1", b"Description: Initializing game\nother\norg.lwjgl.LWJGLException: Pixel format not accelerated\n"),
+            ("1.7", &SWAP_INTERVAL[..SWAP_INTERVAL.len() - 3]),
+            ("b1.6", POST_RENDER),
+            ("a1.2.6-custom", POST_RENDER),
+            ("1.20.1", POST_RENDER),
+            ("a1.2.6", b"@ Post render\n1280: Invalid enum\n"),
+            (
+                "b1.3_01",
+                b"########## GL ERROR ##########\n@ Post render\n",
+            ),
+        ] {
+            let logs = collect(version, output, Stdout);
+            assert!(logs.evidence().failure_classes.is_empty());
+        }
         for output in [
+            b"org.lwjgl.LWJGLException: Pixel format not accelerated\nSetting user: player\n".as_slice(),
             b"<log4j:Message><![CDATA[LWJGL Version: 3.3.1 build 7]]></log4j:Message>\n<log4j:Message><![CDATA[Failed to connect to authentication server]]></log4j:Message>\n<log4j:Throwable><![CDATA[java.net.ConnectException: Connection refused\n\tat com.mojang.authlib.HttpAuthenticationService.performPostRequest(HttpAuthenticationService.java:82)\n]]></log4j:Throwable>\n".as_slice(),
             b"<log4j:Message><![CDATA[LWJGL Version: 3.3.1 build 7]]></log4j:Message>\n<log4j:Message><![CDATA[Failed to create window: ]]></log4j:Message>\n<log4j:Message><![CDATA[GLFW error 65542: WGL: The driver does not appear to support OpenGL]]></log4j:Message>\n\tat org.lwjgl.glfw.GLFW.nglfwCreateWindow(GLFW.java:2024)\n".as_slice(),
         ] {
-            let logs = collect(output);
+            let logs = collect("1.20.1", output, Stdout);
             assert!(logs.evidence().failure_classes.is_empty());
-            let wire = serde_json::to_value(settlement(&logs).outcome()).unwrap();
+            let wire = serde_json::to_value(settlement(&logs, "1.20.1", 0).outcome()).unwrap();
             assert_eq!(wire["kind"], "clean");
             assert_eq!(wire["reason"], "external_user_closed");
             assert!(wire["failure_class"].is_null());
+        }
+        for (version, code) in [("13w23b", 0), ("13w23b", 1), ("13w23b-custom", -1)] {
+            let logs = collect(version, PIXEL_FAILURE, Stderr);
+            assert!(settlement(&logs, version, code).failure_classes.is_empty());
         }
         let old: ObservedSettlement = serde_json::from_value(serde_json::json!({
             "version_id": "1.20.1",
@@ -1227,32 +1253,7 @@ mod settlement_tests {
             serde_json::to_value(old.outcome()).unwrap()["kind"],
             "clean"
         );
-        let reports = LaunchReportStore::new(Arc::new(
-            crate::storage::MetadataStore::in_memory().unwrap(),
-        ))
-        .unwrap();
-        reports
-            .record(
-                LaunchProofRecord::from_session(SessionReportInput {
-                    session_id: "5e78e914-6048-4497-b550-6854ab586420".into(),
-                    instance_id: "3e6fa5da-7b17-47f8-b7fd-0a610923d951".into(),
-                    version_id: old.version_id.clone(),
-                    launched_at: old.launched_at.clone(),
-                    ended_at: old.ended_at.clone(),
-                    outcome: old.outcome(),
-                    entries: collect(GRAPHICS_FAILURE).entries(),
-                    exit_code: Some(0),
-                    boot_duration_ms: Some(1),
-                    logs_dropped: 0,
-                }),
-                &crate::launch::logs::Redactor::new(Vec::new()),
-            )
-            .unwrap();
-        let saved = reports
-            .get("5e78e914-6048-4497-b550-6854ab586420")
-            .unwrap()
-            .unwrap();
-        assert!(old.matches_report(&saved));
+        let saved = read_back(&old, &collect("1.20.1", GRAPHICS_FAILURE, Stdout));
         let snapshot = SessionSnapshot::from_report(&saved, saved.instance_id.parse().unwrap());
         assert_eq!(
             serde_json::to_value(snapshot).unwrap()["outcome"]["kind"],
@@ -1624,7 +1625,7 @@ mod tests {
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Running);
         assert_eq!(snapshot.view_model.state_id, "running");
-        assert_eq!(snapshot.view_model.label, "Playing");
+        assert_eq!(snapshot.view_model.label, "Running");
         assert!(snapshot.view_model.playing);
         assert!(!snapshot.boot_observed);
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -1659,10 +1660,9 @@ mod tests {
         let (entry, reports, worker) = start_watchdog_fixture("exec sleep 120", None).await;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
-        entry.output(
-            LogStream::Stdout,
-            Some(b"[Render thread/INFO]: LWJGL Version: 3.3.3\n"),
-        );
+        entry.output(LogStream::Stdout, Some(b"Initializing LWJGL OpenAL\n"));
+        assert!(!entry.current().boot_observed);
+        entry.output(LogStream::Stdout, Some(b"  OpenAL initialized.\r\n"));
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         let snapshot = entry.current();
@@ -1675,24 +1675,29 @@ mod tests {
 
     #[tokio::test]
     async fn startup_watchdog_and_stop_preserve_the_first_accepted_cause() {
-        use super::super::outcome::SessionExitReason;
-        for stop_first in [true, false] {
+        use super::super::outcome::SessionExitReason::{
+            LauncherStopped, StartupFailed, StartupStalled,
+        };
+        for expected in [LauncherStopped, StartupStalled, StartupFailed] {
             let (entry, reports, worker) = start_watchdog_fixture("exec sleep 120", None).await;
             tokio::time::pause();
-            if stop_first {
-                tokio::time::advance(Duration::from_secs(29)).await;
+            tokio::time::advance(Duration::from_secs(29)).await;
+            if expected == LauncherStopped {
                 entry.stop();
-                tokio::time::advance(Duration::from_secs(2)).await;
-            } else {
-                tokio::time::advance(Duration::from_secs(31)).await;
-                // Keep virtual time fixed while the owner accepts the deadline.
-                for _ in 0..100 {
-                    if entry.current().phase != SessionPhase::Starting {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+            } else if expected == StartupFailed {
+                let error = b"org.lwjgl.LWJGLException: Pixel format not accelerated\n";
+                entry.output(LogStream::Stderr, Some(error));
+                entry.output(LogStream::Stderr, Some(error));
+            }
+            tokio::time::advance(Duration::from_secs(2)).await;
+            for _ in 0..100 {
+                if entry.current().phase != SessionPhase::Starting {
+                    break;
                 }
-                assert_ne!(entry.current().phase, SessionPhase::Starting);
+                tokio::task::yield_now().await;
+            }
+            let phase = entry.current().phase;
+            if expected != LauncherStopped {
                 entry.stop();
                 entry.output(
                     LogStream::Stdout,
@@ -1700,17 +1705,11 @@ mod tests {
                 );
             }
             tokio::time::resume();
-            finish_watchdog_fixture(
-                &entry,
-                &reports,
-                worker,
-                if stop_first {
-                    SessionExitReason::LauncherStopped
-                } else {
-                    SessionExitReason::StartupStalled
-                },
-            )
-            .await;
+            finish_watchdog_fixture(&entry, &reports, worker, expected).await;
+            assert!(!matches!(
+                phase,
+                SessionPhase::Starting | SessionPhase::Running
+            ));
         }
     }
 

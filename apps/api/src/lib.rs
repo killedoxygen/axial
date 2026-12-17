@@ -41,7 +41,7 @@ use axial_app::{
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
-    storage::MetadataStore,
+    storage::{MetadataStore, StorageError},
     tasks::{Exclusions, TaskOwner, retry_until_settled},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
@@ -336,7 +336,7 @@ impl ServerHandle {
             let music = self.music.clone();
             let library = self.library.clone();
             *pending = Some(tokio::task::spawn_blocking(move || {
-                if instances.has_unsettled_effects()
+                if instances.settle_shutdown(&receipt).is_err()
                     || compositions.has_unsettled_effects()
                     || resources.has_unsettled_effects()
                 {
@@ -386,7 +386,7 @@ impl ServerHandle {
 
 pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices, StartupError> {
     start_profile(
-        configured_profile()?,
+        configured_profile("desktop")?,
         extra_origin,
         true,
         configured_telemetry(),
@@ -396,7 +396,7 @@ pub async fn start_desktop(extra_origin: Option<&str>) -> Result<DesktopServices
 
 pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices, StartupError> {
     start_profile(
-        configured_profile()?,
+        configured_profile("api")?,
         extra_origin,
         false,
         configured_telemetry(),
@@ -404,13 +404,20 @@ pub async fn start_browser(extra_origin: Option<&str>) -> Result<DesktopServices
     .await
 }
 
-fn configured_profile() -> Result<PathBuf, String> {
-    Ok(match std::env::var_os("AXIAL_PROFILE") {
-        Some(path) => PathBuf::from(path),
-        None => dirs::data_local_dir()
-            .ok_or("The application data directory is unavailable.")?
-            .join(APPLICATION_ID),
-    })
+fn configured_profile(entrypoint: &str) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("AXIAL_PROFILE") {
+        return Ok(path.into());
+    }
+    let data = dirs::data_local_dir().ok_or("The application data directory is unavailable.")?;
+    Ok(data.join(profile_name(entrypoint, cfg!(debug_assertions))))
+}
+
+fn profile_name(entrypoint: &str, development: bool) -> String {
+    if development {
+        format!("{APPLICATION_ID}.dev-{entrypoint}")
+    } else {
+        APPLICATION_ID.into()
+    }
 }
 
 fn configured_telemetry() -> Option<CollectorConfig> {
@@ -572,7 +579,13 @@ async fn start_profile_inner(
         library.restore_startup_selection(library_id)
             .map_err(|error| error.to_string())?;
         let metadata = Arc::new(MetadataStore::open(profile.root().join("metadata.sqlite"))
-            .map_err(|_| "Could not open profile metadata. Existing data has been preserved.".to_string())?);
+            .map_err(|error| match error {
+                StorageError::Busy => "Profile metadata is in use. Close other profile tools and try again.",
+                StorageError::BudgetExceeded => "The profile metadata check exceeded its limit. Try again when the disk is less busy.",
+                StorageError::Corrupt => "Profile metadata failed its integrity check. Existing data has been preserved.",
+                StorageError::WrongApplication => "The selected folder contains metadata for a different application.",
+                _ => "Could not open profile metadata. Existing data has been preserved.",
+            }.to_string())?);
         metadata.migrate(axial_app::storage::SCHEMA)
             .map_err(|_| "Could not migrate profile metadata. Existing data has been preserved.".to_string())?;
         let settings = Arc::new(SettingsStore::new_with_telemetry_identity(metadata.clone(), telemetry_for_init.export_configured())
@@ -850,7 +863,6 @@ async fn start_profile_inner(
         .merge(routes::status_router(settings.clone(), library.clone()))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
-        .merge(routes::auth::router(auth.clone()))
         .merge(routes::telemetry::router(telemetry.clone()))
         .merge(routes::update::router(updates.clone()))
         .merge(routes::instances::router(
@@ -1053,6 +1065,15 @@ fn admit_profile(requested: &Path) -> Result<AdmittedProfile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn development_profiles_are_independent_of_each_other_and_the_release() {
+        for entrypoint in ["api", "desktop"] {
+            assert_eq!(profile_name(entrypoint, false), APPLICATION_ID);
+            assert_ne!(profile_name(entrypoint, true), APPLICATION_ID);
+        }
+        assert_ne!(profile_name("api", true), profile_name("desktop", true));
+    }
 
     #[test]
     fn unresolved_profile_diagnostic_retains_safe_causes_without_error_payloads() {

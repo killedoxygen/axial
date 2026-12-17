@@ -4,8 +4,7 @@ use super::{
     credential_store::CredentialStore,
     credentials::Credentials,
     directory::AccountDirectory,
-    microsoft::MinecraftProfile,
-    model::{AccountError, MicrosoftIdentity},
+    model::AccountError,
     session::{AuthError, AuthService},
     view::ProfileRefreshResponse,
 };
@@ -23,7 +22,6 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;
 
@@ -103,50 +101,12 @@ async fn fixture() -> Fixture {
     let path = root.path().join("accounts.sqlite");
     let metadata = Arc::new(MetadataStore::open(&path).unwrap());
     let directory = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
-    let credentials = Arc::new(CredentialStore::isolated_for_tests());
-    let id = uuid::Uuid::parse_str(PROFILE)
-        .unwrap()
-        .hyphenated()
-        .to_string();
-    let expiry = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 3600;
-    let bundle = Credentials::new(
-        "synthetic-microsoft".into(),
-        None,
-        expiry,
-        "synthetic-minecraft".into(),
-        expiry,
-    )
-    .unwrap();
-    let fence = credentials.begin_change(&id, 0).await.unwrap();
-    let receipt = credentials.save(&fence, bundle.clone()).await.unwrap();
-    directory
-        .commit_microsoft(
-            0,
-            MicrosoftIdentity {
-                login_id: uuid::Uuid::new_v4().to_string(),
-                profile_id: PROFILE.into(),
-                display_name: "OldPlayer".into(),
-                credential_revision: receipt.revision(),
-                owns_minecraft_java: true,
-                profile: MinecraftProfile {
-                    id: PROFILE.into(),
-                    name: "OldPlayer".into(),
-                    skins: vec![],
-                    capes: vec![],
-                },
-            },
-        )
-        .unwrap();
-    let auth = AuthService::new(
-        directory.clone(),
-        credentials.clone(),
-        TaskOwner::new(16).unwrap(),
-    )
-    .with_profile_endpoints_for_tests(&base);
+    let tasks = TaskOwner::new(16).unwrap();
+    let credentials = Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone()));
+    let auth = AuthService::new(directory.clone(), credentials.clone(), tasks)
+        .with_profile_endpoints_for_tests(&base);
+    let initial = auth.login_fixture(PROFILE, "OldPlayer").await;
+    let bundle = auth.launch_credentials(&initial).await.unwrap();
     Fixture {
         _root: root,
         path,
@@ -162,10 +122,13 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     async fn sync(&self) -> Result<Value, AuthError> {
-        let capture = self.auth.sync_selected_profile().await?;
+        let capture = self
+            .auth
+            .sync_profile(self.directory.capture_selected()?)
+            .await?;
         let response = serde_json::to_value(ProfileRefreshResponse::synced(&capture)).unwrap();
         let text = response.to_string();
-        assert!(!text.contains("owns_minecraft_java") && !text.contains("synthetic-"));
+        assert!(!text.contains("owns_minecraft_java") && !text.contains("-OldPlayer"));
         Ok(response)
     }
 }
@@ -374,12 +337,18 @@ async fn credential_head_checks_refuse_pending_deleted_and_replaced_heads() {
         Err(AuthError::SignInRequired)
     ));
     assert!(matches!(
-        f.auth.revalidate_launch_credentials(&capture, &credentials).await,
+        f.auth
+            .revalidate_launch_credentials(&capture, &credentials)
+            .await,
         Err(AuthError::SignInRequired)
     ));
 
     // A newer published head with unchanged account metadata is refused too.
-    let replaced = f.credentials.save(&pending, f.bundle.clone()).await.unwrap();
+    let replaced = f
+        .credentials
+        .save(&pending, f.bundle.clone())
+        .await
+        .unwrap();
     assert_ne!(replaced.revision(), capture.credential_revision());
     assert!(f.auth.credential_head_matches(&capture).await.is_err());
 

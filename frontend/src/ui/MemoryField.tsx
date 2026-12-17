@@ -3,17 +3,6 @@ import { RangeSlider } from './Slider';
 import { Chip } from './Atoms';
 import { fmtMem } from './format';
 
-export function heapCeilingGb(totalGb: number): number {
-  return Math.max(2, Math.min(32, totalGb));
-}
-
-export function recommendedHeapRange(totalGb: number): [number, number] {
-  const ceiling = heapCeilingGb(totalGb);
-  const rec = getMemoryRecommendation(totalGb);
-  const recMax = Math.min(ceiling, rec.rec + 2);
-  return [Math.min(recMax, Math.max(1, rec.rec - 2)), recMax];
-}
-
 /** The smallest heap that can be set; the gauge starts here, so every block on it can be used. */
 const FLOOR_GB = 1;
 
@@ -24,21 +13,23 @@ const FLOOR_GB = 1;
 export function MemoryField({
   minGb,
   maxGb,
-  totalGb,
+  ceiling: limit,
+  recommended,
   facts,
   onChange,
   onCommit,
 }: {
   minGb: number;
   maxGb: number;
-  totalGb: number;
+  ceiling: number;
+  recommended?: [number, number];
   /** Chips that follow the readout, such as how much memory is installed. */
   facts?: ComponentChildren;
   onChange: (minGb: number, maxGb: number) => void;
   onCommit: (minGb: number, maxGb: number) => void;
 }): JSX.Element {
-  const ceiling = heapCeilingGb(totalGb);
-  const recMax = recommendedHeapRange(totalGb)[1];
+  const ceiling = Math.min(32, limit);
+  const recMax = recommended?.[1] ?? ceiling;
   const highBound = Math.min(ceiling, Math.max(recMax, ceiling * 0.75));
   const safeMin = Math.min(minGb, maxGb);
   const blocks = Math.max(1, Math.round(ceiling) - FLOOR_GB);
@@ -85,11 +76,4 @@ export function MemoryField({
       </div>
     </div>
   );
-}
-
-export function getMemoryRecommendation(totalGB: number): { rec: number; text: string } {
-  if (totalGB <= 4) return { rec: 2, text: 'Low RAM: 2 GB recommended' };
-  if (totalGB <= 8) return { rec: 4, text: '4 GB recommended' };
-  if (totalGB <= 16) return { rec: 6, text: '6 GB recommended' };
-  return { rec: 8, text: '8 GB recommended' };
 }

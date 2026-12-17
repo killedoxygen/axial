@@ -47,6 +47,17 @@ export function nativeCommands(): TauriInvokeBinding | null {
   return getTauriBinding()?.core ?? null;
 }
 
+export async function openRosettaInstaller(): Promise<boolean> {
+  const core = nativeCommands();
+  if (!core) return false;
+  try {
+    await core.invoke('open_rosetta_installer');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type NativeDragDropType = 'enter' | 'over' | 'drop' | 'leave';
 
 export interface NativeDragDropPayload {
@@ -204,14 +215,6 @@ export function onNativeDragDrop(
   });
 }
 
-export async function getNativeAppVersion(): Promise<string | null> {
-  const core = nativeCommands();
-  if (!core) return null;
-  const value = await core.invoke('app_version');
-  if (typeof value !== 'string' || !value.trim()) throw new Error('Native app version response was invalid.');
-  return value;
-}
-
 export interface NativeApiTransportBootstrap {
   base_url: string;
   capability: string;
@@ -236,42 +239,16 @@ export async function signInWithMicrosoft(): Promise<NativeMicrosoftSignInResult
   const value = await core
     .invoke('microsoft_sign_in')
     .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Microsoft sign-in could not be completed.'));
-  const record = nativeRecord(value, 'Native Microsoft sign-in');
-  if (record.status !== 'authenticated' && record.status !== 'cancelled') {
-    throw new Error('Native Microsoft sign-in response was invalid.');
-  }
-  for (const key of ['login_id', 'profile_name'] as const) {
-    if (record[key] !== undefined && record[key] !== null && typeof record[key] !== 'string') {
-      throw new Error('Native Microsoft sign-in response was invalid.');
-    }
-  }
+  const { status, login_id, profile_name, owns_minecraft_java } = nativeRecord(value, 'Native Microsoft sign-in');
   if (
-    record.owns_minecraft_java !== undefined &&
-    record.owns_minecraft_java !== null &&
-    typeof record.owns_minecraft_java !== 'boolean'
+    (status !== 'authenticated' && status !== 'cancelled') ||
+    (login_id != null && typeof login_id !== 'string') ||
+    (profile_name != null && typeof profile_name !== 'string') ||
+    (owns_minecraft_java != null && typeof owns_minecraft_java !== 'boolean')
   ) {
     throw new Error('Native Microsoft sign-in response was invalid.');
   }
-  const loginId =
-    record.login_id == null ? (record.login_id === null ? null : undefined) : nativeString(record.login_id, 'Login id');
-  const profileName =
-    record.profile_name == null
-      ? record.profile_name === null
-        ? null
-        : undefined
-      : nativeString(record.profile_name, 'Profile name');
-  const ownsMinecraftJava =
-    record.owns_minecraft_java == null
-      ? record.owns_minecraft_java === null
-        ? null
-        : undefined
-      : record.owns_minecraft_java;
-  return {
-    status: record.status,
-    login_id: loginId,
-    profile_name: profileName,
-    owns_minecraft_java: ownsMinecraftJava,
-  };
+  return { status, login_id, profile_name, owns_minecraft_java };
 }
 
 export async function requestNativeAppRestart(): Promise<boolean> {

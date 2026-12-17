@@ -13,6 +13,8 @@ import {
   type VersionRowModel,
 } from '../src/create/versions';
 import { parseVersionQuery, rankVersions } from '../src/create/search';
+import { heapGuidance } from '../src/settings/memory';
+import { gameVersionOptions } from '../src/discover/filters';
 import type { Channel, LoaderKey } from '../src/create/defaults';
 import type { CreateInstanceResponse } from '../src/generated/CreateInstanceResponse';
 import type { CreateLoaderBuildsView } from '../src/generated/CreateLoaderBuildsView';
@@ -75,7 +77,10 @@ function harness(options: { response?: CreateInstanceResponse; requestError?: Er
         queues.push(structuredClone(args));
         if (options.queueError) throw options.queueError;
       },
-      async refreshInstallQueue() {},
+      async refreshInstallQueue(...args: unknown[]) {
+        queues.push(structuredClone(args));
+        if (options.queueError) throw options.queueError;
+      },
     },
     'create/presenters': presenters,
     'create/api': apiModule('create/api.ts', call),
@@ -83,7 +88,50 @@ function harness(options: { response?: CreateInstanceResponse; requestError?: Er
   return { create, requests, added, queues, notices, navigation };
 }
 
-const args = { name: '  My instance  ', selectionId: 'minecraft|1.21.1', icon: 'stack', accent: 'verdant' };
+const args = {
+  name: '  My instance  ',
+  selectionId: 'minecraft|1.21.1',
+  icon: 'stack',
+  accent: 'verdant',
+  openIfCurrent: () => true,
+};
+
+test('a replaced or submitted version cannot create again through its old notice', () => {
+  const notices = loadSource<typeof import('../src/app/toast')>('app/toast.ts', { 'app/log': {} });
+  const confirmation = loadSource<typeof import('../src/create/confirmation')>('create/confirmation.ts', {
+    'app/toast': notices,
+    'app/habits': { habit: () => 0 },
+    'app/local-state': { local: { quietCautions: [] } },
+  });
+  let creates = 0;
+  const create = () => creates++;
+  const offer = (name: string) => {
+    assert.equal(confirmation.enterCreates(name, create), false);
+    assert.equal(notices.toasts.value.length, 1);
+    return notices.toasts.value[0]!.actions![0]!.run;
+  };
+  const old = offer('1.8.9');
+  const current = offer('a1.2.6');
+  old();
+  assert.equal(creates, 0);
+  notices.dismissToast(notices.toasts.value[0]!.id);
+  current();
+  const submitted = offer('1.12.2');
+  confirmation.dismissCreateOffer();
+  submitted();
+  assert.equal(creates, 1);
+  assert.equal(notices.toasts.value.length, 0);
+});
+
+test('a late creation updates the library without taking over a newer draft', async () => {
+  const h = harness();
+  let current = true;
+  const result = h.create.createInstance({ ...args, openIfCurrent: () => current });
+  current = false;
+  assert.equal((await result).ok, true);
+  assert.equal(h.added.length, 1);
+  assert.deepEqual(h.navigation, []);
+});
 
 test('create sends effective defaults and preserves the backend-authored launch action', async () => {
   const h = harness();
@@ -92,7 +140,7 @@ test('create sends effective defaults and preserves the backend-authored launch 
     art_seed: 108,
     window_width: 1280,
     window_height: 720,
-    jvm_preset_id: 'balanced',
+    jvm_preset_id: 'smooth',
     auto_optimize: true,
   };
   const result = await h.create.createInstance({ ...args, initialSettings });
@@ -107,7 +155,7 @@ test('create sends effective defaults and preserves the backend-authored launch 
   assert.deepEqual(result.instance?.launch_action, created().launch_action);
   assert.equal(h.added.length, 1);
   assert.deepEqual(h.navigation, [{ name: 'instance', id: 'instance-7' }]);
-  assert.deepEqual(h.notices, [['Instance created. Download queued.', 'success']]);
+  assert.deepEqual(h.notices, [['Instance created. Download queued.', 'ok']]);
 });
 
 test('blank identity drafts are rejected before any mutation', async () => {
@@ -169,7 +217,9 @@ test('a refused or failed create does not publish local success or retry the mut
     assert.equal(h.requests.length, 1);
     assert.deepEqual(h.added, []);
     assert.deepEqual(h.navigation, []);
-    assert.equal(h.notices[0]?.[1], 'error');
+    assert.deepEqual(h.queues, [[{ connectActive: true, requireInstalledState: true }]]);
+    assert.match(String(h.notices[0]?.[0]), /Check Instances/);
+    assert.equal(h.notices[0]?.[1], 'err');
   }
 });
 
@@ -193,7 +243,7 @@ test('queue connection failure cannot reopen an already completed creation', asy
   assert.deepEqual(h.navigation, [{ name: 'instance', id: 'instance-7' }]);
   assert.deepEqual(h.notices[h.notices.length - 1], [
     'Instance created, but download status could not be refreshed: Stream unavailable',
-    'error',
+    'err',
   ]);
 });
 
@@ -210,6 +260,30 @@ function row(id: string, channel: CreateVersionRow['channel']): CreateVersionRow
     disabled_reason: null,
   };
 }
+
+test('creation and discovery join a listing, retry after failure and use the same release catalog', async () => {
+  let requests = 0;
+  const catalog = loadSource<typeof import('../src/create/catalog')>('create/catalog.ts', {
+    'create/api': {
+      async createView() {
+        if (++requests === 1) throw new Error('Unavailable');
+        return { versions: [row('1.21.8', 'stable'), row('26.5', 'preview'), row('26.4', 'stable')], notices: [] };
+      },
+    },
+  });
+  catalog.listViews(['vanilla']);
+  await assert.rejects(catalog.fetchView('vanilla'), /Unavailable/);
+  assert.equal(catalog.viewsPending(['vanilla']), false);
+  catalog.listViews(['vanilla']);
+  const view = await catalog.fetchView('vanilla');
+  assert.equal(catalog.cachedView('vanilla'), view);
+  catalog.listViews(['vanilla']);
+  assert.equal(requests, 2);
+  assert.deepEqual(
+    gameVersionOptions([], view.versions).map((option) => option.value),
+    ['', '26.4', '1.21.8'],
+  );
+});
 
 test('lifecycle channels open on Release and retain Snapshot, Legacy and Unknown filters', () => {
   const rows = (
@@ -392,4 +466,22 @@ test('version search reaches every channel and keeps releases ahead of equal mat
     ['25w14a'],
   );
   assert.equal(rankVersions(rows, '').length, rows.length);
+});
+
+test('manual heap choices follow the reported limit without rewriting explicit settings', () => {
+  const host = { total_memory_mb: 65536, max_allocatable_gb: 3, recommended_min_mb: 1024, recommended_max_mb: 1024 };
+  const automatic = heapGuidance(host, { max_memory_mb: 0 });
+  assert.equal(automatic.ceiling, 3);
+  assert.deepEqual(automatic.recommended, [1, 1]);
+  assert.equal(automatic.initialMb, 1024);
+  assert.equal(heapGuidance(host, { max_memory_mb: 2048 }).initialMb, 2048);
+  assert.equal(heapGuidance(null, null).recommended, undefined);
+});
+
+test('creation warnings stay warnings after a successful request', async () => {
+  const response = created();
+  response.view_model.tone = 'warn';
+  const h = harness({ response });
+  await h.create.createInstance(args);
+  assert.deepEqual(h.notices, [['Instance created. Download queued.', 'warn']]);
 });

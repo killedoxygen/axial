@@ -1,8 +1,8 @@
 fn main() {
     const COMMANDS: &[&str] = &[
-        "app_version",
         "api_transport_bootstrap",
         "desktop_chrome",
+        "open_rosetta_installer",
         "window_minimize",
         "window_toggle_maximize",
         "window_is_maximized",

@@ -10,7 +10,7 @@ import {
   featureFlagsLoadState,
 } from '../app/flags';
 import { Sound } from '../app/sound';
-import { PRESET_HUES } from '../app/local-state';
+import { PRESET_HUES } from '../app/tokens';
 import { bootstrapState, devMode } from '../app/store';
 import { config, systemInfo } from '../settings/state';
 import { launchState, launchSessions } from '../launch/state';
@@ -19,7 +19,7 @@ import { activeDownload, downloadQueue } from '../install/queue';
 import { applyTheme, resetThemeToDefault } from '../app/theme';
 import { toast } from '../app/toast';
 import type { FlagViewModel } from '../generated/FlagViewModel';
-import type { ToastKind } from '../app/toast';
+import type { Tone } from '../generated/Tone';
 import { Button, Chip, Empty, Status, Tabs, Toggle, type TabItem } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 import { Primitives } from './Primitives';
@@ -29,7 +29,12 @@ import { route } from '../app/route';
 type LabTab = 'flags' | 'inspector' | 'playground' | 'primitives';
 type SoundKind = Parameters<typeof Sound.ui>[0];
 
-const TOAST_KINDS: ToastKind[] = ['success', 'info', 'error'];
+const TOASTS: Array<[Tone, string, string]> = [
+  ['ok', 'Success', 'Screenshot saved'],
+  ['info', 'Info', 'Skin queued for the next launch'],
+  ['warn', 'Warning', 'Some files were skipped'],
+  ['err', 'Error', 'Could not save your changes'],
+];
 
 const SOUND_KINDS: Array<{ kind: SoundKind; label: string; value?: number }> = [
   { kind: 'soft', label: 'Soft' },
@@ -85,7 +90,7 @@ function FlagsPanel({ onRetry }: { onRetry: () => void }): JSX.Element {
     if (loadState.status !== 'error') return <Status busy>Loading feature flags</Status>;
     return (
       <Empty
-        eyes="x"
+        tone="err"
         title="Could not load feature flags"
         actions={
           <Button variant="secondary" onClick={onRetry}>
@@ -147,9 +152,9 @@ function ToastPlayground(): JSX.Element {
         <div class="cp-dev-play-hint">Fire a test toast in each tone.</div>
       </div>
       <div class="cp-dev-play-actions">
-        {TOAST_KINDS.map((kind) => (
-          <Button key={kind} variant="secondary" size="sm" onClick={() => toast('Test toast', kind)}>
-            {titleCase(kind)}
+        {TOASTS.map(([tone, label, message]) => (
+          <Button key={tone} variant="secondary" size="sm" onClick={() => toast(message, tone)}>
+            {label}
           </Button>
         ))}
       </div>

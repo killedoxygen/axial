@@ -404,10 +404,8 @@ impl super::create::InstanceService {
                 journal.restored(&mut record)?;
                 return Ok(record.snapshot());
             }
-            if pristine
-                .as_ref()
-                .is_some_and(|proof| proof.revalidate().is_err())
-            {
+            // Release the validated child handles before renaming their parent on Windows.
+            if pristine.is_some_and(|proof| proof.revalidate().is_err()) {
                 journal.restored(&mut record)?;
                 return Err(DeletionError::FilesPreserved);
             }

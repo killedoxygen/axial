@@ -7,6 +7,7 @@ import { InstanceFacts } from '../ui/InstanceFacts';
 import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
 import { contentRevision } from '../content/activity';
+import { cachedView, listViews } from '../create/catalog';
 import { versions } from '../instances/state';
 import type { ContentKind } from '../generated/ContentKind';
 import { navigate } from '../app/route';
@@ -107,7 +108,15 @@ export function DiscoverView(): JSX.Element {
     if (modless && kind.value === 'mod') kind.value = 'resource_pack';
   }, [modless]);
 
-  const versionOptions = useMemo(() => gameVersionOptions(versions.value), [versions.value]);
+  const browseVersions = !instance && !fitting;
+  useEffect(() => {
+    if (browseVersions) listViews(['vanilla']);
+  }, [browseVersions]);
+  const catalog = cachedView('vanilla');
+  const versionOptions = useMemo(
+    () => gameVersionOptions(versions.value, catalog?.versions ?? []),
+    [versions.value, catalog],
+  );
 
   const searchInput: ContentSearchInput = {
     kind: currentKind,
@@ -329,7 +338,7 @@ export function DiscoverView(): JSX.Element {
 
       {error ? (
         <Empty
-          eyes="x"
+          tone="err"
           title="Search did not load"
           actions={
             <Button variant="secondary" icon="refresh" onClick={() => setAttempt((value) => value + 1)}>

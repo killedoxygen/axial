@@ -33,7 +33,13 @@ fn metadata_persists_and_preserves_foreign_key_constraints() {
                 .is_err()
         );
     }
-    let reopened = MetadataStore::open(&path).unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT id FROM parents;")
+        .unwrap();
+    let reopened = MetadataStore::open(&path);
+    drop(reader);
+    let reopened = reopened.unwrap();
     reopened.migrate(&[FIXTURE]).unwrap();
     let value: i64 = reopened
         .read(|conn| -> StorageResult<i64> {

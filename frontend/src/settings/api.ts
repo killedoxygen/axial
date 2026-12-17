@@ -7,7 +7,6 @@ import type { InterfacePreferencesReceipt } from '../generated/InterfacePreferen
 import type { InterfacePreferencesSnapshot } from '../generated/InterfacePreferencesSnapshot';
 import type { InterfacePreferencesUpdate } from '../generated/InterfacePreferencesUpdate';
 import type { SetupStatusResponse } from '../generated/SetupStatusResponse';
-import type { StatusResponse } from '../generated/StatusResponse';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
 
 export function getConfig(): Promise<ConfigView> {
@@ -16,10 +15,6 @@ export function getConfig(): Promise<ConfigView> {
 
 export function updateConfig(patch: ConfigPatch): Promise<ConfigView> {
   return request('PUT', '/config', patch);
-}
-
-export function completeOnboarding(expectedRevision: number): Promise<StatusResponse> {
-  return request('POST', '/onboarding/complete', { expected_revision: expectedRevision });
 }
 
 const preferences = '/config/interface-preferences';

@@ -644,12 +644,7 @@ impl SetupService {
     }
 
     pub async fn initialize(self: &Arc<Self>) -> InstanceResult<SetupStatusResponse> {
-        let pin = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let service = Arc::clone(self);
         let task = self
             .instances
@@ -678,22 +673,28 @@ impl SetupService {
             .map_err(|_| InstanceError::SettlementRequired)?
     }
 
+    fn admit_selection(&self, selection: &str) -> InstanceResult<crate::library::GenerationPin> {
+        if selection.trim().len() > 2048 {
+            return Err(InstanceError::InvalidInput);
+        }
+        self.admit_library()
+    }
+
+    fn admit_library(&self) -> InstanceResult<crate::library::GenerationPin> {
+        self.instances
+            .directories()
+            .library()
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)
+    }
+
     pub async fn resolve(
         self: &Arc<Self>,
         selection_id: &str,
     ) -> InstanceResult<(CreateTarget, InstallQueueRequest, Admission)> {
-        let selection_id = selection_id.trim();
-        if selection_id.len() > 2048 {
-            return Err(InstanceError::InvalidInput);
-        }
-        let pin = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_selection(selection_id)?;
         let service = Arc::clone(self);
-        let selection_id = selection_id.to_owned();
+        let selection_id = selection_id.trim().to_owned();
         self.instances
             .tasks
             .try_spawn(pin.clone(), move |cancel| async move {
@@ -832,13 +833,22 @@ impl SetupService {
         self: &Arc<Self>,
         request: CreateInstanceRequest,
     ) -> InstanceResult<CreateInstanceResponse> {
-        let (target, install, admission) = self.resolve(&request.selection_id).await?;
+        let pin = self.admit_selection(&request.selection_id)?;
         let service = Arc::clone(self);
-        let pin = admission.generation().clone();
         let work = self
             .instances
             .tasks
-            .try_spawn(admission.clone(), move |cancel| async move {
+            .try_spawn(pin.clone(), move |cancel| async move {
+                let library = pin.managed_library().map_err(|_| InstanceError::LibraryUnavailable)?;
+                let publication = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(InstanceError::Cancelled),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(90)) => return Err(InstanceError::Busy),
+                    result = library.reserve_publication() => result.map_err(|_| InstanceError::LibraryUnavailable)?,
+                };
+                let (target, install, admission) = service
+                    .resolve_admitted(request.selection_id.trim(), pin.clone(), cancel.clone())
+                    .await?;
                 let instance = service
                     .instances
                     .create(request, target, admission.clone())?
@@ -858,43 +868,35 @@ impl SetupService {
                         .map(Some),
                     Err(error) => Err(error),
                 };
-                let (install_queue, view_model) = match install_queue {
-                    Ok(None) => (
-                        None,
-                        CreateResultView {
-                            state_id: "created",
-                            tone: Tone::Ok,
-                            title: "Instance created",
-                            summary: "Instance created.",
-                            detail: None,
+                drop(publication);
+                if matches!(install_queue, Ok(Some(_))) {
+                    service.installs.resume_queued();
+                }
+                let view_model = match &install_queue {
+                    Ok(queue) => CreateResultView {
+                        state_id: "created",
+                        tone: Tone::Ok,
+                        title: "Instance created",
+                        summary: if queue.is_some() {
+                            "Instance created. Installation is queued."
+                        } else {
+                            "Instance created."
                         },
-                    ),
-                    Ok(Some(queue)) => (
-                        Some(queue),
-                        CreateResultView {
-                            state_id: "created",
-                            tone: Tone::Ok,
-                            title: "Instance created",
-                            summary: "Instance created. Installation is queued.",
-                            detail: None,
-                        },
-                    ),
-                    Err(_) => (
-                        None,
-                        CreateResultView {
-                            state_id: "created_install_unavailable",
-                            tone: Tone::Warn,
-                            title: "Instance created",
-                            summary: "Instance created. Installation could not be queued.",
-                            detail: Some("Use Install on this instance to try again."),
-                        },
-                    ),
+                        detail: None,
+                    },
+                    Err(_) => CreateResultView {
+                        state_id: "created_install_unavailable",
+                        tone: Tone::Warn,
+                        title: "Instance created",
+                        summary: "Instance created. Installation could not be queued.",
+                        detail: Some("Use Install on this instance to try again."),
+                    },
                 };
                 let versions = service.installed().await.unwrap_or_default();
                 let instance = service.enrich(instance, &versions).await;
                 Ok(CreateInstanceResponse {
                     instance,
-                    install_queue,
+                    install_queue: install_queue.ok().flatten(),
                     view_model,
                 })
             })
@@ -911,12 +913,7 @@ impl SetupService {
     }
 
     async fn installed_snapshot(&self) -> InstanceResult<crate::catalog::InstalledSnapshot> {
-        let pin = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let _library = pin
             .managed_library()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
@@ -1129,9 +1126,12 @@ impl SetupService {
             .iter()
             .find(|entry| entry.id == instance.version_id);
         let mut install_target = install_target_for_instance(&instance, version);
-        let repair_install = preflight.error.as_ref().is_some_and(|error| {
-            error.code == crate::launch::coordinator::LaunchError::InstallUnavailable
-        });
+        use crate::launch::coordinator::LaunchError;
+        use crate::runtime::model::JavaDiscoveryError::RosettaRequired;
+        use LaunchPrimaryAction::{Blocked, Install, Launch};
+        let refusal = preflight.error.as_ref().map(|error| &error.code);
+        let repair_install = refusal == Some(&LaunchError::InstallUnavailable);
+        let needs_rosetta = matches!(refusal, Some(LaunchError::RuntimeFailure(RosettaRequired)));
         let (setup_pending, setup_available) =
             match has_pending(self.instances.registry().storage(), &instance.id) {
                 Ok(pending) => (pending, true),
@@ -1154,13 +1154,13 @@ impl SetupService {
             install_target = queued_setup_target;
         }
         let action = if !setup_available {
-            LaunchPrimaryAction::Blocked
+            Blocked
         } else if launchable {
-            LaunchPrimaryAction::Launch
+            Launch
         } else if setup_pending || (repair_install && install_target.is_some()) {
-            LaunchPrimaryAction::Install
+            Install
         } else {
-            LaunchPrimaryAction::Blocked
+            Blocked
         };
         let loader_label = match instance.loader_key.as_str() {
             "fabric" => "Fabric",
@@ -1198,37 +1198,28 @@ impl SetupService {
             },
             launchable,
             launch_action: InstanceLaunchAction {
-                state_id: if setup_pending {
-                    if setup_attached {
-                        "setup_queued"
-                    } else {
-                        "setup_pending"
-                    }
-                } else if launchable {
-                    "ready"
-                } else if action == LaunchPrimaryAction::Install {
-                    "install"
-                } else {
-                    "blocked"
+                state_id: match action {
+                    _ if setup_attached => "setup_queued",
+                    _ if setup_pending => "setup_pending",
+                    Launch => "ready",
+                    Install => "install",
+                    Blocked if setup_available && needs_rosetta => "rosetta_required",
+                    Blocked => "blocked",
                 }
                 .into(),
-                label: if launchable {
-                    "Launch"
-                } else if setup_pending && !setup_attached {
-                    "Resume setup"
-                } else if action == LaunchPrimaryAction::Blocked {
-                    "Unavailable"
-                } else {
-                    "Install"
+                label: match action {
+                    Launch => "Launch",
+                    Install if setup_pending && !setup_attached => "Resume setup",
+                    Install => "Install",
+                    Blocked => "Unavailable",
                 }
                 .into(),
                 tone: if launchable { Tone::Ok } else { Tone::Warn },
                 launchable,
                 primary_action: action,
-                disabled_reason: (action == LaunchPrimaryAction::Blocked)
-                    .then(|| status_detail.clone()),
+                disabled_reason: (action == Blocked).then(|| status_detail.clone()),
             },
-            needs_install: if action == LaunchPrimaryAction::Install {
+            needs_install: if action == Install {
                 instance.version_id.clone()
             } else {
                 String::new()
@@ -1256,12 +1247,7 @@ impl SetupService {
         } else {
             Some(LoaderComponentId::parse(source).ok_or(InstanceError::InvalidInput)?)
         };
-        let pin = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let source = source.to_owned();
         let service = Arc::clone(self);
         self.instances
@@ -1378,12 +1364,7 @@ impl SetupService {
         installed
             .revalidate_for(&pin)
             .map_err(|_| InstanceError::VersionUnavailable)?;
-        let current = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let current = self.admit_library()?;
         if !installed.generation_matches(&current) {
             return Err(InstanceError::LibraryUnavailable);
         }
@@ -1447,12 +1428,7 @@ impl SetupService {
         minecraft: &str,
     ) -> InstanceResult<CreateLoaderBuildsView> {
         let component = LoaderComponentId::parse(source).ok_or(InstanceError::InvalidInput)?;
-        let pin = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let pin = self.admit_library()?;
         let source = source.to_owned();
         let minecraft = minecraft.to_owned();
         let service = Arc::clone(self);
@@ -1547,12 +1523,7 @@ impl SetupService {
                 .collect(),
         };
         admission.validate()?;
-        let current = self
-            .instances
-            .directories()
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let current = self.admit_library()?;
         if !admission.scan().generation_matches(&current) {
             return Err(InstanceError::LibraryUnavailable);
         }

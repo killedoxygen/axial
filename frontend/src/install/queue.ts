@@ -24,9 +24,8 @@ export type ActiveDownload = {
   kind: 'vanilla' | 'loader' | 'content';
   item: InstallItem;
   displayName: string;
+  /** Estimated install progress. The measured counts belong to activeStep. */
   pct: number;
-  /** Estimated whole-install fill; numeric readouts use the measured step percentage. */
-  ringPct: number;
   label: string;
   phase: string;
   activeStep: InstallProgressStepViewModel | null;
@@ -113,17 +112,15 @@ export const downloadFailures = computed<DownloadFailure[]>(() =>
   })),
 );
 
-/**
- * Each long step's share of a whole install, in the order they run. The queue reports every step from 0 to 100 on
- * its own, and an install has many short ones (publishing, log config, overlays) that carry no share here.
- */
+// Downloads overlap. Each range estimates how far a step can advance the shared meter.
 const STEP_SHARES: Record<string, [from: number, to: number]> = {
   version_json: [0, 3],
-  client: [3, 12],
+  client_jar: [3, 12],
   libraries: [12, 35],
   assets: [35, 80],
-  runtime: [80, 90],
-  java: [80, 90],
+  java_runtime: [3, 20],
+  game_publish: [80, 90],
+  loader_publish: [98, 99],
   processors: [90, 98],
   content_planning: [0, 10],
   content_download: [10, 92],
@@ -157,8 +154,7 @@ function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDow
     kind: active.kind,
     item: active.install_item,
     displayName: active.label,
-    pct: Math.max(0, Math.min(100, active.progress.progress_pct)),
-    ringPct: overall.value?.pct ?? 0,
+    pct: overall.value?.pct ?? 0,
     label: active.progress.label,
     phase: active.progress.phase_id,
     activeStep: active.progress.active_step ?? null,
@@ -230,17 +226,24 @@ export async function applyInstallQueueResponse(
   }
   const previous = queueSnapshot.value;
   if (retiredQueueEpochs.has(response.queue_epoch)) return response;
-  if (previous?.queue_epoch === response.queue_epoch) {
+  const sameEpoch = previous?.queue_epoch === response.queue_epoch;
+  if (sameEpoch) {
     if (response.revision < previous.revision) return response;
-    if (response.revision === previous.revision) {
-      await refreshInstalledState(options.requireInstalledState);
-      return response;
-    }
-    if (response.registry_revision < previous.registry_revision) {
+    if (response.revision > previous.revision && response.registry_revision < previous.registry_revision) {
       throw new Error('Install registry revision moved backwards.');
     }
   } else if (previous) {
     retiredQueueEpochs.add(previous.queue_epoch);
+  }
+
+  // A stream snapshot can arrive before the same revision's command-only warning.
+  if (options.showNotice) {
+    const notice = installQueueNoticePresentation(response.notice);
+    if (notice) toast(notice.message, notice.tone, { detail: notice.detail });
+  }
+  if (sameEpoch && response.revision === previous.revision) {
+    await refreshInstalledState(options.requireInstalledState);
+    return response;
   }
 
   batch(() => {
@@ -253,14 +256,9 @@ export async function applyInstallQueueResponse(
     }
   });
 
-  if (options.showNotice) {
-    const notice = installQueueNoticePresentation(response.notice);
-    if (notice) toast(notice.message, notice.kind);
-  }
-
   // A complete snapshot retains invalidation even when an entire operation was
   // coalesced before this client observed its active phase.
-  if (previous?.queue_epoch !== response.queue_epoch || previous.registry_revision !== response.registry_revision) {
+  if (!sameEpoch || previous.registry_revision !== response.registry_revision) {
     markContentChanged();
     if (registryRetryTimer !== undefined) clearTimeout(registryRetryTimer);
     registryRetryTimer = undefined;

@@ -14,7 +14,6 @@ use crate::{
     instances::{
         create::InstanceService,
         directory::{InstanceDirectories, Registry},
-        model::Instance,
     },
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
     storage::{MetadataStore, Migration, SCHEMA, StorageLimits},
@@ -58,7 +57,8 @@ impl Fixture {
         InstanceService::new(self.directories.clone(), self.tasks.clone())
     }
 
-    pub(crate) async fn create_instance(&self, name: &str) -> Instance {
+    #[cfg(unix)]
+    pub(crate) async fn create_instance(&self, name: &str) -> crate::instances::model::Instance {
         crate::instances::create::tests::create(&self.instances(), name).await
     }
 }

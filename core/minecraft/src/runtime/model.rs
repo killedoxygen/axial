@@ -180,9 +180,7 @@ pub enum JavaRuntimeLookupError {
     RuntimeSource(RuntimeSourceFailure),
     #[error("java runtime {component} is not available for {platform}")]
     UnsupportedPlatform { component: String, platform: String },
-    #[error(
-        "java runtime {component} needs Rosetta 2 on this Mac: run `softwareupdate --install-rosetta --agree-to-license` in Terminal"
-    )]
+    #[error("java runtime {component} needs Rosetta 2 on this Mac")]
     RosettaRequired { component: String },
     #[error("java runtime probe timed out")]
     ProbeTimedOut,
@@ -229,6 +227,30 @@ impl JavaRequirement {
                 target_arch = "aarch64"
             )),
         }
+    }
+
+    pub fn for_game(java: &JavaVersion) -> Result<Self, JavaRequirementRefusal> {
+        use crate::launch::{JAVA_RUNTIME_ALPHA, JAVA_RUNTIME_BETA, JAVA_RUNTIME_LEGACY};
+        let major = java
+            .major_version
+            .try_into()
+            .map_err(|_| JavaRequirementRefusal::InvalidVersion)?;
+        let mut requirement = Self::for_current_host(major);
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && matches!(
+                java.component.as_str(),
+                JAVA_RUNTIME_LEGACY | JAVA_RUNTIME_ALPHA | JAVA_RUNTIME_BETA
+            )
+        {
+            requirement.architecture = super::probe::JavaArchitecture::X86_64;
+        }
+        Ok(requirement)
+    }
+
+    pub fn needs_rosetta(&self) -> bool {
+        use super::rosetta::{MachOArm64Compatibility, requires_rosetta};
+        self.architecture == super::probe::JavaArchitecture::X86_64
+            && requires_rosetta(|| MachOArm64Compatibility::LacksArm64Slice)
     }
 
     /// The version alone, as published metadata states it before download.

@@ -132,6 +132,34 @@ function controls(value: unknown): Node[] {
   return [node, ...controls(node.props.children), ...controls(node.props.control), ...controls(node.props.aside)];
 }
 
+test('editing both window dimensions commits one pair and preserves an unfinished height across updates', () => {
+  const view = hooks();
+  const { WindowField } = source<typeof import('../src/ui/WindowField')>('ui/WindowField.tsx', {
+    'preact/hooks': view,
+    'ui/Atoms': { Input: 'Input' },
+    'ui/Segmented': { Segmented: 'Segmented' },
+    'ui/screen-presets': { buildWindowPresets: () => [] },
+  });
+  const writes: number[][] = [];
+  function render(width = 854) {
+    view.begin();
+    const nodes = controls(WindowField({ width, height: 480, onCommit: (...size) => writes.push(size) }));
+    view.flush();
+    const inputs = nodes.filter((node) => node.type === 'Input');
+    const leave = nodes.find((node) => node.props.onFocusOut)!.props.onFocusOut as (event: unknown) => void;
+    return {
+      edit: (index: number, value: string) => (inputs[index].props.onChange as (value: string) => void)(value),
+      blur: (inside: boolean) => leave({ currentTarget: { contains: () => inside } }),
+    };
+  }
+  render().edit(0, '5120');
+  render().blur(true);
+  assert.deepEqual(writes, []);
+  render().edit(1, '2880');
+  render(1280).blur(false);
+  assert.deepEqual(writes, [[5120, 2880]]);
+});
+
 function queue(revision = 1): InstallQueueStateResponse {
   return queueSnapshot({ queue_epoch: 'current-process', revision, registry_revision: 2, failures: [] });
 }
@@ -180,7 +208,8 @@ function harness() {
     async request(method: string, path: string, body?: Record<string, unknown>): Promise<unknown> {
       if (method === 'GET') {
         reads.push(path);
-        if (path === '/java') return { runtimes: [] };
+        if (path === '/java')
+          return { runtimes: [{ component: 'java-runtime-delta', path: '/fixture/java', source: 'managed' }] };
         if (path === '/install/queue') return currentQueue;
         if (path === '/versions') return { versions: [] };
         if (path === '/instances') return { instances: [publicInstance()], last_instance_id: instance.id };
@@ -328,18 +357,18 @@ function harness() {
   const common = {
     'preact/hooks': viewHooks,
     ui: primitive('OverrideChip', 'SettingRow', 'SettingsSection'),
-    presets: {
-      useJvmPresets: () => [],
-      normalizeJvmPreset: () => '',
-    },
-    memory: { MemoryField: 'MemoryField', recommendedHeapRange: () => [1, 4] },
+    presets: source('launch/jvm-presets.ts', {
+      'preact/hooks': viewHooks,
+      'create/catalog': { listViews() {}, cachedView: () => null },
+    }),
+    memory: { MemoryField: 'MemoryField' },
     format: {
       fmtMem: (value: number) => String(value),
       memoryGb: (value: number, fallback: number) => (value || fallback) / 1024,
     },
     store: { ...settingsState, ...instanceState },
   };
-  const memory = source<typeof import('../src/settings/memory')>('settings/memory.ts', {});
+  const memory = source<typeof import('../src/settings/memory')>('settings/memory.ts', { 'ui/format': common.format });
   const launching = source<typeof import('../src/settings/LaunchingSection')>('settings/LaunchingSection.tsx', {
     'preact/hooks': viewHooks,
     'ui/Atoms': primitive('Toggle', 'Chip'),
@@ -574,6 +603,7 @@ test('cold instance Java settings retain redacted selection and explicit edits',
           inherited ? 'Inherit global Java' : scenario === 'component' ? component : 'Custom path…',
         );
         assert.equal(chooser.options.find((option) => option.value === '')?.label, 'Inherit global Java');
+        assert.equal(chooser.options.filter((option) => option.value === component).length, 1);
         assert.equal(chooser.value, inherited ? '' : scenario === 'component' ? component : '__custom__');
         assert.equal(h.writes.length, 0, 'cold detail hydration must not write a redacted value back');
         if (inherited) {
@@ -584,6 +614,11 @@ test('cold instance Java settings retain redacted selection and explicit edits',
           await tick();
           assert.equal(h.store.config.value.java_path_override, '/fixture/global-java');
           assert.equal(h.writes.length, 0, 'opening an empty editor must retain global inheritance');
+          chooser.onChange(component);
+          await tick();
+          assert.deepEqual(h.writes, [
+            { path: `/instances/${instance.id}`, patch: { expected_revision: 6, java_path: component } },
+          ]);
         } else if (clears) {
           chooser.onChange('');
           await tick();

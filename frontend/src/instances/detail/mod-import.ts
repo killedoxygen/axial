@@ -22,7 +22,7 @@ export async function importModFiles(instanceId: string, files: File[]): Promise
       failures.length === 1
         ? failures[0]
         : `${failures[0]} ${plural(failures.length - 1, 'other file', 'other files')} also failed.`,
-      'error',
+      'err',
     );
   }
   return imported.length > 0;

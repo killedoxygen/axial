@@ -26,14 +26,14 @@ const CANDIDATES: WindowPresetSpec[] = [
 
 const DEFAULT_PRESET: WindowPresetSpec = { id: 'default', label: 'Default', w: 0, h: 0 };
 
-export async function detectMaxScreenSize(): Promise<ScreenSize> {
+function detectMaxScreenSize(): ScreenSize {
   const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
   const sw = window.screen?.width ?? 1920;
   const sh = window.screen?.height ?? 1080;
   return { w: Math.round(sw * dpr), h: Math.round(sh * dpr) };
 }
 
-export function buildWindowPresets(max: ScreenSize): WindowPresetSpec[] {
+export function buildWindowPresets(max = detectMaxScreenSize()): WindowPresetSpec[] {
   const fits = CANDIDATES.filter((p) => p.w <= max.w && p.h <= max.h);
   return [...fits, DEFAULT_PRESET];
 }

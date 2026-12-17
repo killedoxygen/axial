@@ -1,9 +1,9 @@
 mod asset_index;
 mod cancellation;
 #[cfg(test)]
-pub(crate) fn test_temp_root() -> std::path::PathBuf {
-    std::fs::canonicalize(std::env::temp_dir()).expect("canonical temporary test parent")
-}
+mod test_fs;
+#[cfg(test)]
+pub(crate) use test_fs::test_temp_root;
 
 pub mod download;
 pub mod http;

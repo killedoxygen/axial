@@ -26,11 +26,16 @@ const API_STOPPED_EVENT: &str = "axial:desktop:api-stopped";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("GDK_GL").is_none() {
-        // Create GTK's GL context before its first paint, avoiding a SHM commit
-        // after EGL explicit sync is enabled (WebKit bug 324551).
-        // SAFETY: application threads and the native runtime have not started.
-        unsafe { std::env::set_var("GDK_GL", "always") };
+    {
+        use std::env::{var, var_os};
+        let backends = var("GDK_BACKEND").unwrap_or_default();
+        let wayland = matches!(backends.split(',').next(), Some("" | "*" | "wayland"))
+            && (var_os("WAYLAND_DISPLAY").is_some() || var_os("WAYLAND_SOCKET").is_some());
+        // WebKit 324551 needs GL before Wayland's first paint. Forcing it on X11 can blank the window.
+        if wayland && var_os("GDK_GL").is_none() {
+            // SAFETY: application threads and the native runtime have not started.
+            unsafe { std::env::set_var("GDK_GL", "always") };
+        }
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -164,7 +169,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            bootstrap::app_version,
             auth::microsoft_sign_in,
             native_skin::pick_skin_file,
             native_skin::consume_skin_drop,
@@ -172,6 +176,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             native_content::pick_content_files,
             native_content::take_content_file,
             bootstrap::api_transport_bootstrap,
+            bootstrap::open_rosetta_installer,
             window::desktop_chrome,
             window::window_minimize,
             window::window_toggle_maximize,

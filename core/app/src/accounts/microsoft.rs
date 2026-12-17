@@ -52,7 +52,6 @@ pub enum MicrosoftAuthErrorKind {
     UpstreamRejected,
     UpstreamUnavailable,
     Parse,
-    MissingRefreshToken,
     MissingSessionId,
     MissingUserHash,
     InvalidCallback,
@@ -76,7 +75,7 @@ impl MicrosoftAuthError {
         }
     }
 
-    fn upstream(status: StatusCode, step: MicrosoftAuthStep) -> Self {
+    pub(super) fn upstream(status: StatusCode, step: MicrosoftAuthStep) -> Self {
         Self {
             kind: error_kind_for_status(status),
             step,
@@ -111,9 +110,6 @@ impl MicrosoftAuthError {
                 "Microsoft sign-in services are unavailable"
             }
             MicrosoftAuthErrorKind::Parse => "failed to parse Microsoft sign-in response",
-            MicrosoftAuthErrorKind::MissingRefreshToken => {
-                "Microsoft sign-in needs re-verification"
-            }
             MicrosoftAuthErrorKind::MissingSessionId => {
                 "Microsoft sign-in response missed a session id"
             }
@@ -171,12 +167,7 @@ pub struct MicrosoftLoginFlow {
 
 impl fmt::Debug for MicrosoftLoginFlow {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("MicrosoftLoginFlow")
-            .field("verifier", &"[redacted]")
-            .field("session_id", &"[redacted]")
-            .field("auth_request_uri", &"[redacted]")
-            .finish()
+        formatter.write_str("MicrosoftLoginFlow([redacted])")
     }
 }
 
@@ -206,30 +197,15 @@ pub async fn begin_login() -> Result<MicrosoftLoginFlow, MicrosoftAuthError> {
     })
 }
 
-pub async fn finish_login(
+pub(super) async fn finish_login(
     flow: MicrosoftLoginFlow,
     callback: &url::Url,
 ) -> Result<MicrosoftMinecraftSession, MicrosoftAuthError> {
     let code = validate_callback(callback, &flow.state)?;
     let oauth = oauth_token(&code, &flow.verifier).await?;
-    minecraft_session_from_oauth(oauth, &flow.device_pair, Some(&flow.session_id)).await
-}
-
-pub async fn refresh_login(
-    refresh_token: &str,
-) -> Result<MicrosoftMinecraftSession, MicrosoftAuthError> {
-    if refresh_token.trim().is_empty() {
-        return Err(MicrosoftAuthError::new(
-            MicrosoftAuthErrorKind::MissingRefreshToken,
-            MicrosoftAuthStep::OAuthRefresh,
-        ));
-    }
-    let mut oauth = oauth_refresh(refresh_token).await?;
-    if oauth.refresh_token.is_none() {
-        oauth.refresh_token = Some(refresh_token.to_owned());
-    }
-    let device_pair = DeviceTokenPair::new(oauth.current_date).await?;
-    minecraft_session_from_oauth(oauth, &device_pair, None).await
+    let game =
+        minecraft_session_from_oauth(&oauth, &flow.device_pair, Some(&flow.session_id)).await?;
+    Ok(MicrosoftMinecraftSession { oauth, game })
 }
 
 #[derive(Clone)]
@@ -383,23 +359,24 @@ pub struct MinecraftCape {
 }
 
 /// Private provider result. Credentials are neither serializable nor debug printable.
-pub struct MicrosoftMinecraftSession {
-    pub(crate) microsoft_access_token: String,
-    pub(crate) microsoft_refresh_token: Option<String>,
-    pub(crate) microsoft_expires_at: u64,
-    pub(crate) minecraft_access_token: String,
-    pub(crate) minecraft_expires_at: u64,
+pub(super) struct MicrosoftMinecraftSession {
+    pub oauth: OAuthToken,
+    pub game: MinecraftSession,
+}
+
+pub(super) struct MinecraftSession {
+    pub access_token: String,
+    pub expires_at: u64,
     pub profile: MinecraftProfile,
 }
 
-#[derive(Debug)]
-struct DeviceTokenPair {
+pub(super) struct DeviceTokenPair {
     token: DeviceToken,
     key: DeviceProofKey,
 }
 
 impl DeviceTokenPair {
-    async fn new(current_date: UtcDateTime) -> Result<Self, MicrosoftAuthError> {
+    pub(super) async fn new(current_date: UtcDateTime) -> Result<Self, MicrosoftAuthError> {
         let key = DeviceProofKey::new()?;
         let token = device_token(&key, current_date).await?;
         Ok(Self { token, key })
@@ -411,18 +388,6 @@ struct DeviceProofKey {
     signing_key: SigningKey,
     x: String,
     y: String,
-}
-
-impl fmt::Debug for DeviceProofKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("DeviceProofKey")
-            .field("id", &self.id)
-            .field("signing_key", &"[redacted]")
-            .field("x", &self.x)
-            .field("y", &self.y)
-            .finish()
-    }
 }
 
 impl DeviceProofKey {
@@ -437,35 +402,23 @@ impl DeviceProofKey {
         };
         let public_key = VerifyingKey::from(&signing_key);
         let encoded_point = public_key.to_sec1_point(false);
-        let x = encoded_point
-            .x()
-            .map(|value| URL_SAFE_NO_PAD.encode(value))
-            .ok_or_else(|| {
-                MicrosoftAuthError::new(
-                    MicrosoftAuthErrorKind::Parse,
-                    MicrosoftAuthStep::DeviceToken,
-                )
-            })?;
-        let y = encoded_point
-            .y()
-            .map(|value| URL_SAFE_NO_PAD.encode(value))
-            .ok_or_else(|| {
-                MicrosoftAuthError::new(
-                    MicrosoftAuthErrorKind::Parse,
-                    MicrosoftAuthStep::DeviceToken,
-                )
-            })?;
+        let (Some(x), Some(y)) = (encoded_point.x(), encoded_point.y()) else {
+            return Err(MicrosoftAuthError::new(
+                MicrosoftAuthErrorKind::Parse,
+                MicrosoftAuthStep::DeviceToken,
+            ));
+        };
 
         Ok(Self {
             id: Uuid::new_v4(),
             signing_key,
-            x,
-            y,
+            x: URL_SAFE_NO_PAD.encode(x),
+            y: URL_SAFE_NO_PAD.encode(y),
         })
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct DeviceToken {
     token: String,
@@ -473,34 +426,34 @@ struct DeviceToken {
     display_claims: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct RedirectUri {
     msa_oauth_redirect: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: u64,
 }
 
-struct OAuthToken {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_in: u64,
-    current_date: UtcDateTime,
+pub(super) struct OAuthToken {
+    pub(super) access_token: String,
+    pub(super) refresh_token: Option<String>,
+    pub(super) expires_at: u64,
+    pub(super) current_date: UtcDateTime,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct SisuAuthorize {
     title_token: DeviceToken,
     user_token: DeviceToken,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct MinecraftTokenResponse {
     access_token: String,
     expires_in: Option<u64>,
@@ -599,66 +552,67 @@ async fn sisu_authenticate(
 }
 
 async fn oauth_token(code: &str, verifier: &str) -> Result<OAuthToken, MicrosoftAuthError> {
-    let client = auth_client()?;
-    let response = client
-        .post(MICROSOFT_TOKEN_ENDPOINT)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .form(&[
-            ("client_id", MICROSOFT_CLIENT_ID),
+    exchange_token(
+        MicrosoftAuthStep::OAuthToken,
+        &[
             ("code", code),
             ("code_verifier", verifier),
             ("grant_type", "authorization_code"),
-            ("redirect_uri", MICROSOFT_AUTH_REDIRECT_URL),
-            ("scope", REQUESTED_SCOPE),
-        ])
-        .send()
-        .await
-        .map_err(|error| MicrosoftAuthError::request(error, MicrosoftAuthStep::OAuthToken))?;
-
-    let current_date = get_date_header(response.headers());
-    let body: OAuthTokenResponse = parse_response(response, MicrosoftAuthStep::OAuthToken).await?;
-
-    Ok(OAuthToken {
-        access_token: body.access_token,
-        refresh_token: body.refresh_token,
-        expires_in: body.expires_in,
-        current_date,
-    })
+        ],
+    )
+    .await
 }
 
-async fn oauth_refresh(refresh_token: &str) -> Result<OAuthToken, MicrosoftAuthError> {
-    let client = auth_client()?;
-    let response = client
-        .post(MICROSOFT_TOKEN_ENDPOINT)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .form(&[
-            ("client_id", MICROSOFT_CLIENT_ID),
+pub(super) async fn oauth_refresh(refresh_token: &str) -> Result<OAuthToken, MicrosoftAuthError> {
+    let mut oauth = exchange_token(
+        MicrosoftAuthStep::OAuthRefresh,
+        &[
             ("refresh_token", refresh_token),
             ("grant_type", "refresh_token"),
-            ("redirect_uri", MICROSOFT_AUTH_REDIRECT_URL),
-            ("scope", REQUESTED_SCOPE),
-        ])
+        ],
+    )
+    .await?;
+    if oauth.refresh_token.is_none() {
+        oauth.refresh_token = Some(refresh_token.to_owned());
+    }
+    Ok(oauth)
+}
+
+async fn exchange_token(
+    step: MicrosoftAuthStep,
+    grant: &[(&str, &str)],
+) -> Result<OAuthToken, MicrosoftAuthError> {
+    let mut fields = vec![
+        ("client_id", MICROSOFT_CLIENT_ID),
+        ("redirect_uri", MICROSOFT_AUTH_REDIRECT_URL),
+        ("scope", REQUESTED_SCOPE),
+    ];
+    fields.extend_from_slice(grant);
+    let response = auth_client()?
+        .post(MICROSOFT_TOKEN_ENDPOINT)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(&fields)
         .send()
         .await
-        .map_err(|error| MicrosoftAuthError::request(error, MicrosoftAuthStep::OAuthRefresh))?;
-
+        .map_err(|error| MicrosoftAuthError::request(error, step))?;
     let current_date = get_date_header(response.headers());
-    let body: OAuthTokenResponse =
-        parse_response(response, MicrosoftAuthStep::OAuthRefresh).await?;
-
+    let body: OAuthTokenResponse = parse_response(response, step).await?;
+    if body.expires_in == 0 || body.access_token.trim().is_empty() {
+        return Err(MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step));
+    }
     Ok(OAuthToken {
         access_token: body.access_token,
         refresh_token: body.refresh_token,
-        expires_in: body.expires_in,
+        expires_at: super::session::now_seconds().saturating_add(body.expires_in),
         current_date,
     })
 }
 
-async fn minecraft_session_from_oauth(
-    oauth: OAuthToken,
+pub(super) async fn minecraft_session_from_oauth(
+    oauth: &OAuthToken,
     device_pair: &DeviceTokenPair,
     session_id: Option<&str>,
-) -> Result<MicrosoftMinecraftSession, MicrosoftAuthError> {
+) -> Result<MinecraftSession, MicrosoftAuthError> {
     let SignedRequestResponse {
         body: authorized,
         current_date,
@@ -672,22 +626,19 @@ async fn minecraft_session_from_oauth(
     .await?;
     let xsts = xsts_authorize(&authorized, device_pair, current_date).await?;
     let minecraft = minecraft_token(&xsts).await?;
+    let now = super::session::now_seconds();
     let profile = ProfileClient::default()
         .owned_profile(&minecraft.access_token)
         .await?;
-    if oauth.access_token.trim().is_empty() || minecraft.access_token.trim().is_empty() {
+    if minecraft.access_token.trim().is_empty() || minecraft.expires_in == Some(0) {
         return Err(MicrosoftAuthError::new(
             MicrosoftAuthErrorKind::Parse,
             MicrosoftAuthStep::MinecraftToken,
         ));
     }
-    let now = UtcDateTime::now().unix_timestamp().max(0) as u64;
-    Ok(MicrosoftMinecraftSession {
-        microsoft_access_token: oauth.access_token,
-        microsoft_refresh_token: oauth.refresh_token,
-        microsoft_expires_at: now.saturating_add(oauth.expires_in),
-        minecraft_access_token: minecraft.access_token,
-        minecraft_expires_at: now.saturating_add(
+    Ok(MinecraftSession {
+        access_token: minecraft.access_token,
+        expires_at: now.saturating_add(
             minecraft
                 .expires_in
                 .unwrap_or(MINECRAFT_ACCESS_TOKEN_EXPIRES_IN),
@@ -996,6 +947,7 @@ pub fn validate_profile(profile: &MinecraftProfile) -> Result<(), MicrosoftAuthE
         || !super::model::is_name_text(&profile.name)
         || profile.skins.len() > 128
         || profile.capes.len() > 128
+        || serde_json::to_vec(profile).map_or(true, |bytes| bytes.len() > 131_072)
     {
         return Err(MicrosoftAuthError::new(
             MicrosoftAuthErrorKind::Parse,

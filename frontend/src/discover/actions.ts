@@ -21,7 +21,7 @@ export async function addToInstance(
     plan = await planContent({ kind: 'instance', instance_id: instanceId }, selections);
   } catch (error) {
     const message = errMessage(error);
-    toast(message, 'error');
+    toast(message, 'err');
     return { status: 'failed', error: message };
   }
 
@@ -51,12 +51,12 @@ export async function commitInstall(
     await applyInstallQueueResponse(queue, { showNotice: true, connectActive: true });
   } catch (error) {
     const message = errMessage(error);
-    toast(message, 'error');
+    toast(message, 'err');
     return { status: 'failed', error: message };
   }
 
   const extra = plan ? plan.items.filter((item) => item.reason === 'dependency' && !item.already_installed).length : 0;
   const suffix = extra > 0 ? ` with ${plural(extra, 'dependency', 'dependencies')}` : '';
-  toast(`Queued ${label}${suffix}`, 'success');
+  toast(`Queued ${label}${suffix}`, 'info');
   return { status: 'queued', plan };
 }

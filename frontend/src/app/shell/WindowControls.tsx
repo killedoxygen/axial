@@ -43,7 +43,7 @@ export function WindowControls(): JSX.Element | null {
   }, [drawn]);
 
   if (!drawn) return null;
-  const report = (error: unknown): void => toast(errMessage(error), 'error');
+  const report = (error: unknown): void => void toast(errMessage(error), 'err');
 
   return (
     <div class="cp-winctrls cp-nodrag">

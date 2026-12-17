@@ -162,20 +162,17 @@ impl Tree {
         let Some(group) = self.group else {
             return Ok(true);
         };
-        // A member alive at the first proof could fork before dying, so a
-        // zombie-only group must be proven twice around a fresh SIGKILL.
-        for _ in 0..2 {
+        // Never kill a live descendant just to check settlement. Confirm a
+        // zombie-only group twice around SIGKILL in case a member forked.
+        for confirm in [false, true] {
             match rustix::process::test_kill_process_group(group) {
                 Err(rustix::io::Errno::SRCH) => break,
-                Ok(()) => self.terminate()?,
+                Ok(()) if confirm => self.terminate()?,
                 // Darwin reports EPERM for a group holding only zombies.
-                Err(rustix::io::Errno::PERM) => {}
+                Ok(()) | Err(rustix::io::Errno::PERM) => {}
                 Err(error) => return Err(error.into()),
             }
-            if self.group.is_none() {
-                break;
-            }
-            if !group_has_only_zombies(group)? {
+            if self.group.is_some() && !group_has_only_zombies(group)? {
                 return Ok(false);
             }
         }
@@ -464,7 +461,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(!process.tree_settled().unwrap());
+        for _ in 0..2 {
+            assert!(!process.tree_settled().unwrap());
+        }
         settle(&mut process).await;
     }
 

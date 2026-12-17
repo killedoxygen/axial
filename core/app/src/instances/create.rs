@@ -20,11 +20,11 @@ use crate::{
     telemetry::{Telemetry, TelemetryEvent, TelemetryLoader},
 };
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use ts_rs::TS;
 
 pub(super) const INITIAL_DIRECTORIES: [&str; 7] = [
     "mods",
@@ -262,13 +262,38 @@ impl InstanceService {
     pub fn registry(&self) -> &Registry {
         self.directories.registry()
     }
+    fn admissions(&self) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
+        self.admissions
+            .lock()
+            .expect("instance admissions lock poisoned")
+    }
+
     pub fn has_unsettled_effects(&self) -> bool {
-        !self.retained.is_settled(BTreeMap::is_empty)
-            || !self
-                .admissions
-                .lock()
-                .expect("instance admissions lock poisoned")
-                .is_empty()
+        !self.retained.is_settled(BTreeMap::is_empty) || !self.admissions().is_empty()
+    }
+
+    pub fn settle_shutdown(&self, receipt: &crate::tasks::ShutdownReceipt) -> InstanceResult<()> {
+        if !receipt.belongs_to(&self.tasks) {
+            return Err(InstanceError::Busy);
+        }
+        if !self.admissions().is_empty() {
+            // A refused directory move can leave only the durable creation and its lease.
+            for PendingCreation {
+                instance_id: id, ..
+            } in self.pending()?
+            {
+                let held = self.admissions().get(&id).cloned();
+                if let Some(admission) = held {
+                    self.for_operation(id.clone())
+                        .recover_creation_inner(&id, &admission.pin)?;
+                    self.admissions().remove(&id);
+                }
+            }
+        }
+        if self.has_unsettled_effects() {
+            return Err(InstanceError::SettlementRequired);
+        }
+        Ok(())
     }
 
     /// Durable intent remains a reset blocker even when all native work is
@@ -306,17 +331,12 @@ impl InstanceService {
     }
 
     pub(crate) fn hold_admission(&self, id: InstanceId, pin: GenerationPin, lease: ExclusionLease) {
-        self.admissions
-            .lock()
-            .expect("instance admissions lock poisoned")
+        self.admissions()
             .insert(id, PendingAdmission { pin, lease });
     }
 
     pub(crate) fn retained_admission(&self, id: &InstanceId) -> Option<PendingAdmission> {
-        self.admissions
-            .lock()
-            .expect("instance admissions lock poisoned")
-            .remove(id)
+        self.admissions().remove(id)
     }
 
     pub(crate) fn settle_effects(&self) -> InstanceResult<()> {
@@ -646,9 +666,7 @@ impl InstanceService {
             .tasks
             .try_spawn((pin.clone(), lease.clone()), move |_cancel| async move {
                 tokio::task::spawn_blocking(move || {
-                    let result = service
-                        .settle_effects()
-                        .and_then(|()| service.recover_creation_inner(&id, &pin));
+                    let result = service.recover_creation_inner(&id, &pin);
                     if result.is_err() && pending {
                         service.hold_admission(id, pin, lease);
                     }
@@ -673,6 +691,7 @@ impl InstanceService {
         id: &InstanceId,
         pin: &GenerationPin,
     ) -> InstanceResult<Option<Instance>> {
+        self.settle_effects()?;
         let (json, stage_name, receipt, park_receipt, phase, performance_witness) = self.registry().storage().read(|db| -> InstanceResult<_> {
             db.query_row("SELECT record_json,stage_name,directory_receipt,park_receipt,phase,performance_witness FROM instance_creations WHERE instance_id=?1",
                 [id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?,
@@ -776,22 +795,20 @@ impl InstanceService {
             .map_err(|_| InstanceError::SettlementRequired)?;
         crate::composition::duplicate::verify_recovered(&canonical, performance_witness.as_deref())
             .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-        let committed = self
-            .registry()
-            .storage()
-            .transaction(|tx| -> InstanceResult<_> {
-                let committed = self.registry().commit_reserved(tx, &record, &receipt)?;
-                let completed = tx.execute(
-                    "UPDATE instance_creations SET phase='complete' WHERE instance_id=?1",
-                    [id.as_str()],
-                )?;
-                if completed != 1 {
-                    return Err(InstanceError::Conflict);
-                }
-                Ok(committed)
-            })?;
+        self.commit_creation(&record, &receipt).map(Some)
+    }
+
+    fn commit_creation(&self, record: &InstanceRecord, receipt: &str) -> InstanceResult<Instance> {
+        let committed = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
+            let committed = self.registry().commit_reserved(tx, record, receipt)?;
+            let changed = tx.execute(
+                "UPDATE instance_creations SET phase='complete' WHERE instance_id=?1 AND phase IN ('ready','published')",
+                [record.instance.id.as_str()],
+            )?;
+            (changed == 1).then_some(committed).ok_or(InstanceError::Conflict)
+        })?;
         self.emit_created(&committed.instance);
-        Ok(Some(public_instance(committed.instance)))
+        Ok(public_instance(committed.instance))
     }
 
     pub fn create(
@@ -936,7 +953,6 @@ impl InstanceService {
         let parent = self.ensure_parent(&pin)?;
         let stage_name = PortableName::new_exact(&format!("stage-{}", instance.id))
             .map_err(|_| InstanceError::InvalidId)?;
-        let archive = setup.as_ref().and_then(|setup| setup.archive.clone());
         let record = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
             let record = match &source {
                 Some(DuplicateSource { source, .. }) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
@@ -947,7 +963,7 @@ impl InstanceService {
                 WHERE instance_creations.phase='cancelled'",
                 params![record.instance.id.as_str(), serde_json::to_string(&record).map_err(|_| InstanceError::InvalidInput)?, stage_name.as_str()])?;
             if changed != 1 { return Err(InstanceError::Conflict); }
-            if let Some(setup) = setup {
+            if let Some(setup) = &setup {
                 if setup.request_json.len() > 4 * 1024 * 1024 { return Err(InstanceError::InvalidInput); }
                 tx.execute("INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')",
                     params![record.instance.id.as_str(), setup.plan_id, setup.request_json])?;
@@ -1011,13 +1027,22 @@ impl InstanceService {
                         &PortableName::new_exact(name).expect("fixed portable name"),
                     )?;
                 }
-                if let Some(archive) = &archive {
-                    super::copy::write_file(
-                        self,
-                        &stage,
-                        &super::from_pack::stored_archive_name(),
-                        archive,
-                    )?;
+                if let Some(archive) = setup.as_ref().and_then(|s| s.archive.as_deref()) {
+                    let name = super::from_pack::stored_archive_name();
+                    super::copy::write_file(self, &stage, &name, archive)?;
+                } else if setup.is_none() {
+                    let defaults = match record.instance.version_id.as_str() {
+                        "1.21.11-pre1" => Some(""), // MC-304369: first-run preset crash
+                        // MC-307320: missing Vulkan surface extensions bypass the OpenGL fallback.
+                        #[cfg(windows)]
+                        "26.2-snapshot-1" => Some("preferredGraphicsBackend:\"opengl\"\n"),
+                        _ => None,
+                    };
+                    if let Some(defaults) = defaults {
+                        let name =
+                            PortableName::new_exact("options.txt").expect("fixed portable name");
+                        super::copy::write_file(self, &stage, &name, defaults.as_bytes())?;
+                    }
                 }
             }
             if cancel.is_cancelled() {
@@ -1039,22 +1064,7 @@ impl InstanceService {
                     .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
             }
             self.creation_phase(&record, "published", None, None)?;
-            let committed = self
-                .registry()
-                .storage()
-                .transaction(|tx| -> InstanceResult<_> {
-                    let committed = self.registry().commit_reserved(tx, &record, &receipt)?;
-                    let completed = tx.execute(
-                        "UPDATE instance_creations SET phase='complete' WHERE instance_id=?1",
-                        [record.instance.id.as_str()],
-                    )?;
-                    if completed != 1 {
-                        return Err(InstanceError::Conflict);
-                    }
-                    Ok(committed)
-                })?;
-            self.emit_created(&committed.instance);
-            Ok(public_instance(committed.instance))
+            self.commit_creation(&record, &receipt)
         })();
         if result.is_err() && !ready && self.settle_effects().is_ok() {
             if let Err(error) = self.cancel_reserved(&record, &parent, stage.clone()) {
@@ -1145,8 +1155,10 @@ impl InstanceService {
             return Err(InstanceError::SettlementRequired);
         }
         self.registry().storage().transaction(|tx| -> InstanceResult<()> {
-            tx.execute("UPDATE instance_creations SET phase='cancelling',park_receipt=?2 WHERE instance_id=?1",
-                params![record.instance.id.as_str(), plan.receipt().encode()])?;
+            if tx.execute("UPDATE instance_creations SET phase='cancelling',park_receipt=?2 WHERE instance_id=?1 AND phase IN ('building','cancelling')",
+                params![record.instance.id.as_str(), plan.receipt().encode()])? != 1 {
+                return Err(InstanceError::Conflict);
+            }
             Ok(())
         })?;
         let (park, pin) = plan.execute().into_parts();
@@ -1199,11 +1211,11 @@ impl InstanceService {
                 "DELETE FROM instance_setups WHERE instance_id=?1",
                 [record.instance.id.as_str()],
             )?;
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE instance_creations SET phase='cancelled' WHERE instance_id=?1",
                 [record.instance.id.as_str()],
             )?;
-            Ok(())
+            (changed == 1).then_some(()).ok_or(InstanceError::Conflict)
         })
     }
 }
@@ -1353,7 +1365,9 @@ pub(crate) mod tests {
         let admitted = service.directories.admit(&instance.id).unwrap();
         admitted.validate_current().unwrap();
         assert_eq!(admitted.record().directory_name, instance.id.as_str());
-        assert!(payload_path(&service, &instance.id).join("mods").is_dir());
+        let path = payload_path(&service, &instance.id);
+        assert!(path.join("mods").is_dir());
+        assert!(!path.join("options.txt").exists());
         assert!(service.pending().unwrap().is_empty());
         assert!(matches!(
             service
@@ -1530,10 +1544,34 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn duplicate_copies_independent_user_bytes_and_leaves_logs_and_screenshots_empty() {
+        check_duplicate("1.21.11-pre1", Some("")).await;
+        check_duplicate(
+            "26.2-snapshot-1",
+            cfg!(windows).then_some("preferredGraphicsBackend:\"opengl\"\n"),
+        )
+        .await;
+    }
+
+    async fn check_duplicate(version: &str, initial: Option<&str>) {
         let (_root, service) = fixture();
-        let source = create(&service, "Source").await;
+        let mut request = request("Source");
+        request.selection_id = format!("vanilla|{version}");
+        let target = CreateTarget {
+            selection_id: request.selection_id.clone(),
+            version_id: version.into(),
+            minecraft_version: version.into(),
+            ..target()
+        };
+        let admission = service.creation_admission_for_tests().await.unwrap();
+        let task = service.create(request, target, admission).unwrap();
+        let source = task.join().await.unwrap().unwrap();
         let source_path = payload_path(&service, &source.id);
-        std::fs::write(source_path.join("options.txt"), b"music:0.5").unwrap();
+        let options = source_path.join("options.txt");
+        assert_eq!(options.try_exists().unwrap(), initial.is_some());
+        if let Some(initial) = initial {
+            assert_eq!(std::fs::read_to_string(&options).unwrap(), initial);
+        }
+        std::fs::write(&options, b"music:0.5").unwrap();
         std::fs::write(source_path.join("mods/example.jar"), b"independent mod").unwrap();
         std::fs::create_dir(source_path.join("saves/World")).unwrap();
         std::fs::write(source_path.join("saves/World/level.dat"), b"valuable world").unwrap();
@@ -1556,22 +1594,15 @@ pub(crate) mod tests {
             std::fs::read(copied_path.join("mods/example.jar")).unwrap(),
             b"independent mod"
         );
-        assert_eq!(
-            std::fs::read_dir(copied_path.join("logs")).unwrap().count(),
-            0
-        );
-        assert_eq!(
-            std::fs::read_dir(copied_path.join("screenshots"))
-                .unwrap()
-                .count(),
-            0
-        );
+        for name in ["logs", "screenshots"] {
+            let entries = std::fs::read_dir(copied_path.join(name)).unwrap();
+            assert_eq!(entries.count(), 0);
+        }
+        let copied_options = copied_path.join("options.txt");
+        assert_eq!(std::fs::read(&copied_options).unwrap(), b"music:0.5");
         assert!(!copied_path.join("servers.dat").exists());
-        std::fs::write(copied_path.join("options.txt"), b"music:0.0").unwrap();
-        assert_eq!(
-            std::fs::read(source_path.join("options.txt")).unwrap(),
-            b"music:0.5"
-        );
+        std::fs::write(copied_options, b"music:0.0").unwrap();
+        assert_eq!(std::fs::read(options).unwrap(), b"music:0.5");
     }
 
     #[cfg(unix)]
@@ -2046,9 +2077,7 @@ pub(crate) mod tests {
         assert!(service.registry().pending().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn interrupted_ready_publication_replays_only_the_saved_directory_witness() {
-        let (_root, service) = fixture();
+    fn interrupted_creation(service: &InstanceService, phase: &str) -> InstanceId {
         let pin = service.directories.library().admit().unwrap();
         let parent = service.ensure_parent(&pin).unwrap();
         let instance = build_instance(request("Interrupted"), &target()).unwrap();
@@ -2059,35 +2088,63 @@ pub(crate) mod tests {
                 params![record.instance.id.as_str(), serde_json::to_string(&record).unwrap(), stage_name])?;
             Ok(record)
         }).unwrap();
-        let stage = service
-            .fresh_directory(&parent, &PortableName::new_exact(&stage_name).unwrap())
-            .unwrap();
-        service
-            .creation_phase(&record, "ready", Some(&stage.receipt().unwrap()), None)
-            .unwrap();
-        drop(stage);
+        let id = record.instance.id;
+        let name = PortableName::new_exact(&stage_name).unwrap();
+        let stage = service.fresh_directory(&parent, &name).unwrap();
+        let parked = (phase == "cancelling").then(|| {
+            let target = PortableName::new_exact(&format!("cancelled-{id}")).unwrap();
+            parent.plan_park(&name, &target).unwrap().receipt().encode()
+        });
+        service.registry().storage().transaction(|tx| -> InstanceResult<_> {
+            tx.execute("UPDATE instance_creations SET phase=?2,directory_receipt=?3,park_receipt=?4 WHERE instance_id=?1",
+                params![id.as_str(), phase, stage.receipt().unwrap(), parked])?;
+            Ok(())
+        }).unwrap();
         let lease = service
             .directories
             .exclusions()
-            .try_acquire([record.instance.id.as_str()], [])
+            .try_acquire([id.as_str()], [])
             .unwrap();
-        service.hold_admission(record.instance.id.clone(), pin.clone(), lease);
+        service.hold_admission(id.clone(), pin, lease);
+        id
+    }
+
+    #[tokio::test]
+    async fn interrupted_ready_publication_replays_only_the_saved_directory_witness() {
+        let (_root, service) = fixture();
+        let id = interrupted_creation(&service, "ready");
         assert!(service.registry().list().unwrap().is_empty());
-        let recovered = service
-            .recover_creation(&record.instance.id)
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(recovered.id, record.instance.id);
+        let task = service.recover_creation(&id).unwrap();
+        let recovered = task.join().await.unwrap().unwrap().unwrap();
+        assert_eq!(recovered.id, id);
         service
             .directories
-            .admit(&recovered.id)
+            .admit(&id)
             .unwrap()
             .validate_current()
             .unwrap();
         assert!(service.pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn joined_shutdown_finishes_a_refused_stage_cancellation() {
+        let (_root, service) = fixture();
+        let id = interrupted_creation(&service, "cancelling");
+        let stage = payload_path(&service, &id).with_file_name(format!("stage-{id}"));
+        let foreign = TaskOwner::new(1).unwrap();
+        foreign.try_close_idle().unwrap();
+        assert!(
+            service
+                .settle_shutdown(&foreign.shutdown_receipt().unwrap())
+                .is_err()
+        );
+        assert!(service.has_unsettled_effects() && stage.is_dir());
+        service.tasks.try_close_idle().unwrap();
+        service
+            .settle_shutdown(&service.tasks.shutdown_receipt().unwrap())
+            .unwrap();
+        assert!(!service.has_unsettled_effects() && !stage.exists());
+        assert!(service.pending().unwrap().is_empty());
+        assert!(service.registry().list().unwrap().is_empty());
     }
 }

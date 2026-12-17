@@ -2,6 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { comboMatches, effectiveCombos, shortcutById, shortcutHint } from '../src/app/shortcuts';
+import { loadSource } from './source';
+import { enrichedInstance } from './wire';
+
+test('Play on an instance page targets the displayed instance even after a different selection', () => {
+  const state = loadSource<typeof import('../src/instances/state')>('instances/state.ts');
+  state.instances.value = ['first', 'second'].map((id) => enrichedInstance({ id }));
+  state.selectInstance('first');
+  const launches: (string | null)[] = [];
+  const shortcuts = loadSource<typeof import('../src/app/shortcuts')>('app/shortcuts.ts', {
+    'app/route': { route: { value: { name: 'instance', id: 'second' } } },
+    'instances/state': state,
+    'launch/state': loadSource('launch/state.ts'),
+    'launch/controller': { launchGame: () => launches.push(state.selectedInstanceId.value) },
+    'app/sound': { Sound: { ui() {} } },
+    'app/local-state': {},
+    'platform/native': {},
+  });
+  shortcuts.shortcutById('launch-selected').run();
+  assert.deepEqual(launches, ['second']);
+});
 
 function onPlatform(platform: string, run: () => void): void {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

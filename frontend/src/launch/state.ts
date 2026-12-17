@@ -14,14 +14,6 @@ export interface LaunchSession {
   statusRevision: number;
 }
 
-/** Launch settings edited on the instance page and not yet saved. */
-export interface InstanceLaunchDraft {
-  javaPath: string;
-  jvmPreset: string;
-  extraJvmArgs: string;
-  dirty: boolean;
-}
-
 export interface LaunchStatusUpdate {
   revision: number;
   /** The launched incarnation the snapshot describes. */
@@ -81,7 +73,6 @@ export type LaunchState =
 
 export const launchState = signal<LaunchState>({ status: 'idle' });
 export const launchSessions = signal<Record<string, LaunchSession>>({});
-export const instanceLaunchDrafts = signal<Record<string, InstanceLaunchDraft>>({});
 export const launchNotices = signal<Record<string, SessionNotice>>({});
 
 export function startLaunch(instanceId: string): void {

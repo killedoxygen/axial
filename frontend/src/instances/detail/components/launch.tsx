@@ -1,10 +1,8 @@
 import type { JSX } from 'preact';
-import { Button, Meter, Notice, SplitButton } from '../../../ui/Atoms';
+import { Meter, Notice, SplitButton } from '../../../ui/Atoms';
 import { DownloadFailureNotice } from '../../../install/DownloadFailureNotice';
-import { openContextMenu, type ContextMenuItem } from '../../../ui/ContextMenu';
-import { navigate } from '../../../app/route';
+import { openContextMenu } from '../../../ui/ContextMenu';
 import { clearLaunchNotice } from '../../../launch/state';
-import { toast } from '../../../app/toast';
 import type { LaunchState } from '../../../launch/state';
 import type { DownloadFailure } from '../../../install/queue';
 import type { InstanceInstallProgress } from '../../../install/status';
@@ -42,7 +40,7 @@ export function LaunchSplitButton({
   onOpenSettings: () => void;
   preparing: Extract<LaunchState, { status: 'preparing' }> | null;
 }): JSX.Element {
-  const { progress, usesInstallAction, blocked, label, icon, pct, disabled } = launchActionPresentation({
+  const { progress, usesInstallAction, label, icon, pct, disabled } = launchActionPresentation({
     launchAction,
     installQueued,
     installQueuedView,
@@ -50,24 +48,6 @@ export function LaunchSplitButton({
     preparing,
   });
   const primaryAction = usesInstallAction ? onInstall : onLaunch;
-  const primaryMenuItem: ContextMenuItem = blocked
-    ? {
-        icon: 'alert',
-        label: launchAction.disabled_reason || launchAction.label,
-        onSelect: () => toast(launchAction.disabled_reason || launchAction.label, 'error'),
-      }
-    : usesInstallAction
-      ? {
-          icon: installQueued ? 'clock' : 'download',
-          label: installQueued ? installQueuedView?.title || 'Install queued' : launchAction.label,
-          onSelect: installQueued
-            ? () => {
-                const message = installQueuedView?.summary || installQueuedView?.title || '';
-                if (message) toast(message, 'info');
-              }
-            : onInstall,
-        }
-      : { icon: 'play', label: 'Launch now', onSelect: onLaunch };
   return (
     <SplitButton
       size="lg"
@@ -83,7 +63,6 @@ export function LaunchSplitButton({
       onClick={primaryAction}
       onMenu={(e) =>
         openContextMenu(e, [
-          primaryMenuItem,
           { icon: 'settings', label: 'Launch settings', onSelect: onOpenSettings },
           { icon: 'terminal', label: 'View launch logs', onSelect: onOpenLogs },
           { label: '', onSelect: () => {}, divider: true },
@@ -106,14 +85,6 @@ export function LaunchSplitButton({
   );
 }
 
-function OpenDownloadsButton(): JSX.Element {
-  return (
-    <Button variant="secondary" size="sm" icon="download" onClick={() => navigate({ name: 'downloads' })}>
-      Downloads
-    </Button>
-  );
-}
-
 export function InstallBarrierPane({
   installTarget,
   installLabel,
@@ -121,7 +92,6 @@ export function InstallBarrierPane({
   installQueuedView,
   installProgress,
   installFailure,
-  onRetryInstall,
 }: {
   installTarget: string;
   installLabel: string;
@@ -129,12 +99,11 @@ export function InstallBarrierPane({
   installQueuedView?: InstallQueuedItemViewModel;
   installProgress: InstanceInstallProgress | null;
   installFailure: DownloadFailure | null;
-  onRetryInstall: () => void;
 }): JSX.Element {
   if (installFailure) {
     return (
       <section class="cp-install">
-        <DownloadFailureNotice failure={installFailure} onRetry={onRetryInstall} trailing={<OpenDownloadsButton />} />
+        <DownloadFailureNotice failure={installFailure} />
       </section>
     );
   }
@@ -157,10 +126,7 @@ export function InstallBarrierPane({
         {body && <p>{body}</p>}
       </div>
       <Meter value={pct} height={6} ariaLabel={`Install progress for ${targetLabel}`} />
-      <div class="cp-install-foot">
-        <span>{detail}</span>
-        <OpenDownloadsButton />
-      </div>
+      {detail && <div class="cp-install-foot">{detail}</div>}
     </section>
   );
 }

@@ -190,8 +190,8 @@ impl ReadInstance {
         &self.directory
     }
 
-    pub(crate) fn validate_current(&self) -> InstanceResult<()> {
-        validate_live_binding(&self.registry, &self.record, &self.directory).map(|_| ())
+    pub(crate) fn validate_current(&self) -> InstanceResult<InstanceRecord> {
+        validate_live_binding(&self.registry, &self.record, &self.directory)
     }
 }
 

@@ -343,7 +343,7 @@ export async function runWardrobeOp<T>(op: WardrobeOp, task: () => Promise<T>): 
 async function wardrobeAction(
   op: WardrobeOp,
   fallbackError: string,
-  task: () => Promise<string | null>,
+  task: () => Promise<string | null | void>,
 ): Promise<boolean> {
   if (wardrobeOp.value) return false;
   wardrobeOp.value = op;
@@ -364,7 +364,7 @@ async function wardrobeAction(
 export async function applySavedSkin(
   textureKey: string,
   options: { select?: boolean; capture?: WardrobeCapture } = {},
-): Promise<string> {
+): Promise<void> {
   const capture = options.capture ?? captureWardrobeContext();
   requireCurrentWardrobeContext(capture);
   if (!capture.context.skinActionsEnabled) throw new Error('Online Minecraft account required.');
@@ -384,7 +384,9 @@ export async function applySavedSkin(
   wardrobeData.value = { ...wardrobeData.value, pendingApply: accepted, error: null };
   if (options.select !== false) selectSavedSkin(textureKey);
   await refreshWardrobe();
-  return response.view_model.summary;
+  const pending = wardrobeData.value.pendingApply;
+  if (isWardrobeContextCurrent(capture) && isPendingActive(pending) && pending.generation === accepted.generation)
+    toast(response.view_model.summary, 'info');
 }
 
 export async function applySkin(textureKey: string): Promise<void> {
@@ -479,7 +481,7 @@ export async function uploadSkinPng(
   if (options.select !== false) selectSavedSkin(saved.texture_key);
   if (options.applyAfterSave) {
     try {
-      toast(await applySavedSkin(saved.texture_key, { select: options.select !== false, capture }));
+      await applySavedSkin(saved.texture_key, { select: options.select !== false, capture });
     } catch (err: unknown) {
       void refreshWardrobe();
       if (isWardrobeContextCurrent(capture)) wardrobeNotice.value = savedSkinApplyErrorMessage(err);

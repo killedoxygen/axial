@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apiModule, loadSource } from './source';
 import * as preferences from '../src/app/preferences/local';
+import * as tokens from '../src/app/tokens';
 import type { ConfigView } from '../src/generated/ConfigView';
 import type { InterfacePreferences } from '../src/generated/InterfacePreferences';
 import type { InterfacePreferencesSnapshot } from '../src/generated/InterfacePreferencesSnapshot';
@@ -140,7 +141,6 @@ function harness(
             return;
           }
           if (command === 'window_set_resize_background') return;
-          if (command === 'app_version') return '1.0.0';
           throw new Error(`Unexpected native command ${command}`);
         },
       },
@@ -228,7 +228,7 @@ function harness(
       },
       'settings/state': { config: configState },
       'app/sound': { Sound },
-      'app/tokens': { buildTheme: (value: unknown) => value, neutralVars: () => ({}) },
+      'app/tokens': tokens,
       'app/toast': { toast: (message: string) => notices.push(message) },
       'platform/native': native,
       'app/preferences/persistence': owner,
@@ -329,6 +329,11 @@ test('native hydration ignores shared WebView storage and preserves explicit obs
   assert.equal(h.ui.route.value.name, 'settings');
   assert.deepEqual(h.events.slice(0, 2), ['listen:axial:desktop:preferences', 'pending_interface_preferences']);
   h.theme.applyTheme('custom', 243.875, { vibrancy: 62.25, lightness: 1.5 });
+  assert.equal(h.theme.themeSignal.value.hue, 243.875);
+  assert.equal(h.theme.themeSignal.value.vibrancy, 62.25);
+  h.theme.applyTheme('custom', 18, { vibrancy: 0, silent: true, transient: true });
+  assert.equal(h.theme.themeSignal.value.hue, 243.875);
+  assert.equal(h.theme.themeSignal.value.vibrancy, 62.25);
   await h.owner.flushNativePreferences();
   assert.equal(h.backend.snapshot.value?.preferences.customHue, 243.875);
   assert.equal(h.backend.snapshot.value?.preferences.customVibrancy, 62.25);
@@ -511,7 +516,7 @@ test('bootstrap retains its visible retry state until native hydration succeeds 
   const deferredCalls: string[] = [];
   const response: Record<string, unknown> = {
     '/config': config({ theme: 'nether' }),
-    '/status': { dev_mode: false, setup_required: false, warnings: [] },
+    '/status': { version: '0.4.0-rc.2', dev_mode: false, setup_required: false, warnings: [] },
     '/system': {},
     '/music/status': { count: 0 },
     '/versions': { versions: [] },

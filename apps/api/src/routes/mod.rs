@@ -1,5 +1,4 @@
 pub mod accounts;
-pub mod auth;
 pub mod content;
 pub(crate) mod error;
 pub mod install;
@@ -68,6 +67,7 @@ async fn status(
         warnings.push("The selected external library is unavailable. Its files have been preserved; restore its location and restart the launcher.");
     }
     Ok(Json(ApplicationStatus {
+        version: env!("CARGO_PKG_VERSION"),
         dev_mode: cfg!(debug_assertions),
         setup_required: !config.onboarding_done
             && snapshot.admission == AdmissionState::Open

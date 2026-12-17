@@ -1,6 +1,7 @@
 import type { SelectFieldOption } from '../ui/Select';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ContentSort } from '../content/api';
+import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import type { VersionEntry } from '../generated/VersionEntry';
 import { compareMcDesc } from './shared';
 
@@ -79,11 +80,8 @@ export const KIND_CATEGORIES: Record<ContentKind, string[]> = {
   ],
 };
 
-const RECENT_MC = ['1.21.6', '1.21.5', '1.21.4', '1.21.3', '1.21.1', '1.21', '1.20.6', '1.20.4', '1.20.1'];
-
-/** Every release the launcher knows, newest first, under "Any version". */
-export function gameVersionOptions(known: VersionEntry[]): SelectFieldOption<string>[] {
-  const ids = new Set<string>(RECENT_MC);
+export function gameVersionOptions(known: VersionEntry[], catalog: CreateVersionRow[]): SelectFieldOption<string>[] {
+  const ids = new Set(catalog.filter((row) => row.channel === 'stable').map((row) => row.minecraft_version_id));
   for (const version of known) {
     if (!version.loader && /^\d+\.\d+(\.\d+)?$/.test(version.id)) ids.add(version.id);
   }

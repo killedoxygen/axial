@@ -124,7 +124,7 @@ function stateOwners() {
   return { launchState, instanceState, settings, store: { ...launchState, ...instanceState, config: settings.config } };
 }
 
-function launchHarness(intentResult?: unknown, running = true) {
+function launchHarness(intentResult?: unknown, running = true, saved = Promise.resolve(true)) {
   const owners = stateOwners();
   const { launchState, instanceState, settings, store } = owners;
   const clock = timers();
@@ -195,7 +195,7 @@ function launchHarness(intentResult?: unknown, running = true) {
       'app/toast': { showError: (message: string) => errors.push(message), errMessage: String },
       'settings/state': settings,
       'instances/state': instanceState,
-      'instances/api': instancesApi,
+      'settings/autosave': { canAutoSave: () => true, prepareAutoSaves: () => ({ done: saved, release() {} }) },
       'instances/readiness': readiness,
       'launch/state': launchState,
       'launch/notices': source('launch/notices.ts'),
@@ -320,6 +320,42 @@ for (const change of [
     assert.deepEqual(h.sounds, []);
   });
 }
+
+test('Play waits for settings and a failed save prevents the launch', async () => {
+  const saved = deferred<boolean>();
+  const h = launchHarness(undefined, false, saved.promise);
+  const work = h.launch.launchGame();
+  await flush();
+  assert.deepEqual(h.calls, []);
+  saved.resolve(false);
+  await work;
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.store.launchState.value.status, 'idle');
+  assert.match(h.errors[0], /save settings/);
+});
+
+test('a capacity refusal before intent reservation does not leave Play polling a missing intent', async () => {
+  const h = launchHarness(undefined, false);
+  h.postLaunch(async () => {
+    throw refusal(503, { code: 'at_capacity', error: 'The launch request capacity is full.' });
+  });
+  await h.launch.launchGame();
+  assert.deepEqual(h.calls, ['/launch']);
+  assert.equal(h.store.launchState.value.status, 'idle');
+});
+
+test('an interrupted or unclassified conflict reads the original launch intent without replay', async () => {
+  for (const code of ['interrupted', undefined]) {
+    const h = launchHarness({ state: 'accepted', session: status() });
+    h.postLaunch(async () => {
+      throw refusal(409, { code, error: 'Launch response interrupted' });
+    });
+    await h.launch.launchGame();
+    await flush();
+    assert.deepEqual(h.calls.slice(0, 2), ['/launch', '/launch/intents/9eb6ce58-c29a-44bc-a290-aea8973e9bdb']);
+    assert.equal(h.store.launchSessions.value['instance-1']?.sessionId, status().session_id);
+  }
+});
 
 test('ordinary accepted Play retains one launch sound and accepted recency', async () => {
   const h = launchHarness({ state: 'accepted', session: status() });
@@ -1728,14 +1764,15 @@ test('Downloads renders loader labels and Minecraft versions while retaining que
     },
   } as const;
   const label = 'Fabric 0.19.5 for Minecraft 1.20.1';
+  const step = { phase_id: 'game_publish', label: 'Finalizing game files', progress_pct: 0 };
   snapshot.active = {
     queue_id: 'active-queue',
     kind: 'loader',
     title: label,
     label,
-    summary: 'Downloading files',
+    summary: step.label,
     install_item: item,
-    progress: { phase_id: 'download', label: 'Downloading files', progress_pct: 25, terminal: false, failed: false },
+    progress: { ...step, active_step: { ...step, current: 0, total: 1 }, terminal: false, failed: false },
   };
   snapshot.items = [
     {
@@ -1768,6 +1805,7 @@ test('Downloads renders loader labels and Minecraft versions while retaining que
     'discover/shared': { KIND_ICON: {} },
     'create/defaults': { loaderKeyFromComponentId: () => 'fabric' },
     'create/loader-logos': { LoaderLogo: 'LoaderLogo' },
+    'install/DownloadFailureNotice': {},
     'install/queue': { ...h.machine, removeQueuedInstall: (id: string) => removed.push(id) },
   });
   type Node = { type: unknown; props: Record<string, unknown> };
@@ -1780,6 +1818,8 @@ test('Downloads renders loader labels and Minecraft versions while retaining que
     return [node, ...nodes(node.props.children)];
   }
   const rendered = nodes(DownloadsView());
+  assert.equal(rendered.find((node) => node.type === 'Meter')?.props.value, 80);
+  assert.ok(rendered.some((node) => node.type === 'Chip' && node.props.children === '0/1'));
   assert.equal(rendered.find((node) => node.type === 'strong')?.props.children, label);
   assert.equal(rendered.filter((node) => node.type === 'strong' && node.props.children === label).length, 2);
   assert.equal(rendered.find((node) => node.type === 'Chip')?.props.children, '1.20.1');
@@ -1793,7 +1833,7 @@ test('Downloads renders loader labels and Minecraft versions while retaining que
   assert.deepEqual(removed, ['next-queue']);
 });
 
-test('install ring estimates advance only on accepted snapshots and reset for each owner', async () => {
+test('install estimates advance only on accepted snapshots and reset for each owner', async () => {
   const h = downloadsHarness();
   const snapshot = (epoch: string, revision: number, phase: string, pct: number, install = 'first') => ({
     ...queue(epoch, revision, 0),
@@ -1811,18 +1851,16 @@ test('install ring estimates advance only on accepted snapshots and reset for ea
   });
   await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 1, 'assets', 50));
   const first = h.machine.activeDownload.value!;
-  assert.equal(first.pct, 50);
-  assert.ok(first.ringPct > 35);
-  assert.equal(h.machine.activeDownload.value!.ringPct, first.ringPct);
-  await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 2, 'client', 10));
-  assert.equal(h.machine.activeDownload.value!.ringPct, first.ringPct);
-  assert.equal(h.machine.activeDownload.value!.pct, 10);
+  assert.ok(first.pct > 35);
+  assert.equal(h.machine.activeDownload.value!.pct, first.pct);
+  await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 2, 'java_runtime', 10));
+  assert.equal(h.machine.activeDownload.value!.pct, first.pct);
   await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 1, 'processors', 100));
-  assert.equal(h.machine.activeDownload.value!.ringPct, first.ringPct);
-  await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 3, 'client', 0, 'retry'));
-  assert.equal(h.machine.activeDownload.value!.ringPct, 3);
+  assert.equal(h.machine.activeDownload.value!.pct, first.pct);
+  await h.machine.applyInstallQueueResponse(snapshot('epoch-1', 3, 'client_jar', 0, 'retry'));
+  assert.equal(h.machine.activeDownload.value!.pct, 3);
   await h.machine.applyInstallQueueResponse(snapshot('epoch-2', 1, 'version_json', 0, 'retry'));
-  assert.equal(h.machine.activeDownload.value!.ringPct, 0);
+  assert.equal(h.machine.activeDownload.value!.pct, 0);
 });
 
 test('fallback polling stops only when a stream snapshot converges on this incarnation', async () => {

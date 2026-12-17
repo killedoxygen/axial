@@ -678,7 +678,15 @@ mod tests {
         let displaced = tempfile::tempdir_in(crate::test_temp_root()).expect("displaced stage");
         let original = owner.path().join("processor-stage");
         let saved = displaced.path().join("stage");
-        fs::rename(&original, &saved).expect("move bound stage");
+        if fs::rename(&original, &saved).is_err() {
+            assert!(!saved.exists());
+            owner.workspace().validate_live_bounds().unwrap();
+            drop((owner.workspace, owner.temporary_root));
+            fs::rename(&original, &saved).unwrap();
+            fs::rename(saved, original).unwrap();
+            owner.temporary.close().unwrap();
+            return;
+        }
         fs::create_dir(&original).expect("replacement stage at original name");
         let observed = owner.workspace().validate_live_bounds();
         fs::remove_dir(&original).expect("remove empty replacement stage");

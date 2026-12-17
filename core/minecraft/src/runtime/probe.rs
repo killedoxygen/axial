@@ -4,7 +4,7 @@
 //! after that tree is reaped, so callers retain it in an owned task.
 
 use super::model::JavaRuntimeInfo;
-use super::rosetta::{is_rosetta_exec_error, rosetta_required_error_for_current_host};
+use super::rosetta::{binary_requires_rosetta, is_rosetta_exec_error};
 use crate::process::{OwnedProcess, SpawnError};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -22,7 +22,8 @@ const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
 const MAX_OUTPUT_BYTES: usize = 64 << 10;
 /// A capability probe prints the VM's complete final flag table.
 const MAX_FLAG_TABLE_BYTES: usize = 1 << 20;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+// Cold Windows probes exceeded 30 seconds during installation on slow disks.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 3 });
 /// Distinct option sets one receipt remembers; launcher presets are fewer.
 const MAX_REMEMBERED_OPTION_SETS: usize = 16;
 
@@ -363,9 +364,7 @@ async fn read_bounded(
 }
 
 fn spawn_error(executable: &Path, error: &std::io::Error) -> JavaProbeError {
-    if is_rosetta_exec_error(error)
-        && rosetta_required_error_for_current_host(executable, "").is_some()
-    {
+    if is_rosetta_exec_error(error) && binary_requires_rosetta(executable) {
         JavaProbeError::RosettaRequired
     } else {
         JavaProbeError::Failed

@@ -49,7 +49,15 @@ function LoaderBuild({ build }: { build: CreateForm['loaderBuild'] }): JSX.Eleme
       </div>
     );
   }
-  if (build.error) return <span class="cp-cr-hint cp-cr-hint--err">{build.error}</span>;
+  if (build.error)
+    return (
+      <span class="cp-cr-hint cp-cr-hint--err">
+        {build.error}{' '}
+        <Button size="sm" variant="secondary" onClick={build.retry}>
+          Retry
+        </Button>
+      </span>
+    );
   return (
     <span class="cp-cr-hint cp-cr-pending">
       <Ring size={14} />
@@ -95,6 +103,9 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
           title={notice.message}
         >
           {notice.detail && <p>{notice.detail}</p>}
+          <Button variant="secondary" size="sm" onClick={versions.reload} disabled={versions.loading}>
+            Retry
+          </Button>
         </Notice>
       );
     }),
@@ -113,7 +124,7 @@ function CreateCard(): JSX.Element {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      if (form.submitting) return;
+      if (e.defaultPrevented || form.submitting) return;
       const target = e.target as HTMLElement | null;
       const inField = target != null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
       if (e.key === 'Enter' && (e.ctrlKey || (!inField && target?.tagName !== 'BUTTON'))) {

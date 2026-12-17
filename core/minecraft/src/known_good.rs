@@ -8,7 +8,7 @@ use crate::download::{
     parse_asset_index,
 };
 use crate::known_good_libraries::{SealedExactLibraryDeclarations, SealedLibraryKind};
-use crate::launch::{Library, VersionJson, effective_java_version_for};
+use crate::launch::{Library, VersionJson};
 use crate::loaders::{
     AuthenticatedInstallerReceiptInput, AuthenticatedInstallerReconstructionAuthority,
     AuthenticatedLegacyOverlayAuthority, LoaderBuildRecord, LoaderComponentId, LoaderInstallSource,
@@ -1775,17 +1775,7 @@ fn authenticate_vanilla_authority(
         .map_err(|_| KnownGoodInventoryError::VersionMetadataIntegrity)?;
     let mut authenticated = serde_json::from_slice::<VersionJson>(version_source.bytes())
         .map_err(|_| KnownGoodInventoryError::VersionMetadataIntegrity)?;
-    if authenticated.asset_index.id.is_empty() && !authenticated.assets.is_empty() {
-        authenticated
-            .asset_index
-            .id
-            .clone_from(&authenticated.assets);
-    }
-    authenticated.java_version = effective_java_version_for(
-        &authenticated.id,
-        &authenticated.kind,
-        &authenticated.java_version,
-    );
+    authenticated.apply_launch_defaults(&environment.os_name);
     if &authenticated != resolved_version {
         return Err(KnownGoodInventoryError::VersionIdentityMismatch);
     }
@@ -4103,11 +4093,9 @@ mod tests {
     fn platform_java_link_is_tier_zero_executable_or_rejected_when_unsupported() {
         let mut fixture = fixture(false);
         let java_path = crate::runtime::runtime_java_relative_path();
-        let java_parent = Path::new(java_path).parent().expect("java parent");
-        let target_path = java_parent.join("java-real");
-        let target_path = target_path.to_str().expect("UTF-8 java target");
+        let (parent, _) = java_path.rsplit_once('/').unwrap();
         fixture.replace_runtime_manifest(runtime_manifest_with_entries(&[
-            runtime_file_entry(target_path),
+            runtime_file_entry(&format!("{parent}/java-real")),
             runtime_link_entry(java_path, "java-real"),
         ]));
 

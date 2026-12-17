@@ -4,8 +4,8 @@ import { Music } from '../music/music';
 import { appendLog } from '../app/log';
 import { errMessage, showError } from '../app/toast';
 import { config } from '../settings/state';
-import { instances, selectedInstance, updateInstanceInList } from '../instances/state';
-import { updateInstance } from '../instances/api';
+import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
+import { canAutoSave, prepareAutoSaves } from '../settings/autosave';
 import { refreshInstanceReadiness } from '../instances/readiness';
 import {
   clearLaunchNotice,
@@ -13,7 +13,6 @@ import {
   convergeLaunchStatus,
   endLaunchPrep,
   endSessionIfCurrent,
-  instanceLaunchDrafts,
   launchSessions,
   launchState,
   launchStatusUpdate,
@@ -48,7 +47,8 @@ function sessionUnknown(error: unknown): boolean {
   return isApiError(error) && error.status === 404 && launchRefusal(error)?.code === 'instance_not_found';
 }
 
-export async function launchGame(): Promise<void> {
+export async function launchGame(instanceId?: string): Promise<void> {
+  if (instanceId !== undefined) selectInstance(instanceId);
   const inst = selectedInstance.value;
   if (!inst?.launch_action?.launchable) return;
   if (launchSessions.value[inst.id]) return;
@@ -65,7 +65,6 @@ export async function launchGame(): Promise<void> {
   startLaunch(inst.id);
 
   let launchRequested = false;
-  let launchInst = inst;
 
   const acceptLaunch = (snapshot: SessionSnapshot): void => {
     if (snapshot.instance_id !== inst.id) throw new Error('Launch response did not match the requested instance.');
@@ -92,40 +91,30 @@ export async function launchGame(): Promise<void> {
   };
 
   try {
-    const launchDraft = instanceLaunchDrafts.value[inst.id];
-    if (launchDraft?.dirty) {
-      updateLaunchPrep(inst.id, 0, 'Saving launch settings');
-      const saved = await updateInstance(inst.id, {
-        java_path: launchDraft.javaPath.trim(),
-        jvm_preset: launchDraft.jvmPreset,
-        extra_jvm_args: launchDraft.extraJvmArgs.trim(),
-      });
-      launchInst = saved;
-      updateInstanceInList(saved);
-      instanceLaunchDrafts.value = {
-        ...instanceLaunchDrafts.value,
-        [inst.id]: {
-          javaPath: saved.java_path || '',
-          jvmPreset: saved.jvm_preset || '',
-          extraJvmArgs: saved.extra_jvm_args || '',
-          dirty: false,
-        },
-      };
-      appendLog('system', `Applied pending launch overrides for ${inst.name}.`, inst.id, inst.name);
+    if (!canAutoSave()) throw new Error('Launch is paused while the desktop operation finishes.');
+    const saves = prepareAutoSaves('flush');
+    try {
+      if (!(await saves.done)) throw new Error('Could not save settings. Check your changes before launching.');
+    } finally {
+      saves.release();
     }
-
+    if (!canAutoSave()) throw new Error('Launch is paused while the desktop operation finishes.');
     updateLaunchPrep(inst.id, 0, 'Requesting launch');
     launchRequested = true;
     acceptLaunch(
       await launch({
-        instance_id: launchInst.id,
+        instance_id: inst.id,
         username,
         intent_key: intentKey,
         client_started_at_ms: Date.now(),
       }),
     );
   } catch (err: unknown) {
-    const refused = isApiError(err) && err.status >= 400 && err.status < 500;
+    const code = launchRefusal(err)?.code;
+    const refused =
+      code === 'at_capacity' ||
+      code === 'recovery_incomplete' ||
+      (code && code !== 'interrupted' && isApiError(err) && [400, 404, 409].includes(err.status));
     if (launchRequested && !refused && !launchSessions.value[inst.id]) {
       showError('The launch response was interrupted. Checking whether the launch was accepted.');
       updateLaunchPrep(inst.id, 0, 'Checking launch status');

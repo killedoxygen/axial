@@ -289,6 +289,7 @@ function accountRenameHarness({ lostReply = false, nativeInvoke } = {}) {
         view_model: { summary: 'Offline identity updated.' },
       };
     }
+    if (method === 'POST' && path.startsWith('/auth/')) return read(path, undefined);
     if (path === '/config')
       return read(
         path,
@@ -601,6 +602,48 @@ test('unchanged sign-in cancellation preserves an in-flight readiness owner and 
   assert.equal(h.calls.filter(([, path]) => path === '/instances').length, 0);
 });
 
+test('Microsoft actions stay on the account and selection that opened the menu', async () => {
+  const h = accountRenameHarness({
+    nativeInvoke: async () => ({ status: 'authenticated', login_id: 'fixture-login' }),
+  });
+  const id = '12345678-1234-4234-8234-123456789abc';
+  const action = { enabled: true, label: 'Update', state_id: 'ready' };
+  const { machine, calls, toasts } = h;
+  await machine.refreshAccountsData();
+  const account = {
+    ...activeAccount(machine),
+    kind: /** @type {const} */ ('microsoft'),
+    account_id: id,
+    login_id: 'fixture-login',
+    online_action: { ...action, state_id: 'online_ready' },
+    refresh_action: action,
+    profile_sync_action: action,
+  };
+  h.read(async (path, response) => {
+    if (path === '/accounts')
+      return { .../** @type {object} */ (response), active_account_id: id, accounts: [account] };
+    if (path.startsWith('/auth/'))
+      return {
+        account_id: id,
+        status: path === '/auth/refresh' ? 'refreshed' : 'profile_synced',
+        view_model: { summary: 'Updated.' },
+      };
+    return response;
+  });
+  assert.equal((await machine.signInWithMicrosoftAccount())?.login_id, account.login_id);
+  assert.equal(calls.filter(([, path]) => path === '/accounts').length, 2);
+  await machine.updateMicrosoftAccount('refresh-auth', account, 3);
+  assert.match(machine.accountsNotice.value || '', /account changed/);
+  await machine.updateMicrosoftAccount('refresh-auth', account, 4);
+  await machine.updateMicrosoftAccount('sync-profile', account, 4);
+  const expected = { expected_account_id: id, expected_selection_revision: 4 };
+  assert.deepEqual(structuredClone(calls.filter(([method]) => method === 'POST')), [
+    ['POST', '/auth/refresh', expected],
+    ['POST', '/auth/profile/sync', expected],
+  ]);
+  assert.equal(toasts.length, 3);
+});
+
 test('native Microsoft sign-in preserves audited refusal causes through the accounts caller', async () => {
   for (const message of [
     'Microsoft sign-in timed out.',
@@ -849,7 +892,7 @@ function bootstrapHarness({
   /** @type {Record<string, unknown>} */
   const values = {
     '/config': { onboarding_done: true },
-    '/status': { dev_mode: true, setup_required: false, warnings: [] },
+    '/status': { version: '0.4.0-rc.2', dev_mode: true, setup_required: false, warnings: [] },
     '/system': {},
     '/music/status': { count: 0 },
     '/versions': { versions: [] },
@@ -907,7 +950,7 @@ function bootstrapHarness({
         },
       },
       'music/music': { Music: { setTrackCount() {}, applyConfig() {}, enabled: false } },
-      'platform/native': { getNativeAppVersion: async () => null, hasNativeDesktopRuntime: () => false },
+      'platform/native': { hasNativeDesktopRuntime: () => false },
       'app/preferences/persistence': {},
       'app/sound': {},
       'accounts/state': { refreshAccountsData: async () => {} },
@@ -960,6 +1003,7 @@ test('bootstrap refuses false readiness on failed queue hydration and joins conc
   harness.recoverQueue();
   await harness.bootstrap.startApplicationBootstrap();
   assert.equal(harness.store.bootstrapState.value, 'ready');
+  assert.equal(harness.store.appVersion.value, '0.4.0-rc.2');
   assert.equal(harness.store.bootstrapError.value, null);
   assert.equal(harness.queueAttempts(), 2);
 });

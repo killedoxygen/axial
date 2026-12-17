@@ -572,15 +572,11 @@ pub(crate) async fn prepare_natives_with_exact_files(
         if let Some(tree) = reuse.as_ref().and_then(|retention| retention.reuse(&key)) {
             return Ok(Planned::Reused(tree));
         }
-        Ok(match plan_native_extraction(&operation, &root, &version, &environment, &exact)? {
-            Some(extraction) => {
-                let reservation = reuse
-                    .as_ref()
-                    .and_then(|retention| retention.reserve(key, native_entry_bytes(&extraction, &root)));
-                Planned::Fresh(reservation, extraction)
-            }
-            None => Planned::None,
-        })
+        let extraction = plan_native_extraction(&operation, &root, selected)?;
+        let reservation = reuse.as_ref().and_then(|retention| {
+            retention.reserve(key, native_entry_bytes(&extraction, &root))
+        });
+        Ok(Planned::Fresh(reservation, extraction))
     })
     .await
     .map_err(|_| NativePreparationError::Archive)??;
@@ -752,22 +748,15 @@ fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
 fn plan_native_extraction(
     library: &ManagedLibraryOperation,
     library_root: &Path,
-    version: &VersionJson,
-    environment: &Environment,
-    exact: &BTreeMap<String, (String, u64)>,
-) -> Result<Option<NativeExtraction>, NativePreparationError> {
+    selected: Vec<SelectedNative>,
+) -> Result<NativeExtraction, NativePreparationError> {
     library
         .validate_read_projection(library_root)
         .map_err(|_| NativePreparationError::Changed)?;
-    let Some(selected) = select_native_sources(library_root, version, environment, exact)? else {
-        return Ok(None);
-    };
     let mut sources = Vec::new();
     let mut manifest_sources = Vec::new();
-    let mut extracted = BTreeMap::new();
+    let mut payload = NativePayload::default();
     let mut archive_bytes = 0_u64;
-    let mut expanded_bytes = 0_u64;
-    let mut entry_count = 0_usize;
     for SelectedNative {
         library: selected,
         relative,
@@ -796,7 +785,7 @@ fn plan_native_extraction(
         {
             return Err(NativePreparationError::Integrity);
         }
-        extract_native_archive(bytes, &mut extracted, &mut entry_count, &mut expanded_bytes)?;
+        payload.extract(bytes, &digest, &selected.name)?;
         manifest_sources.push(NativeManifestSource {
             path: relative.as_str().to_string(),
             sha1: digest,
@@ -808,10 +797,10 @@ fn plan_native_extraction(
             name: selected.name,
         });
     }
-    if extracted.is_empty() {
+    if payload.files.is_empty() {
         return Err(NativePreparationError::Archive);
     }
-    let files = extracted.into_values().collect::<Vec<_>>();
+    let files = payload.files.into_values().collect::<Vec<_>>();
     let manifest_files = files
         .iter()
         .map(|(name, bytes)| NativeManifestFile {
@@ -832,86 +821,110 @@ fn plan_native_extraction(
             .revalidate()
             .map_err(|_| NativePreparationError::Changed)?;
     }
-    Ok(Some(NativeExtraction {
+    Ok(NativeExtraction {
         sources,
         files,
         manifest,
-    }))
+    })
 }
 
-fn extract_native_archive(
-    bytes: Vec<u8>,
-    extracted: &mut BTreeMap<String, (PortableFileName, Vec<u8>)>,
-    entry_count: &mut usize,
-    expanded_bytes: &mut u64,
-) -> Result<(), NativePreparationError> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| NativePreparationError::Archive)?;
-    *entry_count = entry_count
-        .checked_add(archive.len())
-        .ok_or(NativePreparationError::Limit)?;
-    if *entry_count > MAX_NATIVE_ENTRIES {
-        return Err(NativePreparationError::Limit);
-    }
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
+#[derive(Default)]
+struct NativePayload {
+    files: BTreeMap<String, (PortableFileName, Vec<u8>)>,
+    entries: usize,
+    expanded: u64,
+}
+
+impl NativePayload {
+    fn extract(
+        &mut self,
+        bytes: Vec<u8>,
+        digest: &str,
+        name: &str,
+    ) -> Result<(), NativePreparationError> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|_| NativePreparationError::Archive)?;
-        let spelling = entry
-            .name()
-            .map_err(|_| NativePreparationError::Archive)?
-            .replace('\\', "/");
-        let name = spelling.strip_suffix('/').unwrap_or(&spelling);
-        let relative =
-            PortableRelativePath::new_exact(name).map_err(|_| NativePreparationError::Archive)?;
-        let mode = entry.unix_mode().map(|mode| mode & 0o170000);
-        if mode.is_some_and(|mode| !matches!(mode, 0 | 0o040000 | 0o100000)) {
-            return Err(NativePreparationError::Archive);
+        let glfw = digest == axial_minecraft::launch::MACOS_GLFW_SHA1;
+        let legacy = glfw && name == "org.lwjgl:lwjgl-glfw:3.1.2:natives-macos";
+        self.entries = self
+            .entries
+            .checked_add(archive.len())
+            .and_then(|n| n.checked_add(usize::from(legacy)))
+            .filter(|&n| n <= MAX_NATIVE_ENTRIES)
+            .ok_or(NativePreparationError::Limit)?;
+        #[cfg(target_os = "macos")]
+        if legacy {
+            let adapter = include_bytes!(concat!(env!("OUT_DIR"), "/libglfw-legacy.dylib"));
+            let name = PortableFileName::new_exact("libglfw-legacy.dylib").unwrap();
+            self.add(name, adapter.len() as u64, &adapter[..])?;
         }
-        if entry.is_dir() || spelling.starts_with("META-INF/") {
-            continue;
+        for index in 0..archive.len() {
+            let entry = archive
+                .by_index(index)
+                .map_err(|_| NativePreparationError::Archive)?;
+            let spelling = entry
+                .name()
+                .map_err(|_| NativePreparationError::Archive)?
+                .replace('\\', "/");
+            let name = spelling.strip_suffix('/').unwrap_or(&spelling);
+            let relative = PortableRelativePath::new_exact(name)
+                .map_err(|_| NativePreparationError::Archive)?;
+            let mode = entry.unix_mode().map(|mode| mode & 0o170000);
+            if mode.is_some_and(|mode| !matches!(mode, 0 | 0o040000 | 0o100000)) {
+                return Err(NativePreparationError::Archive);
+            }
+            if entry.is_dir() || spelling.starts_with("META-INF/") {
+                continue;
+            }
+            // The upstream macOS archive includes three builds with the same filename.
+            if glfw && spelling != "glfw-3.3.9.bin.MACOS/lib-x86_64/libglfw.3.dylib" {
+                continue;
+            }
+            self.add(relative.file_name(), entry.size(), entry)?;
         }
-        let filename = relative
-            .as_str()
-            .rsplit('/')
-            .next()
-            .and_then(|name| PortableFileName::new_exact(name).ok())
-            .ok_or(NativePreparationError::Archive)?;
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        filename: PortableFileName,
+        size: u64,
+        reader: impl Read,
+    ) -> Result<(), NativePreparationError> {
         if filename
             .as_str()
             .eq_ignore_ascii_case(".axial-native-manifest.json")
         {
             return Err(NativePreparationError::Archive);
         }
-        if entry.size() > MAX_NATIVE_FILE_BYTES {
+        if size > MAX_NATIVE_FILE_BYTES {
             return Err(NativePreparationError::Limit);
         }
-        *expanded_bytes = expanded_bytes
-            .checked_add(entry.size())
+        self.expanded = self
+            .expanded
+            .checked_add(size)
             .ok_or(NativePreparationError::Limit)?;
-        if *expanded_bytes > MAX_NATIVE_TOTAL_BYTES {
+        if self.expanded > MAX_NATIVE_TOTAL_BYTES {
             return Err(NativePreparationError::Limit);
         }
-        let declared_size = entry.size();
         let mut content = Vec::new();
-        entry
-            .by_ref()
-            .take(declared_size + 1)
+        reader
+            .take(size + 1)
             .read_to_end(&mut content)
             .map_err(|_| NativePreparationError::Archive)?;
-        if content.len() as u64 != declared_size {
+        if content.len() as u64 != size {
             return Err(NativePreparationError::Archive);
         }
         let key = filename.key().as_str().to_owned();
-        if let Some((existing_name, existing_bytes)) = extracted.get(&key) {
+        if let Some((existing_name, existing_bytes)) = self.files.get(&key) {
             if existing_name != &filename || existing_bytes != &content {
                 return Err(NativePreparationError::ConflictingFiles);
             }
         } else {
-            extracted.insert(key, (filename, content));
+            self.files.insert(key, (filename, content));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Install a Vanilla version into the exact admitted library generation.

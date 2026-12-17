@@ -2,12 +2,11 @@ use super::file_download::component_manifest_link_target_path;
 use super::{
     ComponentManifest, ComponentManifestDownload, ComponentManifestDownloads,
     ComponentManifestFile, JavaRuntimeLookupError, MachOArm64Compatibility, ManagedRuntimeCache,
-    ManagedRuntimeComponent, ManagedRuntimeRebuildError, RosettaRuntimeDecision,
-    RuntimeDownloadActual, RuntimeDownloadEvidence, RuntimeDownloadIntegrityError,
-    RuntimeDownloadManifest, RuntimeEnsureEvent, RuntimeId, RuntimeManifest,
-    RuntimeMaterializationCancellation, RuntimeSourceFailure, RuntimeSourceFailureKind,
-    RuntimeSourceReceipt, acquire_runtime_source_for_test,
-    authenticated_runtime_source_from_manifest_for_test,
+    ManagedRuntimeComponent, ManagedRuntimeRebuildError, RuntimeDownloadActual,
+    RuntimeDownloadEvidence, RuntimeDownloadIntegrityError, RuntimeDownloadManifest,
+    RuntimeEnsureEvent, RuntimeId, RuntimeManifest, RuntimeMaterializationCancellation,
+    RuntimeSourceFailure, RuntimeSourceFailureKind, RuntimeSourceReceipt,
+    acquire_runtime_source_for_test, authenticated_runtime_source_from_manifest_for_test,
     block_runtime_before_publication_claim_for_test, block_runtime_decompression_for_test,
     block_runtime_publication_for_test, component_manifest_destination,
     component_manifest_proof_bytes, discard_staged_managed_runtime,
@@ -19,9 +18,8 @@ use super::{
     publish_staged_managed_runtime_with_finalization_failure_for_test,
     publish_staged_managed_runtime_with_promotion_failure_for_test,
     publish_staged_managed_runtime_with_restoration_failure_for_test,
-    publish_staged_managed_runtime_with_rotation_failure_for_test,
-    rosetta_requirement_for_managed_runtime, runtime_file_download_concurrency_for,
-    runtime_materialization_control, runtime_os_arch_for,
+    publish_staged_managed_runtime_with_rotation_failure_for_test, rosetta_required,
+    runtime_file_download_concurrency_for, runtime_materialization_control, runtime_os_arch_for,
     runtime_publication_lock_available_for_test, runtime_windows_verbatim_path_string,
     select_runtime_manifest, stage_managed_runtime, stage_managed_runtime_until_cancelled,
     validate_ephemeral_processor_manifest_for_test, validate_runtime_file_source_urls_for_test,
@@ -643,11 +641,7 @@ async fn missing_runtime_source_preserves_canonical_and_sidecar_conflicts() {
         let component = RuntimeId::from("jre-legacy");
         let root = cache.component_root(component.as_str()).unwrap();
         let source = runtime_source_receipt_fixture(&component, b"original java").await;
-        let repeated = authenticated_runtime_source_from_manifest_for_test(
-            component.clone(),
-            source.manifest().clone(),
-        )
-        .expect("same authenticated source");
+        let repeated = acquire_fixture(&component, source.bytes()).await;
         assert_eq!(source.bytes(), repeated.bytes());
         let java_version = JavaVersion {
             component: component.as_str().to_string(),
@@ -722,11 +716,7 @@ async fn missing_runtime_source_concurrent_producers_publish_once_and_reuse() {
     let component = RuntimeId::from("jre-legacy");
     let root = cache.component_root(component.as_str()).unwrap();
     let source = runtime_source_receipt_fixture(&component, b"concurrent java").await;
-    let repeated = authenticated_runtime_source_from_manifest_for_test(
-        component.clone(),
-        source.manifest().clone(),
-    )
-    .expect("same authenticated source");
+    let repeated = acquire_fixture(&component, source.bytes()).await;
     assert_eq!(source.bytes(), repeated.bytes());
     let java_version = JavaVersion {
         component: component.as_str().to_string(),
@@ -952,7 +942,11 @@ fn missing_runtime_source_cancellation_after_claim_requires_publication_settleme
             assert_eq!(receipt_component.as_str(), "jre-legacy");
             assert!(receipt_matches_cache);
             assert!(!receipt_has_quarantine);
-            assert!(revalidated.expect("receipt revalidation completes").expect("receipt proof has capacity"));
+            assert!(
+                revalidated
+                    .expect("receipt revalidation completes")
+                    .expect("receipt proof has capacity")
+            );
             assert!(held_by_receipt);
             let (bytes, length) = canonical_bytes.expect("published canonical Java is readable");
             assert_eq!(&bytes[..length], b"committed java");
@@ -1178,16 +1172,12 @@ async fn authenticated_empty_runtime_file_stages_and_verifies() {
             } else {
                 0
             };
-        let mut java =
+        let java =
             downloadable_manifest_file(&java_url, java_bytes.len() as u64, &sha1_hex(&java_bytes));
-        java.executable = true;
         let empty_path = "lib/security/empty-policy";
-        let manifest = ComponentManifest {
-            files: HashMap::from([
-                (runtime_java_manifest_path(), java),
-                (empty_path.into(), empty),
-            ]),
-        };
+        let mut manifest = runtime_program(java, b"");
+        manifest.files.insert(empty_path.into(), empty);
+        let count = manifest.files.len();
         let bytes = serde_json::to_vec(&manifest).expect("runtime manifest");
         let url = serve_body(&bytes).await;
         let source = acquire_runtime_source_for_test(
@@ -1212,8 +1202,8 @@ async fn authenticated_empty_runtime_file_stages_and_verifies() {
         );
         assert!(events.iter().any(|event| {
             matches!(event,
-                RuntimeEnsureEvent::InstallingManagedRuntimeFiles { current: 2, total: 2, bytes_done, bytes_total, .. }
-                if *bytes_done == expected_download_bytes && *bytes_total == expected_download_bytes
+                RuntimeEnsureEvent::InstallingManagedRuntimeFiles { current, total, bytes_done, bytes_total, .. }
+                if *current == count && *total == count && *bytes_done == expected_download_bytes && *bytes_total == expected_download_bytes
             )
         }));
         let verified = publish_staged_managed_runtime_and_finalize(staged)
@@ -1684,10 +1674,6 @@ async fn tree_verification_refuses_extra_members_in_a_replaced_subtree() {
                 .files
                 .insert(relative, runtime_file_fixture(b"member"));
         }
-        #[cfg(windows)]
-        manifest
-            .files
-            .insert("lib/jvm.cfg".into(), runtime_file_fixture(b"jvm"));
         fs::write(&proof, component_manifest_proof_bytes(&manifest).unwrap()).unwrap();
         let component = admit_runtime_component(&cache, "java-runtime-delta");
         assert!(component.contents_verified(), "unmodified runtime control");
@@ -1776,19 +1762,11 @@ async fn tree_verification_refuses_extra_members_in_a_replaced_subtree() {
 }
 
 fn runtime_file_fixture(bytes: &[u8]) -> ComponentManifestFile {
-    ComponentManifestFile {
-        kind: "file".into(),
-        executable: false,
-        target: None,
-        downloads: Some(ComponentManifestDownloads {
-            raw: Some(ComponentManifestDownload {
-                url: "https://example.invalid/runtime-member".into(),
-                size: Some(bytes.len() as u64),
-                sha1: Some(format!("{:x}", Sha1::digest(bytes))),
-            }),
-            lzma: None,
-        }),
-    }
+    downloadable_manifest_file(
+        "https://example.invalid/runtime-member",
+        bytes.len() as u64,
+        &sha1_hex(bytes),
+    )
 }
 
 fn runtime_tree_fixture() -> (ManagedRuntimeCache, PathBuf, ComponentManifest) {
@@ -2314,7 +2292,7 @@ fn explicit_full_runtime_verifier_detects_manifest_link_drift() {
     write_runtime_executable_fixture(&root);
     let link = java_executable(&root).with_file_name("java-link");
     std::os::unix::fs::symlink("java", &link).expect("runtime symlink");
-    write_runtime_manifest_proof_for_java_and_link(&root);
+    write_linked_java_manifest(&root, "java-link", "java");
     fs::write(root.join(".axial-ready"), b"ready").expect("ready marker");
 
     assert!(admit_runtime_component(&cache, "java-runtime-delta").contents_verified());
@@ -2380,7 +2358,7 @@ fn managed_runtime_launch_receipt_retains_owned_java_link_target() {
     fs::write(&target, b"java").expect("Java link target");
     make_executable(&target);
     std::os::unix::fs::symlink("java-real", &java).expect("platform Java link");
-    write_runtime_manifest_proof_for_platform_java_link(&root, "java-real");
+    write_linked_java_manifest(&root, "java", "java-real");
     fs::write(root.join(".axial-ready"), b"ready").expect("ready marker");
     let component = admit_runtime_component(&cache, "java-runtime-delta");
     assert!(component.structurally_ready());
@@ -2440,10 +2418,13 @@ fn runtime_manifest_selection_prefers_native_then_fallback_platform() {
         let selected =
             select_runtime_manifest(&manifest, &RuntimeId::from("jre-legacy"), "mac-os-arm64");
         match (selected, expected) {
-            (Ok(descriptor), Some(platform)) => assert_eq!(
-                descriptor.url,
-                format!("https://example.invalid/{platform}/jre-legacy.json")
-            ),
+            (Ok((selected, descriptor)), Some(platform)) => {
+                assert_eq!(selected, platform);
+                assert_eq!(
+                    descriptor.url,
+                    format!("https://example.invalid/{platform}/jre-legacy.json")
+                );
+            }
             (Err(error), None) => assert!(matches!(
                 error,
                 JavaRuntimeLookupError::UnsupportedPlatform { component, platform }
@@ -2515,52 +2496,18 @@ fn mach_o_sniff_classifies_arm64_compatibility() {
 }
 
 #[test]
-fn rosetta_requirement_policy_only_blocks_arm64_macos_without_rosetta_for_non_arm64_binary() {
-    assert_eq!(
-        rosetta_requirement_for_managed_runtime(
-            "macos",
-            "aarch64",
-            false,
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        RosettaRuntimeDecision::RosettaRequired
-    );
-    for (host_os, host_arch, rosetta_present, binary) in [
-        (
-            "linux",
-            "aarch64",
-            false,
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        (
-            "macos",
-            "x86_64",
-            false,
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        (
-            "macos",
-            "aarch64",
-            true,
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        (
-            "macos",
-            "aarch64",
-            false,
-            MachOArm64Compatibility::HasArm64Slice,
-        ),
-        (
-            "macos",
-            "aarch64",
-            false,
-            MachOArm64Compatibility::UnknownCompatible,
-        ),
+fn rosetta_is_required_only_for_intel_binaries_on_untranslated_apple_silicon() {
+    use MachOArm64Compatibility::{HasArm64Slice, LacksArm64Slice, UnknownCompatible};
+    for (os, arch, present, binary, required) in [
+        ("macos", "aarch64", false, LacksArm64Slice, true),
+        ("macos", "aarch64", true, LacksArm64Slice, false),
+        ("macos", "aarch64", false, HasArm64Slice, false),
+        ("macos", "aarch64", false, UnknownCompatible, false),
+        ("macos", "x86_64", false, LacksArm64Slice, false),
+        ("linux", "aarch64", false, LacksArm64Slice, false),
+        ("windows", "aarch64", false, LacksArm64Slice, false),
     ] {
-        assert_eq!(
-            rosetta_requirement_for_managed_runtime(host_os, host_arch, rosetta_present, binary,),
-            RosettaRuntimeDecision::Compatible
-        );
+        assert_eq!(rosetta_required(os, arch, || present, || binary), required);
     }
 }
 
@@ -2615,10 +2562,9 @@ async fn fallback_selected_runtime_install_is_ready_with_manifest_proof() {
             ]
         }
     }));
-    let descriptor = select_runtime_manifest(&manifest, &component, "mac-os-arm64")
-        .expect("fallback manifest descriptor")
-        .clone();
-    let receipt = acquire_runtime_source_for_test(component.clone(), descriptor)
+    let (_, descriptor) = select_runtime_manifest(&manifest, &component, "mac-os-arm64")
+        .expect("fallback manifest descriptor");
+    let receipt = acquire_runtime_source_for_test(component.clone(), descriptor.clone())
         .await
         .expect("verified runtime source receipt");
     let mut events = Vec::new();
@@ -3083,34 +3029,38 @@ async fn runtime_source_receipt_fixture(
     java_bytes: &[u8],
 ) -> RuntimeSourceReceipt {
     let java_url = serve_body(java_bytes).await;
-    let java_relative_path = runtime_java_manifest_path();
-    let mut java_file =
+    let java =
         downloadable_manifest_file(&java_url, java_bytes.len() as u64, &sha1_hex(java_bytes));
-    java_file.executable = true;
-    let component_manifest = ComponentManifest {
-        files: HashMap::from([(java_relative_path, java_file)]),
-    };
+    let component_manifest = runtime_program(java, b"");
     let manifest_bytes =
         serde_json::to_vec(&component_manifest).expect("component manifest fixture");
-    let manifest_url = serve_body(&manifest_bytes).await;
+    acquire_fixture(component, &manifest_bytes).await
+}
+
+async fn acquire_fixture(component: &RuntimeId, bytes: &[u8]) -> RuntimeSourceReceipt {
     acquire_runtime_source_for_test(
         component.clone(),
         RuntimeDownloadManifest {
-            url: manifest_url,
-            sha1: sha1_hex(&manifest_bytes),
-            size: manifest_bytes.len() as u64,
+            url: serve_body(bytes).await,
+            sha1: sha1_hex(bytes),
+            size: bytes.len() as u64,
         },
     )
     .await
     .expect("authenticated runtime source fixture")
 }
 
+fn runtime_program(mut java: ComponentManifestFile, config: &[u8]) -> ComponentManifest {
+    java.executable = true;
+    let mut files = HashMap::from([(runtime_java_manifest_path(), java)]);
+    if cfg!(windows) {
+        files.insert("lib/jvm.cfg".into(), runtime_file_fixture(config));
+    }
+    ComponentManifest { files }
+}
+
 fn runtime_java_manifest_path() -> String {
-    java_executable(Path::new("runtime"))
-        .strip_prefix("runtime")
-        .expect("runtime Java remains below the fixture root")
-        .to_string_lossy()
-        .replace('\\', "/")
+    super::layout::runtime_java_relative_path().to_owned()
 }
 
 async fn assert_managed_manifest_rejection_preserves_state(
@@ -3568,31 +3518,8 @@ fn write_runtime_executable_fixture(root: &Path) {
 }
 
 fn write_runtime_manifest_proof_for_java(root: &Path) {
-    let java = java_executable(root);
-    let bytes = fs::read(&java).expect("read java fixture");
-    let relative_path = java
-        .strip_prefix(root)
-        .expect("java under root")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let mut hasher = Sha1::new();
-    hasher.update(&bytes);
-    let sha1 = format!("{:x}", hasher.finalize());
-    let manifest = serde_json::from_value::<ComponentManifest>(serde_json::json!({
-        "files": {
-            relative_path: {
-                "type": "file",
-                "downloads": {
-                    "raw": {
-                        "url": "https://example.invalid/java",
-                        "sha1": sha1,
-                        "size": bytes.len()
-                    }
-                }
-            }
-        }
-    }))
-    .expect("runtime manifest");
+    let java = runtime_file_fixture(&fs::read(java_executable(root)).unwrap());
+    let manifest = runtime_program(java, b"jvm");
     fs::write(
         root.join(".axial-runtime-manifest.json"),
         component_manifest_proof_bytes(&manifest).expect("canonical manifest"),
@@ -3601,86 +3528,23 @@ fn write_runtime_manifest_proof_for_java(root: &Path) {
 }
 
 #[cfg(unix)]
-fn write_runtime_manifest_proof_for_java_and_link(root: &Path) {
-    let java = java_executable(root);
-    let link = java.with_file_name("java-link");
-    let bytes = fs::read(&java).expect("read java fixture");
-    let relative_path = java
-        .strip_prefix(root)
-        .expect("java under root")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let link_relative_path = link
-        .strip_prefix(root)
-        .expect("link under root")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let manifest = serde_json::from_value::<ComponentManifest>(serde_json::json!({
-        "files": {
-            relative_path: {
-                "type": "file",
-                "downloads": {
-                    "raw": {
-                        "url": "https://example.invalid/java",
-                        "sha1": sha1_hex(&bytes),
-                        "size": bytes.len()
-                    }
-                }
-            },
-            link_relative_path: {
-                "type": "link",
-                "target": "java"
-            }
-        }
-    }))
-    .expect("runtime manifest");
-    fs::write(
-        root.join(".axial-runtime-manifest.json"),
-        component_manifest_proof_bytes(&manifest).expect("canonical manifest"),
-    )
-    .expect("write runtime manifest proof with link");
-}
-
-#[cfg(unix)]
-fn write_runtime_manifest_proof_for_platform_java_link(root: &Path, target_name: &str) {
-    let java = java_executable(root);
-    let target = java.with_file_name(target_name);
-    let bytes = fs::read(&target).expect("read Java link target");
-    let java_relative = java
-        .strip_prefix(root)
-        .expect("Java link under root")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let target_relative = target
-        .strip_prefix(root)
-        .expect("Java target under root")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let manifest = serde_json::from_value::<ComponentManifest>(serde_json::json!({
-        "files": {
-            java_relative: {
-                "type": "link",
-                "target": target_name
-            },
-            target_relative: {
-                "type": "file",
-                "executable": true,
-                "downloads": {
-                    "raw": {
-                        "url": "https://example.invalid/java",
-                        "sha1": sha1_hex(&bytes),
-                        "size": bytes.len()
-                    }
-                }
-            }
-        }
-    }))
-    .expect("linked runtime manifest");
-    fs::write(
-        root.join(".axial-runtime-manifest.json"),
-        component_manifest_proof_bytes(&manifest).expect("canonical linked manifest"),
-    )
-    .expect("write linked runtime manifest proof");
+fn write_linked_java_manifest(root: &Path, link: &str, target: &str) {
+    let java = runtime_java_manifest_path();
+    let (bin, _) = java.rsplit_once('/').unwrap();
+    let path = format!("{bin}/{target}");
+    let bytes = fs::read(root.join(&path)).unwrap();
+    let mut file = downloadable_manifest_file(
+        "https://example.invalid/java",
+        bytes.len() as u64,
+        &sha1_hex(&bytes),
+    );
+    file.executable = link == "java";
+    let files = HashMap::from([
+        (path, file),
+        (format!("{bin}/{link}"), manifest_link(target)),
+    ]);
+    let proof = component_manifest_proof_bytes(&ComponentManifest { files }).unwrap();
+    fs::write(root.join(".axial-runtime-manifest.json"), proof).unwrap();
 }
 
 fn lzma_compress_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -3720,7 +3584,7 @@ async fn real_temurin_java8_source_publishes_a_verified_legacy_runtime() {
         component: "jre-legacy".into(),
         major_version: 8,
     };
-    let source = super::acquire_preferred_runtime_source(&java_version)
+    let source = super::temurin::acquire()
         .await
         .expect("authenticated Temurin 8 source");
     assert!(source.archive().is_some());

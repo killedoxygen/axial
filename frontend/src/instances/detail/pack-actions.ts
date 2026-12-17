@@ -63,7 +63,7 @@ export async function removePacks(
         await deletePack(inst.id, folder, row.pack.name);
         started += 1;
       }
-      toast(started === 1 ? `Removing ${noun}` : `Removing ${started} ${noun}s`);
+      toast(started === 1 ? `Removing ${noun}` : `Removing ${started} ${noun}s`, 'info');
     } catch (err) {
       onFailure?.();
       throw new Error(partialFailureMessage('Removal request', started, removable.length, err));

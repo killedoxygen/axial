@@ -10,7 +10,7 @@ import {
   setLaunchNotice,
   updateLaunchSessionState,
 } from '../src/launch/state';
-import { createResultToastMessage, createToastKind } from '../src/create/presenters';
+import { createResultToastMessage } from '../src/create/presenters';
 import { installQueueNoticePresentation } from '../src/install/presenters';
 import { createLaunchNoticeTracker } from '../src/launch/notices';
 import {
@@ -332,26 +332,14 @@ test('launch session convergence rejects stale and replacement-session updates a
 // against the API owners in session-download-recovery.test.ts.
 
 test('install queue notices render backend copy and backend action tone for every current notice state', () => {
-  const fixtures: Array<[string, InstallQueueNoticeViewModel['tone'], 'success' | 'error' | 'info']> = [
-    ['queued', 'info', 'success'],
-    ['retry_queued', 'info', 'success'],
-    ['already_active', 'info', 'info'],
-    ['already_queued', 'info', 'info'],
-    ['retry_moved_next', 'info', 'info'],
-    ['queue_failed', 'err', 'error'],
-    ['queue_warning', 'warn', 'info'],
-  ];
-  for (const [stateId, tone, kind] of fixtures) {
+  for (const tone of ['info', 'ok', 'warn', 'err', 'mute'] as const) {
     const notice: InstallQueueNoticeViewModel = {
-      state_id: stateId,
+      state_id: 'queued',
       tone,
-      message: ` ${stateId} message `,
-      detail: ` ${stateId} detail `,
+      message: ' Queued ',
+      detail: ' Waiting for files. ',
     };
-    assert.deepEqual(installQueueNoticePresentation(notice), {
-      message: `${stateId} message: ${stateId} detail`,
-      kind,
-    });
+    assert.deepEqual(installQueueNoticePresentation(notice), { message: 'Queued', tone, detail: 'Waiting for files.' });
   }
   assert.equal(installQueueNoticePresentation({ state_id: 'idle', tone: 'info', message: '   ' }), null);
 });
@@ -367,7 +355,4 @@ test('create surfaces preserve backend display copy', () => {
     }),
     'Instance created. Install queued.',
   );
-  assert.equal(createToastKind('err'), 'error');
-  assert.equal(createToastKind('warn'), 'info');
-  assert.equal(createToastKind('ok'), 'success');
 });

@@ -115,8 +115,6 @@ export async function applyModUpdates(inst: EnrichedInstance, requested: Availab
   }
   await runResourceMutation(inst.id, 'Queue mod updates', async () => {
     const single = updates.length === 1 ? (updates[0].title ?? 'mod') : null;
-    const label = single ? `Updating ${single}` : `Updating ${updates.length} mods`;
-    toast(`${label}…`, 'info');
     let queuedCount = 0;
     try {
       for (let offset = 0; offset < updates.length; offset += CONTENT_INSTALL_BATCH_LIMIT) {
@@ -136,7 +134,7 @@ export async function applyModUpdates(inst: EnrichedInstance, requested: Availab
           connectActive: finalBatch,
         });
       }
-      toast(single ? `${single} update queued` : `${updates.length} mod updates queued`);
+      toast(single ? `${single} update queued` : `${updates.length} mod updates queued`, 'info');
     } catch (err) {
       const prefix = queuedCount > 0 ? `Queued ${queuedCount} of ${updates.length} updates. ` : '';
       throw new Error(`${prefix}Could not confirm the remaining update requests: ${errMessage(err)}`);
@@ -200,7 +198,7 @@ export async function removeManagedMod(inst: EnrichedInstance, entry: InstalledE
       if (!confirmed) return;
     }
     await queueManagedModRemovals(inst, removing, true);
-    toast(removing.length === 1 ? 'Mod removal queued' : `${removing.length} mod removals queued`);
+    toast(removing.length === 1 ? 'Mod removal queued' : `${removing.length} mod removals queued`, 'info');
   });
 }
 
@@ -348,7 +346,7 @@ export async function deleteMods(
         await removeMod(inst, mod.name);
         started += 1;
       }
-      toast(started === 1 ? 'Mod removal started' : `${started} mod removals started`);
+      toast(started === 1 ? 'Mod removal started' : `${started} mod removals started`, 'info');
     } catch (err) {
       onFailure?.();
       throw new Error(partialFailureMessage('Removal request', started, managed.length + unmanaged.length, err));

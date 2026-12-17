@@ -57,7 +57,7 @@ impl CapturedSelection {
 }
 
 /// Constructed by the directory only, never deserialized from an API request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedAccount {
     record: AccountRecord,
     selection_revision: u64,
@@ -126,14 +126,10 @@ impl CapturedAccount {
         if self.selection_revision != snapshot.selection_revision
             || self.selected_account_id != snapshot.active_account_id
             || self.mode != snapshot.launch_auth_mode
-            || !snapshot
-                .accounts
-                .iter()
-                .any(|record| record == &self.record)
         {
             return Err(AccountError::StaleCapture);
         }
-        Ok(())
+        self.validate_account(snapshot)
     }
 
     pub(super) fn validate_account(&self, snapshot: &AccountSnapshot) -> Result<(), AccountError> {

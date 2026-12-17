@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { Button, Chip, Empty, Meter, Ring } from '../ui/Atoms';
+import { formatFailureTime, InstallRecovery } from './DownloadFailureNotice';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import { InstanceTile } from '../ui/InstanceVisual';
@@ -18,7 +19,6 @@ import {
   removeQueuedInstall,
   retryActiveInstall,
   dismissInstallFailure,
-  retryFailedInstall,
   type DownloadFailure,
 } from './queue';
 
@@ -31,10 +31,6 @@ function formatElapsedTime(startedAt: number, now: number): string {
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
   return `${hours}h ${remainingMinutes.toString().padStart(2, '0')}m elapsed`;
-}
-
-function formatFailureTime(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
 function stepRatio(current: number | undefined, total: number | undefined): string {
@@ -107,7 +103,6 @@ function Row({
 function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
   const view = failure.viewModel;
   const reasons = [view.summary || 'Install failed.', view.detail, ...view.details.slice(1)].filter(Boolean);
-  const retry = view.retry_action;
   const dismiss = view.dismiss_action;
   return (
     <Row
@@ -116,15 +111,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
       end={
         <>
           <span class="cp-dl-time">{formatFailureTime(failure.failedAt)}</span>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => retryFailedInstall(failure)}
-            disabled={retry?.enabled !== true}
-            title={retry?.disabled_reason || undefined}
-          >
-            {retry?.label || 'Retry install'}
-          </Button>
+          <InstallRecovery inDownloads failure={failure} />
           <Button
             variant="ghost"
             size="sm"
@@ -138,7 +125,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
       }
     >
       <div class="cp-dl-why" title={reasons.join(' ')}>
-        <Face eyes="x" tone="err" size={24} />
+        <Face tone={view.tone} size={24} />
         <span>{reasons.join(' ')}</span>
       </div>
     </Row>
@@ -152,7 +139,7 @@ export function DownloadsView(): JSX.Element {
   const now = useNowTicker(Boolean(active));
 
   const title = active ? active.displayName || active.item.version_id : '';
-  const pct = active ? Math.round(active.pct) : 0;
+  const pct = active?.pct ?? 0;
   const step = active?.activeStep ?? null;
   const ratio = step ? stepRatio(step.current, step.total) : '';
 
@@ -207,12 +194,12 @@ export function DownloadsView(): JSX.Element {
                 {active.retryAction.label}
               </Button>
             )}
-            <span class="cp-dl-pct">
+            <span class="cp-dl-pct" title="Estimated install progress">
               {pct}
               <small>%</small>
             </span>
           </div>
-          <Meter value={pct} height={6} ariaLabel={`Install progress for ${title}`} />
+          <Meter value={pct} height={6} ariaLabel={`Estimated install progress for ${title}`} />
         </section>
       )}
 

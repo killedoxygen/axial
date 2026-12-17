@@ -4,7 +4,7 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -76,14 +76,22 @@ macro_rules! debug_error {
 
 debug_error!(SpawnError, TaskJoinError, OwnerBusy, ShutdownError);
 
+#[derive(PartialEq)]
+enum Activity {
+    Work,
+    Observation,
+    Unsettled,
+}
+
 struct Record {
     cancellation: CancellationToken,
-    unsettled: bool,
+    activity: Activity,
     // Held outside the user's future: even unwinding that future cannot revoke
     // its library generation or exclusion while settlement is unknown.
     retained: Option<Box<dyn Send>>,
 }
 
+#[derive(Default)]
 struct State {
     closing: bool,
     tasks: BTreeMap<TaskId, Record>,
@@ -94,7 +102,7 @@ impl State {
         let (unsettled, running) = self
             .tasks
             .iter()
-            .partition::<Vec<_>, _>(|(_, record)| record.unsettled);
+            .partition::<Vec<_>, _>(|(_, record)| record.activity == Activity::Unsettled);
         OwnerSnapshot {
             closing: self.closing,
             running: running.into_iter().map(|(id, _)| *id).collect(),
@@ -109,6 +117,18 @@ struct Inner {
     changed: watch::Sender<()>,
 }
 
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("task owner lock poisoned")
+    }
+
+    fn mark_unsettled(&self, id: TaskId) {
+        if let Some(record) = self.state().tasks.get_mut(&id) {
+            record.activity = Activity::Unsettled;
+        }
+    }
+}
+
 // Constructed before spawning so even a runtime that never polls the supervisor
 // cannot discard accepted work without reporting its unknown settlement.
 struct Supervisor<T> {
@@ -117,31 +137,13 @@ struct Supervisor<T> {
     result: Option<oneshot::Sender<Result<T, TaskJoinError>>>,
 }
 
-impl<T> Supervisor<T> {
-    fn complete(mut self, outcome: Result<T, TaskJoinError>) {
-        if let Some(sender) = self.result.take() {
-            let _ = sender.send(outcome);
-        }
-    }
-}
-
 impl<T> Drop for Supervisor<T> {
     fn drop(&mut self) {
-        let Some(sender) = self.result.take() else {
-            return;
-        };
-        if let Some(record) = self
-            .inner
-            .state
-            .lock()
-            .expect("task owner lock poisoned")
-            .tasks
-            .get_mut(&self.id)
-        {
-            record.unsettled = true;
+        if let Some(sender) = self.result.take() {
+            self.inner.mark_unsettled(self.id);
+            self.inner.changed.send_replace(());
+            let _ = sender.send(Err(TaskJoinError::Interrupted));
         }
-        self.inner.changed.send_replace(());
-        let _ = sender.send(Err(TaskJoinError::Interrupted));
     }
 }
 
@@ -189,10 +191,7 @@ impl TaskOwner {
         Ok(Self {
             inner: Arc::new(Inner {
                 capacity: max_active,
-                state: Mutex::new(State {
-                    closing: false,
-                    tasks: BTreeMap::new(),
-                }),
+                state: Mutex::default(),
                 changed: watch::channel(()).0,
             }),
         })
@@ -208,12 +207,31 @@ impl TaskOwner {
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
+        self.spawn(Activity::Work, retained, work)
+    }
+
+    /// Readiness checks can drain during shutdown. Their guards and capacity
+    /// remain owned until the worker joins, even after its waiter disappears.
+    pub(crate) fn try_observe<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
+        &self,
+        retained: impl Send + 'static,
+        work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
+    ) -> Result<TaskHandle<T>, SpawnError> {
+        self.spawn(Activity::Observation, retained, work)
+    }
+
+    fn spawn<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
+        &self,
+        activity: Activity,
+        retained: impl Send + 'static,
+        work: impl FnOnce(CancellationToken) -> Fut + Send + 'static,
+    ) -> Result<TaskHandle<T>, SpawnError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| SpawnError::NoRuntime)?;
         let cancellation = CancellationToken::new();
         let (sender, result) = oneshot::channel();
         let id;
         {
-            let mut state = self.inner.state.lock().expect("task owner lock poisoned");
+            let mut state = self.inner.state();
             if state.closing {
                 return Err(SpawnError::Closed);
             }
@@ -229,17 +247,16 @@ impl TaskOwner {
                 id,
                 Record {
                     cancellation: cancellation.clone(),
-                    unsettled: false,
+                    activity,
                     retained: Some(Box::new(retained)),
                 },
             );
         }
         self.inner.changed.send_replace(());
 
-        let inner = Arc::clone(&self.inner);
         let worker_cancellation = cancellation.clone();
-        let supervisor = Supervisor {
-            inner: Arc::clone(&inner),
+        let mut supervisor = Supervisor {
+            inner: Arc::clone(&self.inner),
             id,
             result: Some(sender),
         };
@@ -247,36 +264,22 @@ impl TaskOwner {
         // The inner join catches panics, including panics constructing `work`.
         runtime.spawn(async move {
             let outcome = tokio::spawn(async move { work(worker_cancellation).await }).await;
+            let inner = &supervisor.inner;
             let outcome = match outcome {
                 Ok(value) => {
                     let retained = inner
-                        .state
-                        .lock()
-                        .expect("task owner lock poisoned")
+                        .state()
                         .tasks
                         .get_mut(&id)
                         .and_then(|record| record.retained.take());
                     // Do not report idle until resource destructors complete.
                     // Resource release itself runs outside the memory mutex.
                     drop(retained);
-                    inner
-                        .state
-                        .lock()
-                        .expect("task owner lock poisoned")
-                        .tasks
-                        .remove(&id);
+                    inner.state().tasks.remove(&id);
                     Ok(value)
                 }
                 Err(error) => {
-                    if let Some(record) = inner
-                        .state
-                        .lock()
-                        .expect("task owner lock poisoned")
-                        .tasks
-                        .get_mut(&id)
-                    {
-                        record.unsettled = true;
-                    }
+                    inner.mark_unsettled(id);
                     Err(if error.is_panic() {
                         TaskJoinError::Panicked
                     } else {
@@ -285,7 +288,9 @@ impl TaskOwner {
                 }
             };
             inner.changed.send_replace(());
-            supervisor.complete(outcome);
+            if let Some(sender) = supervisor.result.take() {
+                let _ = sender.send(outcome);
+            }
         });
 
         Ok(TaskHandle {
@@ -296,11 +301,7 @@ impl TaskOwner {
     }
 
     pub fn status(&self) -> OwnerSnapshot {
-        self.inner
-            .state
-            .lock()
-            .expect("task owner lock poisoned")
-            .snapshot()
+        self.inner.state().snapshot()
     }
 
     /// Subscribe before checking admission or status to avoid a missed wakeup.
@@ -311,7 +312,7 @@ impl TaskOwner {
     }
 
     pub fn shutdown_receipt(&self) -> Option<ShutdownReceipt> {
-        let state = self.inner.state.lock().expect("task owner lock poisoned");
+        let state = self.inner.state();
         (state.closing && state.tasks.is_empty()).then(|| ShutdownReceipt {
             owner: Arc::clone(&self.inner),
         })
@@ -320,25 +321,28 @@ impl TaskOwner {
     pub fn cancel(&self, id: TaskId) -> bool {
         let token = self
             .inner
-            .state
-            .lock()
-            .expect("task owner lock poisoned")
+            .state()
             .tasks
             .get(&id)
             .map(|record| record.cancellation.clone());
         token.is_some_and(|token| token.cancel())
     }
 
-    /// Atomic busy refusal for close/restart/update. Failure leaves admission
-    /// open; success closes it permanently. This is not a racy idle query.
+    /// Seal admission atomically unless active work or an unsettled task
+    /// forbids it. Shutdown must still cancel and join every observation.
     pub fn try_close_idle(&self) -> Result<(), OwnerBusy> {
-        let mut state = self.inner.state.lock().expect("task owner lock poisoned");
-        if !state.tasks.is_empty() {
+        let mut state = self.inner.state();
+        if state
+            .tasks
+            .values()
+            .any(|r| r.activity != Activity::Observation)
+        {
             return Err(OwnerBusy {
                 work: state.snapshot(),
             });
         }
         state.closing = true;
+        drop(state);
         self.inner.changed.send_replace(());
         Ok(())
     }
@@ -346,11 +350,7 @@ impl TaskOwner {
     /// Reset closes admission before its retained shutdown worker requests
     /// cancellation and joins accepted work. Existing guards remain owned.
     pub fn close_admission(&self) {
-        self.inner
-            .state
-            .lock()
-            .expect("task owner lock poisoned")
-            .closing = true;
+        self.inner.state().closing = true;
         self.inner.changed.send_replace(());
     }
 
@@ -360,7 +360,7 @@ impl TaskOwner {
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), ShutdownError> {
         let mut changes = self.inner.changed.subscribe();
         let tokens = {
-            let mut state = self.inner.state.lock().expect("task owner lock poisoned");
+            let mut state = self.inner.state();
             state.closing = true;
             state
                 .tasks
@@ -373,29 +373,19 @@ impl TaskOwner {
         }
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
+        let mut finished = false;
         loop {
-            let snapshot = self.status();
-            if snapshot.is_idle() {
+            let work = self.status();
+            if work.is_idle() {
                 return Ok(());
             }
-            if snapshot.running.is_empty() {
-                return Err(ShutdownError { work: snapshot });
+            if finished || work.running.is_empty() {
+                return Err(ShutdownError { work });
             }
-            tokio::select! {
-                _ = &mut deadline => {
-                    let snapshot = self.status();
-                    return if snapshot.is_idle() {
-                        Ok(())
-                    } else {
-                        Err(ShutdownError { work: snapshot })
-                    };
-                }
-                changed = changes.changed() => {
-                    if changed.is_err() {
-                        return Err(ShutdownError { work: self.status() });
-                    }
-                }
-            }
+            finished = tokio::select! {
+                _ = &mut deadline => true,
+                changed = changes.changed() => changed.is_err(),
+            };
         }
     }
 }

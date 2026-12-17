@@ -57,9 +57,8 @@ function checkedLabel(raw: string | undefined): string | undefined {
 async function openHomepage(): Promise<void> {
   try {
     await openExternalURL('https://github.com/killedoxygen/axial');
-    toast('Opened homepage');
   } catch (err: unknown) {
-    toast(`Failed to open homepage: ${errMessage(err)}`, 'error');
+    toast(`Failed to open homepage: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -88,13 +87,15 @@ export function AboutSettingsSection(): JSX.Element {
             ? `Update installed. Axial is restarting into ${displayReleaseVersion(latestVersion)}`
             : 'Update installed. Restart Axial when you are ready'
           : `${displayReleaseVersion(latestVersion)} is downloaded and ready to install`
-        : checking
-          ? 'Checking for updates...'
-          : info
-            ? info.available
-              ? `${latestVersion.replace(/^[vV]/, '')} is available`
-              : 'Axial is up to date'
-            : 'Updates have not been checked yet';
+        : flowState.phase === 'failed'
+          ? 'Update failed'
+          : checking
+            ? 'Checking for updates...'
+            : info
+              ? info.available
+                ? `${latestVersion.replace(/^[vV]/, '')} is available`
+                : 'Axial is up to date'
+              : 'Updates have not been checked yet';
   const visibleUpdate = hasVisibleUpdate() && !flowBusy && !flowStaged;
   const restartBlocked = restartBlockedByActivity();
   const restartRequested = updateRestartRequested.value;
@@ -107,7 +108,7 @@ export function AboutSettingsSection(): JSX.Element {
   return (
     <SettingsSection>
       <div class="cp-about">
-        <Face eyes="open" size={48} />
+        <Face size={48} />
         <div class="cp-about-name">
           <h2>Axial</h2>
           <span class="cp-chips">
@@ -166,7 +167,7 @@ export function AboutSettingsSection(): JSX.Element {
           <Button variant="secondary" disabled={checking} onClick={() => void checkForUpdates({ force: true })}>
             {checking ? 'Checking...' : 'Check'}
           </Button>
-          {hasNativeDesktopRuntime() && (
+          {hasNativeDesktopRuntime() && !flowStaged && (
             <Button variant="secondary" onClick={() => void restartDesktopApp()}>
               Restart
             </Button>

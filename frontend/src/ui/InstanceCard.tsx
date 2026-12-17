@@ -5,7 +5,7 @@ import { Chip } from './Atoms';
 import { Icon } from './Icons';
 import { SelectionCheckbox } from './SelectionActionTray';
 import { selectionToggleLabel } from './selection';
-import { navigate } from '../app/route';
+import { navigate, openCreate } from '../app/route';
 import { launchSessions } from '../launch/state';
 import { instanceInstallStatus } from '../install/status';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -81,5 +81,16 @@ export function InstanceCard({
         )}
       </div>
     </div>
+  );
+}
+
+export function NewInstanceCard(): JSX.Element {
+  return (
+    <button type="button" class="cp-cover cp-cover--new" onClick={openCreate}>
+      <span class="cp-cover-art">
+        <Icon name="plus" size={24} />
+      </span>
+      <strong class="cp-cover-name">New instance</strong>
+    </button>
   );
 }

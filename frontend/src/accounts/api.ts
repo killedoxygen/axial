@@ -58,12 +58,15 @@ export function removeAccount(id: string, fence: AccountFence): Promise<AccountR
   return request('DELETE', `${account(id)}?${query}`);
 }
 
-export function refreshMicrosoftSignIn(): Promise<ProfileRefreshResponse> {
-  return request('POST', '/auth/refresh');
-}
-
-export function syncMinecraftProfile(): Promise<ProfileRefreshResponse> {
-  return request('POST', '/auth/profile/sync');
+export function updateMicrosoftAccount(
+  kind: 'refresh-auth' | 'sync-profile',
+  id: string,
+  revision: number,
+): Promise<ProfileRefreshResponse> {
+  return request('POST', kind === 'refresh-auth' ? '/auth/refresh' : '/auth/profile/sync', {
+    expected_account_id: id,
+    expected_selection_revision: revision,
+  });
 }
 
 export function listSavedSkins(): Promise<SavedSkinsResponse> {

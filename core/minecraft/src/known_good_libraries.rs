@@ -5,9 +5,7 @@ use crate::download::{
     AuthenticatedSelectedArtifactSource, DownloadJob, ExactLibraryDownloadProof,
     LibraryArtifactPlan, library_artifact_plans_for,
 };
-use crate::launch::{
-    Argument, Library, VersionJson, effective_java_version_for, library_merge_key,
-};
+use crate::launch::{Argument, Library, VersionJson, library_merge_key};
 use crate::loaders::providers::ProfileInstallProof;
 use crate::loaders::{
     AuthenticatedEmbeddedMavenArtifact, AuthenticatedInstallerLibraryInputs,
@@ -1013,17 +1011,7 @@ pub(crate) fn seal_vanilla_exact_library_declarations(
 ) -> Result<AuthenticatedVanillaLibraryDeclarationSource, SealedLibraryDeclarationError> {
     let mut authenticated = serde_json::from_slice::<VersionJson>(source.bytes())
         .map_err(|_| SealedLibraryDeclarationError::AncestorMismatch)?;
-    if authenticated.asset_index.id.is_empty() && !authenticated.assets.is_empty() {
-        authenticated
-            .asset_index
-            .id
-            .clone_from(&authenticated.assets);
-    }
-    authenticated.java_version = effective_java_version_for(
-        &authenticated.id,
-        &authenticated.kind,
-        &authenticated.java_version,
-    );
+    authenticated.apply_launch_defaults(&environment.os_name);
     if authenticated != *resolved {
         return Err(SealedLibraryDeclarationError::AncestorMismatch);
     }

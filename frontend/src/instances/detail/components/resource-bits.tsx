@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import { Button } from '../../../ui/Atoms';
+import { Button, Notice, Ring } from '../../../ui/Atoms';
 import type { LoadState } from '../resources';
 import { resourceMutationState } from '../bulk-actions';
 
@@ -13,12 +13,12 @@ export function ResourceMutationStatus({
 }): JSX.Element | null {
   const state = resourceMutationState(instanceId);
   if (state.status === 'idle' || (refusalOnly && state.status === 'pending')) return null;
-  return (
-    <div
-      class={`cp-resource-note${state.status === 'error' ? ' cp-resource-note--error' : ''}`}
-      role={state.status === 'error' ? 'alert' : 'status'}
-    >
-      {state.status === 'error' ? state.error : `${state.label}…`}
+  return state.status === 'error' ? (
+    <Notice class="cp-resource-note" tone="err" role="alert" title={state.error} />
+  ) : (
+    <div class="cp-resource-note" role="status">
+      <Ring />
+      {state.label}…
     </div>
   );
 }
@@ -48,12 +48,11 @@ export function ResourceStatus({
   }
   if (state.status === 'error') {
     return (
-      <div class="cp-resource-note cp-resource-note--error" role="alert">
-        <span>{state.error}</span>
+      <Notice class="cp-resource-note" tone="err" role="alert" title={state.error}>
         <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
           Retry
         </Button>
-      </div>
+      </Notice>
     );
   }
   return null;

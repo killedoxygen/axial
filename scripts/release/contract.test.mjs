@@ -183,3 +183,32 @@ test("checksums and a signature filename cannot substitute for publisher trust",
   fixture.manifest.files.push({ name: signature, role: "updater-signature" });
   await assert.rejects(verifyUpdaterSignature(fixture.root, fixture.manifest, key), { message: "invalid_minisign_encoding" });
 });
+
+test("publisher trust binds the final updater name and version", async (t) => {
+  const { root, manifest } = await artifactFixture(t);
+  const key = path.join(root, "publisher.pub");
+  const secret = path.join(root, "temporary.key");
+  try {
+    await exec("minisign", ["-G", "-W", "-p", key, "-s", secret]);
+  } catch (error) {
+    if (error.code === "ENOENT") return t.skip("requires minisign");
+    throw error;
+  }
+  const updater = manifest.files.find(({ role }) => role === "updater");
+  const signature = `${updater.name}.sig`;
+  manifest.files.push({ name: signature, role: "updater-signature" });
+  await put(root, "artifacts.json", manifest);
+  async function sign(name, fields) {
+    const file = path.join(root, name);
+    await exec("minisign", ["-S", "-s", secret, "-m", file, "-x", file + ".sig", "-t", "timestamp:1\t" + fields]);
+    await put(root, name + ".sig", (await readFile(file + ".sig")).toString("base64"));
+  }
+  await sign("artifacts.json", "file:artifacts.json");
+  const fields = `file:${updater.name}\tversion:${VERSION}`;
+  for (const wrong of [fields.split("\t")[0], fields.replace("linux", "windows"), fields + "0", fields + "\tversion:1.0.0"]) {
+    await sign(updater.name, wrong);
+    await assert.rejects(verifyUpdaterSignature(root, manifest, key), { message: "signed_updater_identity_mismatch" });
+  }
+  await sign(updater.name, fields);
+  assert.equal((await verifyUpdaterSignature(root, manifest, key)).artifact_sha256, updater.sha256);
+});

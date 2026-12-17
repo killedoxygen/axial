@@ -8,7 +8,7 @@ import { toChildArray, type VNode } from 'preact';
 
 import brandMark from '../../assets/brand-mark.json';
 import { Sound } from '../src/app/sound';
-import { InstanceGlyph, type VisualInstance } from '../src/ui/InstanceVisual';
+import { InstanceGlyph, InstanceTile, type VisualInstance } from '../src/ui/InstanceVisual';
 import { Logo } from '../src/ui/Logo';
 import { MicrosoftMark } from '../src/ui/MicrosoftMark';
 import * as skinThree from '../src/accounts/three';
@@ -105,6 +105,9 @@ test('all LoaderKey values retain their assets in create and instance glyphs', (
     assert.equal(glyph.type, 'span');
     assert.equal((glyph.props as LooseProps).class, 'fixture-glyph fixture-glyph--mask');
     assert.equal((glyph.props as LooseProps).style['--cp-loader-src'], `url("${expected[loader]}")`);
+    const tile = InstanceTile({ inst: instance });
+    const mark = functionalResult(tile.props.children as VNode);
+    assert.equal(mark.props.style['--cp-loader-src'], glyph.props.style['--cp-loader-src']);
   }
 });
 

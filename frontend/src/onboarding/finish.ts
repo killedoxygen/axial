@@ -1,5 +1,4 @@
 import { DEFAULT_SKINS } from '../accounts/default-skins';
-import { completeOnboarding, getConfig } from '../settings/api';
 import { saveConfigPatch } from '../settings/autosave';
 import {
   accountsNotice,
@@ -11,8 +10,7 @@ import {
 } from '../accounts/state';
 import { Music } from '../music/music';
 import { launcherSkinAccountKey, setSelectedSkin } from '../accounts/player-skin';
-import { config, systemInfo } from '../settings/state';
-import { getMemoryRecommendation } from '../ui/MemoryField';
+import { config } from '../settings/state';
 import { saveLookupSkin, saveProfileSkin } from '../accounts/api';
 import type { Choice, Look } from './use-identity';
 
@@ -50,67 +48,40 @@ async function activateOfflineAccount({ name, look, lookChosen }: Extract<Choice
   const snapshot = accountsSnapshot.value;
   if (snapshot.state !== 'ready') throw new Error('Could not load accounts. Try again.');
   const existing = snapshot.accounts.find((account) => account.kind === 'offline' && account.display_name === name);
-  if (existing) {
-    if (!existing.active) await selectAccount(existing);
-    if (activeAccount()?.account_id !== existing.account_id) {
-      throw new Error(accountsNotice.value ?? 'Could not select the offline account. Try again.');
-    }
-  } else if (!(await createOfflineAccount(name))) {
-    throw new Error(accountsNotice.value ?? 'Could not create the offline account. Try again.');
-  }
-  // An existing account keeps its look unless the player picked one here.
+  const selected = existing ? await selectAccount(existing) : await createOfflineAccount(name);
   const account = activeAccount();
-  if (account && (lookChosen || !existing)) {
+  if (!selected || account?.kind !== 'offline' || account.display_name !== name) {
+    throw new Error(accountsNotice.value ?? 'Could not select the offline account. Try again.');
+  }
+  if (lookChosen || !existing) {
     setSelectedSkin(await selectedSkinFor(look), launcherSkinAccountKey(account.account_id));
   }
 }
 
-async function readConfig(): Promise<void> {
-  config.value = await getConfig();
-}
-
-async function complete(): Promise<void> {
-  let failure: unknown;
-  try {
-    if (!config.value) throw new Error('Settings have not loaded.');
-    await completeOnboarding(config.value.revision);
-  } catch (err: unknown) {
-    failure = err;
-  }
-  // A lost response may still have committed, so the saved config decides.
-  await readConfig();
-  if (!config.value?.onboarding_done) throw failure ?? new Error('Onboarding progress was not saved. Try again.');
-}
-
-/** Saves the player's choices and marks onboarding done. Rejects with the reason when it is not. */
 export async function finishOnboarding(choice: Choice, preferences: Preferences): Promise<void> {
+  const seed = choice.kind === 'microsoft' ? profileSeedQuery() : null;
+  if (choice.kind === 'offline') await activateOfflineAccount(choice);
+  const patch = {
+    onboarding_done: true,
+    music_enabled: preferences.music,
+    music_volume: MUSIC_VOLUME,
+    telemetry_enabled: preferences.telemetry,
+    discord_rpc_enabled: preferences.discord,
+    discord_rpc_onboarding_seen: true,
+  };
   try {
-    const totalGB = Math.floor((systemInfo.value?.total_memory_mb ?? 16 * 1024) / 1024);
-    const patch = {
-      // Memory starts at the system recommendation and stays editable in Settings.
-      max_memory_mb: Math.round(getMemoryRecommendation(totalGB).rec * 1024),
-      music_enabled: preferences.music,
-      music_volume: MUSIC_VOLUME,
-      telemetry_enabled: preferences.telemetry,
-      discord_rpc_enabled: preferences.discord,
-      discord_rpc_onboarding_seen: true,
-    };
-    // Captured before the first await: a later account switch must not redirect the seed.
-    const seed = choice.kind === 'microsoft' ? profileSeedQuery() : null;
-    if (choice.kind === 'offline') await activateOfflineAccount(choice);
     await saveConfigPatch(patch);
-    if (seed) {
-      try {
-        await saveProfileSkin(seed);
-      } catch (err: unknown) {
-        console.warn('Could not seed profile skin after onboarding Microsoft sign-in.', err);
-      }
+  } catch (error) {
+    // The settings owner reads back a write whose response was lost.
+    const saved = config.value;
+    if (!saved || (Object.keys(patch) as (keyof typeof patch)[]).some((key) => saved[key] !== patch[key])) throw error;
+  }
+  if (seed) {
+    try {
+      await saveProfileSkin(seed);
+    } catch (err: unknown) {
+      console.warn('Could not seed profile skin after onboarding Microsoft sign-in.', err);
     }
-    await complete();
-  } catch (err: unknown) {
-    // Earlier commands may have committed even when a later step failed.
-    await readConfig().catch(() => undefined);
-    throw err;
   }
   Music.applyConfig({ music_enabled: preferences.music, music_volume: MUSIC_VOLUME });
   if (preferences.music) void Music.play();

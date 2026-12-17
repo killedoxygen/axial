@@ -13,7 +13,7 @@ use crate::known_good_libraries::{
     ClassifiedLibraryDownload, LibraryAcquisition, PendingExactLibraryDeclarations,
     PendingStreamedLibraryDeclarations, SealedLibraryDeclarationError,
 };
-use crate::launch::{Library, maven_to_path};
+use crate::launch::{Library, LibraryArtifact, maven_to_path};
 use crate::managed::blocking::ManagedBlockingWorkers;
 use crate::managed::component::cache::{
     ManagedComponentExactCache, ManagedComponentExactCacheError,
@@ -22,10 +22,7 @@ use crate::managed::component::table::ManagedComponentKind;
 use crate::managed::fs::ManagedLibraryOperation;
 use crate::paths::libraries_dir;
 use crate::portable_path::PortableRelativePath;
-use crate::rules::{
-    Environment, evaluate_rules, is_native_library, native_classifier_candidates,
-    native_name_matches_env,
-};
+use crate::rules::{Environment, evaluate_rules, is_native_library, native_name_matches_env};
 use futures_util::StreamExt;
 use std::collections::BTreeMap;
 use std::io;
@@ -523,105 +520,43 @@ pub(crate) fn decode_sha1(value: &str) -> Option<[u8; 20]> {
     hex::FromHex::from_hex(value).ok()
 }
 
-fn resolve_library_plan(lib: &Library) -> Result<Option<LibraryArtifactPlan>, LibraryPlanError> {
-    if !lib.natives.is_empty()
-        && lib
-            .downloads
-            .as_ref()
-            .is_none_or(|downloads| downloads.artifact.is_none())
-    {
-        return Ok(None);
-    }
-
-    if let Some(artifact) = lib
-        .downloads
-        .as_ref()
-        .and_then(|downloads| downloads.artifact.as_ref())
-    {
-        let relative_path = artifact_relative_path(&artifact.path)?;
-        return Ok(Some(LibraryArtifactPlan {
-            name: artifact_name(&relative_path, &lib.name),
-            relative_path,
-            source_url: nonempty_url(&artifact.url),
-            expected: library_expected_integrity(lib, artifact.size, &artifact.sha1, true)?,
-            is_native: false,
-        }));
-    }
-
-    let maven_path = maven_to_path(&lib.name);
-    if maven_path.as_os_str().is_empty() {
-        return Err(LibraryPlanError::InvalidArtifactPath);
-    }
-    let relative_path = PortableRelativePath::from_path(&maven_path)
-        .map_err(|_| LibraryPlanError::InvalidArtifactPath)?;
-    Ok(Some(LibraryArtifactPlan {
-        name: artifact_name(&relative_path, &lib.name),
-        source_url: Some(maven_url(lib, &relative_path)),
-        relative_path,
-        expected: library_expected_integrity(lib, lib.size, &lib.sha1, true)?,
-        is_native: false,
-    }))
-}
-
-fn resolve_native_plan(
+fn artifact_plan(
     lib: &Library,
-    os_name: &str,
-    os_arch: &str,
-) -> Result<Option<LibraryArtifactPlan>, LibraryPlanError> {
-    let classifier_candidates = lib
-        .natives
-        .get(os_name)
-        .map(|base| native_classifier_candidates(base, os_arch))
-        .unwrap_or_default();
-    for classifier_key in &classifier_candidates {
-        if let Some(artifact) = lib
-            .downloads
-            .as_ref()
-            .and_then(|downloads| downloads.classifiers.get(classifier_key))
-        {
-            let relative_path = artifact_relative_path(&artifact.path)?;
-            return Ok(Some(LibraryArtifactPlan {
-                name: artifact_name(&relative_path, &format!("{}:{classifier_key}", lib.name)),
-                relative_path,
-                source_url: nonempty_url(&artifact.url),
-                expected: library_expected_integrity(lib, artifact.size, &artifact.sha1, false)?,
-                is_native: true,
-            }));
-        }
-    }
-
-    let Some(classifier_key) = classifier_candidates.into_iter().next() else {
-        return Ok(None);
+    name: &str,
+    jar: Option<&LibraryArtifact>,
+    is_native: bool,
+) -> Result<LibraryArtifactPlan, LibraryPlanError> {
+    let (relative_path, source_url, size, sha1) = if let Some(jar) = jar {
+        let path = PortableRelativePath::new_exact(&jar.path)
+            .map_err(|_| LibraryPlanError::InvalidArtifactPath)?;
+        (path, nonempty_url(&jar.url), jar.size, jar.sha1.as_str())
+    } else {
+        let path = PortableRelativePath::from_path(&maven_to_path(name))
+            .map_err(|_| LibraryPlanError::InvalidArtifactPath)?;
+        let url = maven_url(lib, &path);
+        let (size, sha1) = if is_native {
+            (0, "")
+        } else {
+            (lib.size, lib.sha1.as_str())
+        };
+        (path, Some(url), size, sha1)
     };
-    let maven_path = maven_to_path(&format!("{}:{classifier_key}", lib.name));
-    if maven_path.as_os_str().is_empty() {
-        return Err(LibraryPlanError::InvalidArtifactPath);
-    }
-    let relative_path = PortableRelativePath::from_path(&maven_path)
-        .map_err(|_| LibraryPlanError::InvalidArtifactPath)?;
-    Ok(Some(LibraryArtifactPlan {
-        name: artifact_name(&relative_path, &format!("{}:{classifier_key}", lib.name)),
-        source_url: Some(maven_url(lib, &relative_path)),
+    Ok(LibraryArtifactPlan {
+        name: artifact_name(&relative_path, name),
         relative_path,
-        expected: library_expected_integrity(lib, 0, "", false)?,
-        is_native: true,
-    }))
-}
-
-fn artifact_relative_path(value: &str) -> Result<PortableRelativePath, LibraryPlanError> {
-    PortableRelativePath::new_exact(value).map_err(|_| LibraryPlanError::InvalidArtifactPath)
+        source_url,
+        expected: library_expected_integrity(lib, size, sha1, !is_native)?,
+        is_native,
+    })
 }
 
 fn artifact_name(path: &PortableRelativePath, fallback: &str) -> String {
-    let name = path
-        .as_str()
-        .rsplit_once('/')
-        .map_or(path.as_str(), |(_, name)| name);
-    if name.trim().is_empty() {
-        fallback.to_string()
-    } else {
-        name.to_string()
-    }
+    path.as_str()
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(fallback)
+        .into()
 }
 
 fn nonempty_url(value: &str) -> Option<String> {
@@ -648,51 +583,30 @@ fn library_expected_integrity(
     sha1: &str,
     compare_top_level: bool,
 ) -> Result<ExpectedIntegrity, LibraryPlanError> {
-    if !compare_top_level {
-        let sha1 = sha1.trim();
-        if !sha1.is_empty() && !is_sha1_hex(sha1) {
-            return Err(LibraryPlanError::InvalidChecksum);
+    let mut digest = sha1.trim();
+    if compare_top_level {
+        let declared = lib.sha1.trim();
+        if (!digest.is_empty() && !declared.is_empty() && !digest.eq_ignore_ascii_case(declared))
+            || (size > 0 && lib.size > 0 && size != lib.size)
+        {
+            return Err(LibraryPlanError::ConflictingArtifactIntegrity);
         }
-        return Ok(ExpectedIntegrity::from_mojang(size, sha1));
-    }
-    if compare_top_level
-        && ((!sha1.trim().is_empty()
-            && !lib.sha1.trim().is_empty()
-            && !sha1.trim().eq_ignore_ascii_case(lib.sha1.trim()))
-            || (size > 0 && lib.size > 0 && size != lib.size))
-    {
-        return Err(LibraryPlanError::ConflictingArtifactIntegrity);
-    }
-    let mut legacy_sha1 = None;
-    for checksum in lib.checksums.iter().map(|checksum| checksum.trim()) {
-        if checksum.is_empty() {
-            continue;
+        if digest.is_empty() {
+            digest = declared;
         }
-        if !is_sha1_hex(checksum) {
-            return Err(LibraryPlanError::InvalidChecksum);
+        for checksum in lib.checksums.iter().map(|value| value.trim()) {
+            if !checksum.is_empty() && !is_sha1_hex(checksum) {
+                return Err(LibraryPlanError::InvalidChecksum);
+            }
+            if digest.is_empty() {
+                digest = checksum;
+            }
         }
-        legacy_sha1.get_or_insert(checksum);
     }
-
-    let sha1 = if sha1.trim().is_empty() {
-        lib.sha1.trim()
-    } else {
-        sha1.trim()
-    };
-    if !sha1.is_empty() {
-        if !is_sha1_hex(sha1) {
-            return Err(LibraryPlanError::InvalidChecksum);
-        }
-        return Ok(ExpectedIntegrity::from_mojang(size, sha1));
+    if !digest.is_empty() && !is_sha1_hex(digest) {
+        return Err(LibraryPlanError::InvalidChecksum);
     }
-
-    Ok(match legacy_sha1 {
-        Some(checksum) => ExpectedIntegrity {
-            size: u64::try_from(size).ok().filter(|value| *value > 0),
-            sha1: Some(checksum.to_string()),
-        },
-        None => ExpectedIntegrity::from_mojang(size, ""),
-    })
+    Ok(ExpectedIntegrity::from_mojang(size, digest))
 }
 
 pub(crate) fn library_jobs_for(
@@ -731,11 +645,12 @@ pub(crate) fn library_artifact_plans_for(
             continue;
         }
 
-        if let Some(plan) = resolve_library_plan(lib)? {
-            insert_plan(&mut plans, plan)?;
+        let jar = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref());
+        if lib.natives.is_empty() || jar.is_some() {
+            insert_plan(&mut plans, artifact_plan(lib, &lib.name, jar, false)?)?;
         }
-        if let Some(plan) = resolve_native_plan(lib, &env.os_name, &env.os_arch)? {
-            insert_plan(&mut plans, plan)?;
+        if let Some((name, jar)) = lib.native_classifier(env) {
+            insert_plan(&mut plans, artifact_plan(lib, &name, jar, true)?)?;
         }
     }
 

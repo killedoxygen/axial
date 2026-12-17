@@ -59,6 +59,10 @@ function copyOf(element: HTMLElement): { copy: HTMLElement; restoreScroll: () =>
   copy.inert = true;
   copy.setAttribute('aria-hidden', 'true');
   copy.removeAttribute('id');
+  // An exiting list must not receive the live list's keyboard focus or scroll.
+  for (const child of copy.querySelectorAll('[id]')) {
+    if (child instanceof HTMLElement) child.removeAttribute('id');
+  }
   // Scroll offsets only hold once the copy is in the document.
   const restoreScroll = (): void =>
     live.forEach((source, index) => {

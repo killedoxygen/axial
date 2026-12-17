@@ -7,10 +7,10 @@ import { Slider } from '../ui/Slider';
 import { fmtMem } from '../ui/format';
 import type { CreateForm } from './use-create-form';
 
-function memoryAdvice(memoryGB: number, totalGB: number, recommended: number): string {
+function memoryAdvice(memoryGB: number, totalGB: number, advice: string): string {
   if (memoryGB < 2) return 'Low. May stutter.';
   if (memoryGB > totalGB * 0.75) return 'High. Leave room for the OS.';
-  return `Comfortable start: ${recommended} GB.`;
+  return advice;
 }
 
 /** Closed, the disclosure reads out the current values; open, each control sits on the form's control line. */
@@ -23,7 +23,8 @@ export function Options({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }): JSX.Element {
-  const { windowPreset, presetOption, optimizeOption } = options;
+  const { windowPreset, presetOption, optimizeOption, guidance } = options;
+  const memory = options.automaticMemory ? 'Automatic' : fmtMem(options.memoryGB);
   return (
     <>
       <button type="button" class="cp-cr-options" aria-expanded={open} onClick={() => onOpenChange(!open)}>
@@ -33,7 +34,7 @@ export function Options({
         </span>
         {!open && (
           <span class="cp-chips">
-            <Chip tone="bare">{fmtMem(options.memoryGB)}</Chip>
+            <Chip tone="bare">{memory}</Chip>
             <Chip tone="bare">{windowPreset.label}</Chip>
             {presetOption && <Chip tone="bare">{presetOption.label}</Chip>}
           </span>
@@ -46,9 +47,9 @@ export function Options({
             <Slider
               value={options.memoryGB}
               min={1}
-              max={options.totalGB}
+              max={guidance.ceiling}
               step={0.5}
-              recommended={[Math.max(2, options.memoryRec - 2), Math.min(options.totalGB, options.memoryRec + 2)]}
+              recommended={guidance.recommended}
               sound="memory"
               onChange={options.setMemoryGB}
               ariaLabel="Max memory in gigabytes"
@@ -56,9 +57,9 @@ export function Options({
             <span
               class="cp-cr-memory-reading"
               aria-live="polite"
-              title={memoryAdvice(options.memoryGB, options.totalGB, options.memoryRec)}
+              title={memoryAdvice(options.memoryGB, guidance.ceiling, guidance.advice)}
             >
-              {fmtMem(options.memoryGB)}
+              {memory}
             </span>
           </div>
 
@@ -72,7 +73,7 @@ export function Options({
                 .sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default'))
                 .map((preset) => ({ value: preset.id, label: preset.label }))}
             />
-            <Chip>{windowPreset.id === 'default' ? 'Game default' : `${windowPreset.w} × ${windowPreset.h}`}</Chip>
+            <Chip>{options.windowSize}</Chip>
           </div>
 
           <span class="cp-cr-key">Profile</span>

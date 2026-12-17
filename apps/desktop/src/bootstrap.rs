@@ -82,12 +82,21 @@ pub fn api_transport_bootstrap(
 }
 
 #[tauri::command]
-pub fn app_version(
+pub async fn open_rosetta_installer(
     window: WebviewWindow,
     state: State<'_, DesktopBootstrap>,
-) -> Result<&'static str, String> {
+) -> Result<(), String> {
     crate::window::require_main_window(&window, &state)?;
-    Ok(env!("CARGO_PKG_VERSION"))
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if tokio::process::Command::new("/usr/bin/open")
+        .arg("/System/Library/CoreServices/Rosetta 2 Updater.app")
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    Err("Could not open the Rosetta installer.".into())
 }
 
 #[cfg(test)]

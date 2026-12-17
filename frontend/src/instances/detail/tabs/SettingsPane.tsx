@@ -4,17 +4,17 @@ import { Chip } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { ChoicePills, type ChoicePillOption } from '../../../ui/ChoicePills';
 import { OverrideChip, SettingRow, SettingsSection } from '../../../ui/SettingsSheet';
-import { MemoryField, recommendedHeapRange } from '../../../ui/MemoryField';
+import { MemoryField } from '../../../ui/MemoryField';
 import { WindowField } from '../../../ui/WindowField';
 import { JavaPathField, JvmArgsInput } from '../../../launch/RuntimeFields';
 import { canAutoSave, useAutoSave } from '../../../settings/autosave';
-import { normalizeJvmPreset, useJvmPresets } from '../../../launch/jvm-presets';
+import { instancePresets, normalizeJvmPreset, useJvmPresets } from '../../../launch/jvm-presets';
 import { updateInstance } from '../../api';
-import { explicitMaxMemoryMb, isAutomaticMemory } from '../../../settings/memory';
+import { heapGuidance, isAutomaticMemory } from '../../../settings/memory';
 import { refreshInstanceReadiness } from '../../readiness';
 import { config, systemInfo } from '../../../settings/state';
 import { instances, updateInstanceInList } from '../../state';
-import { fmtMem, memoryGb } from '../../../ui/format';
+import { memoryGb } from '../../../ui/format';
 import type { ConfigPerformanceMode } from '../../../generated/ConfigPerformanceMode';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { JavaSelection } from '../../../generated/JavaSelection';
@@ -43,10 +43,7 @@ export function SettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element 
 function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const cfg = config.value;
   const globalMode = globalPerformanceMode();
-  const totalGb = systemInfo.value?.total_memory_mb
-    ? Math.max(1, Math.floor(systemInfo.value.total_memory_mb / 1024))
-    : 32;
-  const [recMin, recMax] = recommendedHeapRange(totalGb);
+  const guidance = heapGuidance(systemInfo.value, cfg);
   const flushArgs = useRef<() => void>(() => {});
 
   const { commit } = useAutoSave<EnrichedInstance>({
@@ -59,7 +56,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   });
 
   const memoryOverridden = (inst.max_memory_mb ?? 0) > 0 || (inst.min_memory_mb ?? 0) > 0;
-  const savedMaxGb = memoryGb(inst.max_memory_mb, explicitMaxMemoryMb(cfg));
+  const savedMaxGb = memoryGb(inst.max_memory_mb, guidance.initialMb);
   const savedMinGb = memoryGb(inst.min_memory_mb, cfg?.min_memory_mb ?? 1024);
   const [maxGb, setMaxGb] = useState(savedMaxGb);
   const [minGb, setMinGb] = useState(savedMinGb);
@@ -73,7 +70,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   const savedMode = instancePerformanceModeFrom(inst.performance_mode);
   const [mode, setMode] = useState<InstancePerformanceMode>(savedMode);
 
-  const presetOptions = useJvmPresets();
+  const presetOptions = instancePresets(useJvmPresets(), cfg?.jvm_preset);
   const savedPreset = normalizeJvmPreset(inst.jvm_preset, presetOptions);
   const selectedPreset =
     presetOptions.find((option) => option.id === savedPreset) ?? presetOptions.find((option) => option.default) ?? null;
@@ -169,7 +166,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
       <SettingsSection>
         <SettingRow
           title="Memory"
-          description={`Recommended ${fmtMem(recMin)} to ${fmtMem(recMax)} for this system.`}
+          description={guidance.advice}
           aside={
             memoryOverridden ? (
               <OverrideChip onReset={() => commit({ min_memory_mb: 0, max_memory_mb: 0 }, { label: 'memory' })} />
@@ -181,7 +178,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
           <MemoryField
             minGb={minGb}
             maxGb={maxGb}
-            totalGb={totalGb}
+            {...guidance}
             onChange={(low, high) => {
               setMinGb(low);
               setMaxGb(high);
@@ -197,7 +194,7 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
                   revert: () => {
                     const current = instances.value.find((instance) => instance.id === inst.id);
                     setMinGb(memoryGb(current?.min_memory_mb, config.value?.min_memory_mb ?? 1024));
-                    setMaxGb(memoryGb(current?.max_memory_mb, explicitMaxMemoryMb(config.value)));
+                    setMaxGb(memoryGb(current?.max_memory_mb, heapGuidance(systemInfo.value, config.value).initialMb));
                   },
                 },
               )

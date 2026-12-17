@@ -26,10 +26,10 @@ function removalResultMessage(result: DeletionSnapshot): string {
 export async function checkInstanceDeletionFlow(observation: DeletionObservation, onDone?: () => void): Promise<void> {
   try {
     const result = await checkInstanceDeletion(observation);
-    toast(removalResultMessage(result), result.status === 'removed' ? 'success' : 'info');
+    toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
     if (result.status === 'removed') onDone?.();
   } catch (error) {
-    toast(`Could not check the removal: ${errMessage(error)}`, 'error');
+    toast(`Could not check the removal: ${errMessage(error)}`, 'err');
   }
 }
 
@@ -62,10 +62,10 @@ export async function recoverInstanceDeletionFlow(
     );
     if (!choice) return;
     const result = await continueInstanceDeletion(status);
-    toast(removalResultMessage(result), result.status === 'removed' ? 'success' : 'info');
+    toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
     if (result.status === 'removed') onDone?.();
   } catch (error) {
-    toast(`Could not recover the removal: ${errMessage(error)}`, 'error');
+    toast(`Could not recover the removal: ${errMessage(error)}`, 'err');
   }
 }
 
@@ -73,7 +73,7 @@ export async function openInstanceFolder(id: string, sub?: string): Promise<void
   try {
     await openFolder(id, sub);
   } catch (err) {
-    toast(`Could not open the instance folder: ${errMessage(err)}`, 'error');
+    toast(`Could not open the instance folder: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -88,7 +88,7 @@ export async function renameInstance(inst: EnrichedInstance): Promise<void> {
     updateInstanceInList(res);
     toast('Renamed');
   } catch (err) {
-    toast(`Could not rename the instance: ${errMessage(err)}`, 'error');
+    toast(`Could not rename the instance: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -98,7 +98,7 @@ export async function duplicateInstance(inst: EnrichedInstance): Promise<void> {
     addInstance(res);
     toast('Duplicated');
   } catch (err) {
-    toast(`Could not duplicate the instance: ${errMessage(err)}`, 'error');
+    toast(`Could not duplicate the instance: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -112,7 +112,7 @@ export async function deleteInstanceFlow(inst: EnrichedInstance, onDone?: () => 
       return;
     }
   } catch (error) {
-    toast(`Could not check unfinished removals: ${errMessage(error)}`, 'error');
+    toast(`Could not check unfinished removals: ${errMessage(error)}`, 'err');
     return;
   }
   const choice = await showChoice<'keep-files' | 'delete-files'>(
@@ -127,10 +127,10 @@ export async function deleteInstanceFlow(inst: EnrichedInstance, onDone?: () => 
   const keepFiles = choice === 'keep-files';
   try {
     const result = await requestInstanceDeletion(inst.id, keepFiles ? 'keep_files' : 'delete_files');
-    toast(removalResultMessage(result), result.status === 'removed' ? 'success' : 'info');
+    toast(removalResultMessage(result), result.status === 'removed' ? 'ok' : 'info');
     if (result.status === 'removed') onDone?.();
   } catch (err) {
-    toast(`Could not remove the instance: ${errMessage(err)}`, 'error');
+    toast(`Could not remove the instance: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -162,6 +162,6 @@ export async function deleteInstancesFlow(selected: EnrichedInstance[], onDone?:
       onDone: () => onDone?.(),
     });
   } catch (error) {
-    toast(errMessage(error), 'error');
+    toast(errMessage(error), 'err');
   }
 }

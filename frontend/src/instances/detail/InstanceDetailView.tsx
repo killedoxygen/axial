@@ -1,7 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
-import { artSeedFor } from '../../ui/InstanceVisual';
+import { Button, Chip, Empty, IconButton, Notice, Status, Tabs, type TabItem } from '../../ui/Atoms';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
@@ -9,7 +8,8 @@ import { instances, selectInstance } from '../state';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
 import { launchGame, killGame } from '../../launch/controller';
-import { handleInstallClick, retryFailedInstall } from '../../install/queue';
+import { handleInstallClick } from '../../install/queue';
+import { InstallRecovery } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
@@ -181,7 +181,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     (installStatus.settling && !inst.launch_action.launchable ? { pct: 0, label: 'Finishing up' } : null);
   const installQueued = installStatus.state === 'queued';
   const installQueuedView = installStatus.queuedItem;
-  const matchingInstallFailure = installStatus.failure;
+  const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
   const installLabel = installStatus.label;
   const installLocked =
     launchAction.primary_action === 'install' && (installStatus.installing || Boolean(matchingInstallFailure));
@@ -192,31 +192,23 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     installProgress,
     preparing,
   });
-  // Status only when it says something the Launch button does not: ready, install and progress are the button itself.
-  const failureTitle = launchAction.primary_action === 'install' ? matchingInstallFailure?.viewModel.title : undefined;
-  const quiet = launchAction.launchable || (launchAction.primary_action === 'install' && !failureTitle);
+  const blocked = launchPresentation.blocked && !sessionActive && !launchPresentation.progress && !installQueued;
+  const recovery =
+    blocked && launchAction.state_id === 'rosetta_required' ? (
+      <InstallRecovery onCheck={() => void refreshInstanceReadiness(inst.id)} />
+    ) : installLocked && matchingInstallFailure && !launchPresentation.progress ? (
+      <InstallRecovery key={matchingInstallFailure.operationId} failure={matchingInstallFailure} />
+    ) : null;
   const status = session ? (
     playing ? (
-      <Status eyes="open" tone="accent">
+      <Status tone="accent">
         {sessionLabel} <PlayClock since={session.launchedAt} />
       </Status>
     ) : (
       <Status busy>{sessionLabel}</Status>
     )
-  ) : quiet || launchPresentation.progress || installQueued ? null : failureTitle ? (
-    <Status eyes="x" tone="err">
-      {failureTitle}
-    </Status>
-  ) : (
-    <Status eyes="wide" tone="warn">
-      {launchAction.label}
-    </Status>
-  );
+  ) : null;
 
-  const onPlay = (): void => {
-    selectInstance(inst.id);
-    void launchGame();
-  };
   const onInstall = (): void => {
     if (launchAction.state_id === 'setup_pending') {
       void resumeInstanceSetup(inst.id);
@@ -258,7 +250,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
 
   return (
     <div class="cp-view-page cp-instance" data-running={playing}>
-      <Vista seed={artSeedFor(inst)} />
+      <Vista inst={inst} />
       <header class="cp-instance-head">
         <h1 class="cp-instance-name" title={inst.name}>
           {inst.name}
@@ -278,32 +270,35 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           <PackChips packs={packs} instanceId={inst.id} />
         </div>
         <div class="cp-instance-actions">
-          {!sessionActive ? (
-            <LaunchSplitButton
-              inst={inst}
-              launchAction={launchAction}
-              installQueued={installQueued}
-              installQueuedView={installQueuedView}
-              installProgress={installProgress}
-              onLaunch={onPlay}
-              onInstall={onInstall}
-              onOpenLogs={() => selectTab('logs')}
-              onOpenSettings={() => selectTab('settings')}
-              preparing={preparing}
-            />
-          ) : (
-            canStop && (
-              <Button size="lg" variant="secondary" icon="stop" disabled={session?.stopping} onClick={onStop}>
-                Stop
-              </Button>
-            )
-          )}
+          {sessionActive
+            ? canStop && (
+                <Button size="lg" variant="secondary" icon="stop" disabled={session?.stopping} onClick={onStop}>
+                  Stop
+                </Button>
+              )
+            : (recovery ?? (
+                <LaunchSplitButton
+                  inst={inst}
+                  launchAction={launchAction}
+                  installQueued={installQueued}
+                  installQueuedView={installQueuedView}
+                  installProgress={installProgress}
+                  onLaunch={() => void launchGame(inst.id)}
+                  onInstall={onInstall}
+                  onOpenLogs={() => selectTab('logs')}
+                  onOpenSettings={() => selectTab('settings')}
+                  preparing={preparing}
+                />
+              ))}
           <IconButton
             icon="dots"
             size={36}
             tooltip="More"
             onClick={(e) =>
               openContextMenu(e, [
+                ...(installLocked
+                  ? [{ icon: 'download' as const, label: 'Downloads', onSelect: () => navigate({ name: 'downloads' }) }]
+                  : []),
                 { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },
                 {
                   icon: 'folder',
@@ -339,6 +334,9 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       )}
 
       {launchNotice && <LaunchOutcomeNotice inst={inst} notice={launchNotice} />}
+      {blocked && launchAction.disabled_reason && (
+        <Notice tone={launchAction.tone} title={launchAction.disabled_reason} />
+      )}
 
       {installLocked ? (
         <InstallBarrierPane
@@ -348,7 +346,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           installQueuedView={installQueuedView}
           installProgress={installProgress}
           installFailure={matchingInstallFailure}
-          onRetryInstall={() => matchingInstallFailure && retryFailedInstall(matchingInstallFailure)}
         />
       ) : activeTab === 'mods' ? (
         <ModsPane inst={inst} resources={resources} onRefresh={reloadResources} />

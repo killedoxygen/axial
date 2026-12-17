@@ -4,7 +4,8 @@ import { Button } from '../ui/Atoms';
 import { Slider } from '../ui/Slider';
 import { ThemeTiles } from '../ui/SettingsSheet';
 import { applyTheme, resetThemeToDefault, setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
-import { defaults, local, PRESET_HUES } from '../app/local-state';
+import { defaults, local } from '../app/local-state';
+import { PRESET_HUES } from '../app/tokens';
 import { Sound } from '../app/sound';
 import { useTheme } from '../app/use-theme';
 

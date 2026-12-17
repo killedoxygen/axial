@@ -8,6 +8,15 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+## [0.4.0-rc.7] - 2026-12-17
+
+### Accounts
+- Microsoft sign-in can survive future Mac launcher updates. If you used an earlier ad hoc build, sign in once after upgrading.
+
+### Updates
+- Axial checks the signed package name, platform and version before offering to install an update.
+- On macOS and Linux, the current installation stays in place until the replacement is ready. If another installer has already changed it, restart Axial and check again.
+
 ## [0.4.0-rc.6] - 2026-11-17
 
 ### Discover

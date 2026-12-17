@@ -144,9 +144,7 @@ export function SkinStage({
       }
       case 'default':
         return model.worn ? (
-          <Status eyes="happy" tone="accent">
-            Wearing
-          </Status>
+          <Status tone="ok">Wearing</Status>
         ) : (
           <>
             {wear(() => void applyDefaultSkin(model.skin), op?.kind === 'apply' || op?.kind === 'upload')}
@@ -161,9 +159,7 @@ export function SkinStage({
         }
         return (
           <>
-            <Status eyes="happy" tone="accent">
-              Wearing
-            </Status>
+            <Status tone="ok">Wearing</Status>
             {canWear && (
               <Button
                 variant="secondary"
@@ -188,7 +184,7 @@ export function SkinStage({
           <>
             {model.queued ? (
               <>
-                <Status busy>Queued for the next launch</Status>
+                <Status tone="mute">Queued for the next launch</Status>
                 <Button
                   icon="check"
                   busy={op?.kind === 'flush'}
@@ -203,9 +199,7 @@ export function SkinStage({
                 </Button>
               </>
             ) : model.worn ? (
-              <Status eyes="happy" tone="accent">
-                Wearing
-              </Status>
+              <Status tone="ok">Wearing</Status>
             ) : (
               <>
                 {wear(() => void applySkin(key), op?.kind === 'apply' && op.key === key)}

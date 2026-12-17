@@ -510,8 +510,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn fixture() -> (tempfile::TempDir, RootSession, Directory) {
-        let temp =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let temp = crate::test_tempdir().unwrap();
         let session = acquire(temp.path());
         let root = session.root().unwrap();
         (temp, session, root)
@@ -577,9 +576,17 @@ mod tests {
         sealed.read_exact(&mut tail).unwrap();
         assert_eq!(&tail, b"tail");
         let batch = TransientPublicationBatch::new(vec![sealed]).unwrap();
+        let sync = platform::install_publication_directory_sync_test_outcomes([
+            Ok(()),
+            Ok(()),
+            Err(io::ErrorKind::Other),
+        ]);
         let TransientPublicationBatchOutcome::Published(files) = batch.publish_create_new() else {
             panic!("named publication must settle")
         };
+        let remaining = [root.sync().is_ok(), root.sync().is_ok()];
+        drop(sync);
+        root.sync().unwrap();
         assert!(files[0].identity == identity);
         assert!(platform::named_stage_evidence(&files[0].handle).unwrap() == (identity, 1));
         assert!(!scratch.exists());
@@ -591,6 +598,7 @@ mod tests {
         );
         drop(files);
         finish(session, root);
+        assert_eq!(remaining, [true, false], "one directory sync per promotion");
     }
 
     #[test]

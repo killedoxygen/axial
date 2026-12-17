@@ -205,7 +205,7 @@ function harness(
   const dialogs = source<typeof import('../src/ui/Dialog')>(
     'ui/Dialog.tsx',
     {
-      'preact/hooks': dialogHooks,
+      'preact/hooks': { ...dialogHooks, useLayoutEffect: dialogHooks.useEffect },
       'ui/use-leave': { useLeave: () => () => {} },
       'ui/Atoms': { Button: 'Button', Input: 'Input' },
       'ui/Face': { Face: 'Face' },
@@ -253,7 +253,11 @@ function harness(
   );
   const mutations = source<typeof import('../src/instances/detail/bulk-actions')>(
     'instances/detail/bulk-actions.ts',
-    { 'ui/Dialog': dialogs, 'app/toast': toast },
+    {
+      'ui/Dialog': dialogs,
+      'app/toast': toast,
+      'app/route': { route: { value: { name: 'instance', id: 'screenshot-instance' } } },
+    },
     globals,
   );
   const actions = source<typeof import('../src/instances/detail/screenshot-actions')>(
@@ -732,10 +736,12 @@ for (const outcome of ['success', 'refusal'] as const) {
     assert.equal(h.opener.disabled, false);
     assert.equal(h.mutationState().status, outcome === 'success' ? 'idle' : 'error');
     assert.deepEqual(h.renamed, outcome === 'success' ? ['after.png'] : []);
-    assert.deepEqual(
-      h.notices,
-      outcome === 'success' ? ['Screenshot renamed'] : ['Rename screenshot: Screenshot name already exists.'],
-    );
+    assert.deepEqual(h.notices, outcome === 'success' ? ['Screenshot renamed'] : []);
+    if (outcome !== 'success')
+      assert.deepEqual(
+        { ...h.mutationState() },
+        { status: 'error', error: 'Rename screenshot: Screenshot name already exists.' },
+      );
     assert.equal(h.active(), h.panel, 'settlement does not introduce a later focus transfer');
     h.sendKey('Tab');
     assert.equal(h.active(), h.opener);

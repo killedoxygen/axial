@@ -119,11 +119,7 @@ export function SkinEditDialog({
           (replacement.normalizeStatus === 'checking' ? (
             <Status busy>Checking</Status>
           ) : (
-            replacement.normalizeStatus === 'ready' && (
-              <Status eyes="happy" tone="accent">
-                Ready
-              </Status>
-            )
+            replacement.normalizeStatus === 'ready' && <Status tone="ok">Ready</Status>
           ))}
         {replacement && (
           <Button variant="ghost" size="sm" disabled={busy} onClick={edit.clearEditReplacement}>

@@ -1,101 +1,132 @@
 import type { JSX } from 'preact';
-import { useRef } from 'preact/hooks';
+import { memo } from 'preact/compat';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, IconButton } from './Atoms';
-import { Face, type Eyes, type FaceTone } from './Face';
-import { toasts, dismissToast, holdToast } from '../app/toast';
+import { Face } from './Face';
+import { toasts, dismissToast, type ToastItem } from '../app/toast';
 import { showOnboardingOverlay } from '../app/route';
 import { useLeave } from './use-leave';
-import type { ToastItem, ToastKind } from '../app/toast';
-import { settleChildren } from './motion';
+import { leaveBehind, settleChildren } from './motion';
 
-const FACE_FOR: Record<ToastKind, { eyes: Eyes; tone?: FaceTone }> = {
-  success: { eyes: 'happy' },
-  error: { eyes: 'x', tone: 'err' },
-  info: { eyes: 'open' },
-};
+const edges = ['top', 'bottom', 'left'] as const;
+const Mascot = memo(Face);
 
 export function ToastHost(): JSX.Element | null {
-  // Onboarding reports its own errors inline; background notices would only cover it.
+  const { current: owners } = useRef<number[]>([]);
   if (showOnboardingOverlay.value) return null;
-  const list = toasts.value;
+  const visible = toasts.value.slice(0, edges.length);
+  // Only new arrivals claim a free edge. A card keeps its pose as the stack moves.
+  for (const { id } of visible) {
+    if (owners.includes(id)) continue;
+    const free = edges.findIndex((_, i) => !visible.some((item) => item.id === owners[i]));
+    owners[free] = id;
+  }
   return (
     <div
       class="cp-toasts"
-      role="region"
+      role="log"
+      aria-label="Notifications"
+      aria-relevant="additions"
       data-modal-reachable
       data-settles
       ref={(list) => settleChildren(list)}
-      aria-live="polite"
-      aria-label="Notifications"
     >
-      {list.map((t) => (
-        <Toast key={t.id} toast={t} />
+      {visible.map((item) => (
+        <Toast key={item.id} item={item} edge={edges[owners.indexOf(item.id)]} />
       ))}
     </div>
   );
 }
 
-function Toast({ toast }: { toast: ToastItem }): JSX.Element {
-  const leaving = useLeave<HTMLDivElement>();
-  // Focus reached a notice from somewhere, often an open dialog; closing the notice hands it back there.
+function Toast({ item, edge }: { item: ToastItem; edge: (typeof edges)[number] }): JSX.Element {
+  const { id, tone, message, detail, actions } = item;
+  const leaving = useLeave<HTMLDivElement>((card) => {
+    // Start the retreat from the current pose, even midway through the peek.
+    if (card?.getClientRects().length) {
+      for (const motion of card.getAnimations({ subtree: true })) motion.commitStyles();
+    }
+    leaveBehind(card);
+  });
   const cameFrom = useRef<HTMLElement | null>(null);
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const held = hover || focus;
+
+  // Time only counts while the message is visible and the user isn't interacting with it.
+  const remaining = useRef(0);
+  useLayoutEffect(() => {
+    const brief = item.tone === 'err' || item.tone === 'warn' ? 7000 : 4000;
+    remaining.current = item.duration ?? (item.actions || item.detail ? 10000 : brief);
+  }, [item]);
+  useLayoutEffect(() => {
+    if (held) return;
+    const start = performance.now();
+    const timer = setTimeout(() => dismissToast(item.id), remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current = Math.max(1500, remaining.current - (performance.now() - start));
+    };
+  }, [item, held]);
+
   const close = (control: EventTarget | null): void => {
     if (control instanceof Element && control.contains(document.activeElement)) cameFrom.current?.focus();
-    dismissToast(toast.id);
+    dismissToast(id);
   };
-  const dismiss = <IconButton icon="x" size={28} tooltip="Dismiss" onClick={(e) => close(e.currentTarget)} />;
-  if (!toast.detail && !toast.actions) {
-    return (
-      <div ref={leaving} class="cp-toast cp-pop" role="status">
-        <Face {...FACE_FOR[toast.type]} />
-        <span class="cp-toast-msg" title={toast.message}>
-          {toast.message}
-        </span>
-        {dismiss}
-      </div>
-    );
-  }
-  // One that says more or offers something: a headline, a quieter line, then what can be done, in the copy's column.
   return (
     <div
       ref={leaving}
-      class="cp-toast cp-toast--full cp-pop"
-      role="status"
-      onMouseEnter={() => holdToast(toast.id, 'pointer', true)}
-      onMouseLeave={() => holdToast(toast.id, 'pointer', false)}
+      class="cp-toast cp-pop"
+      data-tone={tone}
+      data-edge={edge}
+      role="group"
+      aria-label={{ ok: 'Success', info: 'Information', warn: 'Warning', err: 'Error', mute: 'Waiting' }[tone]}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
       onFocusIn={(e) => {
         const from = e.relatedTarget;
         if (from instanceof HTMLElement && !e.currentTarget.contains(from)) cameFrom.current = from;
-        holdToast(toast.id, 'focus', true);
+        setFocus(true);
       }}
       onFocusOut={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) holdToast(toast.id, 'focus', false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close(e.currentTarget);
       }}
     >
-      <Face {...FACE_FOR[toast.type]} />
-      <div class="cp-toast-copy">
-        <strong>{toast.message}</strong>
-        {toast.detail && <p>{toast.detail}</p>}
-        {toast.actions && (
-          <div class="cp-toast-actions">
-            {toast.actions.map((action) => (
-              <Button
-                key={action.label}
-                variant={action.primary ? 'primary' : 'ghost'}
-                size="sm"
-                title={action.title}
-                onClick={(e) => {
-                  close(e.currentTarget);
-                  action.run();
-                }}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </div>
-        )}
+      <span class="cp-toast-art" aria-hidden="true">
+        <span class="cp-toast-head">
+          <Mascot tone={tone} size={38} />
+        </span>
+        <span class="cp-toast-paw" />
+        <span class="cp-toast-paw" />
+      </span>
+      <div class="cp-notice-copy">
+        <strong>{message}</strong>
+        {detail && <p>{detail}</p>}
       </div>
-      {dismiss}
+      {actions && (
+        <div class="cp-toast-actions">
+          {actions.map((action) => (
+            <Button
+              key={action.label}
+              variant={action.primary ? 'primary' : 'ghost'}
+              size="sm"
+              title={action.title}
+              onClick={(e) => {
+                close(e.currentTarget);
+                action.run();
+              }}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
+      <IconButton icon="x" size={28} tooltip="Dismiss" onClick={(e) => close(e.currentTarget)} />
     </div>
   );
 }

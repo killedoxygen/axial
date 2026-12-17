@@ -155,30 +155,32 @@ function accountFence(account: AccountView): AccountFence {
 }
 
 /**
- * Runs one account command at a time. The task returns the sentence to show, or
- * null when the player backed out before anything was sent.
+ * Commands return a summary, optionally derived from the refreshed selection.
+ * Cancellation returns null.
  */
 async function runAccountsOp(
   kind: AccountsOpKind,
-  task: () => Promise<string | null>,
+  task: () => Promise<string | (() => string) | null>,
   fallbackError: string,
   verify?: (snapshot: AccountsSnapshot) => boolean,
 ): Promise<boolean> {
   if (accountsOp.value) return false;
   accountsOp.value = kind;
   accountsNotice.value = null;
+  let refreshed = false;
   try {
     const summary = await task();
     await afterAccountsChange(summary === null ? 'cancelled' : 'acknowledged');
+    refreshed = true;
     if (summary === null) return false;
     if (accountsSnapshot.value.state !== 'ready' || (verify && !verify(accountsSnapshot.value))) {
       throw new Error('The account request finished, but its current state could not be read. Refresh accounts.');
     }
-    toast(summary);
+    toast(typeof summary === 'function' ? summary() : summary);
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
-    await afterAccountsChange('failed');
+    if (!refreshed) await afterAccountsChange('failed');
     return false;
   } finally {
     accountsOp.value = null;
@@ -224,7 +226,7 @@ export function createOfflineAccount(username?: string): Promise<boolean> {
       return response.view_model.summary;
     },
     'Could not reach the local backend to create offline identity.',
-    (snapshot) => snapshot.accounts.some((account) => account.account_id === created && account.kind === 'offline'),
+    (snapshot) => activeAccount(snapshot)?.account_id === created,
   );
 }
 
@@ -285,51 +287,34 @@ export async function removeAccount(account: AccountView): Promise<void> {
   );
 }
 
-/** Runs a command on the selected Microsoft account when the backend says it is available. */
-async function runActiveAccountAction(
+export async function updateMicrosoftAccount(
   kind: 'refresh-auth' | 'sync-profile',
-  action: AccountActionState | undefined,
-  command: () => Promise<{ status: string; view_model: { summary: string } }>,
-  status: string,
-  fallbackError: string,
+  account: AccountView,
+  revision: number | null,
 ): Promise<void> {
-  if (!actionEnabled(action)) return;
+  const refresh = kind === 'refresh-auth';
+  const action = refresh ? account.refresh_action : account.profile_sync_action;
+  if (!account.active || account.kind !== 'microsoft' || !actionEnabled(action)) return;
   await runAccountsOp(
     kind,
     async () => {
-      const response = await command();
-      if (response.status !== status) {
+      if (revision === null || revision !== accountFence(account).expected_selection_revision) {
+        throw new Error('This account changed. Refresh accounts before trying again.');
+      }
+      const response = await accountsApi.updateMicrosoftAccount(kind, account.account_id, revision);
+      if (
+        response.status !== (refresh ? 'refreshed' : 'profile_synced') ||
+        response.account_id !== account.account_id
+      ) {
         throw new Error('The backend returned an invalid account response. Refresh accounts before trying again.');
       }
       return response.view_model.summary || actionSuccessMessage(action, 'Account state updated.');
     },
-    fallbackError,
+    refresh
+      ? 'Could not reach the local backend to refresh Microsoft sign-in.'
+      : 'Could not reach the local backend to sync Minecraft profile.',
+    (snapshot) => activeAccount(snapshot)?.login_id === account.login_id,
   );
-}
-
-export function refreshMicrosoftAuth(): Promise<void> {
-  return runActiveAccountAction(
-    'refresh-auth',
-    activeMicrosoftAccount()?.refresh_action,
-    accountsApi.refreshMicrosoftSignIn,
-    'refreshed',
-    'Could not reach the local backend to refresh Microsoft sign-in.',
-  );
-}
-
-export function syncMinecraftProfile(): Promise<void> {
-  return runActiveAccountAction(
-    'sync-profile',
-    activeMicrosoftAccount()?.profile_sync_action,
-    accountsApi.syncMinecraftProfile,
-    'profile_synced',
-    'Could not reach the local backend to sync Minecraft profile.',
-  );
-}
-
-export function activeMicrosoftAccount(): AccountView | null {
-  const active = activeAccount();
-  return active?.kind === 'microsoft' ? active : null;
 }
 
 export async function signInWithMicrosoftAccount(): Promise<NativeMicrosoftSignInResult | null> {
@@ -341,34 +326,21 @@ export async function signInWithMicrosoftAccount(): Promise<NativeMicrosoftSignI
       const result = await signInWithMicrosoft();
       if (!result) throw new Error('Microsoft sign-in is available in the desktop app.');
       if (result.status === 'cancelled') return null;
-      if (result.status !== 'authenticated') throw new Error('Microsoft sign-in returned an unexpected response.');
-      if (typeof result.login_id !== 'string' || !result.login_id.trim()) {
-        throw new Error('Microsoft sign-in did not identify the authenticated account.');
-      }
-      const summary = await signedInSummary(result.login_id);
+      const id = result.login_id;
+      if (!id?.trim()) throw new Error('Microsoft sign-in did not identify the authenticated account.');
       authenticated = result;
-      return summary;
+      return () => {
+        const active = activeAccount();
+        const action = active?.login_id === id && active.kind === 'microsoft' ? active.online_action : undefined;
+        if (action?.state_id !== 'online_ready' || !action.enabled) {
+          throw new Error(
+            actionUnavailableMessage(action, 'Microsoft sign-in completed, but account state is unavailable.'),
+          );
+        }
+        return actionSuccessMessage(action, 'Account state updated.');
+      };
     },
     'Microsoft sign-in could not be completed.',
-    (snapshot) => activeAccount(snapshot)?.login_id === authenticated?.login_id,
   );
   return succeeded ? authenticated : null;
-}
-
-/**
- * Native completion already performs a backend compare-and-select, so this only
- * reads the result: a late completion must never select over a newer choice.
- */
-async function signedInSummary(loginId: string): Promise<string> {
-  const { accounts } = await accountsApi.listAccounts();
-  const signedIn = accounts.find((account) => account.active && account.login_id === loginId);
-  if (signedIn?.online_action.state_id !== 'online_ready') {
-    throw new Error(
-      actionUnavailableMessage(
-        signedIn?.online_action,
-        'Microsoft sign-in completed, but account state is unavailable.',
-      ),
-    );
-  }
-  return actionSuccessMessage(signedIn.online_action, 'Account state updated.');
 }

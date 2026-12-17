@@ -107,7 +107,7 @@ export function useSavedSkinLookupWorkflow() {
         selectSavedSkin(saved.texture_key);
         if (applyAfterSave) {
           try {
-            toast(await applySavedSkin(saved.texture_key, { capture }));
+            await applySavedSkin(saved.texture_key, { capture });
           } catch (err) {
             void refreshWardrobe();
             if (isWardrobeContextCurrent(capture)) setWardrobeNotice(savedSkinApplyErrorMessage(err));

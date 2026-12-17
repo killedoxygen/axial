@@ -1,3 +1,4 @@
+import { route } from '../../app/route';
 import { showChoice } from '../../ui/Dialog';
 import { toast, errMessage } from '../../app/toast';
 import { signal } from '@preact/signals';
@@ -31,7 +32,8 @@ export async function runResourceMutation(
   } catch (err) {
     const error = `${label}: ${errMessage(err)}`;
     mutations.value = new Map(mutations.value).set(instanceId, { status: 'error', error });
-    toast(error, 'error');
+    const page = route.value;
+    if (page.name !== 'instance' || page.id !== instanceId) toast(error, 'err');
   }
 }
 

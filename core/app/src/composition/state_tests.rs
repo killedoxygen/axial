@@ -234,7 +234,7 @@ fn duplicate_recovery_rechecks_witness_and_current_artifacts_without_the_source(
         destination_path.join("mods/managed.jar"),
     )
     .unwrap();
-    drop(payload);
+    drop((payload, source_mods, source));
     fs::rename(&source_path, root.join("source-moved")).unwrap();
     let destination = storage
         .directory()

@@ -221,7 +221,9 @@ impl MetadataStore {
             return Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery));
         }
         connection.pragma_update(None, "synchronous", "FULL")?;
-        connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+        if application_id == 0 {
+            connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+        }
         Ok(())
     }
 

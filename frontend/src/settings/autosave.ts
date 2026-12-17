@@ -173,7 +173,7 @@ export function useAutoSave<TResp extends { error?: string; id?: string; revisio
   ): void => {
     if (!canAutoSave()) {
       opts?.revert?.();
-      toast(pausedMessage, 'error');
+      toast(pausedMessage, 'err');
       return;
     }
     const requestId = ++requestRef.current;
@@ -239,7 +239,7 @@ export function useAutoSave<TResp extends { error?: string; id?: string; revisio
         if (mounted.current && fields.every((field) => latestFields.current.get(field) === requestId)) {
           opts?.revert?.();
         }
-        toast(`Could not save ${opts?.label ?? errorLabel}: ${errMessage(err)}`, 'error');
+        toast(`Could not save ${opts?.label ?? errorLabel}: ${errMessage(err)}`, 'err');
         return false;
       } finally {
         pendingRef.current -= 1;

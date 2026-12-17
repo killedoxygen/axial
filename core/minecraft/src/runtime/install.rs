@@ -2249,15 +2249,15 @@ fn validate_runtime_manifest_contract(
                 "runtime manifest link target has invalid topology",
             )
         })?;
-        let target_relative = target_relative.to_str().ok_or_else(|| {
+        let target_relative = PortableRelativePath::from_path(target_relative).map_err(|_| {
             runtime_source_failure(
                 component,
                 RuntimeSourceFailureKind::PolicyRejected,
                 "runtime manifest link target has invalid topology",
             )
         })?;
-        let (canonical_target, target_key) =
-            component_manifest_destination_with_key(component, Path::new(""), target_relative)?;
+        let canonical_target = target_relative.join_under(Path::new(""));
+        let target_key = target_relative.key();
         let target_kind = filesystem_entries.get(&PathBuf::from(target_key.as_str()));
         let target_is_link_parent_ancestor = target_kind == Some(&RuntimeTreeNodeKind::Directory)
             && link_destination

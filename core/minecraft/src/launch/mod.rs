@@ -53,7 +53,96 @@ pub struct VersionJson {
     pub logging: Option<LoggingConf>,
 }
 
+pub const MACOS_GLFW_SHA1: &str = "87bbcaded8ba9821991bd096d43f55e6626f1e17";
+
 impl VersionJson {
+    /// Derive the launch inputs from the original metadata. Any substituted
+    /// artifact must also be present in the activated inventory on reopen.
+    pub fn apply_launch_defaults(&mut self, os: &str) -> Option<&LibraryArtifact> {
+        if self.asset_index.id.is_empty() {
+            self.asset_index.id.clone_from(&self.assets);
+        }
+        self.java_version = effective_java_version_for(&self.id, &self.kind, &self.java_version);
+        if self.kind != "snapshot" {
+            return None;
+        }
+        let jar = |path: String, sha1: &str, size| LibraryArtifact {
+            url: format!("https://libraries.minecraft.net/{path}"),
+            path,
+            sha1: sha1.into(),
+            size,
+        };
+        // These clients treat Cocoa display errors and GLFW 3.4's icon warning as fatal.
+        if os == "osx" {
+            let (version, digest, size, dylib) = match self.id.as_str() {
+                "1.13-pre3" => (
+                    "3.1.2",
+                    "fbe42a1ccc7a9106bbf06b420aa8e96656ccf252",
+                    44031,
+                    "libglfw-legacy.dylib",
+                ),
+                "1.13-pre4" | "1.13-pre5" => (
+                    "3.1.6",
+                    "5f32c8924b07538c48f7854b25ac1d6bcbdec584",
+                    59991,
+                    "libglfw.3.dylib",
+                ),
+                _ => return None,
+            };
+            let name = format!("org.lwjgl:lwjgl-glfw:{version}");
+            let path =
+                format!("org/lwjgl/lwjgl-glfw/{version}/lwjgl-glfw-{version}-natives-macos.jar");
+            let key = "natives-macos";
+            let lib = self.libraries.iter_mut().find(|lib| {
+                lib.name == name
+                    && lib.rules.is_empty()
+                    && lib.natives.get(os).is_some_and(|k| k == key)
+            })?;
+            let native = lib.downloads.as_mut()?.classifiers.get_mut(key)?;
+            if *native != jar(path, digest, size) {
+                return None;
+            }
+            // LWJGL 3.1 otherwise reuses the old dylib in its shared extraction cache.
+            self.arguments.as_mut()?.jvm.push(Argument {
+                value: vec![format!(
+                    "-Dorg.lwjgl.glfw.libname=${{natives_directory}}/{dylib}"
+                )],
+                ..Default::default()
+            });
+            let archive = "3.3.9/glfw-3.3.9.bin.MACOS.zip";
+            *native = LibraryArtifact {
+                path: format!("glfw/glfw/{archive}"),
+                url: format!("https://github.com/glfw/glfw/releases/download/{archive}"),
+                sha1: MACOS_GLFW_SHA1.into(),
+                size: 1245085,
+            };
+            return Some(native);
+        }
+        // These narrator builds use JNA's MSVCR100-dependent Windows DLL.
+        // 17w18a ships the same API with a self-contained native library.
+        const SNAPSHOTS: [&str; 8] = [
+            "17w13a", "17w13b", "17w14a", "17w15a", "17w16a", "17w16b", "17w17a", "17w17b",
+        ];
+        if os != "windows" || !SNAPSHOTS.contains(&self.id.as_str()) {
+            return None;
+        }
+        let jna = |version: &str, digest: &str, size| {
+            let path = format!("net/java/dev/jna/jna/{version}/jna-{version}.jar");
+            Library {
+                name: format!("net.java.dev.jna:jna:{version}"),
+                downloads: Some(LibraryDownload {
+                    artifact: Some(jar(path, digest, size)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        };
+        let old = jna("4.2.2", "5012450aee579c3118ff09461d5ce210e0cdc2a9", 1137286);
+        let library = self.libraries.iter_mut().find(|lib| **lib == old)?;
+        *library = jna("4.4.0", "cb208278274bf12ebdb56c61bd7407e6f774d65a", 1091208);
+        library.downloads.as_ref()?.artifact.as_ref()
+    }
+
     pub fn is_legacy_version(&self) -> bool {
         self.arguments.is_none() && !self.minecraft_arguments.is_empty()
     }
@@ -168,6 +257,16 @@ pub const JAVA_RUNTIME_GAMMA: &str = "java-runtime-gamma";
 pub const JAVA_RUNTIME_DELTA: &str = "java-runtime-delta";
 pub const JAVA_RUNTIME_EPSILON: &str = "java-runtime-epsilon";
 
+pub(crate) const JAVA_RUNTIMES: &[(&str, i32)] = &[
+    (JAVA_RUNTIME_EPSILON, 25),
+    (JAVA_RUNTIME_DELTA, 21),
+    (JAVA_RUNTIME_GAMMA, 17),
+    ("java-runtime-gamma-snapshot", 17),
+    (JAVA_RUNTIME_BETA, 17),
+    (JAVA_RUNTIME_ALPHA, 16),
+    (JAVA_RUNTIME_LEGACY, 8),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Library {
     #[serde(default)]
@@ -190,6 +289,24 @@ pub struct Library {
     pub checksums: Vec<String>,
     #[serde(default)]
     pub size: i64,
+}
+
+impl Library {
+    pub(crate) fn native_classifier(
+        &self,
+        env: &Environment,
+    ) -> Option<(String, Option<&LibraryArtifact>)> {
+        let base = self.natives.get(&env.os_name)?;
+        let keys = native_classifier_candidates(base, &env.os_arch);
+        if let Some(downloads) = &self.downloads {
+            for key in &keys {
+                if let Some(jar) = downloads.classifiers.get(key) {
+                    return Some((format!("{}:{key}", self.name), Some(jar)));
+                }
+            }
+        }
+        Some((format!("{}:{}", self.name, keys.first()?), None))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -290,27 +407,9 @@ pub struct LaunchVars {
 impl std::fmt::Debug for LaunchVars {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchVars")
-            .field("auth_player_name", &self.auth_player_name)
             .field("version_name", &self.version_name)
-            .field("game_directory", &self.game_directory)
-            .field("assets_root", &self.assets_root)
-            .field("asset_index_name", &self.asset_index_name)
-            .field("auth_uuid", &self.auth_uuid)
             .field("auth_access_token", &"[redacted]")
-            .field("client_id", &self.client_id)
-            .field("auth_xuid", &self.auth_xuid)
-            .field("user_type", &self.user_type)
-            .field("version_type", &self.version_type)
-            .field("launcher_name", &self.launcher_name)
-            .field("launcher_version", &self.launcher_version)
-            .field("natives_directory", &self.natives_directory)
-            .field("classpath", &self.classpath)
-            .field("library_directory", &self.library_directory)
-            .field("classpath_separator", &self.classpath_separator)
-            .field("resolution_width", &self.resolution_width)
-            .field("resolution_height", &self.resolution_height)
-            .field("game_assets", &self.game_assets)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -334,48 +433,34 @@ pub fn resolve_libraries(
             continue;
         }
 
-        if !lib.natives.is_empty() {
-            for native in resolve_legacy_natives(lib, &lib_dir, env) {
-                if seen_native_libraries.insert(native.name.clone()) {
-                    resolved.push(native);
-                }
-            }
-            if lib
-                .downloads
-                .as_ref()
-                .is_some_and(|downloads| downloads.artifact.is_none())
+        if let Some((name, jar)) = lib.native_classifier(env) {
+            let path = jar.map_or_else(|| maven_to_path(&name), |jar| PathBuf::from(&jar.path));
+            if (jar.is_some() || !path.as_os_str().is_empty())
+                && seen_native_libraries.insert(name.clone())
             {
-                continue;
+                resolved.push(ResolvedLibrary {
+                    abs_path: lib_dir.join(path),
+                    is_native: true,
+                    name,
+                });
             }
         }
 
+        let jar = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref());
+        if !lib.natives.is_empty() && lib.downloads.is_some() && jar.is_none() {
+            continue;
+        }
         if !seen_libraries.insert(library_merge_key(&lib.name)) {
             continue;
         }
-
-        if let Some(artifact) = lib
-            .downloads
-            .as_ref()
-            .and_then(|downloads| downloads.artifact.as_ref())
-        {
+        let path = jar.map_or_else(|| maven_to_path(&lib.name), |jar| PathBuf::from(&jar.path));
+        if jar.is_some() || !path.as_os_str().is_empty() {
             resolved.push(ResolvedLibrary {
-                abs_path: lib_dir.join(PathBuf::from(&artifact.path)),
+                abs_path: lib_dir.join(path),
                 is_native,
                 name: lib.name.clone(),
             });
-            continue;
         }
-
-        let maven_path = maven_to_path(&lib.name);
-        if maven_path.as_os_str().is_empty() {
-            continue;
-        }
-
-        resolved.push(ResolvedLibrary {
-            abs_path: lib_dir.join(maven_path),
-            is_native,
-            name: lib.name.clone(),
-        });
     }
 
     resolved
@@ -470,9 +555,38 @@ pub fn resolve_arguments(
     vars: &LaunchVars,
 ) -> (Vec<String>, Vec<String>) {
     let var_map = vars.build_var_map();
+    let uses = |name: &str| {
+        version
+            .libraries
+            .iter()
+            .any(|lib| lib.name == name && evaluate_rules(&lib.rules, env))
+    };
     let (mut jvm_args, mut game_args) = if version.is_legacy_version() {
+        let mut jvm = vec![
+            format!("-Dminecraft.applet.TargetDirectory={}", vars.game_directory),
+            format!("-Djava.library.path={}", vars.natives_directory),
+            format!("-Dminecraft.launcher.brand={}", vars.launcher_name),
+            format!("-Dminecraft.launcher.version={}", vars.launcher_version),
+            "-cp".into(),
+            vars.classpath.clone(),
+        ];
+        // Windows GDI exposes only OpenGL 1.1. Other clients can hang or draw blank menus.
+        const GDI_CLIENTS: &str = "
+            1.4.7 1.4.6 1.4.5 1.4.4 1.4.3 1.4.2 1.4.1 1.4 1.3.2 1.3.1 1.3
+            1.2.5 1.2.4 1.2.3 1.2.2 1.2.1 1.1 1.0 b1.8.1 b1.8 b1.7.3 b1.7.2 b1.7
+            b1.6.6 b1.6.5 b1.6.4 b1.6.3 b1.6.2 b1.6.1 b1.6 b1.5_01 b1.5 b1.4_01 b1.4
+            inf-20100618 c0.30_01c c0.0.13a c0.0.13a_03 c0.0.11a
+            rd-161348 rd-160052 rd-20090515 rd-132328 rd-132211";
+        if env.os_name == "windows"
+            && GDI_CLIENTS
+                .split_ascii_whitespace()
+                .any(|id| id == version.id)
+            && uses("org.lwjgl.lwjgl:lwjgl:2.9.0")
+        {
+            jvm.push("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true".into());
+        }
         (
-            default_legacy_jvm_args(&var_map),
+            jvm,
             resolve_legacy_args(&version.minecraft_arguments, &var_map),
         )
     } else if let Some(arguments) = &version.arguments {
@@ -483,6 +597,10 @@ pub fn resolve_arguments(
         (Vec::new(), Vec::new())
     };
 
+    // The Linux 3.1.6 allocator can crash in STB texture decoding. Later JVM options still win.
+    if env.os_name == "linux" && uses("org.lwjgl:lwjgl-jemalloc:3.1.6") {
+        jvm_args.insert(0, "-Dorg.lwjgl.system.allocator=system".into());
+    }
     if let Some(client_logging) = version
         .logging
         .as_ref()
@@ -602,19 +720,28 @@ pub fn effective_java_version_for(
     raw_kind: &str,
     declared: &JavaVersion,
 ) -> JavaVersion {
-    let inferred = inferred_java_version_for(version_id, raw_kind);
+    // These two manifests request gamma but only ship x64 macOS LWJGL.
+    // Beta supplies the same Intel Java 17 without replacing native gamma.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && matches!(version_id, "22w18a" | "22w19a")
+        && declared.component == JAVA_RUNTIME_GAMMA
+        && declared.major_version == 17
+    {
+        return java_version(JAVA_RUNTIME_BETA, 17);
+    }
+    let inferred = || inferred_java_version_for(version_id, raw_kind);
     let declared_component = declared.component.trim();
     let component_major = java_major_for_component(declared_component);
 
     let major_version = if declared.major_version > 0 {
         declared.major_version
     } else {
-        component_major.unwrap_or(inferred.major_version)
+        component_major.unwrap_or_else(|| inferred().major_version)
     };
     let component = if declared_component.is_empty() {
         java_component_for_major(major_version)
-            .unwrap_or(inferred.component.as_str())
-            .to_string()
+            .map(str::to_owned)
+            .unwrap_or_else(|| inferred().component)
     } else {
         declared_component.to_string()
     };
@@ -626,23 +753,16 @@ pub fn effective_java_version_for(
 }
 
 pub fn java_component_for_major(major_version: i32) -> Option<&'static str> {
-    match major_version {
-        8 => Some(JAVA_RUNTIME_LEGACY),
-        16 => Some(JAVA_RUNTIME_ALPHA),
-        17 => Some(JAVA_RUNTIME_GAMMA),
-        major if major >= 21 => Some(JAVA_RUNTIME_DELTA),
-        _ => None,
-    }
+    JAVA_RUNTIMES.iter().find_map(|&(id, major)| {
+        (major == major_version || (major >= 21 && major_version >= major)).then_some(id)
+    })
 }
 
 pub fn java_major_for_component(component: &str) -> Option<i32> {
-    match component.trim() {
-        JAVA_RUNTIME_LEGACY => Some(8),
-        JAVA_RUNTIME_ALPHA => Some(16),
-        JAVA_RUNTIME_BETA | JAVA_RUNTIME_GAMMA => Some(17),
-        JAVA_RUNTIME_DELTA | JAVA_RUNTIME_EPSILON => Some(21),
-        _ => None,
-    }
+    let component = component.trim();
+    JAVA_RUNTIMES
+        .iter()
+        .find_map(|&(id, major)| (component == id).then_some(major))
 }
 
 fn inferred_java_version_for(version_id: &str, raw_kind: &str) -> JavaVersion {
@@ -651,7 +771,11 @@ fn inferred_java_version_for(version_id: &str, raw_kind: &str) -> JavaVersion {
     }
 
     let Some(release) = parse_release_prefix(version_id) else {
-        return java_version(JAVA_RUNTIME_DELTA, 21);
+        // Some 2013 manifests omit javaVersion. Weekly builds used Java 8 through 21w18a.
+        return match crate::version_meta::weekly_snapshot(version_id) {
+            Some((13..=20, _) | (21, 1..=18)) => java_version(JAVA_RUNTIME_LEGACY, 8),
+            _ => java_version(JAVA_RUNTIME_DELTA, 21),
+        };
     };
     match release.as_slice() {
         [1, minor, ..] if *minor < 17 => java_version(JAVA_RUNTIME_LEGACY, 8),
@@ -659,9 +783,7 @@ fn inferred_java_version_for(version_id: &str, raw_kind: &str) -> JavaVersion {
         [1, 18..=19, ..] => java_version(JAVA_RUNTIME_GAMMA, 17),
         [1, 20] => java_version(JAVA_RUNTIME_GAMMA, 17),
         [1, 20, patch, ..] if *patch < 5 => java_version(JAVA_RUNTIME_GAMMA, 17),
-        [1, 20, ..] => java_version(JAVA_RUNTIME_DELTA, 21),
-        [1, minor, ..] if *minor > 20 => java_version(JAVA_RUNTIME_DELTA, 21),
-        [major, ..] if *major > 1 => java_version(JAVA_RUNTIME_DELTA, 21),
+        [26, ..] => java_version(JAVA_RUNTIME_EPSILON, 25),
         _ => java_version(JAVA_RUNTIME_DELTA, 21),
     }
 }
@@ -674,76 +796,11 @@ fn java_version(component: &str, major_version: i32) -> JavaVersion {
 }
 
 fn parse_release_prefix(version_id: &str) -> Option<Vec<u32>> {
-    let mut components = Vec::new();
-    let mut current = String::new();
-    let mut saw_dot = false;
-
-    for byte in version_id.bytes() {
-        if byte.is_ascii_digit() {
-            current.push(byte as char);
-            continue;
-        }
-        if byte == b'.' {
-            if current.is_empty() {
-                return None;
-            }
-            saw_dot = true;
-            components.push(current.parse::<u32>().ok()?);
-            current.clear();
-            continue;
-        }
-        break;
-    }
-
-    if !current.is_empty() {
-        components.push(current.parse::<u32>().ok()?);
-    }
-    if saw_dot && components.len() >= 2 {
-        Some(components)
-    } else {
-        None
-    }
-}
-
-fn resolve_legacy_natives(
-    lib: &Library,
-    lib_dir: &Path,
-    env: &Environment,
-) -> Vec<ResolvedLibrary> {
-    let Some(base_classifier) = lib.natives.get(&env.os_name) else {
-        return Vec::new();
-    };
-
-    for classifier_key in native_classifier_candidates(base_classifier, &env.os_arch) {
-        if let Some(artifact) = lib
-            .downloads
-            .as_ref()
-            .and_then(|downloads| downloads.classifiers.get(&classifier_key))
-        {
-            return vec![ResolvedLibrary {
-                abs_path: lib_dir.join(PathBuf::from(&artifact.path)),
-                is_native: true,
-                name: format!("{}:{classifier_key}", lib.name),
-            }];
-        }
-    }
-
-    let Some(classifier_key) = native_classifier_candidates(base_classifier, &env.os_arch)
-        .into_iter()
-        .next()
-    else {
-        return Vec::new();
-    };
-    let maven_path = maven_to_path(&format!("{}:{classifier_key}", lib.name));
-    if maven_path.as_os_str().is_empty() {
-        return Vec::new();
-    }
-
-    vec![ResolvedLibrary {
-        abs_path: lib_dir.join(maven_path),
-        is_native: true,
-        name: format!("{}:{classifier_key}", lib.name),
-    }]
+    let prefix = version_id
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    crate::version_meta::parse_release_components(prefix.strip_suffix('.').unwrap_or(prefix))
+        .filter(|parts| parts.len() >= 2)
 }
 
 fn resolve_arg_list(
@@ -768,32 +825,6 @@ fn resolve_legacy_args(arguments: &str, var_map: &HashMap<&str, String>) -> Vec<
         .split_whitespace()
         .map(|part| substitute_vars(part, var_map))
         .collect()
-}
-
-fn default_legacy_jvm_args(var_map: &HashMap<&str, String>) -> Vec<String> {
-    vec![
-        format!(
-            "-Dminecraft.applet.TargetDirectory={}",
-            var_map.get("game_directory").cloned().unwrap_or_default()
-        ),
-        format!(
-            "-Djava.library.path={}",
-            var_map
-                .get("natives_directory")
-                .cloned()
-                .unwrap_or_default()
-        ),
-        format!(
-            "-Dminecraft.launcher.brand={}",
-            var_map.get("launcher_name").cloned().unwrap_or_default()
-        ),
-        format!(
-            "-Dminecraft.launcher.version={}",
-            var_map.get("launcher_version").cloned().unwrap_or_default()
-        ),
-        "-cp".to_string(),
-        var_map.get("classpath").cloned().unwrap_or_default(),
-    ]
 }
 
 fn resolve_logging_arg(entry: &LoggingEntry, assets_root: &str) -> String {
@@ -860,11 +891,7 @@ pub(crate) fn resolve_version(mc_dir: &Path, version_id: &str) -> std::io::Resul
         .join(version_id)
         .join(format!("{version_id}.json"));
     let mut version: VersionJson = serde_json::from_slice(&std::fs::read(path)?)?;
-    if version.asset_index.id.is_empty() && !version.assets.is_empty() {
-        version.asset_index.id = version.assets.clone();
-    }
-    version.java_version =
-        effective_java_version_for(&version.id, &version.kind, &version.java_version);
+    version.apply_launch_defaults(crate::rules::current_os_name());
     Ok(version)
 }
 
@@ -1005,20 +1032,142 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolve_arguments_strips_demo_from_legacy_versions() {
-        let version = VersionJson {
-            id: "1.5.2".to_string(),
-            minecraft_arguments: "--username ${auth_player_name} --demo".to_string(),
-            ..default_version()
-        };
-        let vars = default_launch_vars();
-        let (_jvm_args, game_args) = resolve_arguments(&version, &default_environment(), &vars);
+    fn library(name: &str) -> Library {
+        Library {
+            name: name.into(),
+            ..Library::default()
+        }
+    }
 
-        assert_eq!(
-            game_args,
-            vec!["--username".to_string(), "Player".to_string()]
-        );
+    #[test]
+    fn narrator_fix_requires_the_exact_windows_snapshot_artifact() {
+        let path = "net/java/dev/jna/jna/4.2.2/jna-4.2.2.jar";
+        let mut v: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "17w17b", "type": "snapshot", "libraries": [{
+                "name": "net.java.dev.jna:jna:4.2.2", "downloads": {"artifact": {
+                    "path":path, "url":format!("https://libraries.minecraft.net/{path}"),
+                    "sha1":"5012450aee579c3118ff09461d5ce210e0cdc2a9", "size":1137286
+                }}
+            }]
+        }))
+        .unwrap();
+        assert!(v.apply_launch_defaults("linux").is_none());
+        let mut other = v.clone();
+        other.id = "17w18a".into();
+        assert!(other.apply_launch_defaults("windows").is_none());
+        other.id.clone_from(&v.id);
+        let downloads = other.libraries[0].downloads.as_mut().unwrap();
+        downloads.artifact.as_mut().unwrap().size += 1;
+        assert!(other.apply_launch_defaults("windows").is_none());
+        let jar = v.apply_launch_defaults("windows").unwrap();
+        assert_eq!(jar.sha1, "cb208278274bf12ebdb56c61bd7407e6f774d65a");
+        assert_eq!(v.libraries[0].name, "net.java.dev.jna:jna:4.4.0");
+        assert!(v.apply_launch_defaults("windows").is_none());
+    }
+
+    #[test]
+    fn cocoa_fix_only_replaces_the_affected_macos_classifier() {
+        for id in ["1.13-pre3", "1.13-pre4", "1.13-pre5"] {
+            let (version, sha1, size, file) = if id == "1.13-pre3" {
+                (
+                    "3.1.2",
+                    "fbe42a1ccc7a9106bbf06b420aa8e96656ccf252",
+                    44031,
+                    "libglfw-legacy.dylib",
+                )
+            } else {
+                (
+                    "3.1.6",
+                    "5f32c8924b07538c48f7854b25ac1d6bcbdec584",
+                    59991,
+                    "libglfw.3.dylib",
+                )
+            };
+            let path =
+                format!("org/lwjgl/lwjgl-glfw/{version}/lwjgl-glfw-{version}-natives-macos.jar");
+            let mut v: VersionJson = serde_json::from_value(serde_json::json!({
+                "id": id, "type":"snapshot", "arguments":{}, "libraries": [{
+                    "name":format!("org.lwjgl:lwjgl-glfw:{version}"),
+                    "natives":{"osx":"natives-macos"}, "downloads":{
+                        "artifact":{"path":"bindings.jar"}, "classifiers":{"natives-macos":{
+                            "path":path, "url":format!("https://libraries.minecraft.net/{path}"),
+                            "sha1":sha1,"size":size
+                        }}
+                    }
+                }]
+            }))
+            .unwrap();
+            assert!(v.apply_launch_defaults("windows").is_none());
+            let mut other = v.clone();
+            for neighbor in ["1.13-pre2", "1.13-pre6"] {
+                other.id = neighbor.into();
+                assert!(other.apply_launch_defaults("osx").is_none());
+            }
+            other.id.clone_from(&v.id);
+            let jars = &mut other.libraries[0].downloads.as_mut().unwrap().classifiers;
+            jars.get_mut("natives-macos").unwrap().sha1.clear();
+            assert!(other.apply_launch_defaults("osx").is_none());
+            let jar = v.apply_launch_defaults("osx").unwrap();
+            assert_eq!(jar.sha1, "87bbcaded8ba9821991bd096d43f55e6626f1e17");
+            let env = Environment {
+                os_name: "osx".into(),
+                ..default_environment()
+            };
+            let mut vars = default_launch_vars();
+            vars.natives_directory = "/verified natives".into();
+            let (jvm, _) = resolve_arguments(&v, &env, &vars);
+            assert_eq!(
+                jvm,
+                [format!("-Dorg.lwjgl.glfw.libname=/verified natives/{file}")]
+            );
+            let libs = resolve_libraries(&v, Path::new("root"), &env);
+            let native = "glfw-3.3.9.bin.MACOS.zip";
+            assert!(libs[0].is_native && libs[0].abs_path.ends_with(native));
+            assert!(!libs[1].is_native && libs[1].abs_path.ends_with("bindings.jar"));
+            assert!(v.apply_launch_defaults("osx").is_none());
+        }
+    }
+
+    #[test]
+    fn lwjgl_fallbacks_follow_enabled_library_and_platform() {
+        let mut env = default_environment();
+        let mut version = default_version();
+        let vars = default_launch_vars();
+        version.minecraft_arguments = "--username ${auth_player_name} --demo".into();
+        let software = "-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true";
+        let system = "-Dorg.lwjgl.system.allocator=system";
+        let lwjgl = "org.lwjgl.lwjgl:lwjgl:2.9.0";
+        let allocator = "org.lwjgl:lwjgl-jemalloc:3.1.6";
+        for (os, name, other, flag) in [
+            ("linux", allocator, "org.lwjgl:lwjgl-jemalloc:3.2.1", system),
+            ("windows", lwjgl, "org.lwjgl.lwjgl:lwjgl:2.9.1", software),
+        ] {
+            version.id = "1.0".into();
+            version.arguments = (os == "linux").then(ArgumentsSection::default);
+            let mut excluded = library(name);
+            excluded.rules = vec![allow_os_rule("osx")];
+            for (target, lib, expected) in [
+                ("linux", library(name), os == "linux"),
+                ("windows", library(name), os == "windows"),
+                ("osx", library(name), false),
+                (os, excluded, false),
+                (os, library(other), false),
+            ] {
+                env.os_name = target.into();
+                version.libraries = vec![lib];
+                let (jvm, game) = resolve_arguments(&version, &env, &vars);
+                assert_eq!(game, ["--username", "Player"]);
+                assert_eq!(jvm.iter().any(|arg| arg == flag), expected);
+            }
+        }
+        env.os_name = "windows".into();
+        version.arguments = None;
+        version.libraries = vec![library(lwjgl)];
+        for id in ["1.0-custom", "1.5", "13w17a", "1.7.2", "a1.2.6", "b1.3_01"] {
+            version.id = id.into();
+            let (jvm, _) = resolve_arguments(&version, &env, &vars);
+            assert!(!jvm.iter().any(|arg| arg == software));
+        }
     }
 
     #[test]
@@ -1034,95 +1183,43 @@ mod tests {
 
         let (_jvm_args, game_args) = resolve_arguments(&version, &default_environment(), &vars);
 
-        assert_eq!(
-            game_args,
-            vec![
-                "Player".to_string(),
-                "token:access-token:offline-uuid".to_string()
-            ]
-        );
+        assert_eq!(game_args, ["Player", "token:access-token:offline-uuid"]);
     }
 
     #[test]
     fn vanilla_1_20_1_arguments_do_not_advertise_unsupported_quick_play() {
-        // Conditional argument records from Mojang's 1.20.1 manifest, not a
-        // feature-free synthetic launch fixture.
-        let version: VersionJson = serde_json::from_value(serde_json::json!({
-            "id": "1.20.1",
-            "arguments": {
-                "game": [
-                    "--username", "${auth_player_name}",
-                    "--version", "${version_name}",
-                    "--gameDir", "${game_directory}",
-                    {
-                        "rules": [{"action": "allow", "features": {"is_demo_user": true}}],
-                        "value": "--demo"
-                    },
-                    {
-                        "rules": [{"action": "allow", "features": {"has_custom_resolution": true}}],
-                        "value": ["--width", "${resolution_width}", "--height", "${resolution_height}"]
-                    },
-                    {
-                        "rules": [{"action": "allow", "features": {"has_quick_plays_support": true}}],
-                        "value": ["--quickPlayPath", "${quickPlayPath}"]
-                    },
-                    {
-                        "rules": [{"action": "allow", "features": {"is_quick_play_singleplayer": true}}],
-                        "value": ["--quickPlaySingleplayer", "${quickPlaySingleplayer}"]
-                    },
-                    {
-                        "rules": [{"action": "allow", "features": {"is_quick_play_multiplayer": true}}],
-                        "value": ["--quickPlayMultiplayer", "${quickPlayMultiplayer}"]
-                    },
-                    {
-                        "rules": [{"action": "allow", "features": {"is_quick_play_realms": true}}],
-                        "value": ["--quickPlayRealms", "${quickPlayRealms}"]
-                    }
-                ],
-                "jvm": ["-cp", "${classpath}"]
-            }
-        }))
-        .expect("real conditional argument shape");
+        let version: VersionJson = serde_json::from_str(include_str!(
+            "../../../../acceptance/fixtures/providers/mojang-1.20.1.json"
+        ))
+        .unwrap();
         let mut vars = default_launch_vars();
         vars.version_name = version.id.clone();
         vars.resolution_width = "1280".into();
         vars.resolution_height = "720".into();
         let mut environment = default_environment();
-        let (jvm, game) = resolve_arguments(&version, &environment, &vars);
-        assert_eq!(jvm, ["-cp", "client.jar"]);
-        assert_eq!(
-            game,
-            [
-                "--username",
-                "Player",
-                "--version",
-                "1.20.1",
-                "--gameDir",
-                "."
-            ]
-        );
-
+        let resolve = |env: &Environment| {
+            let (jvm, game) = resolve_arguments(&version, env, &vars);
+            assert!(jvm.windows(2).any(|p| p == ["-cp", "client.jar"]));
+            assert!(jvm.iter().chain(&game).all(|arg| !arg.contains("${")));
+            assert!(game.iter().all(|arg| !arg.starts_with("--quickPlay")));
+            game
+        };
+        let mut expected = resolve(&environment);
+        assert_eq!(expected.len(), 22);
+        let prefix = [
+            "--username",
+            "Player",
+            "--version",
+            "1.20.1",
+            "--gameDir",
+            ".",
+        ];
+        assert_eq!(expected[..prefix.len()], prefix);
         environment
             .features
             .insert("has_custom_resolution".into(), true);
-        let (jvm, game) = resolve_arguments(&version, &environment, &vars);
-        assert_eq!(jvm, ["-cp", "client.jar"]);
-        assert_eq!(
-            game,
-            [
-                "--username",
-                "Player",
-                "--version",
-                "1.20.1",
-                "--gameDir",
-                ".",
-                "--width",
-                "1280",
-                "--height",
-                "720"
-            ]
-        );
-        assert!(jvm.iter().chain(&game).all(|arg| !arg.contains("${")));
+        expected.extend(["--width", "1280", "--height", "720"].map(String::from));
+        assert_eq!(resolve(&environment), expected);
     }
 
     #[test]
@@ -1130,9 +1227,18 @@ mod tests {
         let raw_token = "secret-auth-access-token";
         let mut vars = default_launch_vars();
         vars.auth_access_token = raw_token.to_string();
+        vars.game_directory = "/private/instance".into();
+        vars.auth_xuid = "private-xuid".into();
 
         let debug = format!("{vars:?}");
-        assert!(!debug.contains(raw_token));
+        for value in [
+            raw_token,
+            &vars.game_directory,
+            &vars.auth_xuid,
+            &vars.auth_uuid,
+        ] {
+            assert!(!debug.contains(value));
+        }
         assert!(debug.contains("auth_access_token: \"[redacted]\""));
         assert_eq!(
             vars.build_var_map()
@@ -1143,37 +1249,50 @@ mod tests {
     }
 
     #[test]
-    fn missing_java_version_infers_java8_for_legacy_releases() {
-        for version_id in ["1.8.9", "1.12.2"] {
-            let java = effective_java_version_for(version_id, "release", &JavaVersion::default());
+    fn managed_runtime_coordinates_cover_snapshot_and_java_25_manifests() {
+        for (id, major) in [
+            ("java-runtime-gamma-snapshot", 17),
+            ("java-runtime-epsilon", 25),
+        ] {
+            assert!(crate::is_known_runtime_component(id));
+            assert_eq!(java_major_for_component(id), Some(major));
+        }
+        assert_eq!(java_component_for_major(17), Some(JAVA_RUNTIME_GAMMA));
+        assert_eq!(java_component_for_major(25), Some(JAVA_RUNTIME_EPSILON));
+        let gamma = java_version(JAVA_RUNTIME_GAMMA, 17);
+        let intel = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for id in ["22w18a", "22w19a", "1.19-pre1"] {
+            let java = effective_java_version_for(id, "snapshot", &gamma);
+            assert_eq!(
+                java.component == JAVA_RUNTIME_BETA,
+                intel && id != "1.19-pre1"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_java_version_infers_java8_for_legacy_versions() {
+        for (version_id, kind) in [
+            ("1.8.9", "release"),
+            ("1.12.2", "release"),
+            ("13w24a", "snapshot"),
+            ("13w38c", "snapshot"),
+            ("21w18a", "snapshot"),
+        ] {
+            let java = effective_java_version_for(version_id, kind, &JavaVersion::default());
             assert_eq!(java.component, JAVA_RUNTIME_LEGACY);
             assert_eq!(java.major_version, 8);
         }
     }
 
     fn default_version() -> VersionJson {
-        VersionJson {
-            id: "test".to_string(),
-            inherits_from: String::new(),
-            materialized: false,
-            kind: "release".to_string(),
-            main_class: "net.minecraft.client.main.Main".to_string(),
-            minimum_launcher_version: 0,
-            compliance_level: 0,
-            release_time: String::new(),
-            time: String::new(),
-            arguments: None,
-            minecraft_arguments: String::new(),
-            asset_index: AssetIndex {
-                id: "1.20.1".to_string(),
-                ..AssetIndex::default()
-            },
-            assets: String::new(),
-            downloads: Downloads::default(),
-            java_version: JavaVersion::default(),
-            libraries: Vec::new(),
-            logging: None,
-        }
+        serde_json::from_value(serde_json::json!({
+            "id": "test",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": { "id": "1.20.1" }
+        }))
+        .unwrap()
     }
 
     fn default_launch_vars() -> LaunchVars {
@@ -1194,11 +1313,7 @@ mod tests {
             natives_directory: String::new(),
             classpath: "client.jar".to_string(),
             library_directory: "libraries".to_string(),
-            classpath_separator: if cfg!(target_os = "windows") {
-                ";".to_string()
-            } else {
-                ":".to_string()
-            },
+            classpath_separator: if cfg!(windows) { ";" } else { ":" }.into(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             game_assets: String::new(),
@@ -1219,7 +1334,13 @@ mod tests {
         let resolved = resolve_logging_arg(&entry, "C:/axial/library/assets");
         assert_eq!(
             resolved,
-            "-Dlog4j.configurationFile=C:/axial/library/assets/log_configs/client-1.12.xml"
+            format!(
+                "-Dlog4j.configurationFile={}",
+                Path::new("C:/axial/library/assets")
+                    .join("log_configs")
+                    .join("client-1.12.xml")
+                    .display()
+            )
         );
     }
 
@@ -1227,24 +1348,14 @@ mod tests {
     fn native_classifier_prefers_windows_x64_fallback() {
         let candidates = native_classifier_candidates("natives-windows-${arch}", "x86_64");
         assert_eq!(candidates[0], "natives-windows-64");
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate == "natives-windows")
-        );
+        assert!(candidates.iter().any(|id| id == "natives-windows"));
     }
 
     #[test]
     fn merge_libraries_prefers_child_version_for_same_artifact() {
         let merged = merge_libraries_prefer_first(
-            &[Library {
-                name: "org.ow2.asm:asm:9.9".to_string(),
-                ..Library::default()
-            }],
-            &[Library {
-                name: "org.ow2.asm:asm:9.6".to_string(),
-                ..Library::default()
-            }],
+            &[library("org.ow2.asm:asm:9.9")],
+            &[library("org.ow2.asm:asm:9.6")],
         );
 
         assert_eq!(merged.len(), 1);
@@ -1255,96 +1366,72 @@ mod tests {
     fn merge_libraries_keeps_distinct_classifiers() {
         let merged = merge_libraries_prefer_first(
             &[
-                Library {
-                    name: "org.lwjgl:lwjgl:3.3.3".to_string(),
-                    ..Library::default()
-                },
-                Library {
-                    name: "org.lwjgl:lwjgl:3.3.3:natives-windows".to_string(),
-                    ..Library::default()
-                },
+                library("org.lwjgl:lwjgl:3.3.3"),
+                library("org.lwjgl:lwjgl:3.3.3:natives-windows"),
             ],
             &[],
         );
 
         assert_eq!(merged.len(), 2);
+    }
+
+    fn lwjgl_for(version: &str, os: &str) -> Library {
+        Library {
+            rules: vec![allow_os_rule(os)],
+            ..library(&format!("org.lwjgl:lwjgl:{version}"))
+        }
     }
 
     #[test]
     fn merge_libraries_keeps_rule_variant_duplicates() {
-        let merged = merge_libraries_prefer_first(
-            &[Library {
-                name: "org.lwjgl:lwjgl:3.2.1".to_string(),
-                rules: vec![allow_os_rule("osx")],
-                ..Library::default()
-            }],
-            &[Library {
-                name: "org.lwjgl:lwjgl:3.2.2".to_string(),
-                rules: vec![allow_os_rule("linux")],
-                ..Library::default()
-            }],
+        let mac = [lwjgl_for("3.2.1", "osx")];
+        let linux = [lwjgl_for("3.2.2", "linux")];
+        assert_eq!(
+            merge_libraries_prefer_first(&mac, &linux),
+            [mac, linux].concat()
         );
-
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].name, "org.lwjgl:lwjgl:3.2.1");
-        assert_eq!(merged[1].name, "org.lwjgl:lwjgl:3.2.2");
     }
 
     #[test]
     fn merge_libraries_drops_exact_rule_variant_duplicates() {
-        let library = Library {
-            name: "org.lwjgl.lwjgl:lwjgl:2.9.0".to_string(),
-            rules: vec![allow_os_rule("windows")],
-            ..Library::default()
+        let mut windows = library("org.lwjgl.lwjgl:lwjgl:2.9.0");
+        windows.rules.push(allow_os_rule("windows"));
+        let libs = [windows];
+        assert_eq!(merge_libraries_prefer_first(&libs, &libs), libs);
+    }
+
+    fn lwjgl_with_native() -> Vec<Library> {
+        let base = library("org.lwjgl:lwjgl:3.1.6");
+        let jar = |suffix: &str| LibraryArtifact {
+            path: format!("org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6{suffix}.jar"),
+            ..LibraryArtifact::default()
         };
-
-        let merged = merge_libraries_prefer_first(
-            std::slice::from_ref(&library),
-            std::slice::from_ref(&library),
-        );
-
-        assert_eq!(merged, vec![library]);
+        let downloads = LibraryDownload {
+            artifact: Some(jar("")),
+            ..LibraryDownload::default()
+        };
+        let mut native = downloads.clone();
+        native
+            .classifiers
+            .insert("natives-windows".into(), jar("-natives-windows"));
+        vec![
+            Library {
+                downloads: Some(downloads),
+                ..base.clone()
+            },
+            Library {
+                natives: HashMap::from([("windows".into(), "natives-windows".into())]),
+                downloads: Some(native),
+                ..base
+            },
+        ]
     }
 
     #[test]
     fn merge_libraries_keeps_native_classifier_duplicate() {
-        let mut classifiers = HashMap::new();
-        classifiers.insert(
-            "natives-windows".to_string(),
-            LibraryArtifact {
-                path: "org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6-natives-windows.jar".to_string(),
-                ..LibraryArtifact::default()
-            },
-        );
-        let merged = merge_libraries_prefer_first(
-            &[
-                Library {
-                    name: "org.lwjgl:lwjgl:3.1.6".to_string(),
-                    downloads: Some(LibraryDownload {
-                        artifact: Some(LibraryArtifact {
-                            path: "org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6.jar".to_string(),
-                            ..LibraryArtifact::default()
-                        }),
-                        ..LibraryDownload::default()
-                    }),
-                    ..Library::default()
-                },
-                Library {
-                    name: "org.lwjgl:lwjgl:3.1.6".to_string(),
-                    natives: HashMap::from([(
-                        "windows".to_string(),
-                        "natives-windows".to_string(),
-                    )]),
-                    downloads: Some(LibraryDownload {
-                        classifiers,
-                        ..LibraryDownload::default()
-                    }),
-                    ..Library::default()
-                },
-            ],
-            &[],
-        );
-
+        let mut libraries = lwjgl_with_native();
+        libraries[1].downloads.as_mut().unwrap().artifact = None;
+        let merged = merge_libraries_prefer_first(&libraries, &[]);
         assert_eq!(merged.len(), 2);
         assert!(merged[1].natives.contains_key("windows"));
     }
@@ -1353,14 +1440,8 @@ mod tests {
     fn resolve_libraries_skips_duplicate_artifact_versions_from_existing_manifest() {
         let mut version = default_version();
         version.libraries = vec![
-            Library {
-                name: "org.ow2.asm:asm:9.9".to_string(),
-                ..Library::default()
-            },
-            Library {
-                name: "org.ow2.asm:asm:9.6".to_string(),
-                ..Library::default()
-            },
+            library("org.ow2.asm:asm:9.9"),
+            library("org.ow2.asm:asm:9.6"),
         ];
 
         let env = default_environment();
@@ -1369,31 +1450,18 @@ mod tests {
         assert!(
             resolved[0]
                 .abs_path
-                .to_string_lossy()
-                .contains("org/ow2/asm/asm/9.9/asm-9.9.jar")
+                .ends_with("org/ow2/asm/asm/9.9/asm-9.9.jar")
         );
     }
 
     #[test]
     fn resolve_libraries_applies_rules_before_duplicate_keys() {
         let mut version = default_version();
-        version.libraries = vec![
-            Library {
-                name: "org.lwjgl:lwjgl:3.2.1".to_string(),
-                rules: vec![allow_os_rule("osx")],
-                ..Library::default()
-            },
-            Library {
-                name: "org.lwjgl:lwjgl:3.2.2".to_string(),
-                rules: vec![allow_os_rule("linux")],
-                ..Library::default()
-            },
-        ];
+        version.libraries = vec![lwjgl_for("3.2.1", "osx"), lwjgl_for("3.2.2", "linux")];
         let env = Environment {
             os_name: "linux".to_string(),
             os_arch: "x86_64".to_string(),
-            os_version: String::new(),
-            features: default_environment().features,
+            ..default_environment()
         };
 
         let resolved = resolve_libraries(&version, Path::new("/tmp/axial"), &env);
@@ -1402,71 +1470,33 @@ mod tests {
         assert!(
             resolved[0]
                 .abs_path
-                .to_string_lossy()
-                .contains("org/lwjgl/lwjgl/3.2.2/lwjgl-3.2.2.jar")
+                .ends_with("org/lwjgl/lwjgl/3.2.2/lwjgl-3.2.2.jar")
         );
     }
 
     #[test]
     fn resolve_libraries_resolves_native_classifier_before_duplicate_artifact_key() {
-        let mut classifiers = HashMap::new();
-        classifiers.insert(
-            "natives-windows".to_string(),
-            LibraryArtifact {
-                path: "org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6-natives-windows.jar".to_string(),
-                ..LibraryArtifact::default()
-            },
-        );
         let mut version = default_version();
-        version.libraries = vec![
-            Library {
-                name: "org.lwjgl:lwjgl:3.1.6".to_string(),
-                downloads: Some(LibraryDownload {
-                    artifact: Some(LibraryArtifact {
-                        path: "org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6.jar".to_string(),
-                        ..LibraryArtifact::default()
-                    }),
-                    ..LibraryDownload::default()
-                }),
-                ..Library::default()
-            },
-            Library {
-                name: "org.lwjgl:lwjgl:3.1.6".to_string(),
-                natives: HashMap::from([("windows".to_string(), "natives-windows".to_string())]),
-                downloads: Some(LibraryDownload {
-                    artifact: Some(LibraryArtifact {
-                        path: "org/lwjgl/lwjgl/3.1.6/lwjgl-3.1.6.jar".to_string(),
-                        ..LibraryArtifact::default()
-                    }),
-                    classifiers,
-                }),
-                ..Library::default()
-            },
-        ];
+        version.libraries = lwjgl_with_native();
         let env = Environment {
             os_name: "windows".to_string(),
             os_arch: "x86_64".to_string(),
-            os_version: String::new(),
-            features: default_environment().features,
+            ..default_environment()
         };
 
         let resolved = resolve_libraries(&version, Path::new("C:/axial/library"), &env);
 
         assert_eq!(resolved.len(), 2);
-        assert!(resolved.iter().any(|library| {
-            !library.is_native
-                && library
-                    .abs_path
-                    .to_string_lossy()
-                    .contains("lwjgl-3.1.6.jar")
-        }));
-        assert!(resolved.iter().any(|library| {
-            library.is_native
-                && library
-                    .abs_path
-                    .to_string_lossy()
-                    .contains("lwjgl-3.1.6-natives-windows.jar")
-        }));
+        for (native, file) in [
+            (false, "lwjgl-3.1.6.jar"),
+            (true, "lwjgl-3.1.6-natives-windows.jar"),
+        ] {
+            assert!(
+                resolved
+                    .iter()
+                    .any(|lib| lib.is_native == native && lib.abs_path.ends_with(file))
+            );
+        }
     }
 
     fn allow_os_rule(name: &str) -> Rule {

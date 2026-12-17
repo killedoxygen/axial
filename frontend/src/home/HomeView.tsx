@@ -4,9 +4,10 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
-import { InstanceTile, artSeedFor } from '../ui/InstanceVisual';
+import { NewInstanceCard } from '../ui/InstanceCard';
+import { InstanceTile } from '../ui/InstanceVisual';
 import { Vista, warmVistas } from '../vista/Vista';
-import { selectInstance, instances } from '../instances/state';
+import { instances } from '../instances/state';
 import { fmtRelative } from '../ui/format';
 import { launchGame } from '../launch/controller';
 import { navigate, openCreate } from '../app/route';
@@ -34,16 +35,8 @@ function recentFirst(all: EnrichedInstance[]): EnrichedInstance[] {
   return [...all].sort((a, b) => played(b) - played(a));
 }
 
-/**
- * Has the lead's picture ready, so Home's first frame holds it, and the pictures the other instances' pages
- * show drawn behind it while no game is starting or running: that work can wait. Reads the signals the pictures
- * follow.
- */
-export function warmHome(): Promise<void> {
-  return warmVistas(
-    recentFirst(instances.value).map(artSeedFor),
-    launchState.value.status !== 'idle' || Object.keys(launchSessions.value).length > 0,
-  );
+export async function warmHome(): Promise<void> {
+  if (instances.value.length) await warmVistas();
 }
 
 /** The last-played instance: its name as display type, its facts, and the way in. */
@@ -55,10 +48,6 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const canPlay = action.launchable && !session && !install.installing;
   // Just after an install the instance is still as it was before it; it stays busy until it is re-read.
   const busy = install.installing || (install.settling && !action.launchable);
-  const play = (): void => {
-    selectInstance(inst.id);
-    void launchGame();
-  };
   return (
     <section class="cp-home-lead" aria-label={inst.name} onContextMenu={(e) => openInstanceContextMenu(e, inst)}>
       <h2 class="cp-home-name" title={inst.name}>
@@ -84,7 +73,7 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
               icon="play"
               sound="launchPress"
               busy={launchState.value.status === 'preparing'}
-              onClick={play}
+              onClick={() => void launchGame(inst.id)}
             >
               Play
             </Button>
@@ -141,29 +130,31 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
         </Button>
       </div>
       <div class="cp-home-row" ref={rowRef}>
-        {shown.map((inst) => (
-          <button
-            key={inst.id}
-            type="button"
-            class="cp-home-item"
-            aria-label={`Open ${inst.name}`}
-            onClick={() => navigate({ name: 'instance', id: inst.id })}
-            onContextMenu={(e) => openInstanceContextMenu(e, inst)}
-          >
-            <span class="cp-home-cover">
-              <InstanceTile inst={inst} />
-            </span>
-            <span class="cp-home-title" title={inst.name}>
-              {inst.name}
-            </span>
-          </button>
-        ))}
-        <button type="button" class="cp-home-item cp-home-new" onClick={openCreate}>
-          <span class="cp-home-cover">
-            <Icon name="plus" size={22} />
-          </span>
-          <span class="cp-home-title">New instance</span>
-        </button>
+        {shown.map((inst) => {
+          const version = `${inst.version_display.loader_label} ${inst.version_display.minecraft_label}`;
+          return (
+            <button
+              key={inst.id}
+              type="button"
+              class="cp-cover"
+              aria-label={`Open ${inst.name}`}
+              aria-description={version}
+              onClick={() => navigate({ name: 'instance', id: inst.id })}
+              onContextMenu={(e) => openInstanceContextMenu(e, inst)}
+            >
+              <span class="cp-cover-art">
+                <InstanceTile inst={inst} />
+              </span>
+              <strong class="cp-cover-name" title={inst.name}>
+                {inst.name}
+              </strong>
+              <span class="cp-chips" title={version}>
+                <InstanceFacts inst={inst} />
+              </span>
+            </button>
+          );
+        })}
+        <NewInstanceCard />
       </div>
     </section>
   );
@@ -188,7 +179,7 @@ export function HomeView(): JSX.Element {
   }
   return (
     <div class="cp-view-page cp-home">
-      <Vista seed={artSeedFor(lead)} />
+      <Vista inst={lead} />
       <h1 class="cp-home-hello">
         {greetingFor(new Date())}
         {username ? `, ${username}` : ''}.

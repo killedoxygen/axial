@@ -142,7 +142,9 @@ fn version_file(root: &Path, id: &str, value: Value, jar: bool) {
 }
 
 fn make_cache_stale(root: &Path) {
-    fs::File::open(root.join("cache/version_manifest_v2.json"))
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("cache/version_manifest_v2.json"))
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
         .unwrap();
@@ -493,7 +495,8 @@ async fn publication_in_progress_refuses_scan_and_missing_versions_is_empty() {
 #[tokio::test]
 async fn target_admission_isolates_unrelated_scan_issues_only() {
     let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let vanilla = |id: &str| json!({ "id":id, "type":"release", "releaseTime":"2026-01-01T00:00:00Z" });
+    let vanilla =
+        |id: &str| json!({ "id":id, "type":"release", "releaseTime":"2026-01-01T00:00:00Z" });
     version_file(root.path(), "1.21.4", vanilla("1.21.4"), true);
     version_file(
         root.path(),
@@ -522,7 +525,11 @@ async fn target_admission_isolates_unrelated_scan_issues_only() {
     assert!(!super::installed::target_admitted(&unrelated, "unrelated"));
 
     // A malformed parent refuses every child that inherits from it.
-    fs::write(root.path().join("versions/1.21.4/1.21.4.json"), b"{not json").unwrap();
+    fs::write(
+        root.path().join("versions/1.21.4/1.21.4.json"),
+        b"{not json",
+    )
+    .unwrap();
     let parent = scan().await;
     assert!(!super::installed::target_admitted(&parent, "child"));
     assert!(!super::installed::target_admitted(&parent, "1.21.4"));

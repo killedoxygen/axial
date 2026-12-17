@@ -4,20 +4,19 @@ import { setConfig, config, systemInfo } from './state';
 import { Chip, Toggle } from '../ui/Atoms';
 import { SelectField } from '../ui/Select';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
-import { MemoryField, recommendedHeapRange } from '../ui/MemoryField';
+import { MemoryField } from '../ui/MemoryField';
 import { WindowField } from '../ui/WindowField';
 import { JavaPathField } from '../launch/RuntimeFields';
 import { useJvmPresets, normalizeJvmPreset } from '../launch/jvm-presets';
 import { saveConfigPatch, useAutoSave } from './autosave';
 import { fmtMem } from '../ui/format';
 import type { ConfigView } from '../generated/ConfigView';
-import { AUTOMATIC_MEMORY_TARGET_MB, explicitMaxMemoryMb, isAutomaticMemory } from './memory';
+import { AUTOMATIC_MEMORY_TARGET_MB, heapGuidance, isAutomaticMemory } from './memory';
 
 export function LaunchingSection(): JSX.Element {
   const cfg = config.value;
   const sys = systemInfo.value;
-  const totalGb = sys?.total_memory_mb ? Math.max(1, Math.floor(sys.total_memory_mb / 1024)) : 16;
-  const [recMin, recMax] = recommendedHeapRange(totalGb);
+  const guidance = heapGuidance(sys, cfg);
 
   const { commit } = useAutoSave<ConfigView & { error?: string }>({
     send: saveConfigPatch,
@@ -26,7 +25,7 @@ export function LaunchingSection(): JSX.Element {
   });
 
   const automaticMemory = isAutomaticMemory(cfg);
-  const savedMaxGb = explicitMaxMemoryMb(cfg) / 1024;
+  const savedMaxGb = guidance.initialMb / 1024;
   const savedMinGb = (cfg?.min_memory_mb ?? 1024) / 1024;
   const [minGb, setMinGb] = useState(savedMinGb);
   const [maxGb, setMaxGb] = useState(savedMaxGb);
@@ -62,7 +61,7 @@ export function LaunchingSection(): JSX.Element {
     <SettingsSection>
       <SettingRow
         title="Automatic memory"
-        description={`Axial sizes the JVM heap at each launch from the memory that is free, up to ${fmtMem(AUTOMATIC_MEMORY_TARGET_MB / 1024)}.`}
+        description={`Axial sizes the JVM heap at each launch based on memory limits and other running games, up to ${fmtMem(AUTOMATIC_MEMORY_TARGET_MB / 1024)}.`}
         control={
           <Toggle
             on={automaticMemory}
@@ -71,8 +70,8 @@ export function LaunchingSection(): JSX.Element {
               commit(
                 automaticMemory
                   ? {
-                      max_memory_mb: AUTOMATIC_MEMORY_TARGET_MB,
-                      min_memory_mb: Math.min(cfg?.min_memory_mb ?? 512, AUTOMATIC_MEMORY_TARGET_MB),
+                      max_memory_mb: guidance.initialMb,
+                      min_memory_mb: Math.min(cfg?.min_memory_mb ?? 512, guidance.initialMb),
                     }
                   : { max_memory_mb: 0 },
                 { label: 'memory defaults' },
@@ -82,15 +81,12 @@ export function LaunchingSection(): JSX.Element {
         }
       />
       {!automaticMemory && (
-        <SettingRow
-          title="Memory"
-          description={`JVM heap for instances that don't set their own. Recommended ${fmtMem(recMin)} to ${fmtMem(recMax)}.`}
-        >
+        <SettingRow title="Memory" description={`JVM heap for instances that don't set their own. ${guidance.advice}`}>
           <MemoryField
             minGb={minGb}
             maxGb={maxGb}
-            totalGb={totalGb}
-            facts={<Chip>{totalGb} GB installed</Chip>}
+            {...guidance}
+            facts={sys?.total_memory_mb ? <Chip>{fmtMem(sys.total_memory_mb / 1024)} installed</Chip> : null}
             onChange={(low, high) => {
               setMinGb(low);
               setMaxGb(high);

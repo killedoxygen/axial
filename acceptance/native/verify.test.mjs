@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { releaseReadiness, verifyNativeReceipt } from "./verify.mjs";
 import { NATIVE_CASES } from "./matrix.mjs";
 import { payloads } from "../../scripts/release/matrix.mjs";
+import { stagePublication } from "../../scripts/release/publish.mjs";
 
 const exec = promisify(execFile);
 const APP_ID = "com.killedoxygen.axial";
@@ -43,7 +44,7 @@ async function receiptFixture(t) {
     environment: "clean-machine", installation: "installed-package",
     profile: { isolated: true, app_id: APP_ID, baseline_untouched: true },
     observer: "synthetic test fixture", observed_at: "2026-09-20T12:00:00Z",
-    artifacts: [{ name: manifest.files[0].name, sha256: manifest.files[0].sha256 }],
+    artifacts: manifest.files.map(({ name, sha256 }) => ({ name, sha256 })),
     cases: NATIVE_CASES.map((id) => ({ id, status: "passed", mode: "installed",
       observed: "Synthetic contract input only; no real native observation.",
       evidence: [{ path: "fixture.txt", sha256: sha256(bytes) }] })),
@@ -82,6 +83,7 @@ test("native receipt rejects incomplete observations and incorrect artifact or h
     ["invalid observation time", "native_observation_time_missing", (r) => { r.observed_at = "not a date"; }],
     ["unbound artifact", "native_artifact_binding_mismatch", (r) => { r.artifacts[0].sha256 = "f".repeat(64); }],
     ["updater never tested", "native_updater_artifact_not_tested", (r, f) => { r.artifacts = [{ name: f.manifest.files[1].name, sha256: f.manifest.files[1].sha256 }]; }],
+    ["installer never tested", "native_installer_artifact_not_tested", (r) => { r.artifacts.pop(); }],
     ["omitted case", "native_cases_incomplete", (r) => { r.cases.pop(); }],
     ["duplicated case", "native_case_missing_or_duplicate", (r) => { r.cases[1] = structuredClone(r.cases[0]); }],
     ["failed case", "native_case_not_observed:clean-machine-install", (r) => { r.cases[0].status = "failed"; }],
@@ -149,6 +151,9 @@ test("all four intact unsigned candidates remain unready without installed evide
       platform, source_sha: source.source_sha, tag: source.tag, files });
   }
   const readiness = await releaseReadiness({ source, assets, evidence });
+  const output = path.join(root, "publish");
+  await assert.rejects(stagePublication({ source, assets, evidence, output }), /candidate_not_ready/);
+  assert.deepEqual(await readdir(output), ["readiness.json"]);
   assert.equal(readiness.release_ready, false);
   assert.equal(readiness.platforms.length, 4);
   for (const platform of readiness.platforms) {

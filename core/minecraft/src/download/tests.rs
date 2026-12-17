@@ -37,8 +37,9 @@ use crate::runtime::{
     RuntimeEnsureEvent, RuntimeId, RuntimeSourceReceipt, TestRuntimeSourceDescriptor,
     authenticated_test_runtime_source,
 };
+use crate::test_fs::snapshot_tree;
 use sha1::{Digest as _, Sha1};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -865,11 +866,8 @@ async fn released_unsettled_version_bundle_settles_through_durable_classificatio
         );
         let authority = ManagedLibraryTestAuthority::open(&root).expect("reopen crashed root");
         assert!(matches!(
-            classify_managed_install_publication(
-                authority.operation().clone(),
-                "another-version"
-            )
-            .await,
+            classify_managed_install_publication(authority.operation().clone(), "another-version")
+                .await,
             ManagedInstallDurableOutcome::Mismatch
         ));
         let evidence = classify_committed(authority.operation(), &version_id).await;
@@ -3241,48 +3239,6 @@ fn temp_dir(prefix: &str) -> PathBuf {
         "axial-download-{prefix}-{}-{nanos:x}",
         std::process::id()
     ))
-}
-
-#[derive(Debug, Eq, PartialEq)]
-enum SnapshotEntry {
-    Directory,
-    File(Vec<u8>),
-    Link(PathBuf),
-}
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, SnapshotEntry> {
-    fn visit(root: &Path, path: &Path, snapshot: &mut BTreeMap<PathBuf, SnapshotEntry>) {
-        let Ok(entries) = fs::read_dir(path) else {
-            return;
-        };
-        for entry in entries {
-            let entry = entry.expect("snapshot entry");
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).expect("snapshot metadata");
-            let relative = path
-                .strip_prefix(root)
-                .expect("snapshot relative")
-                .to_path_buf();
-            if metadata.is_dir() {
-                snapshot.insert(relative, SnapshotEntry::Directory);
-                visit(root, &path, snapshot);
-            } else if metadata.file_type().is_symlink() {
-                snapshot.insert(
-                    relative,
-                    SnapshotEntry::Link(fs::read_link(&path).expect("snapshot link")),
-                );
-            } else {
-                snapshot.insert(
-                    relative,
-                    SnapshotEntry::File(fs::read(&path).expect("snapshot file")),
-                );
-            }
-        }
-    }
-
-    let mut snapshot = BTreeMap::new();
-    visit(root, root, &mut snapshot);
-    snapshot
 }
 
 fn assert_normal_bundle_contents(root: &Path, version_id: &str, with_log_config: bool) {

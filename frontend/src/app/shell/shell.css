@@ -96,33 +96,42 @@
   background: var(--accent-soft);
 }
 
-/* Instances sit in a tray, most recent first, with the way to make another at its end. */
+.cp-rail-slot {
+  flex: 1;
+  min-height: 0;
+  margin: 8px 0 14px;
+}
+/* Reserve the add button and padding, then fit whole tiles with one gap apiece. */
 .cp-rail-tray {
+  --tile-size: 44px;
+  --tile-gap: 4px;
+  --add-size: 40px;
+  --tray-pad: 5px;
+  --tray-base: calc(var(--add-size) + 2 * var(--tray-pad));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  flex: 0 1 auto;
+  gap: var(--tile-gap);
   width: 52px;
-  min-height: 0;
-  margin-top: 8px;
-  padding: 5px 0;
+  max-height: calc(var(--tray-base) + round(down, 100% - var(--tray-base), var(--tile-size) + var(--tile-gap)));
+  padding: var(--tray-pad) 0;
   border-radius: var(--hold-lg);
   background: var(--tile);
   box-shadow: var(--rail-depth);
 }
 .cp-rail-tray .cp-rail-btn {
-  width: 40px;
-  height: 40px;
+  width: var(--add-size);
+  height: var(--add-size);
 }
 .cp-rail-instances {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: var(--tile-gap);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
   scrollbar-width: none;
 }
 .cp-rail-instances::-webkit-scrollbar {
@@ -133,8 +142,9 @@
   display: inline-grid;
   place-items: center;
   flex-shrink: 0;
-  width: 44px;
-  height: 44px;
+  width: var(--tile-size);
+  height: var(--tile-size);
+  scroll-snap-align: start;
   padding: 0;
   border: 0;
   border-radius: var(--hold);
@@ -186,11 +196,6 @@
 }
 .cp-rail-tile[data-session-active='true']:not([data-running='true']) .cp-rail-tile-dot {
   background: var(--text-mute);
-}
-
-.cp-rail-spacer {
-  flex: 1;
-  min-height: 8px;
 }
 
 .cp-userm {
@@ -357,7 +362,7 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
-.cp-status-pill[data-tone='err'] {
+:is(.cp-update-dock, .cp-status-pill)[data-tone='err'] {
   background: color-mix(in oklab, var(--err) 15%, transparent);
   color: var(--err-text);
 }
@@ -366,9 +371,6 @@
 }
 .cp-status-pill:enabled:active {
   scale: 0.96;
-}
-.cp-status-pill > :is(.cp-face, .cp-ring) {
-  color: inherit;
 }
 .cp-status-pill > .cp-ring {
   margin: 0 3px;

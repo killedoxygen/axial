@@ -1,12 +1,4 @@
-import type { ToastKind } from '../app/toast';
 import type { CreateResultView } from '../generated/CreateResultView';
-import type { Tone } from '../generated/Tone';
-
-export function createToastKind(tone: Tone): ToastKind {
-  if (tone === 'err') return 'error';
-  if (tone === 'warn') return 'info';
-  return 'success';
-}
 
 /** The result's summary and detail as one sentence, without repeating either. */
 export function createResultToastMessage(view: CreateResultView): string {

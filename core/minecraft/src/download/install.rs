@@ -52,7 +52,7 @@ use crate::known_good_libraries::{
     PendingStreamedLibraryDeclarations, SealedExactLibraryDeclarations,
     seal_vanilla_exact_library_declarations,
 };
-use crate::launch::{VersionJson, effective_java_version_for};
+use crate::launch::VersionJson;
 use crate::loaders::{
     LoaderInstallBaseCheckpointVerificationFailure, LoaderInstallBaseCommit,
     LoaderInstallBaseCommitVerificationFailure, VerifiedLoaderInstallBaseCheckpoint,
@@ -1223,7 +1223,7 @@ impl Downloader {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_test_processor_mappings_transport(
         mut self,
         transport: super::TestProcessorMappingsTransport,
@@ -2852,11 +2852,7 @@ fn parse_vanilla_version_source(
             "version metadata identity does not match the selected manifest entry".to_string(),
         ));
     }
-    if version.asset_index.id.is_empty() && !version.assets.is_empty() {
-        version.asset_index.id = version.assets.clone();
-    }
-    version.java_version =
-        effective_java_version_for(&version.id, &version.kind, &version.java_version);
+    version.apply_launch_defaults(crate::rules::current_os_name());
     Ok(version)
 }
 

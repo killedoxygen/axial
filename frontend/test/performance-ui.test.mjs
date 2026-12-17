@@ -122,7 +122,7 @@ function viewHarness({ config = { performance_mode: 'managed' }, api = async () 
       /** @param {Parameters<typeof import('../src/app/toast').toast>} args */
       toast: (...args) => notices.push(args),
       /** @param {string} message */
-      showError: (message) => notices.push([message, 'error']),
+      showError: (message) => notices.push([message, 'err']),
       /** @param {unknown} error */
       errMessage: (error) => (error instanceof Error && error.message ? error.message : 'Unknown error'),
     },

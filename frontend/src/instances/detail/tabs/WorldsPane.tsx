@@ -48,10 +48,10 @@ export function WorldsPane({
       folderTip="Open saves"
       empty={{
         title: 'No worlds yet',
-        hint: 'Create a new world, import an existing save, or launch Minecraft and create one there.',
+        hint: 'Create a world in Minecraft or copy a save into the saves folder and refresh.',
         actions: (
           <Button variant="secondary" icon="folder" onClick={openSaves}>
-            Import world
+            Open saves folder
           </Button>
         ),
       }}

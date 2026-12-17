@@ -58,8 +58,10 @@ pub(crate) fn build(
         &version.kind,
         &version.java_version,
     );
-    JavaRequirement::for_current_host(java.major_version as u32)
-        .validate(request.runtime.info(), request.runtime.architecture())
+    JavaRequirement::for_game(&java)
+        .and_then(|requirement| {
+            requirement.validate(request.runtime.info(), request.runtime.architecture())
+        })
         .map_err(|_| LaunchPlanError::RuntimeIncompatible)?;
     if !valid_player_name(&request.auth)
         || request.auth.uuid.len() != 32

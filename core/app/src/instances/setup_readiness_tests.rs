@@ -5925,16 +5925,15 @@ async fn create_view_download_indicators_use_settled_install_and_scanner_status(
             .all(|row| row.download_state == "none")
     );
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
-    let installed = service.create_view(None).await.unwrap();
-    assert_eq!(
-        installed
+    fn state(view: &CreateView) -> &str {
+        &view
             .versions
             .iter()
             .find(|row| row.minecraft_version_id == "1.21.4")
             .unwrap()
-            .download_state,
-        "full"
-    );
+            .download_state
+    }
+    assert_eq!(state(&service.create_view(None).await.unwrap()), "full");
     let loader = service
         .create_view(Some(LoaderComponentId::Fabric.as_str()))
         .await
@@ -5945,26 +5944,14 @@ async fn create_view_download_indicators_use_settled_install_and_scanner_status(
         "the base does not authorize a stale loader choice"
     );
     std::fs::write(root.path().join("versions/1.21.4/1.21.4.jar"), b"changed").unwrap();
-    let drifted = service.create_view(None).await.unwrap();
     assert_eq!(
-        drifted
-            .versions
-            .iter()
-            .find(|row| row.minecraft_version_id == "1.21.4")
-            .unwrap()
-            .download_state,
+        state(&service.create_view(None).await.unwrap()),
         "full",
         "displayed installation is not a full-payload integrity attestation"
     );
     std::fs::remove_file(root.path().join("versions/1.21.4/1.21.4.jar")).unwrap();
-    let incomplete = service.create_view(None).await.unwrap();
     assert_eq!(
-        incomplete
-            .versions
-            .iter()
-            .find(|row| row.minecraft_version_id == "1.21.4")
-            .unwrap()
-            .download_state,
+        state(&service.create_view(None).await.unwrap()),
         "none",
         "a settled metadata row alone must not override an incomplete scan"
     );
@@ -6137,15 +6124,24 @@ async fn first_instance_still_queues_uninstalled_runtime() {
         )
         .unwrap();
     let service = Arc::new(service);
-    let created = service
-        .create(super::super::create::tests::request("First installation"))
-        .await
-        .unwrap();
+    let library = pin.managed_library().unwrap();
+    let publication = library.reserve_publication().await.unwrap();
+    let request = super::super::create::tests::request("First installation");
+    let mut create = Box::pin(service.create(request));
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), &mut create).await;
+    drop(publication);
+    let waited = waiting.is_err();
+    let created = match waiting {
+        Ok(result) => result,
+        Err(_) => create.await,
+    };
+    service.installs.shutdown_queued().unwrap();
+    drop(blocker);
+    let created = created.unwrap();
     let queue = created.install_queue.unwrap();
+    assert!(waited);
     assert!(queue.active.is_none());
     assert_eq!(queue.items.len(), 1);
     assert_eq!(queue.items[0].install_item.version_id, "1.21.4");
     assert_eq!(created.instance.launch_action.primary_action, LaunchPrimaryAction::Install);
-    service.installs.shutdown_queued().unwrap();
-    drop(blocker);
 }

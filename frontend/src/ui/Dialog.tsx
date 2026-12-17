@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
 import { Button, Input } from './Atoms';
 import { Face } from './Face';
@@ -191,16 +191,12 @@ export function DialogHost(): JSX.Element | null {
     finishDialog(spec, value);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!spec) return;
     if (spec.kind === 'prompt') {
       setDraft(spec.initialValue || '');
       setTouched(false);
     }
-  }, [spec]);
-
-  useEffect(() => {
-    if (!spec) return;
     const focusFrame = window.requestAnimationFrame(() => {
       if (current.value !== spec) return;
       if (spec.kind === 'prompt') inputRef.current?.focus();
@@ -263,7 +259,7 @@ export function DialogHost(): JSX.Element | null {
       >
         {spec.title && (
           <h2 id="cp-dlg-title" class="cp-dialog-title">
-            {spec.destructive && <Face eyes="wide" tone="warn" />}
+            {spec.destructive && <Face tone="warn" />}
             {spec.title}
           </h2>
         )}

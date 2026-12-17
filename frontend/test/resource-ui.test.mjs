@@ -33,11 +33,11 @@ const dependencyRoot = resolve(dirname(esbuildPath), '../../');
 /** @type {Record<string, string>} */
 const boundaries = {
   'platform/transport': `export const request = (...args) => io.api(...args); export const send = (...args) => io.api(...args); export const apiResourceUrl = path => 'https://local.invalid/api/v1' + path; export const isApiError = error => error instanceof Error && error.name === 'ApiError';`,
-  'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'error']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
+  'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'err']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
   'ui/Dialog': `export const prompt = (...args) => io.prompt(...args); export const showChoice = (...args) => io.choice(...args); export const showConfirm = (...args) => io.confirm(...args);`,
   'content/api': `export const listInstanceContent = (...args) => io.list(...args); export const checkContentUpdates = (...args) => io.updates(...args); export const installContent = (...args) => io.install(...args); export const uninstallContents = (...args) => io.uninstall(...args); export const requiredRefusal = error => error && error.status === 409 && error.payload && 'required_by' in error.payload ? error.payload : null;`,
   'install/queue': `export const applyInstallQueueResponse = (...args) => io.queue(...args);`,
-  'app/route': `export const navigate = (...args) => io.navigation.push(args);`,
+  'app/route': `export const route = {value:{name:'home'}}; export const navigate = (...args) => io.navigation.push(args);`,
   'instances/detail/instance-actions': `export const openInstanceFolder = (...args) => io.folders.push(args);`,
 };
 const sourceRoot = resolve(frontend, 'src');
@@ -259,7 +259,7 @@ test('lost bulk deletion responses report only confirmed outcomes without replay
     assert.match(mutationError(actions), new RegExp(`Deletion confirmed for ${lostResponseAt} of 3\\.`));
     assert.match(mutationError(actions), /Refresh the list before trying again.*Response lost/);
     assert.equal(io.notices.length, 1);
-    assert.equal(io.notices[0][1], 'error');
+    assert.equal(io.notices[0][1], 'err');
   }
 });
 

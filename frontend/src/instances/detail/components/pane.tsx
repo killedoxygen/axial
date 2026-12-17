@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX, Ref } from 'preact';
-import { IconButton } from '../../../ui/Atoms';
+import { IconButton, Notice } from '../../../ui/Atoms';
 import type { LoadState } from '../resources';
 import { PaneDoing, ResourceMutationStatus, ResourceStatus } from './resource-bits';
 
@@ -36,11 +36,7 @@ export function Pane({
       {bar}
       {state && <ResourceStatus state={state} noun={noun} onRetry={onRetry} />}
       <ResourceMutationStatus instanceId={instanceId} refusalOnly />
-      {note && (
-        <div class="cp-resource-note cp-resource-note--error" role="alert">
-          {note}
-        </div>
-      )}
+      {note && <Notice class="cp-resource-note" tone="err" role="alert" title={note} />}
       {children}
     </div>
   );

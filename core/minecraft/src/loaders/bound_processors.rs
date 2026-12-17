@@ -2436,7 +2436,7 @@ mod tests {
             outputs: vec![BoundProcessorOutput {
                 artifact: output,
                 expectation: BoundProcessorOutputExpectation::Derived(
-                    super::super::forge_installer::ProcessorDerivation::from_test(),
+                    ProcessorDerivation::from_test(),
                 ),
                 role: BoundProcessorOutputRole::Intermediate,
             }],

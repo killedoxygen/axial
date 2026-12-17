@@ -5291,6 +5291,13 @@ impl ManagedLibraryOperation {
         Ok(())
     }
 
+    /// Serialize setup with local installation writers, including before the
+    /// first publication lane exists. Callers still need the native read lease.
+    pub async fn reserve_publication(&self) -> Result<impl Send + use<>, LoaderError> {
+        let mutex = self.managed_directory()?.publication_mutex()?;
+        Ok(mutex.lock_owned().await)
+    }
+
     pub(crate) fn managed_directory(&self) -> Result<ManagedDir, LoaderError> {
         self.revalidate().map_err(LoaderError::Io)?;
         let directory = self
@@ -8407,19 +8414,24 @@ mod library_lifecycle_tests {
             let digest = file.sha1_bounded(8).unwrap();
             let binding = if ancestor { &parent } else { &path };
             let displaced = temporary.path().join("displaced");
-            std::fs::rename(binding, &displaced).unwrap();
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(path.join("artifact.bin"), b"replacement").unwrap();
-            assert!(root.revalidate().is_err());
-            assert!(root.try_acquire().is_err());
-            assert!(operation.revalidate().is_err());
-            assert!(file.sha1_bounded(8).is_err());
-            assert_eq!(
-                std::fs::read(path.join("artifact.bin")).unwrap(),
-                b"replacement"
-            );
-            std::fs::rename(binding, temporary.path().join("replacement")).unwrap();
-            std::fs::rename(&displaced, binding).unwrap();
+            let moved = std::fs::rename(binding, &displaced).is_ok();
+            if moved {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("artifact.bin"), b"replacement").unwrap();
+                assert!(root.revalidate().is_err());
+                assert!(root.try_acquire().is_err());
+                assert!(operation.revalidate().is_err());
+                assert!(file.sha1_bounded(8).is_err());
+                assert_eq!(
+                    std::fs::read(path.join("artifact.bin")).unwrap(),
+                    b"replacement"
+                );
+                std::fs::rename(binding, temporary.path().join("replacement")).unwrap();
+                std::fs::rename(&displaced, binding).unwrap();
+            } else {
+                assert!(!displaced.exists());
+                operation.revalidate().unwrap();
+            }
             root.revalidate().unwrap();
             assert_eq!(file.sha1_bounded(8).unwrap(), digest);
             let directory = operation.managed_directory().unwrap();
@@ -8452,6 +8464,9 @@ mod library_lifecycle_tests {
                 session.revoke(),
                 axial_fs::RootRevokeOutcome::Revoked
             ));
+            if !moved {
+                std::fs::rename(binding, displaced).unwrap();
+            }
         }
     }
 
@@ -8501,7 +8516,14 @@ mod library_lifecycle_tests {
             .unwrap();
         let digest = file.sha1_bounded(8).unwrap();
 
-        std::fs::rename(&path, &displaced).unwrap();
+        if std::fs::rename(&path, &displaced).is_err() {
+            assert!(!displaced.exists());
+            witness.try_acquire().unwrap();
+            assert_eq!(file.sha1_bounded(8).unwrap(), digest);
+            drop((file, operation, root));
+            std::fs::rename(&path, &displaced).unwrap();
+            return;
+        }
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("artifact.bin"), b"replacement").unwrap();
         assert!(root.revalidate().is_err());
@@ -8553,7 +8575,14 @@ mod library_lifecycle_tests {
             root.revalidate().unwrap();
             assert_eq!(file.sha1_bounded(8).unwrap(), digest);
 
-            std::fs::rename(original, &alias).unwrap();
+            if std::fs::rename(original, &alias).is_err() {
+                root.revalidate().unwrap();
+                operation.revalidate().unwrap();
+                assert_eq!(file.sha1_bounded(8).unwrap(), digest);
+                drop((file, operation, root));
+                std::fs::rename(original, &alias).unwrap();
+                continue;
+            }
             assert!(root.revalidate().is_err());
             assert!(root.try_acquire().is_err());
             assert!(operation.revalidate().is_err());
@@ -9102,7 +9131,13 @@ mod effect_transition_tests {
         test_fs::create_dir(&root_path).expect("create original root");
         let root = ManagedDir::open_root(&root_path).expect("open original root");
 
-        test_fs::rename(&root_path, &moved_path).expect("move original root binding");
+        if test_fs::rename(&root_path, &moved_path).is_err() {
+            assert!(!moved_path.exists());
+            root.revalidate().unwrap();
+            drop(root);
+            test_fs::rename(&root_path, &moved_path).unwrap();
+            return;
+        }
         test_fs::create_dir(&root_path).expect("create replacement root");
         test_fs::write(root_path.join("replacement.marker"), b"replacement")
             .expect("mark replacement root");

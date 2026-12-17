@@ -16,7 +16,7 @@ import {
   type TabItem,
 } from '../ui/Atoms';
 import { showConfirm } from '../ui/Dialog';
-import { Face, type Eyes, type FaceTone } from '../ui/Face';
+import { Face, type FaceTone } from '../ui/Face';
 import { Segmented } from '../ui/Segmented';
 import { SelectField } from '../ui/Select';
 import { SelectionCheckbox } from '../ui/SelectionActionTray';
@@ -24,12 +24,13 @@ import { Slider } from '../ui/Slider';
 import { tipProps } from '../ui/Tip';
 import { toast } from '../app/toast';
 
-const FACES: Array<{ eyes: Eyes; tone?: FaceTone; name: string; says: string }> = [
-  { eyes: 'open', name: 'Awake', says: 'ready' },
-  { eyes: 'closed', tone: 'mute', name: 'Asleep', says: 'nothing here' },
-  { eyes: 'wide', tone: 'warn', name: 'Wary', says: 'check this' },
-  { eyes: 'x', tone: 'err', name: 'Failed', says: 'needs you' },
-  { eyes: 'happy', name: 'Done', says: 'finished' },
+const FACES: Array<{ tone: FaceTone; name: string; says: string }> = [
+  { tone: 'accent', name: 'Awake', says: 'ready' },
+  { tone: 'mute', name: 'Asleep', says: 'waiting' },
+  { tone: 'info', name: 'Info', says: 'good to know' },
+  { tone: 'warn', name: 'Warning', says: 'check this' },
+  { tone: 'err', name: 'Failed', says: 'needs attention' },
+  { tone: 'ok', name: 'Done', says: 'finished' },
 ];
 const TABS: TabItem<string>[] = [
   { id: 'mods', label: 'Mods', icon: 'puzzle', count: 9 },
@@ -166,34 +167,26 @@ export function Primitives(): JSX.Element {
         </Line>
       </Group>
 
-      <Group title="The face says how it ended">
+      <Group title="Status and progress">
         <Line>
           {FACES.map((face) => (
             <span key={face.name} class="cp-spec-face">
-              <Face eyes={face.eyes} tone={face.tone} size={84} />
-              <Face eyes={face.eyes} tone={face.tone} />
-              <Face eyes={face.eyes} tone={face.tone} size={22} />
+              <Face tone={face.tone} size={84} />
+              <Face tone={face.tone} />
+              <Face tone={face.tone} size={22} />
               <strong>{face.name}</strong>
               {face.says}
             </span>
           ))}
         </Line>
         <Line>
-          <Status eyes="open" tone="mute">
-            Ready
-          </Status>
+          <Status tone="accent">Ready</Status>
           <Status busy tone="accent">
             Preparing
           </Status>
-          <Status eyes="closed" tone="mute">
-            Queued
-          </Status>
-          <Status eyes="x" tone="err">
-            Failed
-          </Status>
-          <Status eyes="happy" tone="accent">
-            Installed
-          </Status>
+          <Status tone="mute">Queued</Status>
+          <Status tone="err">Failed</Status>
+          <Status tone="ok">Installed</Status>
           <Status>Never played</Status>
         </Line>
       </Group>
@@ -220,7 +213,7 @@ export function Primitives(): JSX.Element {
           </Empty>
           <div>
             <div class="cp-row">
-              <Face eyes="x" tone="err" />
+              <Face tone="err" />
               <strong>Simple Voice Chat</strong>
               <Chip>Conflicts with Lithium</Chip>
               <span class="cp-head-fill" />
@@ -229,7 +222,7 @@ export function Primitives(): JSX.Element {
               </Button>
             </div>
             <div class="cp-row" data-active="true">
-              <Face eyes="happy" />
+              <Face tone="ok" />
               <strong>Update 9.9.9</strong>
               <Chip>Downloaded</Chip>
               <span class="cp-head-fill" />
@@ -270,7 +263,7 @@ export function Primitives(): JSX.Element {
           <Button variant="secondary" onClick={() => toast('Sodium 0.6.13 installed')}>
             Toast
           </Button>
-          <Button variant="secondary" onClick={() => toast("Couldn't reach Modrinth", 'error')}>
+          <Button variant="secondary" onClick={() => toast("Couldn't reach Modrinth", 'err')}>
             Error toast
           </Button>
           <Button variant="secondary" {...tipProps(<>Search</>)}>

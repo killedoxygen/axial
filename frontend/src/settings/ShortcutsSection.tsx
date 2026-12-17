@@ -38,7 +38,7 @@ export function ShortcutsSection(): JSX.Element {
       if (!combo) return;
       const conflict = findConflict(recording, combo);
       if (conflict) {
-        toast(`That combo is already used by "${conflict.label}"`, 'error');
+        toast(`That combo is already used by "${conflict.label}"`, 'err');
         return;
       }
       setShortcutOverride(recording, combo);

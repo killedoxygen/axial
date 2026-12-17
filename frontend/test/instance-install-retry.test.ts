@@ -251,6 +251,7 @@ function detailHarness(inst: EnrichedInstance) {
         Chip: 'Chip',
         Empty: 'Empty',
         IconButton: 'IconButton',
+        Notice: 'Notice',
         Status: 'Status',
         Tabs: 'Tabs',
       },
@@ -263,6 +264,7 @@ function detailHarness(inst: EnrichedInstance) {
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
       'launch/controller': {},
       'install/queue': {},
+      'install/DownloadFailureNotice': { InstallRecovery: 'InstallRecovery' },
       'app/toast': { errMessage: (error: Error) => error.message },
       'ui/format': { fmtRelative: () => 'Never' },
       'install/status': h,
@@ -368,7 +370,6 @@ test('the real instance header follows installation and backend readiness instea
     item: installTarget,
     displayName: 'Minecraft',
     pct: 0,
-    ringPct: 0,
     label: 'Preparing Minecraft',
     phase: 'starting',
     activeStep: null,
@@ -382,11 +383,22 @@ test('the real instance header follows installation and backend readiness instea
   assert.equal(h.primaryLabel(), 'Queued install');
   h.downloads.downloadQueue.value.items = [];
   h.downloads.downloadFailures.value = [failed(installTarget)];
-  assert.equal(status(), 'Install failed');
+  assert.equal(status(), undefined);
+  const failedPage = h.render();
+  assert.ok(!failedPage.some((node) => node.type === 'LaunchSplitButton'));
+  assert.equal(
+    failedPage.find((node) => node.type === 'InstallRecovery')?.props.failure,
+    h.downloads.downloadFailures.value[0],
+  );
+  assert.equal(
+    failedPage.find((node) => node.type === 'InstallBarrierPane')?.props.installFailure,
+    h.downloads.downloadFailures.value[0],
+  );
   store.instances.value = [
     { ...inst, launch_action: { ...inst.launch_action, primary_action: 'blocked', label: 'Unavailable' } },
   ];
-  assert.equal(status(), 'Unavailable');
+  assert.equal(status(), undefined);
+  assert.equal(h.primaryLabel(), 'Unavailable');
   store.instances.value = [
     {
       ...inst,

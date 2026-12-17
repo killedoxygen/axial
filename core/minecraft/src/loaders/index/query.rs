@@ -375,12 +375,12 @@ pub fn persist_loader_supported_versions_cache_fixture_for_test(
 }
 
 fn sanitize_segment(value: &str) -> Result<String, LoaderError> {
-    let value = value.trim();
     if value.is_empty()
+        || value != value.trim()
         || value.contains("..")
         || !value
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ' '))
     {
         return Err(LoaderError::InvalidMinecraftVersion);
     }
@@ -815,14 +815,14 @@ mod tests {
     #[tokio::test]
     async fn install_resolution_rejects_build_absent_from_live_compatibility_catalog() {
         let component_id = LoaderComponentId::Fabric;
-        let build_id = build_id_for(component_id, "26.2", "0.19.3");
+        let build_id = build_id_for(component_id, "1.14.2 Pre-Release 4", "0.19.3");
 
         let error = resolve_build_record_for_install_with(
             component_id,
             &build_id,
             std::future::pending(),
             move |minecraft_version| {
-                assert_eq!(minecraft_version, "26.2");
+                assert_eq!(minecraft_version, "1.14.2 Pre-Release 4");
                 std::future::ready(Ok(LoaderVersionIndex {
                     component_id,
                     builds: Vec::new(),

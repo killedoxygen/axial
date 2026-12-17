@@ -11,6 +11,7 @@ import { shortcutHint } from '../shortcuts';
 import { launchSessions, launchState } from '../../launch/state';
 import { instances, versionById } from '../../instances/state';
 import { activeDownload, downloadFailures, downloadQueue } from '../../install/queue';
+import { instanceInstallStatus } from '../../install/status';
 import { hasVisibleUpdate, updateFlow, updateFlowActive } from '../../update/updater';
 import { minecraftVersionLabel } from '../../instances/version-display';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../../launch/presenters';
@@ -80,8 +81,8 @@ type GlyphState = 'preparing' | 'monitoring' | 'playing' | 'stopping' | 'downloa
 
 /** The face for how it stands, the ring while it is still going. */
 function StatusGlyph({ state, progress }: { state: GlyphState; progress?: number }): JSX.Element {
-  if (state === 'failed') return <Face eyes="x" />;
-  if (state === 'queued') return <Face eyes="closed" />;
+  if (state === 'failed') return <Face tone="err" />;
+  if (state === 'queued') return <Face tone="mute" />;
   if (state === 'playing') return <Face />;
   return <Ring progress={progress} />;
 }
@@ -118,11 +119,14 @@ function useSettledLabel(label: string | null, holdMs = 600): string | null {
 
 function StatusPill(): JSX.Element | null {
   const sessions = launchSessions.value;
-  const install = activeDownload.value;
+  const page = route.value;
+  const here = page.name === 'instance' ? instances.value.find((i) => i.id === page.id) : null;
+  const local = here?.launch_action.primary_action === 'install' ? instanceInstallStatus(here) : null;
+  const install = page.name === 'downloads' || local?.state === 'active' ? null : activeDownload.value;
 
-  const runIds = Object.keys(sessions);
-  const inst = runIds.length > 0 ? instances.value.find((i) => i.id === runIds[0]) : null;
-  const session = runIds.length > 0 ? sessions[runIds[0]] : null;
+  const runId = Object.keys(sessions).find((id) => id !== here?.id);
+  const inst = runId && instances.value.find((i) => i.id === runId);
+  const session = runId ? sessions[runId] : null;
 
   let glyph: GlyphState | null = null;
   let tone: 'accent' | 'err' | undefined = 'accent';
@@ -134,15 +138,19 @@ function StatusPill(): JSX.Element | null {
 
   const launch = launchState.value;
   const queueState = downloadQueue.value;
-  const failures = downloadFailures.value;
+  const failures =
+    local?.state === 'failed'
+      ? downloadFailures.value.filter((failure) => failure.operationId !== local.failure?.operationId)
+      : downloadFailures.value;
   const failure = failures[0];
+  const preparing = launch.status === 'preparing' && launch.instanceId !== here?.id;
 
   const rawFlowLabel =
     inst && session
       ? session.stopping
         ? 'Stopping'
         : launchSessionActivityLabel(session)
-      : !install && launch.status === 'preparing'
+      : !install && preparing
         ? launch.label
         : null;
   const flowLabel = useSettledLabel(rawFlowLabel);
@@ -162,12 +170,11 @@ function StatusPill(): JSX.Element | null {
     );
   } else if (install) {
     const queueView = downloadQueue.value.view_model;
-    const installPct = Math.round(install.pct);
     const installName = install.displayName || install.item.version_id;
     glyph = 'downloading';
-    progress = install.ringPct || undefined;
+    progress = install.pct || undefined;
     onClick = () => navigate({ name: 'downloads' });
-    title = `${installName}: ${install.label}, ${installPct}%${queueView.active_queued_count_label || ''}`;
+    title = `${installName}: ${install.label}, ≈${install.pct}%${queueView.active_queued_count_label || ''}`;
     ariaLabel = `Open downloads. ${title}`;
     content = (
       <>
@@ -175,7 +182,7 @@ function StatusPill(): JSX.Element | null {
         {queueView.queued_count > 0 && <Chip>+{queueView.queued_count}</Chip>}
       </>
     );
-  } else if (launch.status === 'preparing') {
+  } else if (preparing) {
     const li = instances.value.find((i) => i.id === launch.instanceId);
     const prepTag = versionTag(li?.version_id);
     glyph = 'preparing';
@@ -186,7 +193,7 @@ function StatusPill(): JSX.Element | null {
         {prepTag && <Chip>{prepTag}</Chip>}
       </>
     );
-  } else if (queueState.items.length > 0) {
+  } else if (page.name !== 'downloads' && queueState.items.length > (local?.state === 'queued' ? 1 : 0)) {
     const queueView = queueState.view_model;
     glyph = 'queued';
     tone = undefined;
@@ -199,13 +206,14 @@ function StatusPill(): JSX.Element | null {
         {queueView.queued_count > 1 && <Chip>{queueView.queued_count}</Chip>}
       </>
     );
-  } else if (failure) {
+  } else if (page.name !== 'downloads' && failure) {
     glyph = 'failed';
     tone = 'err';
     onClick = () => navigate({ name: 'downloads' });
-    title = `${failure.displayName}: ${failure.viewModel.summary}`;
-    ariaLabel = `Open downloads. ${failures.length} failed: ${title}`;
-    content = <span class="cp-status-pill-label">Failed</span>;
+    const label = failures.length === 1 ? 'Download failed' : `${failures.length} downloads failed`;
+    title = failures.length === 1 ? `${label}: ${failure.displayName}` : label;
+    ariaLabel = `Open downloads. ${title}`;
+    content = <span class="cp-status-pill-label">{label}</span>;
   }
 
   const swapRef = useRef<HTMLSpanElement>(null);

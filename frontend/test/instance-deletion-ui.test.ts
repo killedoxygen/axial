@@ -108,6 +108,7 @@ function harness() {
     },
   };
   const shared = {
+    'app/route': { route: { value: { name: 'instances' } } },
     'platform/transport': { isApiError },
     'instances/api': feature('instances/api.ts', transport.request),
     'instances/state': { ...uiActions, ...store },

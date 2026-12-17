@@ -80,6 +80,6 @@ export async function setFlagOverride(key: string, enabled: boolean | null): Pro
       }
     });
   } catch (err) {
-    toast(errMessage(err), 'error');
+    toast(errMessage(err), 'err');
   }
 }

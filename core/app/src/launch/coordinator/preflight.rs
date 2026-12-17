@@ -50,18 +50,6 @@ pub(super) struct PreflightInventory {
     pub(super) evidence: Arc<InventoryEvidence>,
 }
 
-impl PreflightInventory {
-    pub(super) fn revalidate(
-        &self,
-        workers: &axial_resource::PhysicalWorkParallelism,
-    ) -> Result<(), LaunchError> {
-        self.bundle.revalidate().map_err(bundle_read_error)?;
-        self.evidence
-            .revalidate(workers)
-            .map_err(install_read_error)
-    }
-}
-
 /// Runs a readiness proof on a blocking thread under the install queue's
 /// owner without waiting; unavailable capacity refuses as `AtCapacity`.
 async fn try_readiness_proof<T: Send + 'static>(
@@ -325,7 +313,7 @@ impl LaunchCoordinator {
             .map_err(install_read_error)?;
         let coordinator = self.clone();
         self.tasks
-            .try_spawn((scan.clone(), inventories.clone()), move |_| async move {
+            .try_observe((scan.clone(), inventories.clone()), move |_| async move {
                 coordinator.revalidate_scan(scan).await?;
                 let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
                 let inventory_count = inventories.len();
@@ -337,12 +325,15 @@ impl LaunchCoordinator {
                     .await
                     .map_err(|_| LaunchError::AtCapacity)?
                     .run_parallel(move |_, workers| {
-                        for inventory in inventories {
+                        for inventory in &inventories {
                             inventory
-                                .revalidate(&workers)
+                                .bundle
+                                .revalidate()
                                 .map_err(|_| LaunchError::LibraryUnavailable)?;
                         }
-                        Ok::<_, LaunchError>(())
+                        let evidence = inventories.iter().map(|item| item.evidence.as_ref());
+                        InventoryEvidence::revalidate_group(evidence, &workers)
+                            .map_err(|_| LaunchError::LibraryUnavailable)
                     })
                     .await
                     .map_err(|_| LaunchError::PreparationFailed)??;
@@ -397,38 +388,30 @@ impl LaunchCoordinator {
         projection: &PreflightProjection,
         instance: &crate::instances::model::Instance,
     ) -> Result<(), LaunchError> {
-        let _target = self
+        let target = self
             .instances
             .exclusions()
-            .try_acquire([instance.id.as_str()], [])
+            .observe_target(instance.id.as_str())
             .map_err(|_| LaunchError::InstanceBusy)?;
         let admitted = self
             .instances
             .admit_read(&instance.id)
             .map_err(instance_error)?;
-        let pin = self
-            .instances
-            .library()
-            .admit()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let captured_pin = admitted.game_directory().pin();
-        if captured_pin.generation() != pin.generation()
-            || captured_pin.library_id() != pin.library_id()
-            || projection.scan.as_ref().is_some_and(|scan| {
-                scan.as_ref().is_ok_and(|scan| !scan.generation_matches(&pin))
-            })
-        {
+        let pin = admitted.game_directory().pin();
+        if projection.scan.as_ref().is_some_and(|scan| {
+            scan.as_ref()
+                .is_ok_and(|scan| !scan.generation_matches(pin))
+        }) {
             return Err(LaunchError::LibraryUnavailable);
         }
-        let current = self
-            .instances
-            .registry()
-            .get_live(&instance.id)
-            .map_err(instance_error)?;
+        self.validate_library(pin)?;
         let mut captured = instance.clone();
         captured.java_selection = None;
-        if current.instance != captured {
+        if admitted.record().instance != captured {
             return Err(LaunchError::InstanceChanged);
+        }
+        if !target.current() {
+            return Err(LaunchError::InstanceBusy);
         }
         Ok(())
     }
@@ -436,33 +419,32 @@ impl LaunchCoordinator {
     pub(super) fn validate_preflight_target(
         &self,
         admitted: &ReadInstance,
-    ) -> Result<ExclusionLease, LaunchError> {
+    ) -> Result<Arc<crate::tasks::TargetObservation>, LaunchError> {
         let target = self
             .instances
             .exclusions()
-            .try_acquire([admitted.record().instance.id.as_str()], [])
+            .observe_target(admitted.record().instance.id.as_str())
             .map_err(|_| LaunchError::InstanceBusy)?;
-        admitted.validate_current().map_err(instance_error)?;
-        let current = self
-            .instances
-            .registry()
-            .get_live(&admitted.record().instance.id)
-            .map_err(instance_error)?;
+        let current = admitted.validate_current().map_err(instance_error)?;
         if current.instance.settings != admitted.record().instance.settings {
             return Err(LaunchError::InstanceChanged);
         }
+        self.validate_library(admitted.game_directory().pin())?;
+        Ok(target)
+    }
+
+    fn validate_library(&self, captured: &GenerationPin) -> Result<(), LaunchError> {
         let current = self
             .instances
             .library()
             .admit()
             .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let captured = admitted.game_directory().pin();
         if current.generation() != captured.generation()
             || current.library_id() != captured.library_id()
         {
             return Err(LaunchError::LibraryUnavailable);
         }
-        Ok(target)
+        Ok(())
     }
 
     pub(super) async fn revalidate_scan(
@@ -558,7 +540,7 @@ impl LaunchCoordinator {
         let credentials = projection.credentials.clone();
         let task = self
             .tasks
-            .try_spawn(retained, move |cancel| async move {
+            .try_observe(retained, move |cancel| async move {
                 let mut bundle_guard = None;
                 let mut observed_damage = None;
                 let mut runtime_absence = None;
@@ -740,7 +722,7 @@ impl LaunchCoordinator {
                         };
                         let heap = crate::launch::resources::decide_heap(
                             settings.heap,
-                            host.memory.as_ref(),
+                            host.capacity_mb,
                             axial_resource::process_physical_work().activity().reserved_mib,
                         );
                         let (max_memory_mb, min_memory_mb, _) = settings.heap_bounds(heap.max_mb);
@@ -867,7 +849,10 @@ impl LaunchCoordinator {
                             try_readiness_proof(
                                 coordinator.installs.physical_work().clone(),
                                 "readiness_inventory",
-                                move |workers| proof.revalidate(workers),
+                                move |workers| {
+                                    proof.bundle.revalidate().map_err(bundle_read_error)?;
+                                    proof.evidence.revalidate(workers).map_err(install_read_error)
+                                },
                             )
                             .await
                         }
@@ -884,7 +869,7 @@ impl LaunchCoordinator {
                     coordinator.settings.validate_revision(revision)
                         .map_err(|_| LaunchError::SettingsChanged)?;
                 }
-                let _target = coordinator.validate_preflight_target(&admitted)?;
+                let observation = coordinator.validate_preflight_target(&admitted)?;
                 if let Some(absence) = runtime_absence {
                     absence.revalidate()
                         .map_err(|_| LaunchError::RuntimeFailure(JavaDiscoveryError::Replaced))?;
@@ -981,6 +966,9 @@ impl LaunchCoordinator {
                     }
                 }
                 drop(bundle_guard);
+                if !observation.current() {
+                    return Err(LaunchError::InstanceBusy);
+                }
                 result
             })
             .map_err(|cause| {
@@ -1020,7 +1008,7 @@ impl LaunchCoordinator {
             .map_err(|_| LaunchError::InstanceChanged)?;
         let heap = crate::launch::resources::decide_heap(
             settings.heap,
-            host.memory.as_ref(),
+            host.capacity_mb,
             axial_resource::process_physical_work().activity().reserved_mib,
         );
         let budget = crate::launch::resources::capture(

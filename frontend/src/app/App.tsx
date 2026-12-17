@@ -1,10 +1,9 @@
 import { h } from 'preact';
-import { effect } from '@preact/signals';
 import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/hooks';
 import { AppFrame } from './shell/AppFrame';
 import { BootSplash } from './shell/BootSplash';
-import { HomeView, warmHome } from '../home/HomeView';
+import { HomeView } from '../home/HomeView';
 import { Button, Empty } from '../ui/Atoms';
 import { DialogHost } from '../ui/Dialog';
 import { ContextMenuHost } from '../ui/ContextMenu';
@@ -20,7 +19,7 @@ import {
   routeScrollKey,
   showOnboardingOverlay,
 } from './route';
-import { devMode } from './store';
+import { bootstrapState, devMode } from './store';
 import { useLeave } from '../ui/use-leave';
 import { useShortcuts } from './use-shortcuts';
 import { leaveView } from '../ui/motion';
@@ -207,7 +206,7 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
     return (
       <div class="cp-crash">
         <Empty
-          eyes="x"
+          tone="err"
           title="Axial hit a render error"
           actions={
             <Button variant="secondary" icon="refresh" onClick={reload}>
@@ -227,14 +226,14 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
 }
 
 function AppContent(): JSX.Element {
-  // The pictures are ready again whenever the library or the colour mode changes, whichever page is open.
-  useEffect(() => effect(() => void warmHome()), []);
   useShortcuts();
   return (
     <>
-      <AppFrame>
-        <RoutePage key={route.value.name} />
-      </AppFrame>
+      {bootstrapState.value === 'ready' && (
+        <AppFrame>
+          <RoutePage key={route.value.name} />
+        </AppFrame>
+      )}
       {createOpen.value && <CreateOverlay />}
       {accountSwitcherOpen.value && <AccountSwitcherOverlay />}
       {showOnboardingOverlay.value && <OnboardingOverlay />}

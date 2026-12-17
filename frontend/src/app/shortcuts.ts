@@ -1,6 +1,6 @@
 import { signal } from '@preact/signals';
 import { commandPaletteOpen, navigate, openCreate, route } from './route';
-import { instances, selectedInstance, selectInstance } from '../instances/state';
+import { selectedInstance, selectInstance } from '../instances/state';
 import { launchSessions, launchState } from '../launch/state';
 import { launchGame } from '../launch/controller';
 import { Sound } from './sound';
@@ -59,12 +59,9 @@ export const SHORTCUTS: ShortcutDef[] = [
     defaultCombos: [{ key: 'Enter', ctrl: true }],
     run: () => {
       const currentRoute = route.value;
-      let inst = selectedInstance.value;
-      if (!inst && currentRoute.name === 'instance') {
-        inst = instances.value.find((i) => i.id === currentRoute.id) ?? null;
-        if (inst) selectInstance(inst.id);
-      }
-      if (!inst) return;
+      if (currentRoute.name === 'instance') selectInstance(currentRoute.id);
+      const inst = selectedInstance.value;
+      if (!inst?.launch_action.launchable) return;
       if (launchSessions.value[inst.id]) return;
       if (launchState.value.status === 'preparing') return;
       Sound.ui('launchPress');

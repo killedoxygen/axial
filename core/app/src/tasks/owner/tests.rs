@@ -147,6 +147,7 @@ async fn worker_panic_preserves_guards_and_prevents_false_shutdown_success() {
         .unwrap();
     let id = handle.id();
     assert_eq!(handle.join().await, Err(TaskJoinError::Panicked));
+    assert!(owner.try_close_idle().is_err());
     let error = owner.shutdown(Duration::ZERO).await.unwrap_err();
     assert_eq!(error.work.unsettled, vec![id]);
     assert!(error.work.running.is_empty());
@@ -159,7 +160,10 @@ async fn worker_panic_preserves_guards_and_prevents_false_shutdown_success() {
 
 #[tokio::test]
 async fn busy_close_refuses_atomically_without_cancelling_running_work() {
-    let owner = TaskOwner::new(1).unwrap();
+    let owner = TaskOwner::new(2).unwrap();
+    let read = owner
+        .try_observe((), |cancel| async move { cancel.cancelled().await })
+        .unwrap();
     let (release, released) = oneshot::channel();
     let handle = owner
         .try_spawn((), move |cancel| async move {
@@ -168,10 +172,13 @@ async fn busy_close_refuses_atomically_without_cancelling_running_work() {
         })
         .unwrap();
     assert!(owner.try_close_idle().is_err());
-    assert!(!owner.status().closing);
+    assert!(!owner.status().closing && !read.cancellation.is_cancelled());
     release.send(()).unwrap();
     assert!(!handle.join().await.unwrap());
     owner.try_close_idle().unwrap();
+    assert!(owner.shutdown_receipt().is_none());
+    owner.shutdown(Duration::from_secs(3)).await.unwrap();
+    read.join().await.unwrap();
     assert!(matches!(
         owner.try_spawn((), |_| async {}),
         Err(SpawnError::Closed)

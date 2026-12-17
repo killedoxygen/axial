@@ -460,17 +460,3 @@ pub(super) fn java_executable_for_os(runtime_root: &Path, target_os: &str) -> Pa
         _ => runtime_root.join("bin").join("java"),
     }
 }
-
-#[cfg(windows)]
-pub(super) fn runtime_config_candidates(runtime_root: &Path) -> Vec<PathBuf> {
-    vec![
-        runtime_root.join("lib").join("jvm.cfg"),
-        runtime_root.join("lib").join("amd64").join("jvm.cfg"),
-        runtime_root.join("jre").join("lib").join("jvm.cfg"),
-        runtime_root
-            .join("jre")
-            .join("lib")
-            .join("amd64")
-            .join("jvm.cfg"),
-    ]
-}

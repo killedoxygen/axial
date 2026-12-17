@@ -1643,20 +1643,12 @@ fn observe_destination_inventory(
             *entry_limit,
             &mut visit_entry,
         ),
-        None => platform::visit_entries(
-            directory.inner.handle(),
-            *entry_limit,
-            &mut visit_entry,
-        ),
+        None => platform::visit_entries(directory.inner.handle(), *entry_limit, &mut visit_entry),
     };
     #[cfg(not(target_os = "linux"))]
     let visit = {
         debug_assert!(directory_buffer.is_none());
-        platform::visit_entries(
-            directory.inner.handle(),
-            *entry_limit,
-            &mut visit_entry,
-        )
+        platform::visit_entries(directory.inner.handle(), *entry_limit, &mut visit_entry)
     };
     #[cfg(test)]
     DESTINATION_INVENTORY_TEST_HOOK.with(|hook| {
@@ -2179,29 +2171,22 @@ fn classify_publication_batch(
         }
     }
     #[cfg(target_os = "linux")]
-    let member_proof = validate_classified_publication_members(
-        &batch.stages,
-        &batch.classifications,
-        Some(batch.directory_buffer.as_mut_slice()),
-        operation,
-    );
+    let mut directory_buffer = Some(batch.directory_buffer.as_mut_slice());
     #[cfg(not(target_os = "linux"))]
-    let member_proof = validate_classified_publication_members(
+    let mut directory_buffer: Option<&mut [MaybeUninit<u8>]> = None;
+    if let Err(proof) = validate_classified_publication_members(
         &batch.stages,
         &batch.classifications,
-        None,
+        directory_buffer.as_deref_mut(),
         operation,
-    );
-    if let Err(proof) = member_proof {
+    ) {
         return pending_publication(proof, batch);
     }
+    // Named promotion already settles the parent. Linux links unnamed files here.
+    #[cfg(target_os = "linux")]
     if let Err(sync) = platform::sync_directory(batch.directory.inner.handle()) {
         return pending_publication(sync, batch);
     }
-    #[cfg(target_os = "linux")]
-    let directory_buffer = Some(batch.directory_buffer.as_mut_slice());
-    #[cfg(not(target_os = "linux"))]
-    let directory_buffer = None;
     let mut inventory = DestinationBatchInventory {
         expected_exact: &batch.classifications,
         exact: &mut batch.inventory_exact,
@@ -2209,7 +2194,7 @@ fn classify_publication_batch(
         native_key: &mut batch.native_key,
         normalization: &mut batch.normalization,
         collision_policy: DestinationCollisionPolicy::AllowExternalCollision,
-        directory_buffer,
+        directory_buffer: directory_buffer.as_deref_mut(),
         entry_limit: MAX_DIRECTORY_LIST_ENTRIES,
     };
     if let Err(proof) = validate_mixed_destination_batch_with_operation(
@@ -2223,21 +2208,12 @@ fn classify_publication_batch(
     if batch.inventory_exact != batch.classifications {
         return pending_publication(io::ErrorKind::InvalidData.into(), batch);
     }
-    #[cfg(target_os = "linux")]
-    let member_proof = validate_classified_publication_members(
+    if let Err(proof) = validate_classified_publication_members(
         &batch.stages,
         &batch.classifications,
-        Some(batch.directory_buffer.as_mut_slice()),
+        directory_buffer,
         operation,
-    );
-    #[cfg(not(target_os = "linux"))]
-    let member_proof = validate_classified_publication_members(
-        &batch.stages,
-        &batch.classifications,
-        None,
-        operation,
-    );
-    if let Err(proof) = member_proof {
+    ) {
         return pending_publication(proof, batch);
     }
     let published_count = batch
@@ -2939,7 +2915,10 @@ mod tests {
         );
         let bytes = std::fs::read(alias).unwrap();
         revoke(session, root);
-        assert!(changed.get(), "fixture must observe a real namespace revision change");
+        assert!(
+            changed.get(),
+            "fixture must observe a real namespace revision change"
+        );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(bytes, b"preserved");
     }
@@ -2966,17 +2945,27 @@ mod tests {
         let (temporary, session, root) = fixture();
         let sibling = temporary.path().to_path_buf();
         let names = leaves(&["first.bin", "second.bin"]);
-        let error = with_inventory_hook(
-            move || create_and_remove_sibling(&sibling),
+        let observed = root.clone();
+        let result = with_inventory_hook(
+            move || {
+                let revision = observed.revision().unwrap();
+                for _ in 0..128 {
+                    create_and_remove_sibling(&sibling);
+                    if observed.revision().unwrap() != revision {
+                        break;
+                    }
+                }
+            },
             || root.admit_transient_destinations(names.clone()),
-        )
-        .expect_err("continuous namespace churn must remain bounded");
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-        let batch = root
-            .admit_transient_destinations(names)
-            .expect("failed inventory must settle every destination reservation");
-        batch.into_destinations().into_iter().for_each(cancel);
+        );
+        let admit = |result: io::Result<TransientDestinationBatch>| {
+            result.map(|batch| batch.into_destinations().into_iter().for_each(cancel))
+        };
+        let churn = admit(result);
+        let retry = admit(root.admit_transient_destinations(names));
         revoke(session, root);
+        assert_eq!(churn.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        retry.expect("failed inventory must settle every destination reservation");
     }
 
     #[test]

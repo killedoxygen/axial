@@ -1,15 +1,9 @@
-/* Home reads from the top-left like every page: the hello where a page title sits, then the last-played instance
-   as display type with its facts and Play, then the library's one shelf of square tiles. Behind them, from the
-   panel's top, lies that instance's world; the panel below the shelf stays bare.
-
-   The picture sets the page's measure. It is as wide as the panel and a set share of that high, and no higher
-   than leaves the shelf its room in a low window. The name stands a set share of the way down it, and the
-   shelf's tiles begin where it ends, whatever the window's size. */
+/* Below each square, reserve 55px for the name and chips and 28px for page padding. */
 .cp-home {
   --home-cover: 120px;
   --home-art: min(
     (100vw - var(--cp-rail-w)) * 0.88 / 2.3,
-    (100vh - var(--chrome-h) - var(--home-cover) - 56px) / 0.944
+    (100vh - var(--chrome-h) - var(--home-cover) - 83px) / 0.944
   );
   position: relative;
   gap: 0;
@@ -19,18 +13,9 @@
 .cp-home > :not(.cp-vista) {
   position: relative;
 }
-/* It runs the panel's whole width, a little of its sky and its water left out above and below. Leftwards it thins
-   out slowly, faint under the hello and the name and whole from the middle on, where the building stands; below
-   the building's foot it runs out to nothing. */
 .cp-home > .cp-vista {
-  --vista-left-from: 8%;
-  --vista-left-to: 52%;
-  --vista-left-floor: 0.1;
-  --vista-foot-from: 64%;
-  width: 100%;
+  width: min(100%, var(--home-art) * 5.5);
   height: var(--home-art);
-  aspect-ratio: auto;
-  object-position: right center;
 }
 .cp-home-hello {
   display: flex;
@@ -58,7 +43,7 @@
   margin: 0 0 0 -3px;
   overflow: hidden;
   color: var(--text);
-  font-size: clamp(48px, 4.375vw, 84px);
+  font-size: clamp(48px, min(4.375vw, var(--home-art) * 0.13), 84px);
   font-weight: 700;
   letter-spacing: -0.028em;
   line-height: 1.143;
@@ -92,62 +77,8 @@
   align-items: flex-start;
   gap: 28px;
 }
-.cp-home-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  flex: none;
-  width: var(--home-cover);
-  padding: 0;
-  border: 0;
-  border-radius: var(--hold-xl);
-  background: none;
-  color: var(--text);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cp-home-item:focus-visible {
-  outline-offset: 3px;
-}
-.cp-home-cover {
-  position: relative;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  width: 100%;
-  height: var(--home-cover);
-  border-radius: var(--hold-xl);
-  transition:
-    scale var(--t-pop) var(--ease-out),
-    background var(--t-quick) var(--ease-out);
-}
-.cp-home-cover > .cp-tile {
-  width: 100%;
-  height: 100%;
-}
-.cp-home-item:hover .cp-home-cover {
-  scale: 1.03;
-}
-.cp-home-title {
-  max-width: 100%;
-  margin-top: 10px;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.cp-home-new .cp-home-cover {
-  background: var(--fill);
-  color: var(--accent);
-}
-.cp-home-new:hover .cp-home-cover {
-  background: var(--fill-2);
-}
-.cp-home-new .cp-home-title {
-  color: var(--text-dim);
+.cp-home-row > .cp-cover {
+  flex: 0 0 var(--home-cover);
 }
 
 /* First run: the mascot, one line, one action, in the middle of the panel. */

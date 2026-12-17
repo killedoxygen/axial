@@ -110,7 +110,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::outcome::LaunchEvidence;
+use super::outcome::{GlCheck, LaunchEvidence};
 
 pub const MAX_RAW_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_LOG_LINE_CHARS: usize = 1_000;
@@ -188,6 +188,7 @@ impl Redactor {
 #[derive(Default)]
 struct PendingLine {
     bytes: Vec<u8>,
+    gl_check: GlCheck,
     discarding: bool,
     finished: bool,
 }
@@ -207,9 +208,16 @@ pub struct LogCollector {
 
 impl LogCollector {
     pub fn new(secrets: Vec<String>) -> Self {
+        Self::for_version(secrets, "")
+    }
+
+    pub(super) fn for_version(secrets: Vec<String>, version: &str) -> Self {
         Self {
             redactor: Redactor::new(secrets),
-            stdout: PendingLine::default(),
+            stdout: PendingLine {
+                gl_check: GlCheck::for_version(version),
+                ..Default::default()
+            },
             stderr: PendingLine::default(),
             history: VecDeque::new(),
             history_bytes: 0,
@@ -228,6 +236,7 @@ impl LogCollector {
         if bytes.len() > MAX_OUTPUT_CHUNK_BYTES {
             let pending = self.pending(stream);
             pending.bytes.clear();
+            pending.gl_check.observe("");
             pending.discarding = !bytes.ends_with(b"\n");
             return vec![self.publish(stream, OVERSIZED_LINE.to_owned(), true)];
         }
@@ -245,6 +254,7 @@ impl LogCollector {
             }
             if pending.bytes.len() == MAX_RAW_LINE_BYTES {
                 let prefix = std::mem::take(&mut pending.bytes);
+                pending.gl_check.observe("");
                 pending.discarding = true;
                 if let Ok(text) = std::str::from_utf8(&prefix) {
                     self.evidence.observe_line(text);
@@ -316,12 +326,19 @@ impl LogCollector {
             return None;
         }
         let bytes = std::mem::take(&mut pending.bytes);
-        if let Ok(text) = std::str::from_utf8(&bytes) {
+        let line = std::str::from_utf8(&bytes);
+        let gl_failed = pending
+            .gl_check
+            .observe(line.unwrap_or_default().trim_end());
+        if gl_failed {
+            self.evidence
+                .observe_failure(super::outcome::FailureClass::GraphicsUnavailable);
+        }
+        if let Ok(text) = line {
             self.evidence.observe_line(text);
         }
         let text = self.redactor.redact_bytes(&bytes);
-        let truncated =
-            std::str::from_utf8(&bytes).is_ok_and(|raw| raw.chars().count() > MAX_LOG_LINE_CHARS);
+        let truncated = line.is_ok_and(|raw| raw.chars().count() > MAX_LOG_LINE_CHARS);
         Some(self.publish(stream, text, truncated))
     }
 

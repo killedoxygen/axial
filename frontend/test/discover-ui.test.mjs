@@ -491,7 +491,7 @@ test('a pack that cannot be read is dropped from the picks once, silently if it 
   assert.deepEqual(notices, []);
   requests[1].response.reject(new Error('Target unavailable'));
   await settle();
-  assert.deepEqual(notices, [['Pick broken could not be read: Target unavailable', 'error']]);
+  assert.deepEqual(notices, [['Pick broken could not be read: Target unavailable', 'err']]);
   assert.deepEqual(state.tray.value, []);
   assert.deepEqual([staging.value.packs, staging.value.pending], [[], false]);
 });
@@ -659,7 +659,7 @@ test('queue admission is reported as queued and delegated to the shared download
   );
   assert.equal(applied.length, 1);
   assert.deepEqual(plain(applied[0][1]), { showNotice: true, connectActive: true });
-  assert.deepEqual(notices, [['Queued Example', 'success']]);
+  assert.deepEqual(notices, [['Queued Example', 'info']]);
 });
 
 test('failed admission does not project installation success', async () => {
@@ -668,7 +668,7 @@ test('failed admission does not project installation success', async () => {
   assert.equal(outcome.status, 'failed');
   assert.equal(outcome.error, 'Target is busy.');
   assert.equal(applied.length, 0);
-  assert.deepEqual(notices, [['Target is busy.', 'error']]);
+  assert.deepEqual(notices, [['Target is busy.', 'err']]);
 });
 
 /** @param {Parameters<typeof import('../src/discover/install-workflow').createInstallWorkflow>[0]} actions */

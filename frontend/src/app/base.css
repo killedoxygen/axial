@@ -140,12 +140,13 @@ input::placeholder {
   --accent-softer: oklch(0.78 0.14 140 / 0.08);
   --accent-line: oklch(0.78 0.14 140 / 0.28);
   --logo-filter: none;
+  --ok: oklch(0.78 0.14 150);
+  --info: oklch(0.78 0.1 240);
   --warn: oklch(0.8 0.14 70);
   --err: oklch(0.7 0.18 25);
   --warn-text: color-mix(in oklab, var(--warn) 86%, var(--text));
   --err-text: color-mix(in oklab, var(--err) 80%, var(--text));
   --err-fill: oklch(from var(--err) 0.55 0.17 h);
-  --asleep: color-mix(in oklab, var(--text-mute) 62%, var(--bg));
   /* Control heights. */
   --h-sm: 28px;
   --h: 32px;
@@ -171,6 +172,10 @@ input::placeholder {
 
 html[data-color-mode='light'] {
   color-scheme: light;
+  --ok: oklch(0.48 0.13 150);
+  --info: oklch(0.49 0.12 240);
+  --warn: oklch(0.57 0.14 65);
+  --err: oklch(0.59 0.18 25);
   --bg-deep: oklch(0.925 0.008 140);
   --bg: oklch(0.975 0.004 140);
   --tile: oklch(0.948 0.006 140);

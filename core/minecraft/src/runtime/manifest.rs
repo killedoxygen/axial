@@ -68,12 +68,23 @@ async fn fetch_bounded_runtime_bytes(
     Err(runtime_source_failure(component, kind, detail))
 }
 
+fn require_intel_support(component: &RuntimeId) -> Result<(), JavaRuntimeLookupError> {
+    use super::rosetta::{MachOArm64Compatibility, requires_rosetta};
+    if requires_rosetta(|| MachOArm64Compatibility::LacksArm64Slice) {
+        return Err(JavaRuntimeLookupError::RosettaRequired {
+            component: component.as_str().into(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) async fn acquire_runtime_source(
     component: &super::model::RuntimeId,
     primary_platform: &str,
 ) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
     // Mojang's legacy runtime is older than the admitted Java 8 floor.
     if component.as_str() == super::temurin::COMPONENT {
+        require_intel_support(component)?;
         return super::temurin::acquire().await;
     }
     acquire_runtime_source_from_catalog(component, primary_platform, RUNTIME_MANIFEST_URL).await
@@ -102,8 +113,11 @@ async fn acquire_runtime_source_from_catalog(
             error.to_string(),
         )
     })?;
-    let expected = select_runtime_manifest(&catalog, component, primary_platform)?.clone();
-    acquire_runtime_source_from_descriptor(component.clone(), expected).await
+    let (platform, expected) = select_runtime_manifest(&catalog, component, primary_platform)?;
+    if platform == "mac-os" {
+        require_intel_support(component)?;
+    }
+    acquire_runtime_source_from_descriptor(component.clone(), expected.clone()).await
 }
 
 async fn acquire_runtime_source_from_descriptor(
@@ -272,8 +286,8 @@ impl RuntimeSourceReceipt {
 pub(super) fn select_runtime_manifest<'a>(
     all_runtimes: &'a RuntimeManifest,
     component: &super::model::RuntimeId,
-    primary_platform: &str,
-) -> Result<&'a RuntimeDownloadManifest, JavaRuntimeLookupError> {
+    primary_platform: &'a str,
+) -> Result<(&'a str, &'a RuntimeDownloadManifest), JavaRuntimeLookupError> {
     std::iter::once(primary_platform)
         .chain(
             super::layout::runtime_platform_fallbacks(primary_platform)
@@ -285,7 +299,7 @@ pub(super) fn select_runtime_manifest<'a>(
                 .get(platform)?
                 .get(component.as_str())?
                 .first()
-                .map(|entry| &entry.manifest)
+                .map(|entry| (platform, &entry.manifest))
         })
         .ok_or_else(|| JavaRuntimeLookupError::UnsupportedPlatform {
             component: component.as_str().to_string(),

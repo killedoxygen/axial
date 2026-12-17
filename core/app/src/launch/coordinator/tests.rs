@@ -1435,9 +1435,13 @@ async fn preflight_probe_does_not_reserve_the_foreground_launch_target() {
         async move { coordinator.preflight(id).await }
     });
     let started = wait_for_preflight_probe(root.path()).await;
+    let read = coordinator.instances.admit_read(&id).unwrap();
+    let check = coordinator.validate_preflight_target(&read).unwrap();
     let foreground = coordinator.admit(&id);
     let accepted = foreground.is_ok();
     let refusal = foreground.err();
+    let stale = !check.current();
+    drop(check);
     let pin = coordinator.instances.library().admit().unwrap();
     let operation = pin.managed_library().unwrap();
     let artifact = crate::install::queue::library_artifact(&pin.library_id().to_string());
@@ -1464,7 +1468,7 @@ async fn preflight_probe_does_not_reserve_the_foreground_launch_target() {
         "foreground launch admission was blocked by preflight: {refusal:?}"
     );
     assert!(result.launchable, "{result:?}");
-    assert!(artifact_blocked && publication_blocked);
+    assert!(stale && artifact_blocked && publication_blocked);
     assert!(
         coordinator
             .instances
@@ -1687,6 +1691,8 @@ async fn preflight_waiter_loss_retains_artifacts_until_the_probe_is_reaped() {
         .exclusions()
         .try_acquire(std::iter::empty::<String>(), [artifact.clone()])
         .is_err();
+    let close = coordinator.tasks.try_close_idle();
+    let joined_early = coordinator.tasks.shutdown_receipt().is_some();
     let stopped = coordinator
         .tasks
         .shutdown(std::time::Duration::from_secs(3))
@@ -1703,6 +1709,8 @@ async fn preflight_waiter_loss_retains_artifacts_until_the_probe_is_reaped() {
         (result, std::io::Error::last_os_error().raw_os_error())
     });
     assert!(started.is_ok() && cancelled && retained);
+    assert!(!joined_early);
+    close.unwrap();
     assert!(foreground_available && artifact_blocked);
     released.unwrap();
     stopped.unwrap();
@@ -2688,29 +2696,31 @@ fn terminal_ack(storage: &MetadataStore, key: &str) -> bool {
 }
 
 #[test]
-fn canonical_loader_report_preserves_exact_terminal_acknowledgement() {
+fn version_reports_preserve_exact_terminal_acknowledgement() {
     use crate::launch::logs::Redactor;
     use axial_minecraft::loaders::{LoaderComponentId, installed_version_id_for};
-    let version = installed_version_id_for(LoaderComponentId::Fabric, "1.20.1", "0.19.5").unwrap();
-    for case in [
-        "exact",
-        "raw_secret",
-        "coordinate_secret",
-        "different_loader",
-        "missing_version_proof",
+    let loader = installed_version_id_for(LoaderComponentId::Fabric, "1.20.1", "0.19.5").unwrap();
+    for (case, version) in [
+        ("exact", "1.14.2 Pre-Release 4"),
+        ("exact", "3D Shareware v1.34"),
+        ("exact", loader.as_str()),
+        ("raw_secret", &loader),
+        ("coordinate_secret", &loader),
+        ("different_loader", &loader),
+        ("missing_version_proof", &loader),
     ] {
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
         let intents = durable_intents(storage.clone());
         let mut request = request();
-        request.version_id = Some(version.clone());
+        request.version_id = Some(version.to_owned());
         let key = request.intent_key.as_deref().unwrap();
         let ReservedIntent::New { session_id, .. } = intents.reserve(&request).unwrap() else {
             panic!()
         };
         intents.accept(key, binding(&request)).unwrap();
         let mut report = terminal_report(&request, session_id.clone());
-        report.version_id = version.clone();
-        report.scenario.version_id = Some(version.clone());
+        report.version_id = version.to_owned();
+        report.scenario.version_id = Some(version.to_owned());
         let secrets = match case {
             "raw_secret" => vec![version[10..25].to_owned()],
             "coordinate_secret" => vec!["0.19.5".to_owned()],
@@ -2739,7 +2749,7 @@ fn canonical_loader_report_preserves_exact_terminal_acknowledgement() {
         result.unwrap();
         let saved = reports.get(&session_id).unwrap().unwrap();
         assert_eq!(saved.version_id, version);
-        assert_eq!(saved.scenario.version_id.as_deref(), Some(version.as_str()));
+        assert_eq!(saved.scenario.version_id.as_deref(), Some(version));
         assert!(terminal_ack(&storage, key));
         reports.record(report, &Redactor::new(vec![])).unwrap();
         drop(intents);

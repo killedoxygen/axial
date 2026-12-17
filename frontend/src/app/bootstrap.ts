@@ -7,7 +7,7 @@ import { refreshAccountsData } from '../accounts/state';
 import { refreshInstallQueue } from '../install/queue';
 import { reconnectLaunchSession } from '../launch/controller';
 import { Music } from '../music/music';
-import { getNativeAppVersion, hasNativeDesktopRuntime } from '../platform/native';
+import { hasNativeDesktopRuntime } from '../platform/native';
 import { initializeNativePreferences, nativePreferencesHydrated } from './preferences/persistence';
 import { local } from './local-state';
 import { Sound, bindButtonSounds } from './sound';
@@ -76,15 +76,13 @@ async function runApplicationBootstrap(): Promise<void> {
     apiInitialized = true;
   }
 
-  const nativeVersionRequest = getNativeAppVersion().catch(() => null);
   const [configRes, statusRes, systemRes, musicStatusRes] = await Promise.all([
     getConfig(),
     applicationStatus(),
     systemResources().catch(() => null),
     musicStatus().catch(() => null),
   ]);
-  const nativeVersion = await nativeVersionRequest;
-  if (nativeVersion) appVersion.value = nativeVersion;
+  appVersion.value = statusRes.version;
 
   config.value = configRes;
   if (hasNativeDesktopRuntime() && !nativeInterfaceReady) {
@@ -133,7 +131,7 @@ async function runApplicationBootstrap(): Promise<void> {
   bootstrapState.value = 'ready';
   scheduleDeferredViewWarmup();
 
-  for (const warning of statusRes.warnings) toast(warning, 'info');
+  for (const warning of statusRes.warnings) toast(warning, 'warn');
 
   if (configRes.onboarding_done === false) {
     showOnboardingOverlay.value = true;

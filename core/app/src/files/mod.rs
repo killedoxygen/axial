@@ -188,17 +188,14 @@ impl ScopedDirectory {
         Retained::new(self.directory.park(), self.pin)
     }
 
-    /// Durably records a create-only destination before producing a stage.
-    /// A crash may replay the leaf's publication journal; the owning domain must
-    /// persist its intent before calling this and commit metadata after publish.
-    pub(crate) fn stage(&self, name: &PortableName) -> StageCreateOutcome {
-        match self.directory.create_recoverable_stage(&leaf(name)) {
+    /// Only for an unpublished tree whose creation journal owns crash recovery.
+    pub(crate) fn stage_in_build(&self, name: &PortableName) -> StageCreateOutcome {
+        match self.directory.create_stage() {
             axial_fs::FileCreateOutcome::Created(stage) => {
                 StageCreateOutcome::Created(StagedFile {
                     stage,
                     parent: self.clone(),
                     destination: name.clone(),
-                    written: 0,
                     started: false,
                 })
             }
@@ -297,52 +294,40 @@ pub(crate) struct StagedFile {
     stage: axial_fs::StagedFile,
     parent: ScopedDirectory,
     destination: PortableName,
-    written: u64,
     started: bool,
 }
 
 impl StagedFile {
-    /// Write the complete payload once. The retained leaf writer truncates when
-    /// opened, so repeated chunk calls must never masquerade as append writes.
-    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if self.started {
-            return Err(invalid(
-                "stage payload is already written; use one writer for streaming",
-            ));
+    /// Opening a second writer would truncate even a partially written stage.
+    fn begin_write(&mut self) -> io::Result<&mut axial_fs::StagedFile> {
+        if std::mem::replace(&mut self.started, true) {
+            return Err(invalid("stage payload is already written"));
         }
-        let written = self
-            .written
-            .checked_add(bytes.len() as u64)
-            .ok_or_else(|| invalid("stage byte count overflow"))?;
-        self.started = true;
-        self.stage.write_all(bytes)?;
-        self.written = written;
-        Ok(())
+        Ok(&mut self.stage)
+    }
+
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.begin_write()?.write_all(bytes)
     }
 
     pub(crate) fn copy_from(&mut self, reader: &mut impl io::Read, limit: u64) -> io::Result<u64> {
-        if self.started {
-            return Err(invalid("stage payload is already written"));
-        }
         use io::Write;
-        self.started = true;
-        let mut writer = self.stage.writer()?;
+        let mut writer = self.begin_write()?.writer()?;
+        let mut written = 0u64;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let read = reader.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
-            let written = self
-                .written
+            written = written
                 .checked_add(read as u64)
                 .filter(|written| *written <= limit)
                 .ok_or_else(|| invalid("stage exceeds its byte bound"))?;
             writer.write_all(&buffer[..read])?;
-            self.written = written;
         }
         writer.finish()?;
-        Ok(self.written)
+        Ok(written)
     }
 
     pub(crate) fn seal(self) -> Result<SealedFile, StageSealFailure> {
@@ -356,7 +341,6 @@ impl StagedFile {
                 error,
                 parent: self.parent,
                 destination: self.destination,
-                written: self.written,
                 started: self.started,
             }),
         }
@@ -372,7 +356,6 @@ pub(crate) struct StageSealFailure {
     error: axial_fs::StageSealFailure,
     parent: ScopedDirectory,
     destination: PortableName,
-    written: u64,
     started: bool,
 }
 
@@ -382,7 +365,6 @@ impl StageSealFailure {
             stage: self.error.into_staged(),
             parent: self.parent,
             destination: self.destination,
-            written: self.written,
             started: self.started,
         }
     }

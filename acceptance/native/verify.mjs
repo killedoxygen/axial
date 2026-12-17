@@ -28,7 +28,9 @@ export async function verifyNativeReceipt(file, manifest) {
   check(Array.isArray(receipt.artifacts) && receipt.artifacts.length > 0, "native_artifact_binding_missing");
   const installable = manifest.files.filter((item) => ["installer", "updater"].includes(item.role));
   check(receipt.artifacts.every((item) => installable.some((artifact) => artifact.name === item.name && artifact.sha256 === item.sha256)), "native_artifact_binding_mismatch");
-  check(receipt.artifacts.some((item) => manifest.files.some((artifact) => artifact.role === "updater" && artifact.name === item.name)), "native_updater_artifact_not_tested");
+  for (const artifact of installable) {
+    check(receipt.artifacts.some((item) => item.name === artifact.name), `native_${artifact.role}_artifact_not_tested`);
+  }
   check(Array.isArray(receipt.cases) && receipt.cases.length === NATIVE_CASES.length, "native_cases_incomplete");
   for (const id of NATIVE_CASES) {
     const matches = receipt.cases.filter((item) => item.id === id);
@@ -51,6 +53,7 @@ export async function releaseReadiness({ source, assets, evidence, publicKey }) 
     try {
       manifest = await verifyArtifacts(path.join(assets, platform), source, platform);
       row.integrity = "passed";
+      row.files = manifest.files;
     } catch (error) { row.gaps.push(`artifacts: ${error.code ?? error.message}`); }
     if (manifest) {
       try {

@@ -32,7 +32,7 @@ pub const MIGRATION: Migration = Migration {
 };
 
 const MAX_ACCOUNTS: usize = 256;
-const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone)]
 pub struct AccountDirectory {
@@ -98,7 +98,18 @@ impl AccountDirectory {
     }
 
     pub fn capture(&self, account_id: &str) -> Result<CapturedAccount, AccountError> {
-        CapturedAccount::new(&self.snapshot()?, account_id)
+        self.capture_expected(account_id, AccountPreconditions::default())
+    }
+
+    pub(super) fn capture_expected(
+        &self,
+        account_id: &str,
+        expected: AccountPreconditions,
+    ) -> Result<CapturedAccount, AccountError> {
+        let snapshot = self.snapshot()?;
+        let capture = CapturedAccount::new(&snapshot, account_id)?;
+        check_preconditions(&snapshot, Some(capture.identity()), expected)?;
+        Ok(capture)
     }
 
     pub fn validate_capture(&self, capture: &CapturedAccount) -> Result<(), AccountError> {
@@ -534,15 +545,6 @@ fn validate_microsoft(identity: &MicrosoftIdentity) -> Result<AccountId, Account
     {
         return Err(AccountError::InvalidInput(
             "Microsoft account identity is invalid.",
-        ));
-    }
-    if serde_json::to_vec(&identity.profile)
-        .map_err(|_| AccountError::InvalidStoredData)?
-        .len()
-        > 131_072
-    {
-        return Err(AccountError::InvalidInput(
-            "Minecraft profile is too large.",
         ));
     }
     Ok(id)

@@ -475,15 +475,6 @@
   flex: none;
   color: var(--accent);
 }
-.cp-face[data-tone='warn'] {
-  color: var(--warn-text);
-}
-.cp-face[data-tone='err'] {
-  color: var(--err-text);
-}
-.cp-face[data-tone='mute'] {
-  color: var(--asleep);
-}
 .cp-ring {
   display: block;
   flex: none;
@@ -516,17 +507,22 @@
 .cp-status[data-tone='accent'] {
   color: var(--accent);
 }
-.cp-status[data-tone='err'] {
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='ok'],
+.cp-chip--ok {
+  color: var(--ok);
+}
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='info'],
+.cp-chip--info {
+  color: var(--info);
+}
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='err'] {
   color: var(--err-text);
 }
-.cp-status[data-tone='warn'] {
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='warn'] {
   color: var(--warn-text);
 }
-.cp-status[data-tone='mute'] {
+:is(.cp-face, .cp-status, .cp-toast)[data-tone='mute'] {
   color: var(--text-mute);
-}
-.cp-status > :is(.cp-face, .cp-ring) {
-  color: inherit;
 }
 .cp-status > .cp-ring {
   margin: 0 7px;
@@ -1092,7 +1088,6 @@
 :is(.cp-account, .cp-option, .cp-swatch, .cp-topbar-search):active:not(:disabled),
 .cp-wear:active:not(:disabled) .cp-wear-holder,
 .cp-theme:active:not(:disabled) .cp-theme-art,
-.cp-cover:active .cp-cover-art,
-.cp-home-item:active .cp-home-cover {
+.cp-cover:active .cp-cover-art {
   scale: 0.97;
 }

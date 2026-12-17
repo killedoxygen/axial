@@ -489,7 +489,7 @@ impl ActivatedVersion {
             PortableRelativePath::new_exact(&client).map_err(|_| InstallError::NotReady)?;
         #[derive(Default)]
         struct InspectedRange {
-            guards: Vec<(PortableRelativePath, axial_fs::FileRevisionObservation)>,
+            guards: Vec<FileGuard>,
             // The first damage of each reason, with its absence when missing.
             damage: Vec<(InstallError, Option<FileAbsence>)>,
             version: Option<VersionJson>,
@@ -672,12 +672,13 @@ impl ActivatedVersion {
             }
             version = version.or(range.version);
         }
-        let contains = |path: &str| {
+        let lookup = |path: &str| {
             self.files
                 .binary_search_by(|file| file.path.as_str().cmp(path))
-                .is_ok()
+                .ok()
+                .map(|i| &self.files[i])
         };
-        if !contains(&client) || !contains(&metadata_path) {
+        if lookup(&client).is_none() || lookup(&metadata_path).is_none() {
             return Err(InstallError::NotReady);
         }
         if let Some(version) = version.as_mut() {
@@ -686,18 +687,22 @@ impl ActivatedVersion {
             {
                 return Err(InstallError::NotReady);
             }
-            version.java_version = axial_minecraft::effective_java_version_for(
-                &version.id,
-                &version.kind,
-                &version.java_version,
-            );
-            if version.asset_index.id.is_empty() && !version.assets.is_empty() {
-                version.asset_index.id = version.assets.clone();
+            if let Some(jar) =
+                version.apply_launch_defaults(axial_minecraft::rules::current_os_name())
+                && lookup(&format!("libraries/{}", jar.path))
+                    .is_none_or(|file| file.sha1 != jar.sha1 || file.size != jar.size as u64)
+            {
+                if !diagnostics {
+                    return Err(InstallError::LibrariesCorrupt);
+                }
+                if !reasons.contains(&InstallError::LibrariesCorrupt) {
+                    reasons.push(InstallError::LibrariesCorrupt);
+                }
             }
             if !version.asset_index.id.is_empty() {
                 PortableFileName::new_exact(&version.asset_index.id)
                     .map_err(|_| InstallError::NotReady)?;
-                if !contains(&format!("assets/indexes/{}.json", version.asset_index.id)) {
+                if lookup(&format!("assets/indexes/{}.json", version.asset_index.id)).is_none() {
                     return Err(InstallError::NotReady);
                 }
             }
@@ -759,6 +764,16 @@ impl ActivatedVersion {
     }
 }
 
+type FileGuard = (PortableRelativePath, axial_fs::FileRevisionObservation);
+
+fn guard_bytes(guards: &Vec<FileGuard>) -> Option<u64> {
+    let paths = (guards.len() as u64)
+        .checked_mul(axial_minecraft::portable_path::MAX_PORTABLE_RELATIVE_PATH_BYTES as u64)?;
+    (guards.capacity() as u64)
+        .checked_mul(std::mem::size_of::<FileGuard>() as u64)?
+        .checked_add(paths)
+}
+
 /// Ready inventories a library keeps between launches, and their total
 /// accounted size. Retention has its own ceiling rather than holding process
 /// scratch, which governs transient work and must be whole whenever it is idle.
@@ -780,7 +795,7 @@ struct RetainedInventory {
     version_id: String,
     /// SHA-256 of the exact `inventory_json` record this inspection verified.
     record: [u8; 32],
-    guards: Arc<Vec<(PortableRelativePath, axial_fs::FileRevisionObservation)>>,
+    guards: Arc<Vec<FileGuard>>,
     version: VersionJson,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     client: PortableRelativePath,
@@ -859,17 +874,7 @@ impl InventoryRetention {
             .exact
             .get(&format!("versions/{version_id}/{version_id}.json"))
             .map_or(16 << 20, |(_, size)| *size);
-        let guards = &receipt.evidence.guards;
-        let Some(bytes) = (guards.capacity() as u64)
-            .checked_mul(std::mem::size_of::<(
-                PortableRelativePath,
-                axial_fs::FileRevisionObservation,
-            )>() as u64)
-            .and_then(|bytes| {
-                bytes.checked_add((guards.len() as u64).checked_mul(
-                    axial_minecraft::portable_path::MAX_PORTABLE_RELATIVE_PATH_BYTES as u64,
-                )?)
-            })
+        let Some(bytes) = guard_bytes(&receipt.evidence.guards)
             // The exact map's strings come from the record; its nodes are charged per entry.
             .and_then(|bytes| bytes.checked_add(record_bytes))
             .and_then(|bytes| bytes.checked_add((receipt.exact.len() as u64).checked_mul(128)?))
@@ -887,7 +892,7 @@ impl InventoryRetention {
             generation: pin.generation(),
             version_id,
             record: *record,
-            guards: guards.clone(),
+            guards: receipt.evidence.guards.clone(),
             version: receipt.version.clone(),
             exact: receipt.exact.clone(),
             client,
@@ -971,7 +976,7 @@ impl ObservedDamage {
 pub(crate) struct InventoryEvidence {
     pin: GenerationPin,
     operation: ManagedLibraryOperation,
-    guards: Arc<Vec<(PortableRelativePath, axial_fs::FileRevisionObservation)>>,
+    guards: Arc<Vec<FileGuard>>,
     missing: Vec<FileAbsence>,
     scratch: Option<axial_resource::PhysicalScratchPermit>,
 }
@@ -998,15 +1003,7 @@ impl InventoryEvidence {
         let missing_spare = ((retained.missing.capacity() - retained.missing.len()) as u64)
             .checked_mul(std::mem::size_of::<FileAbsence>() as u64)
             .ok_or(InstallError::AtCapacity)?;
-        let path_bytes = (retained.guards.len() as u64)
-            .checked_mul(axial_minecraft::portable_path::MAX_PORTABLE_RELATIVE_PATH_BYTES as u64)
-            .ok_or(InstallError::AtCapacity)?;
-        let bytes = (retained.guards.capacity() as u64)
-            .checked_mul(std::mem::size_of::<(
-                PortableRelativePath,
-                axial_fs::FileRevisionObservation,
-            )>() as u64)
-            .and_then(|bytes| bytes.checked_add(path_bytes))
+        let bytes = guard_bytes(&retained.guards)
             .and_then(|bytes| bytes.checked_add(missing_bytes))
             .and_then(|bytes| bytes.checked_add(missing_spare))
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<InventoryEvidence>() as u64))
@@ -1023,6 +1020,14 @@ impl InventoryEvidence {
         self.guards.len() as u64 + self.missing.len() as u64
     }
 
+    fn guard(&self, path: &str) -> Option<&FileGuard> {
+        let index = self
+            .guards
+            .binary_search_by(|(p, _)| p.as_str().cmp(path))
+            .ok()?;
+        self.guards.get(index)
+    }
+
     /// Opens an inventoried file only while it keeps its verified revision.
     fn exact_file(&self, path: &str) -> Result<ManagedLibraryFile, super::queue::InstallError> {
         self.exact_file_in(path, &mut self.operation.file_batch())
@@ -1034,12 +1039,7 @@ impl InventoryEvidence {
         batch: &mut ManagedLibraryFileBatch,
     ) -> Result<ManagedLibraryFile, super::queue::InstallError> {
         use super::queue::InstallError;
-        // Guards follow the inventory's path order.
-        let index = self
-            .guards
-            .binary_search_by(|(recorded, _)| recorded.as_str().cmp(path))
-            .map_err(|_| InstallError::NotReady)?;
-        let (path, revision) = &self.guards[index];
+        let (path, revision) = self.guard(path).ok_or(InstallError::NotReady)?;
         let file = batch
             .observe_file(path)
             .map_err(|_| InstallError::NotReady)?
@@ -1054,6 +1054,32 @@ impl InventoryEvidence {
         &self,
         workers: &PhysicalWorkParallelism,
     ) -> Result<(), super::queue::InstallError> {
+        self.revalidate_after(workers, None)
+    }
+
+    /// Adjacent versions often share libraries. Only reuse a check within this
+    /// pass and for the same binding, path and observed file revision.
+    pub(crate) fn revalidate_group<'a>(
+        inventories: impl Iterator<Item = &'a Self>,
+        workers: &PhysicalWorkParallelism,
+    ) -> Result<(), super::queue::InstallError> {
+        let mut previous = None;
+        for inventory in inventories {
+            inventory.revalidate_after(workers, previous)?;
+            previous = Some(inventory);
+        }
+        Ok(())
+    }
+
+    fn revalidate_after(
+        &self,
+        workers: &PhysicalWorkParallelism,
+        previous: Option<&Self>,
+    ) -> Result<(), super::queue::InstallError> {
+        let previous = previous.filter(|other| {
+            other.pin.generation() == self.pin.generation()
+                && other.pin.library_id() == self.pin.library_id()
+        });
         use super::queue::InstallError;
         let measured = tracing::enabled!(tracing::Level::DEBUG);
         let started = measured.then(Instant::now);
@@ -1069,7 +1095,11 @@ impl InventoryEvidence {
             let (first, end) = (range.start, range.end);
             observe_inventory(&self.operation, || {
                 let mut batch = self.operation.file_batch();
-                for (path, expected) in &self.guards[range] {
+                for guard in &self.guards[range] {
+                    let (path, expected) = guard;
+                    if previous.and_then(|prior| prior.guard(path.as_str())) == Some(guard) {
+                        continue;
+                    }
                     batch
                         .validate_revision(path, expected)
                         .map_err(|_| InstallError::NotReady)?;
@@ -2289,6 +2319,14 @@ pub(crate) mod tests {
         assert!(admitted(|workers| activated.verify(pin, workers)).is_err());
     }
 
+    fn inspect(
+        version: &ActivatedVersion,
+        pin: &GenerationPin,
+        mode: Inspection,
+    ) -> Result<VersionInspection, InstallError> {
+        admitted(|workers| version.clone().inspect(pin.clone(), mode, true, workers))
+    }
+
     #[test]
     fn summary_observes_metadata_but_never_confers_integrity() {
         let (temporary, library, mut activated) = fixture();
@@ -2307,17 +2345,8 @@ pub(crate) mod tests {
         }
         let pin = library.admit().unwrap();
         admitted(|workers| activated.clone().verify(pin.clone(), workers)).unwrap();
-        assert!(
-            admitted(|workers| activated.clone().inspect(
-                pin.clone(),
-                Inspection::Summary,
-                true,
-                workers
-            ))
-            .unwrap()
-            .into_ready()
-            .is_err()
-        );
+        let summary = || inspect(&activated, &pin, Inspection::Summary).unwrap();
+        assert!(summary().into_ready().is_err());
         for (path, missing, ready) in [
             ("versions/1.21.4/1.21.4.jar", false, true),
             ("libraries/fixture.jar", false, true),
@@ -2333,12 +2362,7 @@ pub(crate) mod tests {
             } else {
                 std::fs::write(&target, vec![b'x'; original.len()]).unwrap();
             }
-            let observed = admitted(|workers| {
-                activated
-                    .clone()
-                    .inspect(pin.clone(), Inspection::Summary, true, workers)
-            })
-            .unwrap();
+            let observed = summary();
             let strict_refused =
                 admitted(|workers| activated.clone().verify(pin.clone(), workers)).is_err();
             let summary_ready = match &observed {
@@ -2388,13 +2412,7 @@ pub(crate) mod tests {
                 }
             }
             assert!(
-                admitted(|workers| changed.inspect(
-                    pin.clone(),
-                    Inspection::Summary,
-                    true,
-                    workers
-                ))
-                .is_err(),
+                inspect(&changed, &pin, Inspection::Summary).is_err(),
                 "{malformed}"
             );
         }
@@ -2429,9 +2447,7 @@ pub(crate) mod tests {
         let evidence = damage.retain_inventory().unwrap();
         let charge = before - work.snapshot(class).available_scratch_bytes;
         let observed = admitted(|workers| evidence.revalidate(workers));
-        let minimum = 66
-            * std::mem::size_of::<(PortableRelativePath, axial_fs::FileRevisionObservation)>()
-                as u64
+        let minimum = 66 * std::mem::size_of::<FileGuard>() as u64
             + 2 * axial_minecraft::portable_path::MAX_PORTABLE_RELATIVE_PATH_BYTES as u64
             + std::mem::size_of::<InventoryEvidence>() as u64
             + 1024;
@@ -2451,6 +2467,21 @@ pub(crate) mod tests {
         assert!(restored);
     }
 
+    fn inspect_client(
+        version: &ActivatedVersion,
+        pin: &GenerationPin,
+        reason: InstallError,
+    ) -> ObservedDamage {
+        let VersionInspection::Damaged(damage) =
+            inspect(version, pin, Inspection::Integrity).unwrap()
+        else {
+            panic!("expected {reason:?}");
+        };
+        assert_eq!(damage.reasons(), &[reason]);
+        admitted(|workers| damage.revalidate(workers)).unwrap();
+        damage
+    }
+
     #[test]
     fn missing_client_observation_refuses_restored_file() {
         let (temporary, library, activated) = fixture();
@@ -2459,28 +2490,16 @@ pub(crate) mod tests {
         let client = temporary.path().join("versions/1.21.4/1.21.4.jar");
         let original = std::fs::read(&client).unwrap();
         std::fs::remove_file(&client).unwrap();
-        let VersionInspection::Damaged(damage) = admitted(|workers| {
-            activated
-                .clone()
-                .inspect(pin.clone(), Inspection::Integrity, true, workers)
-        })
-        .unwrap() else {
-            panic!("missing client must retain observed damage");
-        };
-        assert_eq!(damage.reasons(), &[InstallError::ClientJarMissing]);
-        admitted(|workers| damage.revalidate(workers)).unwrap();
-
+        let damage = inspect_client(&activated, &pin, InstallError::ClientJarMissing);
         std::fs::write(&client, &original).unwrap();
         assert!(matches!(
             admitted(|workers| damage.revalidate(workers)),
             Err(InstallError::NotReady)
         ));
-        let VersionInspection::Ready(receipt) =
-            admitted(|workers| activated.inspect(pin, Inspection::Integrity, true, workers))
-                .unwrap()
-        else {
-            panic!("fresh inspection must admit the restored client");
-        };
+        let receipt = inspect(&activated, &pin, Inspection::Integrity)
+            .unwrap()
+            .into_ready()
+            .unwrap();
         admitted(|workers| receipt.revalidate(workers)).unwrap();
         assert_eq!(std::fs::read(client).unwrap(), original);
     }
@@ -2494,17 +2513,8 @@ pub(crate) mod tests {
         let corrupt = b"corrupt client";
         assert_eq!(std::fs::read(&client).unwrap().len(), corrupt.len());
         std::fs::write(&client, corrupt).unwrap();
-        let VersionInspection::Damaged(damage) = admitted(|workers| {
-            activated
-                .clone()
-                .inspect(pin.clone(), Inspection::Integrity, true, workers)
-        })
-        .unwrap() else {
-            panic!("corrupt client must retain observed damage");
-        };
-        assert_eq!(damage.reasons(), &[InstallError::ClientJarCorrupt]);
-        admitted(|workers| damage.revalidate(workers)).unwrap();
-
+        let observe = || inspect_client(&activated, &pin, InstallError::ClientJarCorrupt);
+        let damage = observe();
         let previous = client.with_file_name("previous-client.jar");
         std::fs::rename(&client, &previous).unwrap();
         std::fs::write(&client, corrupt).unwrap();
@@ -2512,14 +2522,13 @@ pub(crate) mod tests {
             admitted(|workers| damage.revalidate(workers)),
             Err(InstallError::NotReady)
         ));
-        let VersionInspection::Damaged(fresh) =
-            admitted(|workers| activated.inspect(pin, Inspection::Integrity, true, workers))
-                .unwrap()
-        else {
-            panic!("replacement client must remain corrupt");
+        let fresh = observe();
+        let check = |other: &ObservedDamage| {
+            let pair = [&fresh.evidence, &other.evidence];
+            admitted(|workers| InventoryEvidence::revalidate_group(pair.into_iter(), workers))
         };
-        assert_eq!(fresh.reasons(), &[InstallError::ClientJarCorrupt]);
-        admitted(|workers| fresh.revalidate(workers)).unwrap();
+        check(&observe()).unwrap();
+        assert!(matches!(check(&damage), Err(InstallError::NotReady)));
         assert_eq!(std::fs::read(previous).unwrap(), corrupt);
         assert_eq!(std::fs::read(client).unwrap(), corrupt);
     }
@@ -2545,7 +2554,7 @@ pub(crate) mod tests {
             Err(InstallError::ClientJarMissing)
         ));
         assert!(matches!(
-            admitted(|workers| activated.inspect(pin, Inspection::Integrity, true, workers)),
+            inspect(&activated, &pin, Inspection::Integrity),
             Err(InstallError::NotReady)
         ));
     }

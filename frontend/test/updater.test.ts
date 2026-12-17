@@ -60,6 +60,7 @@ function harness() {
     appVersion: signal('1.0.0'),
     bootstrapState: signal('ready'),
     launchState: signal({ status: 'idle' }),
+    launchSessions: signal({}),
     updateCheckState: signal('idle'),
     updateInfo: signal<UpdateInfo | null>(null),
   };
@@ -511,3 +512,19 @@ for (const activity of ['game', 'download', 'queue'] as const) {
     assert.equal(h.calls.filter((call) => call.method === 'POST').length, 2);
   });
 }
+
+test('the update dock owns a visible failure and the toast covers a collapsed dock', async () => {
+  for (const playing of [false, true]) {
+    const h = harness();
+    h.store.updateInfo.value = info();
+    h.store.launchSessions.value = playing ? { game: {} } : {};
+    h.updater.updateFlow.value = flow('ready');
+    await h.updater.applyUpdateAndRestart();
+    h.responses.set('/update/flow', flow('failed', 'Installation failed.'));
+    await h.poll();
+    assert.deepEqual(h.notices, playing ? ['Installation failed.'] : []);
+    const dock = renderControls(h, 'widget').find((node) => node.props.class === 'cp-update-dock');
+    assert.equal(dock?.props['data-tone'], 'err');
+    assert.match(String(dock?.props['aria-label']), /Update failed/);
+  }
+});

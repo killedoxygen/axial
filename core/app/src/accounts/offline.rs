@@ -54,7 +54,9 @@ impl AuthService {
         apply: impl FnOnce(&AccountDirectory) -> Result<AccountSnapshot, AccountError> + Send + 'static,
     ) -> Result<AccountSnapshot, AuthError> {
         let directory = self.directory().clone();
+        let mutation = self.mutation.clone();
         self.retain(async move {
+            let _gate = mutation.lock().await;
             tokio::task::spawn_blocking(move || apply(&directory))
                 .await
                 .map_err(|_| AuthError::Unavailable)?

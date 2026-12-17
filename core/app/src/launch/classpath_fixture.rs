@@ -1,7 +1,7 @@
 use super::super::logs::{LogCollector, LogStream};
 use super::*;
 use crate::{
-    install::artifacts::{ActivatedFile, ActivatedVersion},
+    install::artifacts::{ActivatedFile, ActivatedVersion, tests::admitted},
     instances::create::{CreateInstanceRequest, CreateTarget},
 };
 use axial_minecraft::process::{OwnedProcess, SpawnError};
@@ -68,7 +68,7 @@ async fn execute(
     command: &ValidatedLaunchCommand,
     args: &[String],
 ) -> (Option<i32>, bool, Vec<super::super::outcome::FailureClass>) {
-    command.revalidate().unwrap();
+    admitted(|workers| command.revalidate(workers)).unwrap();
     let mut native = tokio::process::Command::new(command.program());
     native
         .args(args)
@@ -173,13 +173,13 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
             size: bytes.len() as u64,
         });
     }
-    let installed = ActivatedVersion {
+    let version = ActivatedVersion {
         version_id: "1.20.1".into(),
         contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
         files,
-    }
-    .verify(instance.generation().clone())
-    .unwrap();
+    };
+    let installed =
+        admitted(|workers| version.verify(instance.generation().clone(), workers)).unwrap();
     let source = std::fs::canonicalize(
         std::env::var_os("AXIAL_TEST_WINDOWS_RUNTIME_ROOT")
             .expect("frozen official Java 17 runtime root"),
@@ -190,7 +190,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
             .await
             .unwrap();
     let operation = instance.generation().managed_library().unwrap();
-    let command = super::build(super::super::model::LaunchPlanRequest {
+    let request = super::super::model::LaunchPlanRequest {
         version_guard: axial_minecraft::VersionBundleReadGuard::acquire(&operation).unwrap(),
         library_operation: operation,
         library_dir: instance.generation().read_projection().unwrap(),
@@ -207,8 +207,8 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         installed,
         prepared_natives: None,
         game_assets: None,
-    })
-    .unwrap();
+    };
+    let command = admitted(|workers| super::build(request, workers)).unwrap();
     let classpath_index = command
         .args()
         .iter()

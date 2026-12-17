@@ -39,6 +39,11 @@ toml.workspace = true
 zeroize.workspace = true
 rusqlite.workspace = true
 ts-rs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1.0", features = ["crypto-rust"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 keyring.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

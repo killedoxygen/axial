@@ -5,7 +5,7 @@ import { applyUpdate, checkForUpdate, downloadUpdate, updateFlow as readUpdateFl
 import { toast, errMessage } from '../app/toast';
 import { hasNativeDesktopRuntime, openExternalURL, requestNativeAppRestart } from '../platform/native';
 import { appVersion, bootstrapState } from '../app/store';
-import { launchState } from '../launch/state';
+import { launchSessions, launchState } from '../launch/state';
 import { activeDownload, downloadQueue } from '../install/queue';
 import { Sound } from '../app/sound';
 import type { UpdateFlow } from '../generated/UpdateFlow';
@@ -106,9 +106,8 @@ export async function openUpdateAction(): Promise<void> {
   if (!url) return;
   try {
     await openExternalURL(url);
-    toast('Opened latest release');
   } catch (err: unknown) {
-    toast(`Failed to open release: ${errMessage(err)}`, 'error');
+    toast(`Failed to open release: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -117,9 +116,8 @@ export async function openUpdateNotes(): Promise<void> {
   if (!url) return;
   try {
     await openExternalURL(url);
-    toast('Opened release notes');
   } catch (err: unknown) {
-    toast(`Failed to open release notes: ${errMessage(err)}`, 'error');
+    toast(`Failed to open release notes: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -128,9 +126,8 @@ export async function openUpdateChecksum(): Promise<void> {
   if (!url) return;
   try {
     await openExternalURL(url);
-    toast('Opened release checksum');
   } catch (err: unknown) {
-    toast(`Failed to open checksum: ${errMessage(err)}`, 'error');
+    toast(`Failed to open checksum: ${errMessage(err)}`, 'err');
   }
 }
 
@@ -144,11 +141,11 @@ export function restartBlockedByActivity(): boolean {
 
 export async function restartDesktopApp(): Promise<void> {
   if (!hasNativeDesktopRuntime()) {
-    toast('Restart is only available in the desktop app', 'error');
+    toast('Restart is only available in the desktop app', 'err');
     return;
   }
   if (restartBlockedByActivity()) {
-    toast('Restart is blocked while downloads or launches are active.', 'error');
+    toast('Restart is blocked while downloads or launches are active.', 'warn');
     return;
   }
   try {
@@ -157,22 +154,19 @@ export async function restartDesktopApp(): Promise<void> {
     if (!requested) throw new Error('desktop runtime unavailable');
   } catch (err: unknown) {
     updateRestartRequested.value = false;
-    toast(`Failed to restart: ${errMessage(err)}`, 'error');
-  }
-}
-
-function announceUpdateFlowTransition(previous: UpdateFlow, next: UpdateFlow): void {
-  if (previous.phase === next.phase) return;
-  if (next.phase === 'failed') {
-    toast(next.message || 'Update failed', 'error');
+    toast(`Failed to restart: ${errMessage(err)}`, 'err');
   }
 }
 
 function setUpdateFlow(next: UpdateFlow, applyOnReady = true): void {
   const previous = updateFlow.value;
   updateFlow.value = next;
-  announceUpdateFlowTransition(previous, next);
-  if (next.phase === 'failed') autoApplyOnReady = false;
+  if (next.phase === 'failed') {
+    autoApplyOnReady = false;
+    if (previous.phase !== 'failed' && (!hasVisibleUpdate() || Object.keys(launchSessions.value).length > 0)) {
+      toast(next.message || 'Update failed', 'err');
+    }
+  }
   if (previous.phase !== 'ready' && next.phase === 'ready') {
     Sound.ui('affirm');
     if (autoApplyOnReady && applyOnReady) {
@@ -256,7 +250,7 @@ function recoverUpdateRequest(error: unknown): void {
   if (returned) autoApplyOnReady = false;
   toast(
     returned ? `Update request failed: ${errMessage(error)}` : 'Update response unavailable. Checking update status.',
-    'error',
+    returned ? 'err' : 'warn',
   );
   void pollUpdateFlow();
 }
@@ -298,7 +292,7 @@ export async function downloadAndInstallUpdate(): Promise<void> {
 export async function applyUpdateAndRestart(): Promise<void> {
   if (updateFlow.value.phase !== 'ready') return;
   if (restartBlockedByActivity()) {
-    toast('Finish downloads and close running games before updating.', 'error');
+    toast('Finish downloads and close running games before updating.', 'warn');
     return;
   }
   if (!beginUpdateRequest('apply', updateFlow.value.version)) return;
@@ -352,7 +346,7 @@ export async function checkForUpdates(options: { force?: boolean; silent?: boole
         stampUpdateCheck();
         resetAutoCheckFailureBackoff();
         if (!silent) {
-          if (res.available) toast(`Update ${displayVersion(res.latest_version)} available`);
+          if (res.available) toast(`Update ${displayVersion(res.latest_version)} available`, 'info');
           else toast(`You already have ${displayVersion(appVersion.value)}`);
         }
       }
@@ -360,7 +354,7 @@ export async function checkForUpdates(options: { force?: boolean; silent?: boole
     } catch (err: unknown) {
       if (checkSeq === pendingCheckSeq) {
         updateCheckState.value = 'error';
-        if (!silent) toast(`Failed to check updates: ${errMessage(err)}`, 'error');
+        if (!silent) toast(`Failed to check updates: ${errMessage(err)}`, 'err');
       }
       return null;
     } finally {

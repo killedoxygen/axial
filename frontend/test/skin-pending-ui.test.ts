@@ -855,28 +855,25 @@ for (const missingTarget of [false, true]) {
         selection_revision: missingTarget ? null : Number.MAX_SAFE_INTEGER,
       },
     };
-    const config = { value: { revision: 7, onboarding_done: false } };
+    const patches: unknown[] = [];
     const call = async (method: string, path: string, body?: unknown) => {
       calls.push({ method, path, body: JSON.stringify(body) });
-      if (path.startsWith('/skins/from-profile')) throw new Error('Stale fixture selection');
-      if (method === 'POST' && path === '/onboarding/complete') {
-        config.value.onboarding_done = true;
-        return { status: 'ok' };
-      }
-      if (method === 'GET' && path === '/config') return config.value;
-      throw new Error(`Unexpected onboarding request: ${method} ${path}`);
+      throw new Error('Stale fixture selection');
     };
     const { finishOnboarding } = loadSource<typeof import('../src/onboarding/finish')>(
       'onboarding/finish.ts',
       {
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
-        'settings/api': apiModule('settings/api.ts', call),
-        'settings/autosave': { saveConfigPatch: () => savedConfig.promise },
+        'settings/autosave': {
+          saveConfigPatch: (patch: unknown) => {
+            patches.push(structuredClone(patch));
+            return savedConfig.promise;
+          },
+        },
         'accounts/state': { accountsSnapshot },
         'music/music': { Music: { applyConfig() {} } },
         'accounts/player-skin': { refreshAccountSkin() {} },
-        'settings/state': { config, systemInfo: { value: null } },
-        'ui/MemoryField': { getMemoryRecommendation: () => ({ rec: 4 }) },
+        'settings/state': { config: { value: null } },
         'accounts/api': apiModule('accounts/api.ts', call),
       },
       { console: { warn() {} } },
@@ -898,7 +895,16 @@ for (const missingTarget of [false, true]) {
       assert.equal(url.searchParams.get('expected_selection_revision'), String(Number.MAX_SAFE_INTEGER));
       assert.deepEqual(JSON.parse(seeds[0].body), { mark_current: true });
     }
-    assert.equal(calls.filter((call) => call.method === 'POST' && call.path === '/onboarding/complete').length, 1);
+    assert.deepEqual(patches, [
+      {
+        onboarding_done: true,
+        music_enabled: false,
+        music_volume: 5,
+        telemetry_enabled: false,
+        discord_rpc_enabled: false,
+        discord_rpc_onboarding_seen: true,
+      },
+    ]);
   });
 }
 

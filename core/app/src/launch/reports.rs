@@ -1,9 +1,9 @@
 //! Sanitized launch proof reports, their durable store and comparison baselines.
 
 mod comparison;
-mod views;
 #[cfg(test)]
 mod tests;
+mod views;
 
 use comparison::*;
 pub use views::{LaunchProofView, LaunchReportsResponse, proof_view};
@@ -385,39 +385,34 @@ pub fn decode_report(bytes: &[u8]) -> Result<LaunchProofRecord, ReportError> {
 
 /// Historical report keys are not live-session capabilities.
 pub fn valid_report_id(value: &str) -> bool {
+    valid_id(value, b"_-")
+}
+
+fn valid_id(value: &str, punctuation: &[u8]) -> bool {
     !value.is_empty()
         && value.len() <= 96
+        && value.trim() == value
         && value
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(&c))
 }
 
 fn safe_token(value: &str, redactor: &Redactor) -> Option<String> {
-    (!value.is_empty()
-        && value.len() <= 96
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.-+".contains(&c))
-        && redactor.redact_line(value) == value)
-        .then(|| value.to_owned())
+    (valid_id(value, b"_.-+") && redactor.redact_line(value) == value).then(|| value.to_owned())
 }
 
 fn safe_version_id(value: &str, redactor: &Redactor) -> Option<String> {
     if !value.starts_with("loader-v2-") {
-        return safe_token(value, redactor);
+        return (valid_id(value, b"_.-+ ") && redactor.redact_line(value) == value)
+            .then(|| value.to_owned());
     }
+    // Canonical loader IDs look like secrets in free text. Inspect their decoded coordinates too.
     let identity = axial_minecraft::loaders::api::decode_installed_version_id(value).ok()?;
-    if redactor.contains_secret(value) {
-        return None;
-    }
-    // The canonical encoding resembles a secret in unstructured logs. Only
-    // typed version fields may retain it, after checking decoded coordinates.
-    for coordinate in [identity.minecraft_version(), identity.loader_version()] {
-        if redactor.redact_line(coordinate) != coordinate {
-            return None;
-        }
-    }
-    Some(value.to_owned())
+    (!redactor.contains_secret(value)
+        && [identity.minecraft_version(), identity.loader_version()]
+            .into_iter()
+            .all(|coordinate| redactor.redact_line(coordinate) == coordinate))
+    .then(|| value.to_owned())
 }
 
 fn safe_detail(value: &str, redactor: &Redactor) -> Option<String> {

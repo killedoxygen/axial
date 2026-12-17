@@ -1152,7 +1152,8 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
                 &parked_child,
                 &LeafName::new("nested-directory").expect("nested directory"),
             )
-            .expect_err("directory park must block a nested directory create")
+            .err()
+            .expect("directory park must block a nested directory create")
             .kind(),
         io::ErrorKind::AlreadyExists,
     );
@@ -1219,6 +1220,33 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
+fn create_before_attachment(
+    operation: &CapabilityOperation,
+    parent: &Directory,
+    name: &LeafName,
+) -> (DirectoryCreateEffectToken, platform::DirectoryHandle) {
+    let (token, _state) = operation
+        .authority
+        .reserve_directory_create(operation, parent, name)
+        .unwrap();
+    let Ok(handle) = platform::create_directory(parent.inner.handle(), name.as_os_str()) else {
+        panic!("native directory creation failed")
+    };
+    (token, handle)
+}
+
+fn attach_created(
+    authority: &CapabilityAuthority,
+    token: &DirectoryCreateEffectToken,
+    created: platform::DirectoryHandle,
+) {
+    authority
+        .state()
+        .unwrap()
+        .directory_create(token)
+        .attach(created);
+}
+
 #[test]
 fn directory_open_refuses_live_create_before_identity_attachment() {
     let temporary = crate::test_tempdir().expect("temporary root");
@@ -1227,20 +1255,14 @@ fn directory_open_refuses_live_create_before_identity_attachment() {
     let authority = root.authority().expect("root authority");
     let operation = authority.enter().expect("directory create operation");
     let name = LeafName::new("created").expect("created leaf");
-    let mut token = authority
-        .reserve_directory_create(&operation, &root, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(root.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
+    let (mut token, created) = create_before_attachment(&operation, &root, &name);
 
     let error = root
         .open_directory(&LeafName::new("CREATED").expect("portable alias"))
         .expect_err("live create reservation must block directory admission");
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
 
-    authority.attach_directory_create(&token, created);
+    attach_created(&authority, &token, created);
     let directory = finish_directory_create(&authority, &operation, &mut token)
         .expect("finish directory creation");
     drop((directory, operation, authority, root));
@@ -1275,14 +1297,8 @@ fn directory_open_rechecks_create_reservation_after_native_open() {
 
     std::fs::remove_dir(temporary.path().join("created")).expect("remove initial directory");
     let operation = authority.enter().expect("directory create operation");
-    let mut token = authority
-        .reserve_directory_create(&operation, &root, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(root.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
-    authority.attach_directory_create(&token, created);
+    let (mut token, created) = create_before_attachment(&operation, &root, &name);
+    attach_created(&authority, &token, created);
     resume.wait();
 
     let error = opening
@@ -1298,6 +1314,37 @@ fn directory_open_rechecks_create_reservation_after_native_open() {
         .expect("finish directory creation");
     drop((directory, operation, authority, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
+#[test]
+fn concurrent_creations_in_separate_parents_do_not_reserve_each_other() {
+    let temporary = crate::test_tempdir().unwrap();
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let start = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let workers = ["runtime", "instances"].map(|parent| {
+            let DirectoryCreateOutcome::Created(parent) =
+                root.create_directory(&LeafName::new(parent).unwrap())
+            else {
+                panic!("create parent")
+            };
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                (0..64).all(|n| {
+                    matches!(
+                        parent.create_directory(&LeafName::new(n.to_string()).unwrap()),
+                        DirectoryCreateOutcome::Created(_)
+                    )
+                })
+            })
+        });
+        workers.map(|worker| worker.join().unwrap())
+    });
+    drop(root);
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+    assert_eq!(results, [true; 2]);
 }
 
 #[test]
@@ -1320,19 +1367,13 @@ fn identity_pending_directory_create_allows_source_stages_in_ancestors() {
     let authority = root.authority().expect("root authority");
     let operation = authority.enter().expect("directory create operation");
     let name = LeafName::new("bin").expect("created leaf");
-    let mut token = authority
-        .reserve_directory_create(&operation, &runtime, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(runtime.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
+    let (mut token, created) = create_before_attachment(&operation, &runtime, &name);
 
     let stages = destinations
         .into_iter()
         .map(TransientDestination::create_stage)
         .collect::<Vec<_>>();
-    authority.attach_directory_create(&token, created);
+    attach_created(&authority, &token, created);
     let directory = finish_directory_create(&authority, &operation, &mut token)
         .expect("finish directory creation");
     let mut failures = Vec::new();
@@ -1369,13 +1410,7 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
     let authority = root.authority().expect("root authority");
     let name = LeafName::new("created").expect("created leaf");
     let operation = authority.enter().expect("directory create operation");
-    let mut token = authority
-        .reserve_directory_create(&operation, &root, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(root.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
+    let (mut token, created) = create_before_attachment(&operation, &root, &name);
     let admitted = session
         .admit_absolute_directory(&temporary.path().join("created"))
         .expect("admit identity-pending directory");
@@ -1409,7 +1444,7 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
     );
     drop(nested_operation);
 
-    authority.attach_directory_create(&token, created);
+    attach_created(&authority, &token, created);
     let directory = finish_directory_create(&authority, &operation, &mut token)
         .expect("finish directory creation");
     drop(operation);
@@ -3646,14 +3681,8 @@ fn raw_applied_directory_create_refuses_drain_until_reconciled() {
     let authority = session.authority.clone();
     let name = LeafName::new("created").expect("created leaf");
     let operation = authority.enter().expect("directory create operation");
-    let token = authority
-        .reserve_directory_create(&operation, &root, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(root.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
-    authority.attach_directory_create(&token, created);
+    let (token, created) = create_before_attachment(&operation, &root, &name);
+    attach_created(&authority, &token, created);
     let obligation = DirectoryCreateObligation {
         error: io::Error::other("test directory create requires settlement"),
         token,
@@ -3708,15 +3737,10 @@ fn dropped_owner_preserves_unclassified_directory_create_at_drain() {
     let authority = session.authority.clone();
     let name = LeafName::new("preserved-directory").expect("preserved leaf");
     let operation = authority.enter().expect("directory create operation");
-    let token = authority
-        .reserve_directory_create(&operation, &root, &name)
-        .expect("directory create reservation");
-    let created = match platform::create_directory(root.inner.handle(), name.as_os_str()) {
-        Ok(created) => created,
-        Err(_) => panic!("native directory creation failed"),
-    };
-    authority.attach_directory_create(&token, created);
-    authority.mark_directory_create_unclassified(&token);
+    let (token, created) = create_before_attachment(&operation, &root, &name);
+    attach_created(&authority, &token, created);
+    authority.state().unwrap().directory_create(&token).phase =
+        DirectoryCreateEffectPhase::CreatedUnclassified;
     owner
         .retain_directory_create_preservation(DirectoryCreatePreservation { token })
         .expect("retain directory preservation");
@@ -5122,9 +5146,9 @@ fn assert_test_recovery_settled(session: &RootSession, root_path: &Path) {
         .operations
         .lock()
         .expect("operation state");
-    assert!(!state.recovery.has_live_or_uncertain());
-    assert!(state.stages.is_empty());
+    let settled = !state.recovery.has_live_or_uncertain() && state.stages.is_empty();
     drop(state);
+    assert!(settled);
     for entry in std::fs::read_dir(root_path).expect("list root") {
         let name = entry.expect("root entry").file_name();
         let name = name.to_string_lossy();
@@ -5306,11 +5330,29 @@ fn durable_replace_recovers_from_a_crash_after_every_journal_write() {
             contents == b"old state" || contents == b"new state",
             "write {writes} recovered foreign bytes"
         );
-        assert_test_recovery_settled(&session, temporary.path());
         let root = session.root().expect("recovered root");
-        require_test_durable_replace(
-            root.replace_durable(test_existing_destination(&root, "state.json"), b"retry"),
-        );
+        let inherited = {
+            let state = session.authority.operations.lock().unwrap();
+            state
+                .recovery
+                .records()
+                .map(|(key, record)| (key, record.phase))
+                .collect::<Vec<_>>()
+        };
+        let retry = root.replace_durable(test_existing_destination(&root, "state.json"), b"retry");
+        if let [(key, phase)] = inherited.as_slice() {
+            // Windows retains startup replay authority without a directory flush receipt.
+            let error = require_test_durable_replace_no_effect(retry);
+            let target = temporary.path().join("state.json");
+            let identities = phase.owns_target().then(|| test_file_identity(&target));
+            assert_test_recovery_terminal(&session, *key, *phase, identities.as_slice());
+            assert!(cfg!(windows) && crashed);
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(std::fs::read(target).unwrap(), contents);
+        } else {
+            require_test_durable_replace(retry);
+            assert_test_recovery_settled(&session, temporary.path());
+        }
         drop(root);
         assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
         observed.push(contents == b"new state");
@@ -8088,7 +8130,8 @@ fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     let directory_name = LeafName::new("directory-create").expect("directory create leaf");
     let mut directory_create = authority
         .reserve_directory_create(&operation, &root, &directory_name)
-        .expect("directory create reservation");
+        .expect("directory create reservation")
+        .0;
     let directory_guard = authority
         .take_directory_create(&operation, &directory_create)
         .expect("checked-out directory create");

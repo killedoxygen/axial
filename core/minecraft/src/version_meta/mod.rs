@@ -648,19 +648,15 @@ fn compare_label_like(left: &str, right: &str) -> Ordering {
     compare_tokenized_like(&left, &right)
 }
 
-fn parse_release_components(value: &str) -> Option<Vec<u32>> {
-    let mut components = Vec::new();
-    for part in value.split('.') {
-        if part.is_empty() {
-            return None;
-        }
-        components.push(part.parse::<u32>().ok()?);
+pub(crate) fn weekly_snapshot(id: &str) -> Option<(u32, u32)> {
+    match parse_version_id(id).shape {
+        VersionShape::WeeklySnapshot { year, week, .. } => Some((year, week)),
+        _ => None,
     }
-    if components.is_empty() {
-        None
-    } else {
-        Some(components)
-    }
+}
+
+pub(crate) fn parse_release_components(value: &str) -> Option<Vec<u32>> {
+    value.split('.').map(|part| part.parse().ok()).collect()
 }
 
 fn compare_version_meta_desc(

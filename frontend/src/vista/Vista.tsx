@@ -1,41 +1,53 @@
+import { computed, signal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useTheme } from '../app/use-theme';
+import { instances } from '../instances/state';
+import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
-/** The pictures are their own chunk, off the app's first script. Once loaded they show a kept picture at once. */
-let pictures: typeof import('./pictures') | undefined;
-const noop = (): void => undefined;
-const loading = (): Promise<typeof import('./pictures')> => import('./pictures').then((loaded) => (pictures = loaded));
+const posters = signal<typeof import('./posters')>();
+const slots = computed(() => posters.value?.assign(instances.value));
 
-/**
- * Has the first seed's picture ready before the place that shows it is on screen, and the rest drawn in the
- * background unless the machine is `busy`. Never rejects.
- */
-export function warmVistas(seeds: number[], busy: boolean): Promise<void> {
-  return loading().then((loaded) => loaded.warm(seeds, busy), noop);
+export async function warmVistas(): Promise<void> {
+  try {
+    posters.value ??= await import('./posters');
+  } catch {
+    // A missing illustration must never hold up the launcher.
+  }
 }
 
-/**
- * An instance's world, from its art seed: water at dusk, a lit building on its far shore, in one of the game's
- * biomes. A picture already drawn is on screen before the first paint; a new one fades in when it is done.
- */
-export function Vista({ seed }: { seed: number }): JSX.Element {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const renderer = posters.value;
+  const { hue, vibrancy } = useTheme();
+  const { slot, seed } = slots.value?.get(inst.id) ?? {};
 
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-    let stop: (() => void) | undefined;
-    let over = false;
-    const start = (): void => {
-      if (!over) stop = pictures!.show(canvas, seed);
+    if (!renderer) {
+      void warmVistas();
+      return;
+    }
+    const canvas = ref.current;
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!canvas || !ctx || slot === undefined || seed === undefined) return;
+    let drawn = false;
+    const paint = (): void => {
+      const { width, height } = canvas.getBoundingClientRect();
+      if (width <= 0 || height <= 0) return;
+      const ratio = Math.min(window.devicePixelRatio || 1, 4096 / width, Math.sqrt(7_000_000 / (width * height)));
+      const w = Math.round(width * ratio);
+      const h = Math.round(height * ratio);
+      if (drawn && canvas.width === w && canvas.height === h) return;
+      canvas.width = w;
+      canvas.height = h;
+      renderer.draw(ctx, { seed, slot }, w, h, { hue, vibrancy });
+      drawn = true;
     };
-    if (pictures) start();
-    else loading().then(start, noop);
-    return () => {
-      over = true;
-      stop?.();
-    };
-  }, [seed]);
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [seed, slot, renderer, hue, vibrancy]);
 
-  return <canvas ref={canvasRef} class="cp-vista" aria-hidden="true" />;
+  return <canvas ref={ref} class="cp-vista" aria-hidden="true" />;
 }

@@ -23,7 +23,7 @@ import test from 'node:test';
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
  */
 /** @typedef {{ [K in keyof PartProps]: (props: PartProps[K]) => unknown }} Parts */
-/** @typedef {{ Lead: RowProps, Shelf: RowProps, ListRow: RowProps, SessionChip: PartProps['Chip'] }} OwnComponents */
+/** @typedef {{ Lead: RowProps, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, SessionChip: PartProps['Chip'] }} OwnComponents */
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
@@ -200,15 +200,11 @@ function libraryHarness(initialInstances = []) {
     'ui/Atoms': parts,
     'ui/Face': { Face: 'Face' },
     'vista/Vista': { Vista: () => null, warmVistas() {} },
-    'instances/state': {
-      ...store,
-      /** @param {string} id */
-      selectInstance(id) {
-        launches.selected = id;
-      },
-    },
+    'instances/state': store,
     'launch/controller': {
-      launchGame() {
+      /** @param {string} id */
+      launchGame(id) {
+        launches.selected = id;
         launches.count++;
       },
     },
@@ -326,6 +322,29 @@ test('home retains newest lead, six recent covers and See all without mutating t
   assert.equal(h.calls.navigations[0].name, 'instances');
 });
 
+test('Home distinguishes identically named instances by their loader and Minecraft version', () => {
+  const profiles = ['1.20.1', '1.21.4'].map((minecraft_label, index) =>
+    instance(String(index), {
+      name: 'Workshop',
+      version_display: {
+        ...instance('base').version_display,
+        loader_key: 'fabric',
+        loader_label: 'Fabric',
+        minecraft_label,
+      },
+    }),
+  );
+  const h = libraryHarness([instance('lead'), ...profiles]);
+  const covers = nodes(ownComponent(h.home(), 'Shelf'), (n) => n.props['aria-label'] === 'Open Workshop');
+  assert.equal(covers.length, 2);
+  for (const [index, cover] of covers.entries()) {
+    const version = profiles[index].version_display.minecraft_label;
+    const badges = ownComponent(cover, 'InstanceFacts');
+    assert.deepEqual(ofType(badges, parts.Chip).map(textOf), ['Fabric', version]);
+    assert.equal(cover.props['aria-description'], `Fabric ${version}`);
+  }
+});
+
 test('unavailable or omitted count availability hides row counts without suppressing known zero', () => {
   {
     const unknown = instance('unknown', { counts_available: false });
@@ -394,14 +413,14 @@ test('featured action renders the backend install and blocked labels and reasons
   }
 });
 
-test('home Play launches the captured instance and shelf buttons navigate with contextual menus', () => {
+test('Home and List play the clicked instance while shelf buttons navigate with contextual menus', () => {
   const h = libraryHarness([instance('keyboard'), instance('shelf')]);
   const lead = ownComponent(h.home(), 'Lead');
   ofType(lead, parts.Button)[0].props.onClick();
   assert.deepEqual(h.launches, { selected: 'keyboard', count: 1 });
   ofType(lead, parts.Button)[1].props.onClick();
   const shelf = ownComponent(h.home(), 'Shelf');
-  const cover = nodes(shelf, (n) => n.props.class === 'cp-home-item')[0];
+  const cover = nodes(shelf, (n) => n.type === 'button' && n.props['aria-label'] === 'Open Instance shelf')[0];
   assert.equal(cover.type, 'button');
   /** @type {() => void} */ (cover.props.onClick)();
   assert.deepEqual(
@@ -412,6 +431,13 @@ test('home Play launches the captured instance and shelf buttons navigate with c
   const menu = h.calls.menus[0];
   assert.ok('inst' in menu);
   assert.equal(menu.inst.id, 'shelf');
+  ofType(h.library(), parts.Segmented)[0].props.onChange('list');
+  ofType(h.library(), parts.Input)[0].props.onChange('shelf');
+  const click = event();
+  ofType(ownComponent(h.library(), 'ListRow'), parts.Button)[0].props.onClick(click);
+  assert.equal(click.stopped, 1);
+  assert.deepEqual(h.launches, { selected: 'shelf', count: 2 });
+  assert.equal(h.calls.navigations.length, 2);
 });
 
 test('home preserves queue title and backend session label without inferring playing from existence', () => {

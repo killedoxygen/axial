@@ -1,9 +1,9 @@
 import { signal } from '@preact/signals';
-import { defaults, local, saveLocalState, PRESET_HUES, canEditPreferences } from './local-state';
+import { defaults, local, saveLocalState, canEditPreferences } from './local-state';
 import { saveConfigPatch } from '../settings/autosave';
 import { config } from '../settings/state';
 import { Sound } from './sound';
-import { buildTheme, neutralVars, type Theme } from './tokens';
+import { buildTheme, neutralVars, PRESET_HUES, type Theme, wrapHue } from './tokens';
 import { toast } from './toast';
 import { hasNativeDesktopRuntime, windowSetResizeBackground } from '../platform/native';
 import { nativePreferencesHydrated } from './preferences/persistence';
@@ -35,10 +35,6 @@ function chromaFor(vibrancy: number): number {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-function wrapHue(hue: number): number {
-  return ((hue % 360) + 360) % 360;
 }
 
 function signedHueDelta(from: number, to: number): number {
@@ -138,7 +134,7 @@ function persistTheme(payload: Record<string, unknown>, failureMessage: string):
         };
       restorePreference(acceptedPreference);
       saveLocalState();
-      toast(failureMessage, 'error');
+      toast(failureMessage, 'err');
     }
   })();
 }

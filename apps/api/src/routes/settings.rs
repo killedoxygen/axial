@@ -217,6 +217,8 @@ mod tests {
     async fn commands_return_their_retained_acknowledgements() {
         let profile = Profile::start().await;
         let api = &profile.api;
+        let status = api.get("/api/v1/status").await;
+        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
             api.post(
                 "/api/v1/onboarding/complete",

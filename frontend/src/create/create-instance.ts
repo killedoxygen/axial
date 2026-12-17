@@ -2,7 +2,7 @@ import { errMessage, toast } from '../app/toast';
 import { navigate } from '../app/route';
 import { addInstance, instances } from '../instances/state';
 import { applyInstallQueueResponse, refreshInstallQueue } from '../install/queue';
-import { createResultToastMessage, createToastKind } from './presenters';
+import { createResultToastMessage } from './presenters';
 import { createFromModpack, createInstance as createInstanceCommand, executeSetup } from './api';
 import type { CreateInstanceRequest } from '../generated/CreateInstanceRequest';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
@@ -21,8 +21,7 @@ export interface CreateInstanceArgs {
   initialSettings?: InitialInstanceSettings;
   setupPlanId?: string;
   modpack?: { canonicalId: string; versionId: string };
-  /** Leave the route where it is: one of several instances being created. */
-  stay?: boolean;
+  openIfCurrent?: () => boolean;
 }
 
 export interface CreateInstanceResult {
@@ -38,6 +37,7 @@ export async function createInstance(args: CreateInstanceArgs): Promise<CreateIn
   if (!selectionId) return { ok: false, error: 'Version is required' };
 
   const expectedInstances = instances.value;
+  const refreshLibrary = () => refreshInstallQueue({ connectActive: true, requireInstalledState: true });
   let res: CreateInstanceResponse;
   try {
     const body: CreateInstanceRequest = {
@@ -52,9 +52,18 @@ export async function createInstance(args: CreateInstanceArgs): Promise<CreateIn
       : args.setupPlanId
         ? await executeSetup(args.setupPlanId, body)
         : await createInstanceCommand(body);
+    if (!res?.id || !res.view_model) throw new Error('The launcher received an incomplete creation response.');
   } catch (err: unknown) {
     const message = errMessage(err);
-    toast(`Failed to create instance: ${message}`, 'error');
+    // An already installed version can create an instance without advancing the download queue.
+    try {
+      await refreshLibrary();
+      toast('Could not confirm creation. Check Instances before trying again.', 'err', { detail: message });
+    } catch (error) {
+      toast('Could not confirm creation. Reopen the launcher to check Instances.', 'err', {
+        detail: `${message} Library refresh failed: ${errMessage(error)}`,
+      });
+    }
     return { ok: false, error: message };
   }
 
@@ -75,16 +84,16 @@ export async function createInstance(args: CreateInstanceArgs): Promise<CreateIn
       addInstance(created);
     } else {
       try {
-        await refreshInstallQueue({ connectActive: true, requireInstalledState: true });
+        await refreshLibrary();
       } catch (error: unknown) {
         queueError = errMessage(error);
       }
       created = instances.value.find((instance) => instance.id === res.id);
     }
   }
-  toast(createResultToastMessage(res.view_model), createToastKind(res.view_model.tone));
-  if (queueError) toast(`Instance created, but download status could not be refreshed: ${queueError}`, 'error');
-  if (created && !args.stay) navigate({ name: 'instance', id: created.id });
+  toast(createResultToastMessage(res.view_model), res.view_model.tone);
+  if (queueError) toast(`Instance created, but download status could not be refreshed: ${queueError}`, 'err');
+  if (created && args.openIfCurrent?.()) navigate({ name: 'instance', id: created.id });
 
   return { ok: true, instance: created };
 }

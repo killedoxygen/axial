@@ -33,9 +33,16 @@ export interface Radii {
   xl: number;
 }
 
+export const PRESET_HUES: Record<string, number> = { obsidian: 140, deepslate: 215, nether: 15, end: 268, birch: 100 };
+
+export function wrapHue(hue: number): number {
+  return ((hue % 360) + 360) % 360;
+}
+
 export interface Theme {
   dark: boolean;
   hue: number;
+  vibrancy: number;
   accent: AccentScale;
   n: NeutralScale;
   r: Radii;
@@ -121,6 +128,7 @@ export function buildTheme(opts: { dark?: boolean; hue?: number; vibrancy?: numb
   return {
     dark,
     hue,
+    vibrancy,
     accent: buildAccent(hue, dark, vibrancy),
     n: buildNeutrals(dark, hue),
     r: {

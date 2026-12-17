@@ -10,7 +10,7 @@ mod tests;
 use error::*;
 pub use error::{LaunchError, LaunchErrorResponse};
 pub(super) use error::{install_read_error, physical_work_error};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use intents::accepted_for_test;
 use intents::*;
 pub(super) use intents::{AcceptedIntent, IntentBinding, acknowledge_terminal};

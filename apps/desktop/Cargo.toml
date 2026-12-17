@@ -8,6 +8,8 @@ license.workspace = true
 axial-api = { path = "../api", default-features = false }
 axial-app.workspace = true
 axial-fs.workspace = true
+base64.workspace = true
+minisign-verify = "0.2.5"
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,6 +23,8 @@ tauri-plugin-updater.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "=0.10.1"
+security-framework = "=3.7.0"
 objc2.workspace = true
 objc2-app-kit.workspace = true
 

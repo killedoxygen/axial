@@ -391,7 +391,7 @@ export function CommandPalette(): JSX.Element | null {
         </div>
         {flat.length === 0 ? (
           <p class="cp-cmd-none" role="status">
-            <Face eyes="closed" size={24} tone="mute" />
+            <Face size={24} tone="mute" />
             No matches
           </p>
         ) : (

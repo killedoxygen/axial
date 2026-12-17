@@ -687,6 +687,14 @@ pub(crate) struct DirectoryCreateEffectRecord {
     pub(crate) checked_out: bool,
 }
 
+impl DirectoryCreateEffectRecord {
+    pub(crate) fn attach(&mut self, created: platform::DirectoryHandle) {
+        self.identity = platform::directory_identity(&created).ok();
+        self.created = Some(created);
+        self.phase = DirectoryCreateEffectPhase::Applied;
+    }
+}
+
 pub(crate) struct DirectoryCreateEffectToken {
     pub(crate) id: u64,
     pub(crate) authority: Weak<CapabilityAuthority>,
@@ -1973,7 +1981,10 @@ impl CapabilityAuthority {
         operation: &CapabilityOperation,
         parent: &Directory,
         name: &LeafName,
-    ) -> io::Result<DirectoryCreateEffectToken> {
+    ) -> io::Result<(
+        DirectoryCreateEffectToken,
+        std::sync::MutexGuard<'_, OperationState>,
+    )> {
         if !Arc::ptr_eq(self, &operation.authority) {
             return Err(stale_capability());
         }
@@ -2001,42 +2012,14 @@ impl CapabilityAuthority {
                 checked_out: false,
             },
         );
-        Ok(DirectoryCreateEffectToken {
-            id,
-            authority: Arc::downgrade(self),
-            armed: true,
-        })
-    }
-
-    pub(crate) fn attach_directory_create(
-        &self,
-        token: &DirectoryCreateEffectToken,
-        created: platform::DirectoryHandle,
-    ) {
-        let identity = platform::directory_identity(&created).ok();
-        let mut state = self
-            .operations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let record = state
-            .directory_creations
-            .get_mut(&token.id)
-            .expect("admitted directory create reservation remains registered");
-        record.created = Some(created);
-        record.identity = identity;
-        record.phase = DirectoryCreateEffectPhase::Applied;
-    }
-
-    pub(crate) fn mark_directory_create_unclassified(&self, token: &DirectoryCreateEffectToken) {
-        let mut state = self
-            .operations
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let record = state
-            .directory_creations
-            .get_mut(&token.id)
-            .expect("admitted directory create reservation remains registered");
-        record.phase = DirectoryCreateEffectPhase::CreatedUnclassified;
+        Ok((
+            DirectoryCreateEffectToken {
+                id,
+                authority: Arc::downgrade(self),
+                armed: true,
+            },
+            state,
+        ))
     }
 
     pub(crate) fn acknowledge_unclassified_directory_create(
@@ -3596,6 +3579,15 @@ pub(crate) struct OperationState {
 }
 
 impl OperationState {
+    pub(crate) fn directory_create(
+        &mut self,
+        token: &DirectoryCreateEffectToken,
+    ) -> &mut DirectoryCreateEffectRecord {
+        self.directory_creations
+            .get_mut(&token.id)
+            .expect("admitted directory create reservation remains registered")
+    }
+
     pub(crate) fn file_park_handoff_id(
         &self,
         token: Option<&FileParkRegistryToken>,

@@ -1,11 +1,31 @@
-.cp-notice-copy .cp-dlfail-time {
-  color: var(--text-mute);
-  font-size: 12px;
+.cp-rosetta {
+  box-sizing: border-box;
+  overflow: auto;
 }
-.cp-dlfail-actions {
+.cp-rosetta summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+.cp-rosetta ol {
+  margin: 10px 0;
+  padding-left: 20px;
+}
+.cp-rosetta-command {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--hold-sm);
+  background: var(--bg);
+}
+.cp-rosetta code {
+  font: 12px var(--font-mono);
+  font-variant-ligatures: none;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.cp-rosetta details p {
+  margin: 10px 0 0;
 }

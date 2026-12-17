@@ -1,11 +1,11 @@
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { Chip, Input } from './Atoms';
 import { Segmented } from './Segmented';
-import { buildWindowPresets, detectMaxScreenSize, type ScreenSize, type WindowPresetSpec } from './screen-presets';
+import { buildWindowPresets, type WindowPresetSpec } from './screen-presets';
 
 const MIN_DIM = 320;
-const MAX_DIM = 3840;
+const MAX_DIM = 8192;
 const GAME_DEFAULT: WindowPresetSpec = { id: 'default', label: 'Default', w: 854, h: 480 };
 
 function clampDim(value: number): number {
@@ -24,43 +24,25 @@ export function WindowField({
   inherit?: { active: boolean; label: string };
   onCommit: (w: number, h: number) => void;
 }): JSX.Element {
-  const [screen, setScreen] = useState<ScreenSize>({
-    w: window.screen?.width || 1920,
-    h: window.screen?.height || 1080,
-  });
-  const [wDraft, setWDraft] = useState(String(width));
-  const [hDraft, setHDraft] = useState(String(height));
-
-  useEffect(() => {
-    let alive = true;
-    void detectMaxScreenSize().then((size) => {
-      if (alive) setScreen(size);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    setWDraft(String(width));
-    setHDraft(String(height));
-  }, [width, height]);
+  const [wDraft, setWDraft] = useState<string | null>(null);
+  const [hDraft, setHDraft] = useState<string | null>(null);
 
   const presets = useMemo<WindowPresetSpec[]>(() => {
-    const fits = buildWindowPresets(screen)
+    const fits = buildWindowPresets()
       .filter((preset) => preset.w > 0)
       .reverse();
     return [GAME_DEFAULT, ...fits];
-  }, [screen]);
+  }, []);
 
   const inheriting = inherit?.active === true;
   const activePreset = inheriting ? '' : (presets.find((p) => p.w === width && p.h === height)?.id ?? 'custom');
 
-  const commitDrafts = (): void => {
-    const w = clampDim(Number.parseInt(wDraft, 10) || width);
-    const h = clampDim(Number.parseInt(hDraft, 10) || height);
-    setWDraft(String(w));
-    setHDraft(String(h));
+  const commitDrafts = (event: JSX.TargetedFocusEvent<HTMLDivElement>): void => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    const w = wDraft ? clampDim(Number(wDraft)) : width;
+    const h = hDraft ? clampDim(Number(hDraft)) : height;
+    setWDraft(null);
+    setHDraft(null);
     if (w !== width || h !== height) onCommit(w, h);
   };
 
@@ -84,14 +66,14 @@ export function WindowField({
           ...(activePreset === 'custom' ? [{ value: 'custom', label: 'Custom' }] : []),
         ]}
       />
-      <div class="cp-winfield-dims">
+      <div class="cp-winfield-dims" onFocusOut={commitDrafts}>
         <label>
           <span>Width</span>
-          <Input type="number" value={wDraft} onChange={setWDraft} onBlur={commitDrafts} onKeyDown={onDimKeyDown} />
+          <Input type="number" value={wDraft ?? String(width)} onChange={setWDraft} onKeyDown={onDimKeyDown} />
         </label>
         <label>
           <span>Height</span>
-          <Input type="number" value={hDraft} onChange={setHDraft} onBlur={commitDrafts} onKeyDown={onDimKeyDown} />
+          <Input type="number" value={hDraft ?? String(height)} onChange={setHDraft} onKeyDown={onDimKeyDown} />
         </label>
       </div>
       {inherit?.active && <Chip title={inherit.label}>Global</Chip>}

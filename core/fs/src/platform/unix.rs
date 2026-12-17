@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod installation;
+
 use super::*;
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
 use std::ffi::CStr;

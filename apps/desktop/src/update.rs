@@ -9,11 +9,14 @@ use axial_app::{
         UpdateService,
     },
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use semver::Version;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(unix)]
+use tauri::Manager;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{RemoteRelease, Update, Updater, UpdaterExt};
 
@@ -24,7 +27,7 @@ const CONFIG_REQUIRED: &str =
     "In-app updates require a supported desktop package and a configured trusted release feed.";
 const CHECK_FAILED: &str = "Could not check the trusted update feed. Try again later.";
 const DOWNLOAD_FAILED: &str = "The update could not be downloaded and its signature verified. Check for updates and try again.";
-const INSTALL_FAILED: &str = "The update could not be installed. Restart Axial before continuing.";
+const INSTALL_FAILED: &str = "The installation could not be confirmed. Restart Axial and check its version before trying again.";
 const INTERRUPTED: &str = "The update operation did not settle. Restart remains blocked until application work is settled.";
 
 /// Called during native setup, before the main window accepts update commands.
@@ -52,7 +55,20 @@ pub fn configure(
             .map_err(|_| CONFIG_REQUIRED)?;
         let target = updater_target().ok_or(CONFIG_REQUIRED)?;
         let updater = build_updater(app, &target).map_err(|_| CONFIG_REQUIRED)?;
+        #[cfg(target_os = "linux")]
+        let path = std::path::PathBuf::from(app.env().appimage.ok_or(CONFIG_REQUIRED)?);
+        #[cfg(target_os = "macos")]
+        let path = tauri::process::current_binary(&app.env()).map_err(|_| CONFIG_REQUIRED)?;
+        // Tauri reports App for standalone Mac executables as well.
+        #[cfg(target_os = "macos")]
+        if !path.ends_with("Contents/MacOS/axial-desktop") {
+            return Err(CONFIG_REQUIRED);
+        }
+        #[cfg(unix)]
+        let image = axial_fs::InstalledImage::capture(&path).map_err(|_| CONFIG_REQUIRED)?;
         let adapter = NativeUpdates {
+            #[cfg(unix)]
+            image: Arc::new(image),
             updater: Arc::new(updater),
             target,
             tasks,
@@ -135,12 +151,15 @@ struct Packages {
 
 /// Only `download_verified` constructs this; its bytes never leave the native owner.
 struct VerifiedPackage {
+    #[cfg(windows)]
     update: Update,
     bytes: Vec<u8>,
 }
 
 #[derive(Clone)]
 struct NativeUpdates {
+    #[cfg(unix)]
+    image: Arc<axial_fs::InstalledImage>,
     updater: Arc<Updater>,
     target: String,
     tasks: TaskOwner,
@@ -283,9 +302,22 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .take()
                     .ok_or(UpdateError::NotReady)?;
                 installation.started = true;
-                let result =
-                    tokio::task::spawn_blocking(move || package.update.install(&package.bytes))
-                        .await;
+                let result = tokio::task::spawn_blocking(move || {
+                    #[cfg(windows)]
+                    return package.update.install(&package.bytes);
+                    #[cfg(target_os = "linux")]
+                    {
+                        if !package.bytes.starts_with(b"\x7fELF")
+                            || package.bytes.get(8..11) != Some(b"AI\x02")
+                        {
+                            return Err(std::io::ErrorKind::InvalidData.into());
+                        }
+                        native.image.replace_executable(&package.bytes)
+                    }
+                    #[cfg(target_os = "macos")]
+                    native.image.replace_bundle(&package.bytes, valid_bundle)
+                })
+                .await;
                 let result = match result {
                     Ok(result) => {
                         installation.finish()?;
@@ -321,6 +353,26 @@ impl NativeUpdateAdapter for NativeUpdates {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn valid_bundle(path: &std::path::Path) -> bool {
+    use core_foundation::url::CFURL;
+    use security_framework::os::macos::code_signing::{Flags, SecStaticCode};
+    let Some(url) = CFURL::from_path(path, true) else {
+        return false;
+    };
+    let Ok(requirement) = r#"identifier "com.killedoxygen.axial""#.parse() else {
+        return false;
+    };
+    SecStaticCode::from_path(&url, Flags::NONE)
+        .and_then(|code| {
+            code.check_validity(
+                Flags::NO_NETWORK_ACCESS | Flags::CHECK_NESTED_CODE | Flags::STRICT_VALIDATE,
+                &requirement,
+            )
+        })
+        .is_ok()
+}
+
 /// Once shutdown is prepared, errors before the installer starts have no native
 /// effect to join. After it starts, only its actual return can release the fence.
 struct InstallationSettlement {
@@ -351,11 +403,13 @@ fn validate_release(update: &Update, target: &str) -> Result<(), UpdateError> {
         .get("platforms")
         .and_then(|value| value.get(target));
     if update.target != target
-        || selected.is_none()
+        || selected.and_then(|slot| slot["url"].as_str()) != Some(update.download_url.as_str())
+        || selected.and_then(|slot| slot["signature"].as_str()) != Some(&update.signature)
         || update.download_url.scheme() != "https"
         || !update.download_url.username().is_empty()
         || update.download_url.password().is_some()
         || update.signature.trim().is_empty()
+        || update.signature.len() > 8192
         || update.raw_json.get("notes_url").is_some_and(|value| {
             value.as_str().is_none_or(|url| {
                 !tauri::Url::parse(url).is_ok_and(|url| {
@@ -410,6 +464,7 @@ async fn download_verified(
             if received > MAX_PACKAGE_BYTES || total.is_some_and(|total| total > MAX_PACKAGE_BYTES)
             {
                 let _ = limit.try_send(());
+                return;
             }
             service.progress(attempt, received, total);
         },
@@ -421,12 +476,36 @@ async fn download_verified(
         result = download => result.map_err(|_| UpdateError::Failed(DOWNLOAD_FAILED.into())),
     };
     let bytes = result?;
-    if bytes.len() as u64 > MAX_PACKAGE_BYTES {
+    if exceeded.try_recv().is_ok() || bytes.len() as u64 > MAX_PACKAGE_BYTES {
         return Err(UpdateError::Failed(
             "The update package exceeds the supported size.".into(),
         ));
     }
-    Ok(VerifiedPackage { update, bytes })
+    // Tauri authenticates this exact comment and checks its version. Bind the
+    // verified bytes to the OS and CPU as well, even if a feed swaps its slots.
+    let signature = STANDARD.decode(&update.signature).ok().and_then(|bytes| {
+        minisign_verify::Signature::decode(std::str::from_utf8(&bytes).ok()?).ok()
+    });
+    let version = &update.version;
+    let name = match update.target.as_str() {
+        "axial-darwin-aarch64" => format!("axial-macos-arm64-{version}.app.tar.gz"),
+        "axial-darwin-x86_64" => format!("axial-macos-amd64-{version}.app.tar.gz"),
+        "axial-linux-x86_64" => format!("axial-linux-amd64-{version}.AppImage"),
+        "axial-windows-x86_64" => format!("axial-windows-amd64-{version}-setup.exe"),
+        _ => return Err(UpdateError::Failed(CONFIG_REQUIRED.into())),
+    };
+    if !signature.is_some_and(|sig| {
+        sig.trusted_comment()
+            .split_once('\t')
+            .is_some_and(|(_, fields)| fields == format!("file:{name}\tversion:{version}"))
+    }) {
+        return Err(UpdateError::Failed(DOWNLOAD_FAILED.into()));
+    }
+    Ok(VerifiedPackage {
+        #[cfg(windows)]
+        update,
+        bytes,
+    })
 }
 
 struct AttemptGuard {
@@ -464,12 +543,12 @@ mod tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // RFC 8032's published first test key. It is never a configured release key.
+    // Disposable Tauri test key. Only the public half is retained.
     // The bytes below are inert text, not an executable or installable package.
     const PAYLOAD: &[u8] = b"Axial updater fixture only; not an installable package.\n";
-    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IFJGQyA4MDMyIHRlc3Qga2V5LCBuZXZlciBhIHJlbGVhc2Uga2V5ClJXUUJBZ01FQlFZSENOZGFtQUdDc1FxMzFVdiswOGxrQnpvTzRYTHoycVlqSmE4Q0dtajNCMUVhCg==";
-    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QgZml4dHVyZSBvbmx5ClJXUUJBZ01FQlFZSENFemNDaVFkeUFsc0FYMTBlOXVRR2lON3MyR3RIeE1KUkwxMnNTMlVHWHB0Vmlmb3BFL29TMUs4SUJBbS8vdzNseTBmQnNTZUVxVzEyQTBkMTlqY1ZBVT0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MTcwMDAwMDAwMAlmaWxlOmZpeHR1cmUJdmVyc2lvbjo5LjkuOQovakppZ3RuT3NBT1pYQzBJeGtTN1hhSjBZOHpmd0wxRkI0ZStOOEJTdjQySHNJMHdlQzl6cmQrRUxNZnRMWHdoNHVLUFdyeGZOUjdxeDltR0pTcU1CZz09Cg==";
-    const TARGET: &str = "axial-fixture-platform";
+    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVDNEIyMkU5NkQ0ODQ0NkIKUldSclJFaHQ2U0pMWEdnVmppVGZ2TTNNWi9KV0JqLzJHQm5JNTdUU0pzZW0vTGdvRXBqeUMrcWcK";
+    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSclJFaHQ2U0pMWExsMjQ5VmpLbVVrYVBjWElRREhVSFkvanhLZG1HRU9WQ0QzTFo4OHlEL255d1VIVk5FZEVxa1RwZ0pZTG02Wm5zYkJJWHd4aDB2SHVUZWFoaE1vTHdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTMwOTM4CWZpbGU6YXhpYWwtbWFjb3MtYXJtNjQtOS45LjkuYXBwLnRhci5negl2ZXJzaW9uOjkuOS45CnhiRnNTRlFUYWdVVkRHZHFTMzdCZXQzSnJ0V05mT3djSVlSMVJtdGFvWURiUHBCVWQ1eHlrVWF2RGZFUjltSDRWbzVGV3VDSGRBUCtSZmNQRTlWU0NRPT0K";
+    const TARGET: &str = "axial-darwin-aarch64";
 
     struct Fixture {
         _app: tauri::App<tauri::test::MockRuntime>,
@@ -483,12 +562,7 @@ mod tests {
         }
     }
 
-    async fn fixture(
-        target: &str,
-        version: &str,
-        payload: &[u8],
-        signature: &str,
-    ) -> Fixture {
+    async fn fixture(target: &str, version: &str, payload: &[u8], signature: &str) -> Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let manifest = serde_json::to_vec(&json!({
@@ -510,7 +584,8 @@ mod tests {
                     request.extend_from_slice(&chunk[..count]);
                     assert!(request.len() < 16 * 1024);
                 }
-                let body = if request.starts_with(b"GET /artifact ") {
+                let interrupted = request.starts_with(b"GET /interrupted ");
+                let body = if interrupted || request.starts_with(b"GET /artifact ") {
                     &payload
                 } else {
                     &manifest
@@ -520,7 +595,12 @@ mod tests {
                     body.len()
                 );
                 socket.write_all(header.as_bytes()).await.unwrap();
-                socket.write_all(body).await.unwrap();
+                let sent = if interrupted {
+                    body.len() / 2
+                } else {
+                    body.len()
+                };
+                socket.write_all(&body[..sent]).await.unwrap();
                 socket.shutdown().await.unwrap();
             }
         });
@@ -603,16 +683,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_verifies_exact_bytes_before_native_stage_accepts_them() {
-        let fixture = fixture(
-            TARGET,
-            "9.9.9",
-            PAYLOAD,
-            SIGNATURE,
-        )
-        .await;
+    async fn interrupted_download_can_retry_and_stage_only_the_complete_signed_bytes() {
+        let fixture = fixture(TARGET, "9.9.9", PAYLOAD, SIGNATURE).await;
         let update = fixture.updater.check().await.unwrap().unwrap();
-        let (service, attempt) = download_service("9.9.9");
+        let (service, first) = download_service("9.9.9");
+        let mut interrupted = update.clone();
+        interrupted.download_url.set_path("/interrupted");
+        let failure = download_verified(interrupted, &service, first).await;
+        assert!(failure.is_err());
+        AttemptGuard::new(service.clone(), first).finish(&failure);
+        assert!(service.snapshot().flow.can_download);
+        assert_eq!(service.begin_apply(), Err(UpdateError::NotReady));
+        let attempt = service.begin_download("9.9.9").unwrap();
         let package = download_verified(update, &service, attempt).await.unwrap();
         assert_eq!(package.bytes, PAYLOAD);
         let state = Mutex::new(Packages::default());
@@ -625,19 +707,15 @@ mod tests {
 
     #[tokio::test]
     async fn bad_signature_tampered_bytes_or_relabelled_version_never_create_a_stage() {
-        for (version, payload, signature) in [
-            ("9.9.9", PAYLOAD, "invalid-signature"),
-            ("9.9.9", b"tampered".as_slice(), SIGNATURE),
-            ("99.0.0", PAYLOAD, SIGNATURE),
+        for (version, payload, signature, target) in [
+            ("9.9.9", PAYLOAD, "invalid-signature", TARGET),
+            ("9.9.9", b"tampered".as_slice(), SIGNATURE, TARGET),
+            ("99.0.0", PAYLOAD, SIGNATURE, TARGET),
+            ("9.9.9", PAYLOAD, SIGNATURE, "axial-darwin-x86_64"),
         ] {
-            let fixture = fixture(
-                TARGET,
-                version,
-                payload,
-                signature,
-            )
-            .await;
-            let update = fixture.updater.check().await.unwrap().unwrap();
+            let fixture = fixture(TARGET, version, payload, signature).await;
+            let mut update = fixture.updater.check().await.unwrap().unwrap();
+            update.target = target.into();
             let (service, attempt) = download_service(version);
             let guard = AttemptGuard::new(service.clone(), attempt);
             let result = download_verified(update, &service, attempt).await;
@@ -650,13 +728,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_release_for_another_platform_is_not_an_available_update() {
-        let fixture = fixture(
-            "axial-other-platform",
-            "9.9.9",
-            PAYLOAD,
-            SIGNATURE,
-        )
-        .await;
+        let fixture = fixture("axial-other-platform", "9.9.9", PAYLOAD, SIGNATURE).await;
         assert!(matches!(
             fixture.updater.check().await,
             Err(tauri_plugin_updater::Error::TargetNotFound(_))
@@ -665,15 +737,14 @@ mod tests {
 
     #[tokio::test]
     async fn release_notes_preserve_only_a_valid_https_entrypoint() {
-        let fixture = fixture(
-            TARGET,
-            "9.9.9",
-            PAYLOAD,
-            SIGNATURE,
-        )
-        .await;
+        let fixture = fixture(TARGET, "9.9.9", PAYLOAD, SIGNATURE).await;
         let mut update = fixture.updater.check().await.unwrap().unwrap();
         update.download_url = "https://example.invalid/release/package".parse().unwrap();
+        assert!(validate_release(&update, TARGET).is_err());
+        update.raw_json["platforms"][TARGET]["url"] = json!(update.download_url);
+        update.raw_json["platforms"][TARGET]["signature"] = json!("swapped");
+        assert!(validate_release(&update, TARGET).is_err());
+        update.raw_json["platforms"][TARGET]["signature"] = json!(SIGNATURE);
         assert!(validate_release(&update, TARGET).is_ok());
         assert_eq!(notes_url(&update), "");
         for value in [
@@ -691,13 +762,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_verified_completion_cannot_replace_a_newer_download() {
-        let fixture = fixture(
-            TARGET,
-            "9.9.9",
-            PAYLOAD,
-            SIGNATURE,
-        )
-        .await;
+        let fixture = fixture(TARGET, "9.9.9", PAYLOAD, SIGNATURE).await;
         let update = fixture.updater.check().await.unwrap().unwrap();
         let (service, first) = download_service("9.9.9");
         let package = download_verified(update, &service, first).await.unwrap();
@@ -716,13 +781,7 @@ mod tests {
 
     #[tokio::test]
     async fn apply_rejection_before_installation_releases_the_shutdown_fence() {
-        let fixture = fixture(
-            TARGET,
-            "9.9.9",
-            PAYLOAD,
-            SIGNATURE,
-        )
-        .await;
+        let fixture = fixture(TARGET, "9.9.9", PAYLOAD, SIGNATURE).await;
         let update = fixture.updater.check().await.unwrap().unwrap();
         let (service, attempt) = download_service("9.9.9");
         let package = download_verified(update, &service, attempt).await.unwrap();
@@ -731,6 +790,10 @@ mod tests {
         service.failed(attempt, "The download attempt was cancelled.");
         let (_directory, lifecycle, tasks) = lifecycle_fixture().await;
         let native = NativeUpdates {
+            #[cfg(unix)]
+            image: Arc::new(
+                axial_fs::InstalledImage::capture(&std::env::current_exe().unwrap()).unwrap(),
+            ),
             updater: fixture.updater.clone(),
             target: TARGET.into(),
             tasks,

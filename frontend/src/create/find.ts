@@ -1,5 +1,5 @@
 import { useEffect } from 'preact/hooks';
-import { cachedView, catalogRevision, listViews, viewsPending } from './catalog';
+import { cachedView, listViews, viewsPending } from './catalog';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import type { LoaderKey } from './defaults';
 import { parseVersionQuery, rankVersions } from './search';
@@ -57,7 +57,6 @@ function findVersions(query: string, scope: SearchScope): VersionMatches & { rea
 
 /** `findVersions` kept current: it lists the loaders the text reaches and redraws as they arrive. Null when idle. */
 export function useVersionSearch(query: string, scope: SearchScope): VersionMatches | null {
-  catalogRevision.value;
   const found = query.trim() ? findVersions(query, scope) : null;
   const reaches = found?.reaches.join('\n') ?? '';
   useEffect(() => {

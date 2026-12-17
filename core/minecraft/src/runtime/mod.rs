@@ -79,16 +79,23 @@ pub(crate) use manifest::{
 
 pub use manifest::RuntimeSourceReceipt;
 
+fn managed_component(
+    java: &crate::launch::JavaVersion,
+) -> Result<RuntimeId, JavaRuntimeLookupError> {
+    let component = preferred_runtime_component(java);
+    if !is_known_runtime_component(&component) {
+        return Err(JavaRuntimeLookupError::UnsupportedPlatform {
+            component,
+            platform: layout::runtime_os_arch(),
+        });
+    }
+    Ok(RuntimeId::from(component))
+}
+
 pub async fn acquire_preferred_runtime_source(
     java_version: &crate::launch::JavaVersion,
 ) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let component = RuntimeId::from(preferred_runtime_component(java_version));
-    if !is_known_runtime_component(component.as_str()) {
-        return Err(JavaRuntimeLookupError::Install(
-            "preferred runtime component is not in the closed managed-runtime vocabulary"
-                .to_string(),
-        ));
-    }
+    let component = managed_component(java_version)?;
     manifest::acquire_runtime_source(&component, &layout::runtime_os_arch()).await
 }
 
@@ -97,13 +104,7 @@ pub async fn acquire_preferred_runtime_source_at_test_endpoint(
     java_version: &crate::launch::JavaVersion,
     endpoints: &crate::download::InstallTestEndpoints,
 ) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let component = RuntimeId::from(preferred_runtime_component(java_version));
-    if !is_known_runtime_component(component.as_str()) {
-        return Err(JavaRuntimeLookupError::Install(
-            "preferred runtime component is not in the closed managed-runtime vocabulary"
-                .to_string(),
-        ));
-    }
+    let component = managed_component(java_version)?;
     manifest::acquire_runtime_source_at_test_endpoint(
         &component,
         &layout::runtime_os_arch(),
@@ -166,10 +167,7 @@ use manifest::{
     validate_runtime_file_source_urls_for_test,
 };
 #[cfg(test)]
-use rosetta::{
-    MachOArm64Compatibility, RosettaRuntimeDecision, parse_mach_o_arm64_compatibility,
-    rosetta_requirement_for_managed_runtime,
-};
+use rosetta::{MachOArm64Compatibility, parse_mach_o_arm64_compatibility, rosetta_required};
 
 #[cfg(test)]
 mod tests;

@@ -46,7 +46,7 @@ async function oneFile(directory, extension) {
   return file;
 }
 
-export async function packageArtifacts({ platform, source, binary, bundleRoot, output }) {
+export async function packageArtifacts({ platform, source, binary, bundleRoot, output, sign = false }) {
   check(hostPlatform() && (platform === "windows-amd64" || platformInfo(platform).os === process.platform), "packaging_requires_supported_host");
   check(source.schema === "axial.source.v1" && source.app_id === APPLICATION_ID, "invalid_source_receipt");
   check(await executableArchitecture(binary) === platform, "binary_architecture_mismatch");
@@ -61,7 +61,6 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
     const portable = path.join(work, executableName);
     await copyFile(binary, portable);
     await chmod(portable, 0o755);
-    let updaterSource;
     for (const item of artifacts) {
       const destination = path.join(output, item.name);
       if (item.role === "portable") {
@@ -77,42 +76,36 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
             await exec("zip", ["-j", destination, portable], { timeout: 60000, maxBuffer: 8192 });
           }
         } else {
-          await exec("tar", ["-czf", destination, "-C", work, executableName], { timeout: 60000, maxBuffer: 8192 });
+          const entries = [executableName];
+          if (platform.startsWith("macos")) {
+            const helper = path.join(path.dirname(binary), "axial-keychain");
+            await regularFile(helper);
+            await copyFile(helper, path.join(work, "axial-keychain"));
+            entries.push("axial-keychain");
+          }
+          await exec("tar", ["-czf", destination, "-C", work, ...entries], { timeout: 60000, maxBuffer: 8192 });
         }
       } else if (item.role === "installer") {
         await copyFile(await oneFile(path.join(bundleRoot, "dmg"), ".dmg"), destination);
       } else if (platform.startsWith("linux")) {
-        updaterSource = await oneFile(path.join(bundleRoot, "appimage"), ".AppImage");
-        await copyFile(updaterSource, destination);
+        await copyFile(await oneFile(path.join(bundleRoot, "appimage"), ".AppImage"), destination);
         await chmod(destination, 0o755);
       } else if (platform.startsWith("windows")) {
-        updaterSource = await oneFile(path.join(bundleRoot, "nsis"), ".exe");
-        await copyFile(updaterSource, destination);
+        await copyFile(await oneFile(path.join(bundleRoot, "nsis"), ".exe"), destination);
       } else {
         const macos = path.join(bundleRoot, "macos");
-        const archives = (await readdir(macos)).filter((name) => name.endsWith(".app.tar.gz"));
-        check(archives.length <= 1, "updater_bundle_ambiguous");
-        if (archives.length === 1) {
-          updaterSource = path.join(macos, archives[0]);
-          await regularFile(updaterSource);
-          await copyFile(updaterSource, destination);
-        } else {
-          const apps = (await readdir(macos)).filter((name) => name.endsWith(".app"));
-          check(apps.length === 1 && (await lstat(path.join(macos, apps[0]))).isDirectory(), "app_bundle_missing_or_ambiguous");
-          // Unsigned candidate archive only. Signed updates use Tauri's output.
-          await exec("tar", ["-czf", destination, "-C", macos, apps[0]], { timeout: 60000, maxBuffer: 8192 });
-        }
+        const apps = (await readdir(macos)).filter((name) => name.endsWith(".app"));
+        check(apps.length === 1 && apps[0] === "Axial.app" && (await lstat(path.join(macos, apps[0]))).isDirectory(), "app_bundle_missing_or_ambiguous");
+        await exec("tar", ["-czf", destination, "-C", macos, apps[0]], {
+          env: { ...process.env, COPYFILE_DISABLE: "1" }, timeout: 120000, maxBuffer: 8192,
+        });
       }
     }
-    if (updaterSource) {
-      const signature = `${updaterSource}.sig`;
-      const info = await lstat(signature).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
-      if (info) {
-        await regularFile(signature, 8192);
-        const name = `${artifacts.find((item) => item.role === "updater").name}.sig`;
-        await copyFile(signature, path.join(output, name));
-        artifacts.push({ name, role: "updater-signature" });
-      }
+    if (sign) {
+      // The signed trusted comment must identify the final OS, CPU and version.
+      const { name } = artifacts.find((item) => item.role === "updater");
+      await exec("cargo", ["tauri", "signer", "sign", "--app-version", source.version, path.join(output, name)], { timeout: 120000 });
+      artifacts.push({ name: `${name}.sig`, role: "updater-signature" });
     }
     const files = [];
     for (const item of artifacts) {
@@ -134,5 +127,5 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
 
 main(import.meta.url, async () => {
   const o = options(process.argv.slice(2), ["platform", "source", "binary", "bundle-root", "output"]);
-  return packageArtifacts({ platform: o.platform, source: await jsonFile(o.source), binary: o.binary, bundleRoot: o["bundle-root"], output: o.output });
+  return packageArtifacts({ sign: Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH), platform: o.platform, source: await jsonFile(o.source), binary: o.binary, bundleRoot: o["bundle-root"], output: o.output });
 });

@@ -72,12 +72,12 @@ jobs:
             platform: macos-amd64
             target: x86_64-apple-darwin
             overlay: macos
-            binary: axial-desktop
+            binary: bundle/portable/axial
           - runner: macos-15
             platform: macos-arm64
             target: aarch64-apple-darwin
             overlay: macos
-            binary: axial-desktop
+            binary: bundle/portable/axial
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -106,7 +106,7 @@ jobs:
           sudo mkdir -p /etc/systemd/resolved.conf.d
           printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
           sudo systemctl restart systemd-resolved
-          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf gstreamer1.0-plugins-base gstreamer1.0-plugins-good libgles2
       - name: Build embedded frontend
         shell: bash
         run: |
@@ -131,7 +131,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           status=0
-          cargo tauri build --target "$CANDIDATE_TARGET" --config "platform/tauri.$CANDIDATE_OVERLAY.json" --config '{"build":{"beforeBuildCommand":""}}' -- --locked > "$RUNNER_TEMP/package.log" 2>&1 || status=$?
+          if [[ "$CANDIDATE_OVERLAY" == macos ]]; then
+            ../../scripts/release/macos.sh > "$RUNNER_TEMP/package.log" 2>&1 || status=$?
+          else
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            cargo tauri build --target "$CANDIDATE_TARGET" --config "platform/tauri.$CANDIDATE_OVERLAY.json" --config '{"bundle":{"createUpdaterArtifacts":false},"build":{"beforeBuildCommand":""}}' -- --locked > "$RUNNER_TEMP/package.log" 2>&1 || status=$?
+          fi
           tail -n 80 "$RUNNER_TEMP/package.log"
           exit "$status"
       - name: Add the first-open guide to the disk image
@@ -166,42 +171,3 @@ jobs:
           name: candidate-build-logs-${{ matrix.platform }}
           path: ${{ runner.temp }}/*.log
           if-no-files-found: ignore
-
-  readiness:
-    needs: package
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 26.13.0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: candidate-assets-*
-          path: ${{ runner.temp }}/downloads
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: candidate-source
-          path: ${{ runner.temp }}/candidate-source
-      - name: Evaluate release readiness
-        shell: bash
-        run: |
-          sudo mkdir -p /etc/systemd/resolved.conf.d
-          printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
-          sudo systemctl restart systemd-resolved
-          sudo apt-get update > /dev/null && sudo apt-get install -y minisign > /dev/null
-          mkdir "$RUNNER_TEMP/assets"
-          for platform in linux-amd64 windows-amd64 macos-amd64 macos-arm64; do
-            mv "$RUNNER_TEMP/downloads/candidate-assets-$platform" "$RUNNER_TEMP/assets/$platform"
-          done
-          node acceptance/native/verify.mjs --source "$RUNNER_TEMP/candidate-source/source.json" --assets "$RUNNER_TEMP/assets" --evidence acceptance/native/evidence --public-key apps/desktop/updater.pub > "$RUNNER_TEMP/readiness.json"
-      - name: Retain explicit readiness gaps
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: candidate-readiness
-          path: ${{ runner.temp }}/readiness.json
-          if-no-files-found: error

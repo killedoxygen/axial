@@ -322,19 +322,21 @@ pub(super) async fn supervise(
                 break;
             }
             if !startup_observed {
-                let (boot, has_output) = entry.startup_evidence();
-                // The retained runner accepts a boot marker at once, or a live
-                // process with ordinary output after its observation window;
-                // a silent process is stalled at that deadline.
-                if entry
-                    .telemetry
-                    .observe_startup(boot, has_output, started.elapsed())
-                {
-                    startup_observed = true;
-                    record_recency(&instance, &launched_at).await;
-                } else if deadline_passed && !has_output {
-                    ending.startup_stalled = true;
-                    break;
+                match entry.startup_evidence() {
+                    Some((boot, output))
+                        if entry
+                            .telemetry
+                            .observe_startup(boot, output, started.elapsed()) =>
+                    {
+                        startup_observed = true;
+                        record_recency(&instance, &launched_at).await;
+                    }
+                    None if deadline_passed => break,
+                    Some((false, false)) if deadline_passed => {
+                        ending.startup_stalled = true;
+                        break;
+                    }
+                    _ => {}
                 }
             }
             entry.publish(|snapshot| {
@@ -404,7 +406,7 @@ async fn settle(
     loop {
         if !startup_observed && !spawn_failed && !ending.stop_requested && !ending.startup_stalled {
             // A boot marker may arrive in output drained after the leader exit.
-            let (boot, has_output) = entry.startup_evidence();
+            let (boot, has_output) = entry.startup_evidence().unwrap_or_default();
             startup_observed = boot
                 && entry
                     .telemetry

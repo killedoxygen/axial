@@ -46,7 +46,7 @@
   line-height: 17px;
   font-variant-numeric: tabular-nums;
 }
-.cp-update-card-id span[data-tone='error'] {
+.cp-update-card-id span[data-tone='err'] {
   color: var(--err-text);
 }
 .cp-update-progress {

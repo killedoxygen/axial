@@ -23,7 +23,7 @@ export function useModImport(
 
   const add = (files: File[]): void => {
     if (busyRef.current) {
-      toast('Wait for the current mod files to finish adding.', 'error');
+      toast('Wait for the current mod files to finish adding.', 'warn');
       return;
     }
     busyRef.current = true;
@@ -37,7 +37,7 @@ export function useModImport(
         setBusy(false);
       });
   };
-  const fail = (message: string): void => toast(message, 'error');
+  const fail = (message: string): void => void toast(message, 'err');
   const drop = useContentFileDrop({ kind: 'mod', surfaceRef, enabled: !busy, onFiles: add, onError: fail });
 
   const pick = (): void => {

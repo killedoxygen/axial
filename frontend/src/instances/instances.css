@@ -104,7 +104,7 @@
 }
 .cp-cover-art > .cp-check[data-selected='true'] {
   background: var(--cp-tile-ink);
-  color: var(--cp-tile-deep);
+  color: var(--bg);
 }
 .cp-cover-art > .cp-check svg {
   width: 13px;
@@ -129,7 +129,7 @@
   height: var(--h-sm);
   border-radius: var(--rad-ctl);
   background: var(--cp-tile-ink);
-  color: var(--cp-tile-deep);
+  color: var(--bg);
   opacity: 0;
   transition: opacity var(--t-quick) var(--ease-out);
 }

@@ -2,6 +2,7 @@
 
 use axial_app::public::StatusResponse;
 use super::{
+    accounts::SelectionQuery,
     error::{ApiError, ApiResult, Extracted},
     media,
 };
@@ -101,12 +102,6 @@ struct PendingCommandQuery {
     expected_account_id: String,
     expected_selection_revision: u64,
     expected_generation: u64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SelectionQuery {
-    expected_account_id: String,
-    expected_selection_revision: u64,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]

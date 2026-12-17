@@ -1,11 +1,10 @@
 import type { Tone } from '../generated/Tone';
 import type { JSX, ComponentChildren } from 'preact';
 import type { SoundKind } from '../app/sound';
-import { Face, type Eyes, type FaceTone } from './Face';
+import { Face, type FaceTone } from './Face';
 import { glideThumb, settleWidth } from './motion';
 import { Icon, type IconName } from './Icons';
 
-/** `ok` and `info` arrive from wire view models; both read as the accent. */
 type ChipTone = Tone | 'neutral' | 'accent' | 'bare';
 type BtnVariant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger';
 type BtnSize = 'sm' | 'md' | 'lg';
@@ -158,7 +157,7 @@ export function Chip({
   icon?: IconName;
   title?: string;
 }): JSX.Element {
-  const look = tone === 'ok' || tone === 'info' ? 'accent' : tone === 'mute' ? 'neutral' : tone;
+  const look = tone === 'mute' ? 'neutral' : tone;
   const cls = `cp-chip${look !== 'neutral' ? ` cp-chip--${look}` : ''}`;
   return (
     <span class={cls} title={title}>
@@ -234,30 +233,20 @@ export function Ring({
 /** A word with the face (how it ended) or the ring (still going) beside it. */
 export function Status({
   children,
-  eyes,
   busy,
   tone,
 }: {
   children: ComponentChildren;
-  eyes?: Eyes;
   busy?: boolean;
-  tone?: 'accent' | 'warn' | 'err' | 'mute';
+  tone?: FaceTone;
 }): JSX.Element {
   return (
     <span class="cp-status" data-tone={tone}>
-      {busy ? <Ring size={14} /> : eyes && <Face eyes={eyes} />}
+      {busy ? <Ring size={14} /> : tone && <Face tone={tone} size={24} />}
       {children}
     </span>
   );
 }
-
-const NOTICE_FACE: Record<Tone, { eyes: Eyes; tone?: FaceTone }> = {
-  ok: { eyes: 'happy' },
-  info: { eyes: 'open' },
-  warn: { eyes: 'wide', tone: 'warn' },
-  err: { eyes: 'x', tone: 'err' },
-  mute: { eyes: 'open', tone: 'mute' },
-};
 
 export function Notice({
   tone = 'info',
@@ -281,7 +270,7 @@ export function Notice({
       role={role}
       aria-live={role ? undefined : 'polite'}
     >
-      <Face {...NOTICE_FACE[tone]} />
+      <Face tone={tone} />
       <div class="cp-notice-copy">
         {title != null && <strong>{title}</strong>}
         {children}
@@ -291,21 +280,21 @@ export function Notice({
   );
 }
 
-/** Nothing here: the mascot asleep, a line of what would be here, and the way to add it. `eyes="x"` when it broke. */
+/** Nothing here: the mascot asleep, a line of what would be here, and the way to add it. */
 export function Empty({
   title,
   children,
   actions,
-  eyes = 'closed',
+  tone = 'mute',
 }: {
   title: string;
   children?: ComponentChildren;
   actions?: ComponentChildren;
-  eyes?: 'closed' | 'x';
+  tone?: 'mute' | 'err';
 }): JSX.Element {
   return (
     <div class="cp-empty">
-      <Face eyes={eyes} size={84} tone={eyes === 'x' ? 'err' : 'mute'} />
+      <Face size={84} tone={tone} />
       <h2>{title}</h2>
       {children != null && <p>{children}</p>}
       {actions != null && <div class="cp-empty-actions">{actions}</div>}
@@ -511,7 +500,7 @@ export function Input({
 }): JSX.Element {
   return (
     <div class={lead ? 'cp-field cp-field--lead' : 'cp-field'} style={style} aria-invalid={invalid || undefined}>
-      {invalid ? <Face eyes="x" tone="err" /> : icon && <Icon name={icon} size={15} />}
+      {invalid ? <Face tone="err" /> : icon && <Icon name={icon} size={15} />}
       <input
         ref={inputRef}
         type={type}

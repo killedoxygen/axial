@@ -1,3 +1,13 @@
+import type { ApplicationStatus } from '../generated/ApplicationStatus';
+import type { VersionsResponse } from '../generated/VersionsResponse';
+import type { ListResponse } from '../generated/ListResponse';
+import type { VersionScanViewModel } from '../generated/VersionScanViewModel';
+import type { CreateOption } from '../generated/CreateOption';
+import type { CreateVersionRow } from '../generated/CreateVersionRow';
+import type { PresetOption } from '../generated/PresetOption';
+import type { CreateView } from '../generated/CreateView';
+import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
+import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
 import { modBaseName } from '../instances/detail/mod-actions';
 import type { ConfigView } from '../generated/ConfigView';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
@@ -39,135 +49,18 @@ interface MockRequest {
   searchParams: URLSearchParams;
 }
 
-interface StatusResponse {
-  status: string;
-  warnings: string[];
-  setup_required: boolean;
-  app_name: string;
-  version: string;
-  dev_mode: boolean;
-}
-
-interface VersionsResponse {
-  versions: VersionEntry[];
-  scan_state: ScanState;
-}
-
-interface InstancesResponse {
-  instances: EnrichedInstance[];
-  last_instance_id: string | null;
-  scan_state: ScanState;
-}
-
 type InstanceFixture = Omit<EnrichedInstance, 'java_selection'>;
 
-// Reviewed override identities from core/minecraft/src/runtime/discovery.rs.
+// Reviewed override identities from core/minecraft/src/launch/mod.rs.
 const javaComponents: readonly string[] = [
   'java-runtime-epsilon',
   'java-runtime-delta',
   'java-runtime-gamma',
+  'java-runtime-gamma-snapshot',
   'java-runtime-beta',
   'java-runtime-alpha',
   'jre-legacy',
 ];
-
-interface CreateOption {
-  id: string;
-  label: string;
-  enabled: boolean;
-  disabled_reason?: string | null;
-}
-
-interface CreateVersionRow {
-  source_id: string;
-  selection_id: string;
-  minecraft_version_id: string;
-  display_name: string;
-  hint?: string | null;
-  channel: string;
-  tags: CreateVersionTag[];
-  download_state: string;
-  create_enabled: boolean;
-  disabled_reason?: string | null;
-}
-
-interface CreateVersionTag {
-  id: string;
-  label: string;
-}
-
-interface CreatePresetOption {
-  id: string;
-  label: string;
-  detail: string;
-  default: boolean;
-  disabled_reason?: string | null;
-}
-
-interface CreateOptimizeOption {
-  id: string;
-  label: string;
-  detail: string;
-  default_enabled: boolean;
-}
-
-interface CreateInstanceViewResponse {
-  sources: CreateOption[];
-  channels: CreateOption[];
-  versions: CreateVersionRow[];
-  preset_options: CreatePresetOption[];
-  optimize_option: CreateOptimizeOption;
-  defaults: {
-    source_id: string;
-    channel_id: string;
-    jvm_preset_id: string;
-    max_memory_mb?: number | null;
-    window_width?: number | null;
-    window_height?: number | null;
-  };
-  notices: [];
-}
-
-interface CreateLoaderBuildsViewResponse {
-  source_id: string;
-  minecraft_version_id: string;
-  auto: {
-    selection_id: string;
-    label: string;
-    detail: string;
-    enabled: boolean;
-    disabled_reason: string | null;
-  };
-  builds: Array<{
-    selection_id: string;
-    build_id: string;
-    label: string;
-    channel_id: string;
-    channel_label: string;
-    recommended: boolean;
-    installed: boolean;
-    enabled: boolean;
-    disabled_reason?: string | null;
-  }>;
-}
-
-interface CreateInstanceResponse extends EnrichedInstance {
-  install_queue?: InstallQueueStateResponse;
-  view_model: {
-    state_id: 'created';
-    tone: 'success';
-    title: 'Instance created';
-    summary: string;
-    detail: null;
-  };
-}
-
-interface ScanState {
-  state_id: string;
-  label: string;
-  degraded: boolean;
-  detail?: string;
-}
 
 interface ApiError extends Error {
   name: 'ApiError';
@@ -223,7 +116,7 @@ let configFixture: ConfigView = {
   music_track: 0,
 };
 
-const scanState: ScanState = {
+const scanState: VersionScanViewModel = {
   state_id: 'ready',
   label: 'Versions ready',
   degraded: false,
@@ -1286,11 +1179,9 @@ const handlers: Record<string, Handler> = {
     }
     return configFixture;
   },
-  'GET /status': (): StatusResponse => ({
-    status: 'ok',
+  'GET /status': (): ApplicationStatus => ({
     warnings: [],
     setup_required: false,
-    app_name: 'Axial',
     version: 'mock-dev',
     dev_mode: true,
   }),
@@ -1308,13 +1199,12 @@ const handlers: Record<string, Handler> = {
     versions: versionFixtures,
     scan_state: scanState,
   }),
-  'GET /instances': (): InstancesResponse => ({
+  'GET /instances': (): ListResponse => ({
     instances: instanceFixtures.map(publicInstance),
     last_instance_id: lastInstanceId,
-    scan_state: scanState,
   }),
-  'GET /instances/create-view': (_body, _path, request): CreateInstanceViewResponse => createInstanceView(request),
-  'GET /instances/create-view/loader-builds': (_body, _path, request): CreateLoaderBuildsViewResponse =>
+  'GET /instances/create-view': (_body, _path, request): CreateView => createInstanceView(request),
+  'GET /instances/create-view/loader-builds': (_body, _path, request): CreateLoaderBuildsView =>
     createLoaderBuildsView(request),
   'POST /instances': (body): CreateInstanceResponse => createInstance(body),
   'POST /instances/modpack': (body): CreateInstanceResponse => {
@@ -1364,8 +1254,8 @@ const handlers: Record<string, Handler> = {
   'PUT /instances/{id}': (body, path) => updateInstance(instanceIdFromPath(path), body),
   'GET /java': () => ({
     runtimes: [
-      { path: '/mock/java/21/bin/java', component: 'java-runtime-delta-21', source: 'managed' },
-      { path: '/mock/java/17/bin/java', component: 'java-runtime-gamma-17', source: 'system' },
+      { path: '/mock/java/21/bin/java', component: 'java-runtime-delta', source: 'managed' },
+      { path: '/mock/java/17/bin/java', component: 'java-runtime-gamma', source: 'managed' },
     ],
   }),
   'GET /update': () => mockUpdateInfo(),
@@ -1724,15 +1614,17 @@ function updateFlag(encodedKey: string, body: unknown): FlagsResponse {
   return flagsResponse();
 }
 
-function createInstanceView(request: MockRequest | undefined): CreateInstanceViewResponse {
+function createInstanceView(request: MockRequest | undefined): CreateView {
   const requestedSource = request?.searchParams.get('source')?.trim() || 'vanilla';
   const sourceId = createSourceOptions().some((option) => option.id === requestedSource) ? requestedSource : 'vanilla';
   return {
     sources: createSourceOptions(),
     channels: [
-      { id: 'release', label: 'Release', enabled: true },
-      { id: 'snapshot', label: 'Snapshot', enabled: true },
+      { id: 'stable', label: 'Stable', enabled: true },
+      { id: 'preview', label: 'Preview', enabled: true },
+      { id: 'experimental', label: 'Experimental', enabled: true },
       { id: 'legacy', label: 'Legacy', enabled: true },
+      { id: 'unknown', label: 'Other', enabled: true },
     ],
     versions: createVersionRows().filter((row) => row.source_id === sourceId),
     preset_options: createPresetOptions(),
@@ -1743,9 +1635,9 @@ function createInstanceView(request: MockRequest | undefined): CreateInstanceVie
       default_enabled: true,
     },
     defaults: {
-      source_id: 'vanilla',
-      channel_id: 'release',
-      jvm_preset_id: '',
+      source_id: sourceId,
+      channel_id: 'stable',
+      jvm_preset_id: configFixture.jvm_preset,
       max_memory_mb: configFixture.max_memory_mb,
       window_width: configFixture.window_width,
       window_height: configFixture.window_height,
@@ -1754,7 +1646,7 @@ function createInstanceView(request: MockRequest | undefined): CreateInstanceVie
   };
 }
 
-function createLoaderBuildsView(request: MockRequest | undefined): CreateLoaderBuildsViewResponse {
+function createLoaderBuildsView(request: MockRequest | undefined): CreateLoaderBuildsView {
   const sourceId = request?.searchParams.get('source')?.trim() ?? '';
   const minecraftVersion = request?.searchParams.get('minecraft_version')?.trim() ?? '';
   if (sourceId !== FABRIC_COMPONENT_ID) {
@@ -1811,7 +1703,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
     window_width: finiteNumber(body.window_width),
     window_height: finiteNumber(body.window_height),
     jvm_preset: typeof body.jvm_preset_id === 'string' ? body.jvm_preset_id : '',
-    performance_mode: body.auto_optimize === false ? '' : 'managed',
+    auto_optimize: body.auto_optimize !== false,
     icon: typeof body.icon === 'string' ? body.icon : '',
     accent: typeof body.accent === 'string' ? body.accent : '',
     version_display: selection.versionDisplay,
@@ -1824,7 +1716,7 @@ function createInstance(body: unknown): CreateInstanceResponse {
     ...publicInstance(created),
     view_model: {
       state_id: 'created',
-      tone: 'success',
+      tone: 'ok',
       title: 'Instance created',
       summary: `Created ${created.name}`,
       detail: null,
@@ -1840,19 +1732,16 @@ function createSourceOptions(): CreateOption[] {
       id: 'net.minecraftforge',
       label: 'Forge',
       enabled: false,
-      disabled_reason: 'Not included in mock fixtures.',
     },
     {
       id: 'net.neoforged',
       label: 'NeoForge',
       enabled: false,
-      disabled_reason: 'Not included in mock fixtures.',
     },
     {
       id: 'org.quiltmc.quilt-loader',
       label: 'Quilt',
       enabled: false,
-      disabled_reason: 'Not included in mock fixtures.',
     },
   ];
 }
@@ -1861,15 +1750,13 @@ function createVersionRows(): CreateVersionRow[] {
   const vanillaRows = versionFixtures
     .filter((version) => !version.loader)
     .map((version): CreateVersionRow => {
-      const channel = version.lifecycle.channel === 'legacy' ? 'legacy' : 'release';
       return {
         source_id: 'vanilla',
         selection_id: `vanilla|${version.id}`,
         minecraft_version_id: version.id,
         display_name: version.minecraft_meta.display_name || version.id,
         hint: version.minecraft_meta.display_hint || null,
-        channel,
-        tags: [{ id: 'release', label: 'Release' }],
+        channel: version.lifecycle.channel,
         download_state: version.installed ? 'full' : 'none',
         create_enabled: true,
         disabled_reason: null,
@@ -1883,11 +1770,7 @@ function createVersionRows(): CreateVersionRow[] {
       minecraft_version_id: MOCK_FABRIC_MC_VERSION,
       display_name: MOCK_FABRIC_MC_VERSION,
       hint: null,
-      channel: 'release',
-      tags: [
-        { id: 'stable', label: 'Stable' },
-        { id: 'recommended', label: 'Recommended' },
-      ],
+      channel: 'stable',
       download_state: 'full',
       create_enabled: true,
       disabled_reason: null,
@@ -1898,8 +1781,7 @@ function createVersionRows(): CreateVersionRow[] {
       minecraft_version_id: MOCK_FABRIC_MC_ALT,
       display_name: MOCK_FABRIC_MC_ALT,
       hint: null,
-      channel: 'release',
-      tags: [{ id: 'stable', label: 'Stable' }],
+      channel: 'stable',
       download_state: 'none',
       create_enabled: true,
       disabled_reason: null,
@@ -1907,28 +1789,25 @@ function createVersionRows(): CreateVersionRow[] {
   ];
 }
 
-function createPresetOptions(): CreatePresetOption[] {
+function createPresetOptions(): PresetOption[] {
   return [
     {
       id: '',
       label: 'Auto',
       detail: 'Axial picks safe JVM flags automatically.',
       default: true,
-      disabled_reason: null,
     },
     {
       id: 'smooth',
       label: 'Smooth',
       detail: 'Balances throughput and steady frame times.',
       default: false,
-      disabled_reason: null,
     },
     {
       id: 'performance',
       label: 'Performance',
       detail: 'Pushes higher throughput on modern hardware.',
       default: false,
-      disabled_reason: null,
     },
   ];
 }

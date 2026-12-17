@@ -32,7 +32,7 @@ export const musicStateVersion = signal(0);
 export const musicError = signal<string | null>(null);
 
 function playbackFailed(): void {
-  if (!musicError.value) toast('Could not load background music. Try again.', 'error');
+  if (!musicError.value) toast('Could not load background music. Try again.', 'err');
   musicError.value = 'Could not load background music. Try again.';
   Music.ready = false;
   notifyMusicState();
@@ -163,7 +163,7 @@ export const Music = {
         if (this.enabled && !suppressed) void this.play();
         else this.stop();
         this.syncUI();
-        toast('Failed to save music preferences', 'error');
+        toast('Failed to save music preferences', 'err');
       }
     })();
   },

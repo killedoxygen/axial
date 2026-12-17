@@ -49,7 +49,6 @@ export async function createEach(packs: StagedPack[], extras: TrayItem[]): Promi
       icon: defaultIconFor((target.loader ?? 'vanilla') as LoaderKey),
       accent: config.value?.theme ?? '',
       modpack: { canonicalId: target.canonical_id, versionId: target.version_id },
-      stay: true,
     });
     if (!result.ok || !result.instance) continue;
     made.push(item);

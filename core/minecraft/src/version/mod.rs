@@ -992,7 +992,7 @@ mod tests {
         };
 
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-        drop(writer);
+        drop((writer, operation, library_root));
         fs::remove_dir_all(&mc_dir).expect("remove temp test dir");
     }
 

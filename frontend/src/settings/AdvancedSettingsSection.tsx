@@ -33,7 +33,7 @@ export function AdvancedSettingsSection(): JSX.Element {
       toast('Saved');
     } catch (err) {
       setTelemetryEnabled(savedTelemetry);
-      toast(`Could not save anonymous usage stats setting: ${errMessage(err)}`, 'error');
+      toast(`Could not save anonymous usage stats setting: ${errMessage(err)}`, 'err');
     } finally {
       setSavingTelemetry(false);
     }
@@ -64,7 +64,7 @@ export function AdvancedSettingsSection(): JSX.Element {
     } catch (err) {
       resetInFlight.current = false;
       setResetting(false);
-      toast(`Reset could not complete: ${errMessage(err)}`, 'error');
+      toast(`Reset could not complete: ${errMessage(err)}`, 'err');
     }
   };
 

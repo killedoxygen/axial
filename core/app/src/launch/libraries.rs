@@ -545,6 +545,7 @@ pub(super) mod tests {
         0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
     ];
 
+    #[cfg(unix)]
     pub(in crate::launch) fn prepare_abc_copy(
         game: ScopedDirectory,
         source: ManagedLibraryFile,
@@ -718,7 +719,7 @@ pub(super) mod tests {
             let fixture = fixture();
             let library = fixture._library.admit().unwrap().managed_library().unwrap();
             let directory = lib_directory(&fixture.retention).unwrap();
-            let original = copy(&fixture, &directory).unwrap();
+            drop(copy(&fixture, &directory).unwrap());
             let mut ran = false;
             let result = observe_preparation(&library, &fixture.retention.game, || {
                 ran = true;
@@ -788,7 +789,6 @@ pub(super) mod tests {
                     b"user"
                 );
             }
-            drop(original);
         }
     }
 

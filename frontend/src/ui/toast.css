@@ -5,72 +5,137 @@
   z-index: 1250;
   display: flex;
   flex-direction: column-reverse;
-  /* A definite width: sized to its content, the stack grew as wide as the longest unwrapped message and left its toasts adrift from the corner. */
-  align-items: flex-end;
   gap: 8px;
-  width: min(420px, 100vw - 40px);
+  width: min(348px, 100vw - 52px);
+  max-height: calc(100vh - 64px);
   pointer-events: none;
 }
 .cp-toast {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-rows: minmax(0, 1fr);
   align-items: center;
-  gap: 9px;
-  box-sizing: border-box;
-  min-width: min(280px, 100%);
-  max-width: 100%;
-  min-height: 36px;
-  padding: 4px 4px 4px 10px;
-  font-size: 13px;
-  line-height: 1.35;
+  gap: 5px 12px;
+  padding: 8px 10px 8px 17px;
+  min-height: 48px;
   pointer-events: auto;
-  transform-origin: right center;
-  --enter-y: 12px;
-  --enter-scale: 0.96;
-  animation: cp-enter var(--t-move) var(--ease-spring) backwards;
+  transition-property: none;
+  transform-origin: bottom right;
+  --enter-y: 8px;
+  --enter-scale: 0.98;
+  animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }
-.cp-toast-msg {
-  flex: 1;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-weight: 500;
-  overflow-wrap: break-word;
+/* Opposite edges can share the same gap. The stack grows upwards. */
+.cp-toast[data-edge='top'] {
+  margin-top: 22px;
 }
-/* A notice with more to say: headline, a quieter line, then its actions, all in the copy's column. */
-.cp-toast--full {
-  align-items: start;
-  width: 360px;
-  padding: 12px 6px 12px 12px;
+.cp-toast[data-edge='bottom'] {
+  margin-bottom: 22px;
 }
-.cp-toast--full > .cp-face {
-  margin-top: 1px;
+.cp-toast[data-edge='top'] + .cp-toast[data-edge='bottom'] {
+  margin-bottom: 0;
 }
-.cp-toast--full > .cp-ibtn {
-  margin-top: -5px;
+.cp-toast-art {
+  position: absolute;
 }
-.cp-toast-copy {
-  flex: 1;
-  min-width: 0;
+.cp-toast[data-edge='top'] .cp-toast-art {
+  inset: -22px auto auto 21px;
 }
-.cp-toast-copy strong {
+.cp-toast[data-edge='bottom'] .cp-toast-art {
+  inset: auto 24px -22px auto;
+  rotate: 180deg;
+}
+.cp-toast[data-edge='bottom'] .cp-face {
+  transform: rotate(-9deg);
+}
+.cp-toast[data-edge='left'] .cp-toast-art {
+  inset: 50% auto auto -28px;
+  translate: 0 -50%;
+  rotate: -90deg;
+}
+.cp-toast[data-edge='left'] .cp-face {
+  transform: translate(-1px, -1px) rotate(14deg);
+}
+/* The card hides the head until it clears the edge. The tilt settles a little later. */
+.cp-toast-head {
   display: block;
-  font-weight: 650;
+  clip-path: inset(-8px -8px -5px);
+  animation: cp-clear-edge var(--t-quick) ease-in-out 245ms backwards;
 }
-.cp-toast-copy p {
-  margin: 2px 0 0;
-  color: var(--text-dim);
-  font-size: 12.5px;
-  line-height: 1.45;
+.cp-toast-head .cp-face {
+  animation:
+    cp-peek var(--t-size) cubic-bezier(0.27, 0.49, 0.28, 1.16) 115ms backwards,
+    cp-lean var(--t-size) cubic-bezier(0.32, 0.08, 0.23, 1.08) var(--t-quick) backwards;
+}
+@keyframes cp-peek {
+  from {
+    translate: -3px 28px;
+  }
+}
+@keyframes cp-lean {
+  from {
+    rotate: 11deg;
+  }
+}
+@keyframes cp-clear-edge {
+  from {
+    clip-path: inset(-8px -8px 4px);
+  }
+}
+.cp-toast-paw {
+  position: absolute;
+  bottom: -2px;
+  left: 3px;
+  width: 8px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 5px;
+  box-shadow: 0 0 0 2px var(--pop);
+  --enter-y: -3px;
+  --enter-scale: 0.5;
+  animation: cp-enter var(--t-quick) var(--ease-out) 70ms backwards;
+}
+.cp-toast-paw:last-child {
+  left: 27px;
+  animation-delay: 115ms;
+}
+.cp-toast[data-leaving] {
+  animation-delay: var(--t-quick) !important;
+}
+.cp-toast[data-leaving] .cp-toast-head {
+  animation: cp-clear-edge var(--t-press) ease-in-out reverse both !important;
+}
+.cp-toast[data-leaving] .cp-face {
+  animation:
+    cp-peek var(--t-pop) cubic-bezier(0.36, 0.15, 0.73, 1) reverse both,
+    cp-lean var(--t-quick) ease-in-out reverse both !important;
+}
+.cp-toast[data-leaving] .cp-toast-paw {
+  animation: cp-leave var(--t-press) var(--ease-in) 130ms both !important;
+}
+.cp-toast[data-leaving] .cp-toast-paw:last-child {
+  animation-delay: 90ms !important;
+}
+.cp-toast > .cp-ibtn {
+  grid-area: 1 / 2;
+}
+.cp-toast .cp-notice-copy {
+  max-height: 100%;
+  padding-block: 5px;
+  overflow: auto;
+  user-select: text;
+}
+.cp-toast .cp-notice-copy p {
+  margin-top: 3px;
+}
+.cp-toast:has(.cp-toast-actions) {
+  min-height: 82px;
 }
 .cp-toast-actions {
+  grid-column: 1 / -1;
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  margin-top: 10px;
-}
-/* The quiet action lines its words up with the copy above it. */
-.cp-toast-actions .cp-btn--ghost {
-  color: var(--text-dim);
+  margin-bottom: 5px;
 }

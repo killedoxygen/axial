@@ -67,6 +67,7 @@ impl StatusResponse {
 /// What the shell needs before its first view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct ApplicationStatus {
+    pub version: &'static str,
     pub dev_mode: bool,
     pub setup_required: bool,
     pub warnings: Vec<&'static str>,

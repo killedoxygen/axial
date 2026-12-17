@@ -6,12 +6,11 @@ import {
   actionUnavailableMessage,
   createOfflineAccount,
   microsoftSignInAvailable,
-  refreshMicrosoftAuth,
   removeAccount,
   renameOfflineAccount,
   selectAccount,
   signInWithMicrosoftAccount,
-  syncMinecraftProfile,
+  updateMicrosoftAccount,
 } from './state';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { Icon } from '../ui/Icons';
@@ -42,18 +41,19 @@ export function accountMenuItems(account: AccountView): ContextMenuItem[] {
     ];
   }
   const items: ContextMenuItem[] = [];
+  const revision = accountsSnapshot.value.selection_revision;
   if (account.active && actionEnabled(account.profile_sync_action)) {
     items.push({
       icon: 'refresh',
       label: account.profile_sync_action.label || 'Sync Minecraft profile',
-      onSelect: () => void syncMinecraftProfile(),
+      onSelect: () => void updateMicrosoftAccount('sync-profile', account, revision),
     });
   }
   if (account.active && actionEnabled(account.refresh_action)) {
     items.push({
       icon: 'refresh',
       label: account.refresh_action.label || 'Refresh Microsoft sign-in',
-      onSelect: () => void refreshMicrosoftAuth(),
+      onSelect: () => void updateMicrosoftAccount('refresh-auth', account, revision),
     });
   }
   if (microsoftSignInAvailable()) {

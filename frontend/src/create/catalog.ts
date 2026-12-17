@@ -3,44 +3,41 @@ import { createView } from './api';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateSourceId } from './versions';
 
-/* The last good create view per loader, kept for the session: lists drawn from it appear at once while a fresh
-   copy loads, and a search can read every loader it names. */
 const views = new Map<CreateSourceId, CreateView>();
-const listing = new Set<CreateSourceId>();
-
-/** Moves whenever a view arrives or a listing settles; read it to be redrawn with the catalog. */
-export const catalogRevision = signal(0);
+const listing = new Map<CreateSourceId, Promise<CreateView>>();
+const revision = signal(0);
 
 export function cachedView(source: CreateSourceId): CreateView | null {
+  revision.value;
   return views.get(source) ?? null;
 }
 
-export function storeView(source: CreateSourceId, view: CreateView): void {
-  views.set(source, view);
-  catalogRevision.value += 1;
+/** Search, the create card and version filters share one in-flight listing per source. */
+export function fetchView(source: CreateSourceId): Promise<CreateView> {
+  const pending = listing.get(source);
+  if (pending) return pending;
+  const request = createView(source)
+    .then((view) => {
+      views.set(source, view);
+      return view;
+    })
+    .finally(() => {
+      listing.delete(source);
+      revision.value++;
+    });
+  listing.set(source, request);
+  revision.value++;
+  return request;
 }
 
-export async function fetchView(source: CreateSourceId): Promise<CreateView> {
-  const view = await createView(source);
-  storeView(source, view);
-  return view;
-}
-
-/** Lists the loaders not yet cached, in the background. One that cannot be listed just stays absent. */
 export function listViews(sources: readonly CreateSourceId[]): void {
   for (const source of sources) {
-    if (views.has(source) || listing.has(source)) continue;
-    listing.add(source);
-    catalogRevision.value += 1;
-    fetchView(source)
-      .catch(() => undefined)
-      .finally(() => {
-        listing.delete(source);
-        catalogRevision.value += 1;
-      });
+    const view = views.get(source);
+    if (!view?.versions.length || view.notices.length) void fetchView(source).catch(() => undefined);
   }
 }
 
 export function viewsPending(sources: readonly CreateSourceId[]): boolean {
+  revision.value;
   return sources.some((source) => listing.has(source));
 }

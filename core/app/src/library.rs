@@ -1649,7 +1649,11 @@ mod tests {
             ),
             existing(
                 external_id.to_string(),
-                serde_json::json!(application.path().join("..")),
+                serde_json::json!(format!(
+                    "{}{}..",
+                    application.path().display(),
+                    std::path::MAIN_SEPARATOR
+                )),
             ),
             vec![b' '; MAX_STARTUP_SELECTION_BYTES as usize + 1],
         ];
@@ -2124,7 +2128,23 @@ mod tests {
         };
         stage.write_all(&native_export_png()).unwrap();
         let batch = axial_fs::TransientPublicationBatch::new(vec![stage.seal().unwrap()]).unwrap();
-        std::fs::rename(&parent, &displaced).unwrap();
+        if let Err(error) = std::fs::rename(&parent, &displaced) {
+            let unchanged =
+                parent.is_dir() && !displaced.exists() && !parent.join("saved.png").exists();
+            let result = destination.finish_publication(batch.publish_create_new());
+            drop(destination);
+            owner.try_preserve().unwrap();
+            assert!(
+                unchanged && matches!(result, NativeFilePublishOutcome::Published),
+                "{error}"
+            );
+            std::fs::rename(&parent, &displaced).unwrap();
+            assert_eq!(
+                std::fs::read(displaced.join("saved.png")).unwrap(),
+                native_export_png()
+            );
+            return;
+        }
         std::fs::create_dir(&parent).unwrap();
         std::fs::write(parent.join("saved.png"), b"replacement").unwrap();
         assert!(matches!(

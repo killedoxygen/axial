@@ -113,10 +113,7 @@ fn canonical_loader_versions_survive_reports_but_not_unstructured_logs() {
         let encoded = encode_report(&report).unwrap();
         let decoded = decode_report(&encoded).unwrap();
         assert_eq!(decoded.version_id, version);
-        assert_eq!(
-            decoded.scenario.version_id.as_deref(),
-            Some(version.as_str())
-        );
+        assert_eq!(decoded.scenario.version_id, report.scenario.version_id);
         assert_eq!(
             decoded.comparison.as_ref().unwrap().baseline.version_id,
             version
@@ -125,9 +122,8 @@ fn canonical_loader_versions_survive_reports_but_not_unstructured_logs() {
         assert_eq!(encode_report(&decoded).unwrap(), encoded);
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let store = LaunchReportStore::new(metadata).unwrap();
-        store
-            .record(decoded.clone(), &Redactor::new(vec![]))
-            .unwrap();
+        let redactor = Redactor::new(vec![]);
+        store.record(decoded.clone(), &redactor).unwrap();
         let saved = store.get(&decoded.session_id).unwrap().unwrap();
         assert_eq!(saved.version_id, version);
         assert_eq!(saved.scenario.version_id.as_deref(), Some(version.as_str()));
@@ -135,18 +131,22 @@ fn canonical_loader_versions_survive_reports_but_not_unstructured_logs() {
         next.session_id = uuid::Uuid::new_v4().to_string();
         next.recorded_at = "2026-01-01T00:00:03.000Z".into();
         next.boot_duration_ms = Some(500);
-        store.record(next.clone(), &Redactor::new(vec![])).unwrap();
+        store.record(next.clone(), &redactor).unwrap();
         let saved = store.get(&next.session_id).unwrap().unwrap();
         assert_eq!(saved.comparison.unwrap().baseline.version_id, version);
     }
 }
 
 #[test]
-fn typed_loader_versions_reject_malformed_and_encoded_sensitive_values() {
+fn typed_versions_reject_malformed_and_sensitive_values() {
     use axial_minecraft::loaders::{LoaderComponentId, installed_version_id_for};
     let canonical =
         installed_version_id_for(LoaderComponentId::Fabric, "1.20.1", "0.19.5").unwrap();
     let cases = [
+        ("1.14 Pre-Release 1 ".to_owned(), vec![]),
+        (" 1.14 Pre-Release 1".to_owned(), vec![]),
+        ("1.14\tPre-Release 1".to_owned(), vec![]),
+        ("3D Shareware v1.34".to_owned(), vec!["3D Shareware".into()]),
         ("loader-v2-bad".to_owned(), vec![]),
         (format!("{canonical}="), vec![]),
         ("abc123".repeat(12), vec![]),

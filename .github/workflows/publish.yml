@@ -8,6 +8,10 @@ on:
         description: Candidate tag that was built
         required: true
         type: string
+      evidence_sha:
+        description: Commit containing acceptance/native/evidence for this candidate, including signed manifests and source.json for a local build
+        required: true
+        type: string
       run_id:
         description: Run ID of the "Candidate artifacts" build (omit for a locally staged site)
         required: false
@@ -38,47 +42,69 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26.13.0
-      - name: Validate publication inputs
-        env:
-          RUN_ID: ${{ inputs.run_id }}
-          SITE_SHA256: ${{ inputs.site_sha256 }}
-        run: |
-          node -e 'const {RUN_ID:r,SITE_SHA256:s}=process.env; if (!((/^[1-9][0-9]*$/.test(r) && !s) || (!r && /^[a-f0-9]{64}$/.test(s)))) process.exit(1)'
-      - name: Download the locally verified site
-        if: inputs.site_sha256 != ''
+      - name: Load installed-machine observations separately from the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.evidence_sha }}
+          path: observations
+          sparse-checkout: acceptance/native/evidence
+          persist-credentials: false
+      - name: Verify the exact candidate and installed evidence before staging
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_TAG: ${{ inputs.tag }}
+          EVIDENCE_SHA: ${{ inputs.evidence_sha }}
+          RUN_ID: ${{ inputs.run_id }}
           SITE_SHA256: ${{ inputs.site_sha256 }}
         run: |
-          mkdir -p "$RUNNER_TEMP/publish/site"
-          gh release download "$CANDIDATE_TAG" -R "$GITHUB_REPOSITORY" -p site.tar.gz -D "$RUNNER_TEMP/publish"
-          printf '%s  %s/site.tar.gz\n' "$SITE_SHA256" "$RUNNER_TEMP/publish" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/publish/site.tar.gz" -C "$RUNNER_TEMP/publish/site"
-          node --input-type=module -e 'import {readFile,readdir} from "node:fs/promises"; import {PLATFORMS} from "./scripts/release/matrix.mjs"; const p=process.env.RUNNER_TEMP+"/publish/site"; const files=(await readdir(p)).sort(); if(JSON.stringify(files)!==JSON.stringify(["index.html","latest.json"])) throw Error("unexpected_site_files"); const feed=JSON.parse(await readFile(p+"/latest.json","utf8")); if(feed.version!==process.env.CANDIDATE_TAG.slice(1) || JSON.stringify(Object.keys(feed.platforms).sort())!==JSON.stringify(Object.values(PLATFORMS).map(x=>"axial-"+x.updater).sort())) throw Error("site_release_mismatch");'
-      - name: Download the candidate build
-        if: inputs.run_id != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id }}
-        run: |
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/downloads" -p 'candidate-assets-*'
-          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/downloads/candidate-source" -n candidate-source
-          mkdir "$RUNNER_TEMP/assets"
-          for platform in linux-amd64 windows-amd64 macos-amd64 macos-arm64; do
-            mv "$RUNNER_TEMP/downloads/candidate-assets-$platform" "$RUNNER_TEMP/assets/$platform"
-          done
-      - name: Verify signatures and stage the release
-        if: inputs.run_id != ''
-        env:
-          CANDIDATE_TAG: ${{ inputs.tag }}
-        run: |
-          sudo mkdir -p /etc/systemd/resolved.conf.d
-          printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
-          sudo systemctl restart systemd-resolved
-          sudo apt-get update > /dev/null && sudo apt-get install -y minisign > /dev/null
-          node -e 'const s=require(process.argv[1]); if (s.tag !== process.env.CANDIDATE_TAG || s.source_sha !== process.argv[2]) process.exit(1)' "$RUNNER_TEMP/downloads/candidate-source/source.json" "$(git rev-parse HEAD)"
-          node scripts/release/publish.mjs --source "$RUNNER_TEMP/downloads/candidate-source/source.json" --assets "$RUNNER_TEMP/assets" --public-key apps/desktop/updater.pub --changelog CHANGELOG.md --guide apps/desktop/platform/install-guide.html --output "$RUNNER_TEMP/publish"
+          set -euo pipefail
+          [[ "$EVIDENCE_SHA" == "$(git -C observations rev-parse HEAD)" ]]
+          evidence="$PWD/observations/acceptance/native/evidence"
+          source="$RUNNER_TEMP/candidate-source/source.json"
+          assets="$RUNNER_TEMP/assets"
+          mkdir "$assets"
+          site=()
+          if [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && -z "$SITE_SHA256" ]]; then
+            gh run download "$RUN_ID" -D "$RUNNER_TEMP" -p 'candidate-assets-*' -p candidate-source
+            for platform in linux-amd64 windows-amd64 macos-amd64 macos-arm64; do
+              mv "$RUNNER_TEMP/candidate-assets-$platform" "$assets/$platform"
+            done
+          elif [[ -z "$RUN_ID" && "$SITE_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            source="$evidence/source.json"
+            mkdir "$RUNNER_TEMP/site"
+            site=(--site "$RUNNER_TEMP/site")
+            gh release download "$CANDIDATE_TAG" -p site.tar.gz -p 'axial-*' -D "$RUNNER_TEMP/downloads"
+            (
+              cd "$RUNNER_TEMP/downloads"
+              printf '%s  site.tar.gz\n' "$SITE_SHA256" | sha256sum -c -
+              tar -xzf site.tar.gz -C "$RUNNER_TEMP/site" index.html latest.json
+              for platform in linux-amd64 windows-amd64 macos-amd64 macos-arm64; do
+                mkdir "$assets/$platform"
+                mv axial-"$platform"-* "$assets/$platform/"
+                (
+                  cd "$assets/$platform"
+                  if [[ "$platform" == linux-* ]]; then tar -xOzf *.tar.gz axial > "axial-$platform-${CANDIDATE_TAG#v}"; fi
+                  if [[ "$platform" == windows-* ]]; then unzip -p *.zip axial.exe > "axial-$platform-${CANDIDATE_TAG#v}.exe"; fi
+                  for file in axial-*; do sha256sum "$file" > "$file.sha256"; done
+                  cp "$evidence/$platform"/artifacts.json{,.sig} .
+                )
+              done
+            )
+          else
+            exit 1
+          fi
+          node -e 'const s=require(process.argv[1]); if (s.tag !== process.env.CANDIDATE_TAG || s.source_sha !== process.argv[2]) process.exit(1)' "$source" "$(git rev-parse HEAD)"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y minisign
+          node scripts/release/publish.mjs --source "$source" --assets "$assets" --evidence "$evidence" --public-key apps/desktop/updater.pub --changelog CHANGELOG.md --guide apps/desktop/platform/install-guide.html --output "$RUNNER_TEMP/publish" "${site[@]}"
+      - name: Retain readiness and gaps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-readiness
+          path: ${{ runner.temp }}/publish/readiness.json
+          if-no-files-found: warn
       - name: Create the pre-release
         if: inputs.run_id != ''
         env:

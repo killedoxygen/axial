@@ -36,7 +36,7 @@ export function instanceInstallStatus(inst: InstanceInstallCandidate): InstanceI
   const item =
     activeInstall?.item ?? (queuedItem ? queuedItem.install_item : undefined) ?? failure?.item ?? expectedItem;
   const progress = activeInstall
-    ? { pct: activeInstall.ringPct, label: activeInstall.label, displayName: activeInstall.displayName }
+    ? { pct: activeInstall.pct, label: activeInstall.label, displayName: activeInstall.displayName }
     : null;
   const state = progress ? 'active' : queuedItem ? 'queued' : failure ? 'failed' : 'idle';
   const label =

@@ -5,7 +5,6 @@ import { canEditPreferences, saveNativeLocalPreferences } from './preferences/pe
 export { canEditPreferences } from './preferences/persistence';
 
 export const STORAGE_KEY: string = LOCAL_PREFERENCES_KEY;
-export const PRESET_HUES: Record<string, number> = { obsidian: 140, deepslate: 215, nether: 15, end: 268, birch: 100 };
 
 export const defaults: LocalPreferences = defaultLocalPreferences();
 

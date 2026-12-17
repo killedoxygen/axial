@@ -4,14 +4,14 @@ import { useCallback, useState } from 'preact/hooks';
 import { InstanceTile } from '../ui/InstanceVisual';
 import { Button, Empty, Input } from '../ui/Atoms';
 import { Segmented } from '../ui/Segmented';
-import { Icon } from '../ui/Icons';
-import { InstanceCard, openOnKey } from '../ui/InstanceCard';
+import { InstanceCard, NewInstanceCard, openOnKey } from '../ui/InstanceCard';
 import { openContextMenu } from '../ui/ContextMenu';
 import { RowLead, RowMenu } from '../ui/Rows';
 import { SelectionActionTray } from '../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
-import { launchSessions } from '../launch/state';
+import { launchSessions, launchState } from '../launch/state';
+import { launchGame } from '../launch/controller';
 import { instanceInstallStatus } from '../install/status';
 import { navigate, openCreate } from '../app/route';
 import { instanceMenuItems } from './detail/instance-menu';
@@ -38,12 +38,8 @@ function ListRow({
   const installing = install.installing || (install.settling && !inst.launch_action.launchable);
   const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
   const launchAction = inst.launch_action;
-  const actionIcon =
-    launchAction.primary_action === 'launch'
-      ? 'play'
-      : launchAction.primary_action === 'install'
-        ? 'download'
-        : 'alert';
+  const canPlay = launchAction.primary_action === 'launch' && !session && !installing;
+  const icons = { launch: session ? undefined : 'play', install: 'download', blocked: 'alert' } as const;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
   return (
     <div
@@ -76,15 +72,16 @@ function ListRow({
         <Button
           size="sm"
           variant="ghost"
-          icon={installing ? (install.state === 'queued' ? 'clock' : 'download') : actionIcon}
-          disabled={installing}
+          icon={install.queuedItem ? 'clock' : installing ? 'download' : icons[launchAction.primary_action]}
+          disabled={installing || (canPlay && launchState.value.status === 'preparing')}
           title={launchAction.primary_action === 'blocked' ? launchAction.disabled_reason : undefined}
           onClick={(e) => {
             e.stopPropagation();
-            open();
+            if (canPlay) void launchGame(inst.id);
+            else open();
           }}
         >
-          {installing ? installLabel : launchAction.primary_action === 'launch' ? 'Play' : launchAction.label}
+          {session ? 'Open' : installing ? installLabel : canPlay ? 'Play' : launchAction.label}
         </Button>
         <RowMenu label={`Actions for ${inst.name}`} onOpen={onContextMenu} />
       </span>
@@ -156,12 +153,7 @@ export function InstancesView(): JSX.Element {
               onContextMenu={(e) => openMenu(e, i)}
             />
           ))}
-          <button type="button" class="cp-cover cp-cover--new" onClick={openCreate}>
-            <span class="cp-cover-art">
-              <Icon name="plus" size={24} />
-            </span>
-            <strong class="cp-cover-name">New instance</strong>
-          </button>
+          <NewInstanceCard />
         </div>
       ) : (
         <div class="cp-table cp-library-table">

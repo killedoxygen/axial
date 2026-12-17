@@ -145,7 +145,7 @@ export function flushNativePreferences(): Promise<void> {
 
 function scheduleSave(): void {
   if (running) return;
-  void flushNativePreferences().catch(() => toast(saveError, 'error'));
+  void flushNativePreferences().catch(() => toast(saveError, 'err'));
 }
 
 export function saveNativeLocalPreferences(preferences: LocalPreferences): void {
@@ -200,16 +200,16 @@ function handleNativeRequest(request: NativePreferencesRequest): void {
         request.phase === 'flush' ? flushNativePreferences() : running?.catch(() => undefined),
       ]);
       saved = results.every((result) => result.status === 'fulfilled' && result.value !== false);
-      if (!saved) toast(saveError, 'error');
+      if (!saved) toast(saveError, 'err');
     } catch {
       saved = false;
-      toast(saveError, 'error');
+      toast(saveError, 'err');
     }
     if (nativeRequest !== active) return;
     try {
       await completeNativePreferences(request.request_id, saved);
     } catch {
-      toast('Could not confirm interface preference preparation. Keep this window open and try again.', 'error');
+      toast('Could not confirm interface preference preparation. Keep this window open and try again.', 'err');
     }
   })();
 }
@@ -223,7 +223,7 @@ export function initializeNativePreferences(cfg: ConfigView): Promise<InterfaceP
         try {
           handleNativeRequest(nativePreferencesRequest(value));
         } catch {
-          toast('Could not read the desktop preference request.', 'error');
+          toast('Could not read the desktop preference request.', 'err');
         }
       });
       if (!listener) throw new Error('Desktop preference coordination is unavailable.');
@@ -263,7 +263,7 @@ export function reloadApplication(): boolean | Promise<boolean> {
   }
   if (reloadPending) return reloadPending;
   if (nativeRequest) {
-    toast('Reload is paused while the desktop operation finishes.', 'error');
+    toast('Reload is paused while the desktop operation finishes.', 'err');
     return false;
   }
   const release = seal();
@@ -284,7 +284,7 @@ export function reloadApplication(): boolean | Promise<boolean> {
     .catch(() => {
       release();
       autosaves.release();
-      toast(saveError, 'error');
+      toast(saveError, 'err');
       return false;
     })
     .finally(() => {
