@@ -35,6 +35,7 @@ const MAX_NATIVE_ENTRIES: usize = 16_384;
 struct NativeTree {
     directory: ManagedNativeDirectory,
     path: PathBuf,
+    bridge: bool,
     sources: Vec<NativeSource>,
 }
 
@@ -394,7 +395,13 @@ pub(crate) struct PreparedNatives {
     released: std::sync::atomic::AtomicBool,
 }
 
+const BRIDGE_JAR: &str = "axial-runtime.jar";
+
 impl PreparedNatives {
+    pub(crate) fn bridge_jar(&self) -> Option<PathBuf> {
+        self.tree.bridge.then(|| self.path().join(BRIDGE_JAR))
+    }
+
     /// Invoke only after the process tree and output have settled. A failed
     /// cleanup leaves this receipt owning the remaining exact files for retry.
     pub(crate) fn settle(&self) -> std::io::Result<()> {
@@ -550,6 +557,7 @@ pub(crate) async fn prepare_natives_with_exact_files(
     environment: &Environment,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     retention: Option<NativeRetention>,
+    bridge: bool,
 ) -> Result<Option<PreparedNatives>, NativePreparationError> {
     library
         .validate_read_projection(library_root)
@@ -568,14 +576,14 @@ pub(crate) async fn prepare_natives_with_exact_files(
         let Some(selected) = select_native_sources(&root, &version, &environment, &exact)? else {
             return Ok(Planned::None);
         };
-        let key = native_key(&selected);
+        let key = native_key(&selected, bridge);
         if let Some(tree) = reuse.as_ref().and_then(|retention| retention.reuse(&key)) {
             return Ok(Planned::Reused(tree));
         }
-        let extraction = plan_native_extraction(&operation, &root, selected)?;
-        let reservation = reuse.as_ref().and_then(|retention| {
-            retention.reserve(key, native_entry_bytes(&extraction, &root))
-        });
+        let extraction = plan_native_extraction(&operation, &root, selected, bridge)?;
+        let reservation = reuse
+            .as_ref()
+            .and_then(|retention| retention.reserve(key, native_entry_bytes(&extraction, &root)));
         Ok(Planned::Fresh(reservation, extraction))
     })
     .await
@@ -614,6 +622,7 @@ pub(crate) async fn prepare_natives_with_exact_files(
     let tree = verify_native_tree(NativeTree {
         path: directory.relative_path().join_under(library_root),
         directory,
+        bridge,
         sources: extraction.sources,
     })
     .await?;
@@ -717,12 +726,13 @@ fn select_native_sources(
         .map(Some)
 }
 
-/// The exact identity of an extraction's inputs: every selected archive's
-/// path and required integrity. Equal keys extract to identical files.
-fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
+/// The bridge bytes are fixed for the lifetime of this in-memory cache.
+/// Keep plain and enhanced extractions separate even for identical archives.
+fn native_key(selected: &[SelectedNative], bridge: bool) -> [u8; 32] {
     use sha2::Digest as _;
     let mut digest = sha2::Sha256::new();
-    digest.update(b"axial-native-inputs-v1");
+    digest.update(b"axial-native-inputs-v2");
+    digest.update([u8::from(bridge)]);
     let mut entries = selected
         .iter()
         .map(|source| {
@@ -749,6 +759,7 @@ fn plan_native_extraction(
     library: &ManagedLibraryOperation,
     library_root: &Path,
     selected: Vec<SelectedNative>,
+    bridge: bool,
 ) -> Result<NativeExtraction, NativePreparationError> {
     library
         .validate_read_projection(library_root)
@@ -756,6 +767,12 @@ fn plan_native_extraction(
     let mut sources = Vec::new();
     let mut manifest_sources = Vec::new();
     let mut payload = NativePayload::default();
+    if bridge {
+        let jar = include_bytes!("../../../../runtime/bridge.jar");
+        let name = PortableFileName::new_exact(BRIDGE_JAR).unwrap();
+        payload.entries += 1;
+        payload.add(name, jar.len() as u64, &jar[..])?;
+    }
     let mut archive_bytes = 0_u64;
     for SelectedNative {
         library: selected,
@@ -1094,6 +1111,14 @@ mod tests {
         }
 
         async fn prepare(&self, version: &VersionJson) -> PreparedNatives {
+            self.prepare_with_bridge(version, false).await
+        }
+
+        async fn prepare_with_bridge(
+            &self,
+            version: &VersionJson,
+            bridge: bool,
+        ) -> PreparedNatives {
             prepare_natives_with_exact_files(
                 &self.authority,
                 self.root.path(),
@@ -1101,11 +1126,35 @@ mod tests {
                 &axial_minecraft::default_environment(),
                 Arc::default(),
                 Some(self.retention.clone()),
+                bridge,
             )
             .await
             .unwrap()
             .unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_is_verified_and_retained_only_for_matching_launches() {
+        let fixture = NativeFixture::new();
+        let version = fixture.version(0);
+        let plain = fixture.prepare(&version).await;
+        let enhanced = fixture.prepare_with_bridge(&version, true).await;
+        let shared = fixture.prepare_with_bridge(&version, true).await;
+        let jar = enhanced.bridge_jar().unwrap();
+        assert_eq!(shared.bridge_jar().as_ref(), Some(&jar));
+        assert!(plain.bridge_jar().is_none());
+        assert!(!plain.path().join(BRIDGE_JAR).exists());
+        assert_eq!(
+            std::fs::read(&jar).unwrap(),
+            &include_bytes!("../../../../runtime/bridge.jar")[..]
+        );
+        enhanced.settle().unwrap();
+        shared.revalidate().unwrap();
+        shared.settle().unwrap();
+        plain.settle().unwrap();
+        fixture.retention.settle_idle().unwrap();
+        assert!(!jar.exists());
     }
 
     #[tokio::test]
@@ -1477,6 +1526,7 @@ mod tests {
         let prepared = NativeTree {
             directory,
             path: path.clone(),
+            bridge: false,
             sources: vec![NativeSource {
                 file,
                 path: root.path().join("libraries/native.jar"),

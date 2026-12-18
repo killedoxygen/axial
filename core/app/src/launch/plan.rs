@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{runtime::model::JavaRequirement, tasks::CancellationToken};
 use axial_minecraft::{
-    LaunchVars, build_classpath, default_environment, effective_java_version_for,
-    launch::java_path_argument, resolve_arguments, resolve_libraries,
+    LaunchVars, build_classpath, default_environment, launch::java_path_argument,
+    resolve_arguments, resolve_libraries,
 };
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkParallelism, PhysicalWorkRequest,
@@ -53,11 +53,7 @@ pub(crate) fn build(
         .validate_read_projection(&request.library_dir)
         .map_err(|_| LaunchPlanError::LibraryChanged)?;
     let version = request.installed.version();
-    let java = effective_java_version_for(
-        &request.target_version_id,
-        &version.kind,
-        &version.java_version,
-    );
+    let java = super::integration::java_for(&request.target_version_id, version);
     JavaRequirement::for_game(&java)
         .and_then(|requirement| {
             requirement.validate(request.runtime.info(), request.runtime.architecture())
@@ -128,7 +124,8 @@ pub(crate) fn build(
             .unwrap_or_default(),
     };
     let (mut args, game_args) = resolve_arguments(version, &environment, &vars);
-    args.extend(settings.launcher_args.iter().cloned());
+    jvm::append_launcher_args(&mut args, settings);
+    args.extend(super::integration::argument(&request));
     args.extend([format!("-Xmx{maximum}M"), format!("-Xms{minimum}M")]);
     configure_native_paths(&mut args, &natives);
     if request.auth.is_offline()

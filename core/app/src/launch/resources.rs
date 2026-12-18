@@ -1,6 +1,6 @@
 use super::reports::LaunchProofResourceBudget;
 use std::path::Path;
-use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System, get_current_pid};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, get_current_pid};
 
 const MEMORY_HEADROOM_MB: u64 = 2048;
 const DISK_HEADROOM_MB: u64 = 2048;
@@ -32,6 +32,16 @@ const AUTOMATIC_HEAP_UNKNOWN_HOST_MB: i32 = 2048;
 /// (metaspace, code cache, direct buffers, natives) keep from automatic heaps.
 const AUTOMATIC_HEADROOM_MB: u64 = 1536;
 const HEAP_GRANULE_MB: u64 = 256;
+
+/// Deferring GC can leave more objects resident during startup. Check free
+/// memory for this game and the effective limit for all reserved heaps.
+pub(super) fn has_startup_headroom(host: &HostResources, heap_mb: u64, reserved_mb: u64) -> bool {
+    host.available_mb
+        .is_some_and(|free| free.saturating_sub(heap_mb) >= MEMORY_HEADROOM_MB)
+        && host
+            .capacity_mb
+            .is_some_and(|limit| limit.saturating_sub(reserved_mb) >= MEMORY_HEADROOM_MB)
+}
 
 /// Decides the maximum heap. Automatic sizes from the effective memory limit
 /// less headroom and the heaps other running games reserved, never more than
@@ -87,12 +97,47 @@ pub(super) fn reserve_heap(
     Ok((lease, decision.expect("decided under the ledger lock")))
 }
 
+fn disk_available_mb(paths: [&Path; 2]) -> Option<u64> {
+    paths
+        .into_iter()
+        .filter_map(|path| available_disk_bytes(&path.canonicalize().ok()?))
+        .min()
+        .map(|bytes| bytes / MIB)
+}
+
+/// First-use volume queries can block for hundreds of milliseconds on macOS.
+pub(super) async fn sample_disk(paths: [std::path::PathBuf; 2]) -> Option<u64> {
+    tokio::task::spawn_blocking(move || {
+        disk_available_mb(paths.each_ref().map(|path| path.as_path()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(test)]
 pub(super) fn capture(
+    host: &HostResources,
+    sessions: (usize, u64),
+    installs: usize,
+    memory_mb: i32,
+    paths: [&Path; 2],
+) -> LaunchProofResourceBudget {
+    capture_with_disk(
+        host,
+        sessions,
+        installs,
+        memory_mb,
+        disk_available_mb(paths),
+    )
+}
+
+pub(super) fn capture_with_disk(
     host: &HostResources,
     (active_session_count, active_memory_allocation_mb): (usize, u64),
     active_install_count: usize,
     requested_memory_mb: i32,
-    paths: [&Path; 2],
+    launch_disk_available_mb: Option<u64>,
 ) -> LaunchProofResourceBudget {
     let positive = |value| (value > 0).then_some(value);
     let requested_memory_mb = (requested_memory_mb > 0).then_some(requested_memory_mb);
@@ -123,32 +168,6 @@ pub(super) fn capture(
     };
     #[cfg(not(unix))]
     let loads = [None; 3];
-    let disks = Disks::new_with_refreshed_list();
-    let launch_disk_available_mb = paths
-        .into_iter()
-        .filter_map(|path| {
-            let path = path.canonicalize().ok()?;
-            disks
-                .list()
-                .iter()
-                .filter_map(|disk| {
-                    let mount = disk.mount_point().canonicalize().ok()?;
-                    path.starts_with(&mount).then_some((mount, disk))
-                })
-                .max_by_key(|(mount, _)| mount.components().count())
-                .and_then(|selected| {
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    {
-                        available_disk_bytes(&selected.0)
-                    }
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    {
-                        Some(selected.1.available_space())
-                    }
-                })
-                .map(|available| available / MIB)
-        })
-        .min();
     LaunchProofResourceBudget {
         host_total_memory_mb: host.total_mb,
         host_available_memory_mb: host.available_mb,
@@ -174,7 +193,19 @@ pub(super) fn capture(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+fn available_disk_bytes(path: &Path) -> Option<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // The canonical directory is NUL-terminated. Keep the volume-wide free space metric.
+    let sampled = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), null_mut(), null_mut(), &mut free) };
+    (sampled != 0).then_some(free)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn available_disk_bytes(path: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(path).ok()?;
     disk.f_bavail.checked_mul(disk.f_frsize)
@@ -275,15 +306,6 @@ mod tests {
             _ => panic!("unknown native probe mode"),
         };
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let disks = Disks::new_with_refreshed_list();
-        assert!(
-            disks.list().iter().any(|disk| {
-                disk.mount_point()
-                    .canonicalize()
-                    .is_ok_and(|mount| root.path().starts_with(mount))
-            }),
-            "the capacity probe must retain the fixture's eligible disk"
-        );
         let budget = capture(&capture_host(), (0, 0), 0, 2048, [root.path(), root.path()]);
         assert_eq!(budget.launch_disk_available_mb, expected);
         assert_eq!(
@@ -578,6 +600,22 @@ mod tests {
     }
 
     #[test]
+    fn startup_headroom_requires_both_free_memory_and_unreserved_capacity() {
+        let room = |total, free, limit, reserved| {
+            has_startup_headroom(
+                &HostResources::sample(total, free, 0, limit),
+                4096,
+                reserved,
+            )
+        };
+        assert!(room(16384, 6144, Some(10240), 8192));
+        assert!(!room(16384, 6143, None, 4096));
+        assert!(!room(16384, 12288, Some(10239), 8192));
+        assert!(!room(16384, 12288, None, 16384));
+        assert!(!room(0, 0, Some(16384), 4096));
+    }
+
+    #[test]
     fn concurrent_automatic_reservations_never_size_against_the_same_memory() {
         let host = HostResources::sample(9728, 0, 0, None);
         let work = axial_resource::PhysicalWorkOwner::isolated_for_test();
@@ -600,6 +638,7 @@ mod tests {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let host = HostResources::sample(4096, 1024, 3072, Some(8192));
         let budget = capture(&host, (2, 2048), 1, 4096, [root.path(), root.path()]);
+        assert!(budget.launch_disk_available_mb.is_some());
         assert_eq!(budget.host_total_memory_mb, Some(4096));
         assert_eq!(budget.host_available_memory_mb, Some(1024));
         assert_eq!(budget.host_used_memory_mb, Some(3072));

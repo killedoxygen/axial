@@ -280,6 +280,23 @@ impl LaunchCoordinator {
         }
     }
 
+    fn runtime_discovery(
+        &self,
+        settings: &EffectiveLaunchSettings,
+        required: &axial_minecraft::JavaVersion,
+    ) -> RuntimeDiscovery {
+        use crate::settings::{ConfigJvmPreset, ConfigPerformanceMode};
+        if settings.performance_mode == ConfigPerformanceMode::Managed
+            && settings.jvm_preset == ConfigJvmPreset::Automatic
+        {
+            let major = u32::try_from(required.major_version).unwrap_or_default();
+            self.runtimes
+                .with_probe_options(super::jvm::automatic_args(major))
+        } else {
+            self.runtimes.clone()
+        }
+    }
+
     /// Captures the account selection and effective settings.
     fn capture(
         &self,
@@ -391,11 +408,8 @@ impl LaunchCoordinator {
         }
         // The heap is decided against every other running game's reservation
         // and reserved for this session's life in the same step.
-        let (activity, heap) = super::resources::reserve_heap(
-            &axial_resource::process_physical_work(),
-            effective.heap,
-            &host,
-        )?;
+        let work = axial_resource::process_physical_work();
+        let (activity, heap) = super::resources::reserve_heap(&work, effective.heap, &host)?;
         let (max_memory_mb, min_memory_mb, _) = effective.heap_bounds(heap.max_mb);
         let mut options = launch_options(&effective, max_memory_mb, min_memory_mb)?;
         let library_operation = admitted
@@ -460,10 +474,12 @@ impl LaunchCoordinator {
                 .await
                 .map_err(game_libraries_error)?;
             let version = installed.version();
-            let required = axial_minecraft::effective_java_version_for(
+            let required = super::integration::java_for(&instance.minecraft_version, version);
+            let bridge = super::integration::supports_bridge(
                 &instance.minecraft_version,
-                &version.kind,
-                &version.java_version,
+                &instance.loader_key,
+                version,
+                &effective,
             );
             let mut environment = axial_minecraft::default_environment();
             environment
@@ -478,7 +494,7 @@ impl LaunchCoordinator {
                 }),
                 stages.time("runtime", "Java runtime", async {
                     let runtime = self
-                        .runtimes
+                        .runtime_discovery(&effective, &required)
                         .prepare_for_launch(&required, &effective.java_path, cancellation)
                         .await
                         .map_err(LaunchError::RuntimeFailure)?;
@@ -486,6 +502,7 @@ impl LaunchCoordinator {
                         options.performance_mode,
                         &options.jvm_preset,
                         &runtime.probe,
+                        runtime.managed.is_some(),
                         cancellation.cancelled(),
                     )
                     .await;
@@ -529,6 +546,7 @@ impl LaunchCoordinator {
                             &library_dir,
                             &environment,
                             Some(self.installs.natives()),
+                            bridge,
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?
@@ -555,7 +573,7 @@ impl LaunchCoordinator {
             ))
         };
         let (account, installation) = tokio::join!(account, installation);
-let (
+        let (
             composition,
             installed,
             installed_versions,
@@ -567,39 +585,46 @@ let (
         let (selection, auth, secrets, credential_expires_at) = account?;
         let (runtime, launcher_args) = runtime;
         options.launcher_args = launcher_args;
+        options.defer_metadata_gc = instance.loader_key == "vanilla"
+            && super::resources::has_startup_headroom(
+                &host,
+                activity.reserved_mib(),
+                work.activity().reserved_mib,
+            );
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
-        let resource_budget = super::resources::capture(
+        let disk = super::resources::sample_disk([library_dir.clone(), game_dir.clone()]);
+        let plan = stages.time("plan", "Launch command", async {
+            super::plan::build_admitted(
+                LaunchPlanRequest {
+                    library_operation,
+                    library_dir,
+                    target_version_id: instance.minecraft_version.clone(),
+                    game_dir,
+                    auth,
+                    runtime: runtime.probe,
+                    managed_launch: runtime.managed,
+                    installed,
+                    version_guard,
+                    prepared_natives,
+                    game_assets,
+                    settings: options,
+                },
+                &work,
+                cancellation,
+            )
+            .await
+        });
+        let (command, disk_mb) = tokio::join!(plan, disk);
+        let mut command = command?;
+        let resource_budget = super::resources::capture_with_disk(
             &host,
             self.sessions.resource_use(),
             self.installs.active_count(),
             max_memory_mb,
-            [&library_dir, &game_dir],
+            disk_mb,
         );
-        let mut command = stages
-            .time("plan", "Launch command", async {
-                super::plan::build_admitted(
-                    LaunchPlanRequest {
-                        library_operation,
-                        library_dir,
-                        target_version_id: instance.minecraft_version.clone(),
-                        game_dir,
-                        auth,
-                        runtime: runtime.probe,
-                        managed_launch: runtime.managed,
-                        installed,
-                        version_guard,
-                        prepared_natives,
-                        game_assets,
-                        settings: options,
-                    },
-                    &axial_resource::process_physical_work(),
-                    cancellation,
-                )
-                .await
-            })
-            .await?;
         command.game_libraries = game_libraries;
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);

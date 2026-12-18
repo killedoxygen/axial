@@ -1449,6 +1449,7 @@ mod tests {
             &axial_minecraft::default_environment(),
             Arc::default(),
             None,
+            false,
         )
         .await
         .unwrap()

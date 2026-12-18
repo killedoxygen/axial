@@ -1407,7 +1407,7 @@ impl SetupService {
             optimize_option: OptimizeOption {
                 id: "auto_optimize",
                 label: "Optimize automatically",
-                detail: "Apply the selected Performance settings when the instance is prepared.",
+                detail: "Reduce startup work and show launch stats in the game menu on supported vanilla versions.",
                 default_enabled: true,
             },
             notices,

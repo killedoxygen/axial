@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Chip } from '../../../ui/Atoms';
+import { Chip, Toggle } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { ChoicePills, type ChoicePillOption } from '../../../ui/ChoicePills';
 import { OverrideChip, SettingRow, SettingsSection } from '../../../ui/SettingsSheet';
@@ -276,6 +276,20 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
             />
           }
         />
+
+        {inst.loader_key === 'vanilla' && (
+          <SettingRow
+            title="Game startup"
+            description="Reduce startup work and show launch stats in the game menu on supported versions. Requires Managed mode and automatic Java settings."
+            control={
+              <Toggle
+                ariaLabel="Optimize game startup"
+                on={inst.auto_optimize}
+                onChange={() => commit({ auto_optimize: !inst.auto_optimize }, { label: 'game startup' })}
+              />
+            }
+          />
+        )}
       </SettingsSection>
     </div>
   );

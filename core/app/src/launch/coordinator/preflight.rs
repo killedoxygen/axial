@@ -547,6 +547,17 @@ impl LaunchCoordinator {
                 let mut runtime_replaced = false;
                 let mut refused_reasons = None;
                 let mut captured_context = None;
+                let mut disk_mb = None;
+                let sample_disk = async {
+                    if !diagnostics {
+                        return None;
+                    }
+                    let game = admitted.game_directory();
+                    crate::launch::resources::sample_disk([
+                        game.pin().read_projection().ok()?,
+                        game.read_projection().ok()?,
+                    ]).await
+                };
                 let mut result = async {
                     // Installation can be repaired without selecting an account.
                     // Only the guarded install proof establishes that need;
@@ -557,6 +568,7 @@ impl LaunchCoordinator {
                     // file evidence is revalidated once, with every retained
                     // inventory, before the projection publishes.
                     let proof = if let Some(proof) = previous {
+                        disk_mb = sample_disk.await;
                         if let Err(error) = proof.inventory.bundle.revalidate() {
                             *owned_proof.lock().unwrap() = None;
                             return Err(bundle_read_error(error));
@@ -570,6 +582,7 @@ impl LaunchCoordinator {
                             Ok(guard) => guard,
                             Err(error) => {
                                 if diagnostics {
+                                    disk_mb = sample_disk.await;
                                     let (id, message) = if error.kind() == std::io::ErrorKind::WouldBlock {
                                         (PreflightReadinessReasonId::IncompleteInstall,
                                             "Installation is changing. Wait for it to finish before launching.")
@@ -610,12 +623,15 @@ impl LaunchCoordinator {
                             .fresh_install_checks
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let collect_damage = diagnostics || scan.is_degraded() || inspection == Inspection::Summary;
-                        let (version, evidence) = match coordinator
-                            .installs
-                            .inspect_version(&pin, &admitted.record().instance.version_id,
-                                inspection, collect_damage, Some(budget.clone()))
-                            .await
-                        {
+                        let (installed, disk) = tokio::join!(
+                            coordinator.installs.inspect_version(
+                                &pin, &admitted.record().instance.version_id,
+                                inspection, collect_damage, Some(budget.clone()),
+                            ),
+                            sample_disk,
+                        );
+                        disk_mb = disk;
+                        let (version, evidence) = match installed {
                             Ok(VersionInspection::Ready(installed)) => {
                                 let (mut installed, _) = installed
                                     .prepare_game_libraries(Some(budget.clone()))
@@ -674,13 +690,12 @@ impl LaunchCoordinator {
                             }
                         }
                         let target = &admitted.record().instance;
-                        let required = axial_minecraft::effective_java_version_for(
-                            &admitted.record().instance.minecraft_version,
-                            &version.kind,
-                            &version.java_version,
+                        let required = crate::launch::integration::java_for(
+                            &target.minecraft_version,
+                            version,
                         );
                         let runtime = match coordinator
-                            .runtimes
+                            .runtime_discovery(&settings, &required)
                             .observe_for_preflight(&runtimes, &required, &settings.java_path, &cancel)
                             .await
                         {
@@ -706,6 +721,7 @@ impl LaunchCoordinator {
                                         &admitted,
                                         &settings,
                                         &host,
+                                        disk_mb,
                                         PreflightReadiness {
                                             launchable: false,
                                             reasons: vec![PreflightReadinessReason {
@@ -740,6 +756,7 @@ impl LaunchCoordinator {
                                 options.performance_mode,
                                 &options.jvm_preset,
                                 &runtime.probe,
+                                runtime.managed.is_some(),
                                 cancel.cancelled(),
                             )
                             .await
@@ -762,6 +779,7 @@ impl LaunchCoordinator {
                                 &admitted,
                                 &settings,
                                 &host,
+                                disk_mb,
                                 PreflightReadiness {
                                     launchable: true,
                                     reasons: if runtime_absence.is_some() || runtime_replaced {
@@ -936,6 +954,7 @@ impl LaunchCoordinator {
                             &admitted,
                             &settings,
                             &host,
+                            disk_mb,
                             PreflightReadiness { launchable: false, reasons },
                         )
                     {
@@ -996,27 +1015,26 @@ impl LaunchCoordinator {
         admitted: &ReadInstance,
         settings: &EffectiveLaunchSettings,
         host: &crate::launch::resources::HostResources,
+        disk_mb: Option<u64>,
         readiness: PreflightReadiness,
     ) -> Result<PreflightDiagnostics, LaunchError> {
         let game = admitted.game_directory();
-        let library_dir = game
-            .pin()
+        game.pin()
             .read_projection()
             .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let game_dir = game
-            .read_projection()
+        game.read_projection()
             .map_err(|_| LaunchError::InstanceChanged)?;
         let heap = crate::launch::resources::decide_heap(
             settings.heap,
             host.capacity_mb,
             axial_resource::process_physical_work().activity().reserved_mib,
         );
-        let budget = crate::launch::resources::capture(
+        let budget = crate::launch::resources::capture_with_disk(
             host,
             self.sessions.resource_use(),
             self.installs.active_count(),
             heap.max_mb,
-            [&library_dir, &game_dir],
+            disk_mb,
         );
         Ok(PreflightDiagnostics::from_capture(
             settings, heap, budget, readiness,

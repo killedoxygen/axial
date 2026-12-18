@@ -571,6 +571,7 @@ async fn historical_fml_client_requires_install_before_launch() {
                 root.path(),
                 &axial_minecraft::default_environment(),
                 None,
+                false,
             )
             .await
             .unwrap()

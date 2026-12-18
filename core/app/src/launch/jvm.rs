@@ -2,18 +2,8 @@
 //! a game's own version arguments and explicit preset compatibility. Explicit
 //! choices are honoured or refused, never rewritten.
 //!
-//! - Managed with the Automatic preset adds only what the runtime's own
-//!   ergonomics lack for Minecraft: G1 on Java 8, whose default is Parallel GC,
-//!   and only where that exact VM proves it applies G1.
-//! - Vanilla adds nothing beyond the heap.
-//! - Custom adds only the user's explicit preset.
-//!
-//! A preset's flags are admitted only after the exact verified runtime starts
-//! with them and reports each applied (`JavaProbeReceipt::applies_options`);
-//! vendor names and major versions are never taken as capability.
-//!
-//! No mode caps compiler or GC threads for the process lifetime or pre-touches
-//! the heap: both slowed measured startup and neither is reversible after boot.
+//! Automatic follows the game's required Java generation. The exact VM
+//! must report each option applied. Vanilla adds only heap bounds.
 
 use super::model::LaunchPlanError;
 use crate::settings::ConfigPerformanceMode;
@@ -27,28 +17,53 @@ pub const PRESET_LEGACY: &str = "legacy";
 pub const PRESET_LEGACY_PVP: &str = "legacy_pvp";
 pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 
+/// Probe one stable set per runtime. MetaspaceSize raises the initial GC
+/// threshold during class loading. It neither preallocates nor caps metadata.
+pub(crate) fn automatic_args(major: u32) -> Vec<String> {
+    let metadata = match major {
+        8 => return vec!["-XX:+UseG1GC".into()],
+        17 => None,
+        21 => Some("-XX:MetaspaceSize=64M"),
+        25 => Some("-XX:MetaspaceSize=128M"),
+        _ => return Vec::new(),
+    };
+    // Delay expensive top-tier compilation without capping game threads.
+    let mut args = vec![
+        "-XX:Tier4CompileThreshold=30000".into(),
+        "-XX:Tier4InvocationThreshold=15000".into(),
+        "-XX:Tier4MinInvocationThreshold=1800".into(),
+        "-XX:Tier4BackEdgeThreshold=120000".into(),
+    ];
+    args.extend(metadata.map(String::from));
+    args
+}
 
-/// The launcher flags `mode` and `preset` add on this exact runtime. An
-/// explicit preset is refused unless the VM applies every one of its flags;
-/// Automatic adds Java 8's G1 only where the VM applies it, and nothing else.
 pub(crate) async fn proven_launcher_args(
     mode: ConfigPerformanceMode,
     preset: &str,
     probe: &JavaProbeReceipt,
+    managed: bool,
     cancellation: impl std::future::Future<Output = ()>,
 ) -> Result<Vec<String>, LaunchPlanError> {
-    let (args, explicit) = match (mode, preset.trim()) {
-        (ConfigPerformanceMode::Vanilla, _) | (ConfigPerformanceMode::Custom, "") => {
+    let preset = preset.trim();
+    let explicit = !preset.is_empty();
+    let args = match (mode, explicit) {
+        (ConfigPerformanceMode::Vanilla, _) | (ConfigPerformanceMode::Custom, false) => {
             return Ok(Vec::new());
         }
-        (ConfigPerformanceMode::Managed, "") if probe.info().major <= 8 => {
-            (vec!["-XX:+UseG1GC".to_string()], false)
+        // External VMs have no managed build proof to share between launches.
+        (ConfigPerformanceMode::Managed, false) if managed || probe.info().major == 8 => {
+            automatic_args(probe.info().major)
         }
-        (ConfigPerformanceMode::Managed, "") => return Ok(Vec::new()),
-        (_, preset) => (preset_args(preset, probe.info()), true),
+        (ConfigPerformanceMode::Managed, false) => return Ok(Vec::new()),
+        (_, true) => preset_args(preset, probe.info()),
     };
     if args.is_empty() {
-        return Err(LaunchPlanError::IncompatiblePreset);
+        return if explicit {
+            Err(LaunchPlanError::IncompatiblePreset)
+        } else {
+            Ok(args)
+        };
     }
     match probe.applies_options(&args, cancellation).await {
         Ok(true) => Ok(args),
@@ -57,6 +72,43 @@ pub(crate) async fn proven_launcher_args(
         // Callers observe their own cancellation before classifying this.
         Err(_) => Err(LaunchPlanError::RuntimeChanged),
     }
+}
+
+pub(super) fn append_launcher_args(args: &mut Vec<String>, settings: &super::model::LaunchOptions) {
+    if !settings.jvm_preset.trim().is_empty() {
+        args.extend_from_slice(&settings.launcher_args);
+        return;
+    }
+    let mut defer_gc = settings.defer_metadata_gc;
+    for arg in args.iter().chain(&settings.extra_jvm_args) {
+        if overrides_automatic(arg) {
+            return;
+        }
+        if arg.strip_prefix("-XX:").is_some_and(|flag| {
+            flag.contains("Metaspace") || flag.starts_with("CompressedClassSpaceSize=")
+        }) {
+            defer_gc = false;
+        }
+    }
+    args.extend(
+        settings
+            .launcher_args
+            .iter()
+            .filter(|arg| defer_gc || !arg.starts_with("-XX:MetaspaceSize="))
+            .cloned(),
+    );
+}
+
+fn overrides_automatic(arg: &str) -> bool {
+    let Some(flag) = arg.strip_prefix("-XX:") else {
+        return matches!(arg, "-Xint" | "-Xcomp" | "-Xmixed");
+    };
+    let name = flag.trim_start_matches(['+', '-']);
+    name.starts_with("Tier")
+        || name.starts_with("Compil")
+        || name.starts_with("CICompiler")
+        || name.contains("JVMCI")
+        || (name.starts_with("Use") && name.ends_with("GC"))
 }
 
 fn preset_args(preset: &str, info: &JavaRuntimeInfo) -> Vec<String> {
@@ -168,6 +220,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn automatic_tuning_respects_version_and_user_arguments() {
+        use super::super::model::LaunchOptions;
+        assert_eq!(automatic_args(8), ["-XX:+UseG1GC"]);
+        for major in [16, 22, 26] {
+            assert!(automatic_args(major).is_empty());
+        }
+        for (major, threshold) in [
+            (17, None),
+            (21, Some("-XX:MetaspaceSize=64M")),
+            (25, Some("-XX:MetaspaceSize=128M")),
+        ] {
+            let mut options = LaunchOptions {
+                launcher_args: automatic_args(major),
+                ..Default::default()
+            };
+            let mut args = vec!["-XstartOnFirstThread".into()];
+            append_launcher_args(&mut args, &options);
+            assert_eq!(args.len(), 5);
+            assert!(args[1..].iter().all(|arg| arg.starts_with("-XX:Tier4")));
+            options.defer_metadata_gc = true;
+            let mut args = Vec::new();
+            append_launcher_args(&mut args, &options);
+            assert_eq!(args, options.launcher_args);
+            assert_eq!(args.get(4).map(String::as_str), threshold);
+            let mut args = vec!["-XX:-TieredCompilation".into()];
+            append_launcher_args(&mut args, &options);
+            assert_eq!(args, ["-XX:-TieredCompilation"]);
+            options
+                .extra_jvm_args
+                .push("-XX:CompileThresholdScaling=1.5".into());
+            let mut args = Vec::new();
+            append_launcher_args(&mut args, &options);
+            assert!(args.is_empty());
+        }
+    }
+
+    #[test]
+    fn existing_metaspace_policy_keeps_only_the_compiler_tuning() {
+        let mut options = super::super::model::LaunchOptions {
+            launcher_args: automatic_args(25),
+            defer_metadata_gc: true,
+            ..Default::default()
+        };
+        let mut args = vec!["-XX:MaxMetaspaceSize=64M".into()];
+        append_launcher_args(&mut args, &options);
+        assert_eq!(args[0], "-XX:MaxMetaspaceSize=64M");
+        assert_eq!(args[1..], options.launcher_args[..4]);
+        options.extra_jvm_args.push("-XX:MetaspaceSize=32M".into());
+        let mut args = Vec::new();
+        append_launcher_args(&mut args, &options);
+        assert_eq!(args, options.launcher_args[..4]);
+    }
+
     fn info(major: u32) -> JavaRuntimeInfo {
         JavaRuntimeInfo {
             id: String::new(),
@@ -217,7 +323,7 @@ mod tests {
     #[tokio::test]
     async fn launcher_flags_are_admitted_only_where_the_exact_vm_applies_them() {
         use ConfigPerformanceMode::{Custom, Managed, Vanilla};
-        let roots: Vec<_> = (0..3)
+        let roots: Vec<_> = (0..4)
             .map(|_| {
                 tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
             })
@@ -225,9 +331,19 @@ mod tests {
         let modern = vm(roots[0].path(), "25.0.1", "hotspot25-g1.txt").await;
         let legacy = vm(roots[1].path(), "1.8.0_512", "temurin8-g1.txt").await;
         let openj9 = vm(roots[2].path(), "1.8.0_472", "openj9-no-table.txt").await;
-        let proven =
-            |mode, preset, probe| proven_launcher_args(mode, preset, probe, std::future::pending());
+        let automatic = vm(roots[3].path(), "25.0.1", "hotspot25-automatic.txt").await;
+        let proven = |mode, preset, probe| {
+            proven_launcher_args(mode, preset, probe, true, std::future::pending())
+        };
 
+        assert_eq!(
+            proven(Managed, "", &automatic).await,
+            Ok(automatic_args(25))
+        );
+        assert_eq!(
+            proven_launcher_args(Managed, "", &automatic, false, std::future::pending()).await,
+            Ok(Vec::new())
+        );
         assert_eq!(proven(Managed, "", &modern).await, Ok(Vec::new()));
         assert_eq!(
             proven(Managed, "", &legacy).await,

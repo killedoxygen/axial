@@ -404,7 +404,7 @@ function harness() {
     'instances/detail/tabs/SettingsPane.tsx',
     {
       'preact/hooks': viewHooks,
-      'ui/Atoms': primitive('Chip', 'Notice'),
+      'ui/Atoms': primitive('Chip', 'Notice', 'Toggle'),
       'ui/Select': primitive('SelectField'),
       'ui/ChoicePills': primitive('ChoicePills'),
       'ui/SettingsSheet': common.ui,
@@ -762,6 +762,24 @@ test('native flush joins two rapid instance controls through their own acknowled
   assert.equal(h.store.instances.value[0].window_height, 600);
   assert.equal(h.instance().revision, 8);
   assert.equal(h.timers.size, 0);
+});
+
+test('the startup toggle saves the instance preference and displays the acknowledged value', async () => {
+  const h = harness();
+  try {
+    h.render('instance');
+    await tick();
+    h.control<{ onChange(): void }>('Toggle').onChange();
+    await tick();
+    h.render('instance');
+    assert.equal(h.control<{ on: boolean }>('Toggle').on, true);
+    assert.deepEqual(h.writes, [
+      { path: `/instances/${instance.id}`, patch: { expected_revision: 6, auto_optimize: true } },
+    ]);
+  } finally {
+    h.dispose();
+    await tick();
+  }
 });
 
 test('instance launch settings save each control once, including the mode', async () => {

@@ -61,6 +61,7 @@ pub(crate) struct LaunchOptions {
     pub jvm_preset: String,
     /// The mode's and preset's flags this exact runtime proved it applies.
     pub launcher_args: Vec<String>,
+    pub defer_metadata_gc: bool,
     pub performance_mode: crate::settings::ConfigPerformanceMode,
     pub launcher_name: String,
     pub launcher_version: String,
@@ -75,6 +76,7 @@ impl Default for LaunchOptions {
             extra_jvm_args: Vec::new(),
             jvm_preset: String::new(),
             launcher_args: Vec::new(),
+            defer_metadata_gc: false,
             performance_mode: crate::settings::ConfigPerformanceMode::Managed,
             launcher_name: "Axial".into(),
             launcher_version: env!("CARGO_PKG_VERSION").into(),

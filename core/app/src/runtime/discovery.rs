@@ -25,6 +25,7 @@ use std::time::Instant;
 pub struct RuntimeDiscovery {
     cache: ManagedRuntimeCache,
     tasks: TaskOwner,
+    probe_options: Vec<String>,
     /// One slot per known managed component; bounded by that vocabulary.
     proven: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<ProvenProbe>>>>>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -202,12 +203,21 @@ impl RuntimeDiscovery {
             cache,
             tasks,
             proven: Arc::default(),
+            probe_options: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             test_endpoints: None,
             #[cfg(test)]
             probes: Arc::default(),
             #[cfg(test)]
             probe_timeout: None,
+        }
+    }
+
+    /// The hint belongs to this request. Only the exact VM's answers are shared.
+    pub(crate) fn with_probe_options(&self, probe_options: Vec<String>) -> Self {
+        Self {
+            probe_options,
+            ..self.clone()
         }
     }
 
@@ -232,6 +242,17 @@ impl RuntimeDiscovery {
                 id_hint,
                 cancellation,
                 timeout,
+            )
+            .await;
+        }
+        if let Some(component) = id_hint
+            && !self.probe_options.is_empty()
+        {
+            return axial_minecraft::runtime::probe_java_with_options(
+                path,
+                component,
+                self.probe_options.clone(),
+                cancellation,
             )
             .await;
         }
@@ -1037,12 +1058,30 @@ mod proof_tests {
     #[tokio::test]
     async fn one_verified_build_is_probed_once_and_a_new_build_is_probed_again() {
         let (scratch, cache, tasks, discovery) = fixture();
+        let mut executable = java(scratch.path(), 3, false);
+        executable.extend_from_slice(
+            br#"
+case "$*" in
+  *Tier4CompileThreshold=30000*PrintFlagsFinal*XshowSettings*)
+    echo 'intx Tier4CompileThreshold = 30000 {product} {command line}';;
+esac
+"#,
+        );
         cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, false))
+            .write_ready_component_for_test(COMPONENT, &executable)
             .unwrap();
         let cancel = CancellationToken::new();
-        let first = discovery.select(&required(), "", &cancel).await.unwrap();
+        let options = vec!["-XX:Tier4CompileThreshold=30000".to_owned()];
+        let first = discovery
+            .with_probe_options(options.clone())
+            .select(&required(), "", &cancel)
+            .await
+            .unwrap();
         let second = discovery.select(&required(), "", &cancel).await.unwrap();
+        let applied = second
+            .probe
+            .applies_options(&options, cancel.cancelled())
+            .await;
         let reused = discovery.probes.load(Ordering::Relaxed);
 
         // Bytes changed under the same manifest are refused, never reprobed.
@@ -1060,6 +1099,7 @@ mod proof_tests {
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();
 
         assert_eq!(reused, 1);
+        assert_eq!(applied, Ok(true));
         assert_eq!(first.probe.info().update, 3);
         assert_eq!(second.probe.executable(), first.probe.executable());
         assert_eq!(tampered, Some(JavaDiscoveryError::Replaced));
