@@ -19,8 +19,6 @@ const FIT_FOV_DEGREES = 34;
 const FIT_ZOOM = 0.96;
 const OVERLAY_MODEL_GAP_PX = 14;
 const NAMETAG_HEIGHT_PX = 26;
-const ASSEMBLE_MS = 900;
-const ASSEMBLE_MARGIN = 2;
 
 export interface SkinThreeFitPadding {
   top?: number;
@@ -37,28 +35,11 @@ export interface SkinThreePreviewProps {
   side: SkinPreviewSide;
   showOuterLayers: boolean;
   fitPadding?: SkinThreeFitPadding;
-  /**
-   * Staged mode: the model stands as a flat outline, in the canvas's CSS `color`, until this is
-   * true, then assembles from the feet up. A new skin always assembles from the outline.
-   */
-  built?: boolean;
 }
 
 interface SceneHandle {
-  setBuilt: (built: boolean) => void;
   setLook: (look: SkinLook) => Promise<void>;
   dispose: () => void;
-}
-
-/** Resolves any CSS colour, including oklch, through a 2D canvas. */
-function cssColor(THREE: ThreeModule, element: Element): import('three').Color {
-  const color = new THREE.Color(0x404040);
-  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  if (!ctx) return color;
-  ctx.fillStyle = getComputedStyle(element).color;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-  return color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
 }
 
 interface SkinThreeFitMetrics {
@@ -117,10 +98,6 @@ function fitCameraToCanvas({
   };
 }
 
-function estimateOverlayHeightPx(props: SkinThreePreviewProps): number {
-  return props.nametag ? NAMETAG_HEIGHT_PX : 0;
-}
-
 /** What a figure wears; the rest of the scene outlives it. */
 interface SkinLook {
   src: string;
@@ -153,19 +130,21 @@ async function setupScene(
   const THREE = await loadThree();
   const disposables: Array<() => void> = [];
   const firstLook = await loadLook(first);
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    alpha: true,
-    antialias: true,
-    preserveDrawingBuffer: true,
-  });
+  let renderer: import('three').WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+  } catch (error) {
+    firstLook.skin.close();
+    firstLook.cape?.close();
+    throw error;
+  }
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FIT_FOV_DEGREES, 1, 0.1, 500);
   addSceneLighting(THREE, scene, disposables);
-  const floor = addFloorSpotlight(THREE, scene, disposables);
+  addFloorSpotlight(THREE, scene, disposables);
 
   const group = new THREE.Group();
   group.rotation.y = first.side === 'back' ? Math.PI - 0.22 : 0.22;
@@ -212,9 +191,8 @@ async function setupScene(
   let pulseStart = -CLICK_PULSE_DURATION_MS;
 
   function resize(): void {
-    const rect = canvas.getBoundingClientRect();
-    const width = Math.max(1, Math.round(rect.width));
-    const height = Math.max(1, Math.round(rect.height));
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
     renderer.setSize(width, height, false);
     const current = props();
     setFitMetrics(
@@ -223,7 +201,7 @@ async function setupScene(
         camera,
         canvas,
         bounds,
-        overlayHeightPx: estimateOverlayHeightPx(current),
+        overlayHeightPx: current.nametag ? NAMETAG_HEIGHT_PX : 0,
         fitPadding: current.fitPadding,
       }),
     );
@@ -231,46 +209,8 @@ async function setupScene(
     draw();
   }
 
-  // Staged mode splits the model at a rising plane: outline above, skin below.
-  const staged = first.built !== undefined;
-  const outline = new THREE.MeshLambertMaterial({ color: cssColor(THREE, canvas) });
-  disposables.push(() => outline.dispose());
-  const above = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)];
-  const below = [new THREE.Plane(new THREE.Vector3(0, -1, 0), 0)];
   const instant = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let built = false;
-  let assembled = 0;
-  let lastTime = 0;
-  renderer.autoClear = !staged;
-
-  function draw(): void {
-    if (staged) {
-      const eased = 1 - (1 - assembled) ** 3;
-      const span = bounds.halfHeight * 2 + ASSEMBLE_MARGIN * 2;
-      // Whole model units, so the skin lands one pixel row at a time.
-      const height = Math.round(eased * span) - ASSEMBLE_MARGIN;
-      above[0].constant = -height;
-      below[0].constant = height;
-      renderer.clear();
-      if (assembled < 1) {
-        if (floor) floor.visible = false;
-        scene.overrideMaterial = outline;
-        renderer.clippingPlanes = above;
-        renderer.render(scene, camera);
-        scene.overrideMaterial = null;
-        if (floor) floor.visible = true;
-      }
-      renderer.clippingPlanes = below;
-    }
-    renderer.render(scene, camera);
-  }
-
-  function render(time = 0): void {
-    if (staged) {
-      const step = instant ? 1 : lastTime ? (time - lastTime) / ASSEMBLE_MS : 0;
-      assembled = THREE.MathUtils.clamp(assembled + (built ? step : -2 * step), 0, 1);
-      lastTime = time;
-    }
+  function draw(time = performance.now()): void {
     const parts = worn!.parts;
     const pulseElapsed = time - pulseStart;
     const pulseProgress =
@@ -278,10 +218,10 @@ async function setupScene(
     const pulse = pulseProgress < 1 ? Math.sin(pulseProgress * Math.PI) : 0;
     const pulseWobble = pulseProgress < 1 ? Math.sin(pulseProgress * Math.PI * 2) : 0;
     if (!dragging) {
-      group.rotation.y = modelRotation + Math.sin(time / 1800) * 0.05;
+      group.rotation.y = modelRotation + (instant ? 0 : Math.sin(time / 1800) * 0.05);
     }
-    const limbPhase = Math.sin(time / 520);
-    group.position.y = dragging ? 0 : Math.abs(Math.cos(time / 520)) * 0.22 - 0.11;
+    const limbPhase = instant ? 0 : Math.sin(time / 520);
+    group.position.y = dragging || instant ? 0 : Math.abs(Math.cos(time / 520)) * 0.22 - 0.11;
     parts.rightArm.rotation.x = limbPhase * 0.34;
     parts.leftArm.rotation.x = -limbPhase * 0.34;
     parts.rightArm.rotation.z = 0.02 + limbPhase * 0.015;
@@ -291,14 +231,18 @@ async function setupScene(
     group.rotation.z = pulseWobble * 0.035;
     group.position.x = pulseWobble * 0.22;
     group.scale.set(1 - pulse * 0.012, 1 + pulse * 0.026, 1);
-    draw();
-    frame = paused ? 0 : window.requestAnimationFrame(render);
+    renderer.render(scene, camera);
   }
 
-  let paused = false;
+  function render(time: number): void {
+    draw(time);
+    frame = window.requestAnimationFrame(render);
+  }
+
+  let paused = true;
   let canvasVisible = true;
   function syncPaused(): void {
-    const next = document.hidden || !canvasVisible;
+    const next = instant || document.hidden || !canvasVisible;
     if (paused === next) return;
     paused = next;
     if (paused) {
@@ -319,7 +263,7 @@ async function setupScene(
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
   resize();
-  render();
+  syncPaused();
 
   const onPointerDown = (event: PointerEvent): void => {
     dragging = true;
@@ -347,7 +291,7 @@ async function setupScene(
     if (canvas.hasPointerCapture(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
     }
-    if (!hasDragged) pulseStart = performance.now();
+    if (!hasDragged && !instant) pulseStart = performance.now();
   };
   const onPointerCancel = (event: PointerEvent): void => {
     dragging = false;
@@ -365,11 +309,7 @@ async function setupScene(
   let disposed = false;
   let wanted = 0;
   return {
-    setBuilt: (next) => {
-      built = next;
-    },
-    // Only the latest look is put on, the moment its textures are in: the old one stays until then, so there is
-    // no empty frame. The change lands with the same small bounce as a click; a staged figure rebuilds instead.
+    // Keep the current skin visible until the most recent request has finished loading.
     setLook: async (look) => {
       const key = lookKey(look);
       const ticket = ++wanted;
@@ -392,8 +332,7 @@ async function setupScene(
       wear(key, loaded);
       setError(false);
       resize();
-      if (staged) assembled = 0;
-      else if (!instant) pulseStart = performance.now();
+      if (!instant) pulseStart = performance.now();
     },
     dispose: () => {
       disposed = true;
@@ -420,12 +359,6 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
   const handleRef = useRef<SceneHandle | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
-  const built = props.built === true;
-
-  useEffect(() => {
-    handleRef.current?.setBuilt(built);
-  }, [built]);
-
   // One scene for the component's life; a new look is put on in it.
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -445,7 +378,6 @@ export function SkinThreePreview(props: SkinThreePreviewProps): JSX.Element {
           handle.dispose();
           return;
         }
-        handle.setBuilt(propsRef.current.built === true);
         handleRef.current = handle;
         void handle.setLook(propsRef.current);
         setReady(true);

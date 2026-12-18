@@ -162,7 +162,7 @@ function instance(id, overrides = {}) {
 function libraryHarness(initialInstances = []) {
   const store = {
     instances: { value: initialInstances },
-    config: { value: { username: 'Offline player' } },
+    config: { value: { username: 'Offline player', onboarding_done: true } },
     launchSessions: { value: /** @type {Record<string, { viewModel: { playing: boolean, label: string } }>} */ ({}) },
     launchState: { value: { status: 'idle' } },
     versionById: () => undefined,
@@ -181,7 +181,8 @@ function libraryHarness(initialInstances = []) {
     'preact/hooks': {
       /** @template T @param {() => T} fn */
       useMemo: (fn) => fn(),
-      useRef: () => ({ current: null }),
+      /** @template T @param {T} initial */
+      useRef: (initial) => ({ current: initial }),
       useLayoutEffect() {},
       /** @template T @param {T} fn */
       useCallback: (fn) => fn,
@@ -381,6 +382,15 @@ test('partial count snapshots retain each row availability', () => {
     return nodes(component(node.props), (n) => n.props.class === 'cp-library-cell')[1].props.children;
   });
   assert.deepEqual(counts, [3, null]);
+});
+
+test('the first empty Home greets the player and retains the real create action', () => {
+  const h = libraryHarness();
+  h.store.config.value = { username: 'Juniper', onboarding_done: false };
+  const home = h.home();
+  assert.match(textOf(home), /Welcome, Juniper(?!\.)/);
+  ofType(home, parts.Button)[0].props.onClick();
+  assert.equal(h.calls.create, 1);
 });
 
 test('empty home keeps its create entrypoint and no lead', () => {

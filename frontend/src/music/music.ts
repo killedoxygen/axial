@@ -207,7 +207,7 @@ export const Music = {
   },
 
   async play(): Promise<void> {
-    if (!this.enabled || suppressed) return;
+    if (__AXIAL_MOCK_API__ || !this.enabled || suppressed) return;
     if (!audio) {
       audio = new Audio();
       audio.loop = true;

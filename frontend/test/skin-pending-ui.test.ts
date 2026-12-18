@@ -844,8 +844,39 @@ test('automatic seeding and manual profile save serialize the displayed account 
   assertSaved('manual');
 });
 
+test('onboarding keeps an existing offline look until the player explicitly chooses another', async () => {
+  const account = { account_id: accountA, kind: 'offline', display_name: 'Juniper' };
+  const changes: string[][] = [];
+  const { finishOnboarding } = loadSource<typeof import('../src/onboarding/finish')>('onboarding/finish.ts', {
+    'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
+    'accounts/state': {
+      accountsSnapshot: { value: { state: 'ready', accounts: [account] } },
+      refreshAccountsData: async () => {},
+      selectAccount: async (target: unknown) => target === account,
+      activeAccount: () => account,
+    },
+    'accounts/player-skin': {
+      launcherSkinAccountKey: (id: string) => `account:${id}`,
+      setSelectedSkin: (...args: string[]) => changes.push(args),
+    },
+    'accounts/api': {},
+    'app/preferences/persistence': { flushNativePreferences: async () => {} },
+    'settings/autosave': { saveConfigPatch: async () => {} },
+    'settings/state': { config: { value: null } },
+    'music/music': { Music: { applyConfig() {} } },
+  });
+  const look = { id: 'alex', name: 'Alex', src: 'skins/alex.png' };
+  const preferences = { music: false, discord: true, telemetry: false };
+  const choice = { kind: 'offline', name: account.display_name, look } as const;
+  await finishOnboarding({ ...choice, lookChosen: false }, preferences);
+  assert.equal(changes.length, 0);
+  await finishOnboarding({ ...choice, lookChosen: true }, preferences);
+  assert.deepEqual(changes, [['default:alex', `account:${accountA}`]]);
+});
+
 for (const missingTarget of [false, true]) {
   test(`onboarding profile seed ${missingTarget ? 'skips a missing target and completes' : 'keeps its pre-save selection while config is pending'}`, async () => {
+    const savedPreferences = deferred<void>();
     const savedConfig = deferred<void>();
     const calls: { method: string; path: string; body: string }[] = [];
     const accountsSnapshot = {
@@ -863,6 +894,7 @@ for (const missingTarget of [false, true]) {
     const { finishOnboarding } = loadSource<typeof import('../src/onboarding/finish')>(
       'onboarding/finish.ts',
       {
+        'app/preferences/persistence': { flushNativePreferences: () => savedPreferences.promise },
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
         'settings/autosave': {
           saveConfigPatch: (patch: unknown) => {
@@ -879,6 +911,10 @@ for (const missingTarget of [false, true]) {
       { console: { warn() {} } },
     );
     const finished = finishOnboarding({ kind: 'microsoft' }, { music: false, discord: false, telemetry: false });
+    assert.equal(patches.length, 0);
+    savedPreferences.resolve();
+    await settle();
+    assert.equal(patches.length, 1);
     assert.equal(calls.length, 0);
     accountsSnapshot.value = {
       ...accountsSnapshot.value,

@@ -34,9 +34,14 @@ export function glideThumb(thumb: HTMLElement | null): (() => void) | undefined 
 
 const reduced = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** A motion token from `base.css`, so scripted motion keeps the stylesheet's times and curves. */
-function token(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** The CSS minifier can turn 420ms into .42s. Web Animations always takes milliseconds. */
+export function glideTiming(token: '--t-move' | '--t-size') {
+  const style = getComputedStyle(document.documentElement);
+  const time = style.getPropertyValue(token).trim();
+  return {
+    duration: parseFloat(time) * (time.endsWith('ms') ? 1 : 1000),
+    easing: style.getPropertyValue('--ease-glide').trim(),
+  };
 }
 
 /** A copy of an element that looks as it did: what canvases showed, what fields held, how far lists were scrolled. */
@@ -168,7 +173,7 @@ export function settleChildren(list: HTMLElement | null): void {
   // Carried: same size, and every item that moved went exactly as far as the list itself did.
   const { x: fromX, y: fromY } = before.origin;
   if (before.height === height && moved.every(([, x, y]) => x === fromX - origin.x && y === fromY - origin.y)) return;
-  const timing = { duration: parseFloat(token('--t-move')), easing: token('--ease-glide') };
+  const timing = glideTiming('--t-move');
   for (const [child, x, y] of moved) child.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], timing);
 }
 
@@ -192,10 +197,7 @@ export function settleWidth(control: HTMLElement | null): void {
   widths.set(control, record);
   if (!was || shown == null || Math.abs(shown - record.width) < 8 || reduced()) return;
   if (was.label === record.label && !was.running) return;
-  record.running = control.animate([{ width: `${shown}px` }, { width: `${record.width}px` }], {
-    duration: parseFloat(token('--t-move')),
-    easing: token('--ease-glide'),
-  });
+  record.running = control.animate([{ width: `${shown}px` }, { width: `${record.width}px` }], glideTiming('--t-move'));
   record.running.onfinish = () => {
     record.running = undefined;
   };

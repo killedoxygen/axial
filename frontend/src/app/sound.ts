@@ -275,7 +275,7 @@ export const Sound = {
 };
 
 export function inferButtonSound(btn: HTMLElement): SoundKind | null {
-  if (btn.dataset.soundSilent === 'true') return null;
+  if (btn.closest('[data-sound-silent="true"]')) return null;
   const explicit = explicitButtonSound(btn.dataset.sound);
   if (explicit) return explicit;
   if (btn.classList.contains('cp-winctrl')) return 'soft';

@@ -329,6 +329,7 @@ function accountRenameHarness({ lostReply = false, nativeInvoke } = {}) {
       'src/accounts/state.ts',
       {
         'accounts/snapshot': accountState,
+        'app/route': { showOnboardingOverlay: signal(false) },
         'settings/state': settings,
         'settings/api': apiModule('settings/api.ts', /** @type {any} */ (api)),
         'platform/transport': { isApiError },

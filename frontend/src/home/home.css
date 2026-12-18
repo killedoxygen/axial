@@ -13,6 +13,10 @@
 .cp-home > :not(.cp-vista) {
   position: relative;
 }
+/* Under the first-run overlay Home has not arrived: its parts enter when the frame is handed over. */
+.cp-frame[inert] .cp-home > * {
+  animation-play-state: paused;
+}
 .cp-home > .cp-vista {
   width: min(100%, var(--home-art) * 5.5);
   height: var(--home-art);
@@ -91,4 +95,29 @@
   font-size: 13.5px;
   font-weight: 600;
   line-height: 20px;
+}
+.cp-home--empty:has(.cp-home-welcome) > * {
+  --enter-y: 14px;
+  animation-duration: calc(var(--t-size) + var(--t-press));
+}
+.cp-home--empty .cp-home-welcome {
+  animation-delay: 80ms;
+  max-width: 100%;
+  margin: 22px 0 32px;
+  font-size: clamp(32px, 4.25vw, 52px);
+  letter-spacing: -0.035em;
+  line-height: 1.14;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cp-home-welcome span {
+  display: inline-block;
+  max-width: 100%;
+}
+.cp-home--empty:has(.cp-home-welcome) > .cp-face {
+  --enter-y: -8px;
+  animation-delay: 205ms;
+}
+.cp-home-welcome + .cp-btn {
+  animation-delay: 245ms;
 }

@@ -50,3 +50,10 @@
 .cp-hue .cp-slider-fill {
   display: none;
 }
+.cp-swatch-custom {
+  --swatch: var(--fill-2);
+  color: var(--text-dim);
+}
+.cp-swatch-custom[data-active='true'] {
+  --swatch: var(--accent);
+}

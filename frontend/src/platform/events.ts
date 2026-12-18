@@ -10,6 +10,7 @@ export interface ApiEventOptions<T> {
 
 /** A reconnect is a fresh authenticated read, never a replay of a domain command. */
 export function subscribeApiEvents<T>(path: string, options: ApiEventOptions<T>): () => void {
+  if (__AXIAL_MOCK_API__) return () => {};
   let closed = false;
   let current: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;

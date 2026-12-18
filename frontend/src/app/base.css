@@ -287,8 +287,7 @@ textarea:focus-visible {
     animation-iteration-count: 1 !important;
     scale: none !important;
   }
-  .cp-ring[data-busy='true'] .cp-ring-run,
-  .cp-ob-spinner {
+  .cp-ring[data-busy='true'] .cp-ring-run {
     animation-duration: 2400ms !important;
     animation-iteration-count: infinite !important;
   }

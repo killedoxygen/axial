@@ -7,6 +7,7 @@ import { signInWithMicrosoft, type NativeMicrosoftSignInResult } from '../platfo
 import { promptNewPlayerName, promptPlayerName } from './player-name';
 import { forgetAccountSkin, moveAccountSkin } from './player-skin';
 import { toast, showError } from '../app/toast';
+import { showOnboardingOverlay } from '../app/route';
 import { showConfirm } from '../ui/Dialog';
 import * as accountsApi from './api';
 import { boundedMessage, type AccountFence } from './api';
@@ -176,7 +177,8 @@ async function runAccountsOp(
     if (accountsSnapshot.value.state !== 'ready' || (verify && !verify(accountsSnapshot.value))) {
       throw new Error('The account request finished, but its current state could not be read. Refresh accounts.');
     }
-    toast(typeof summary === 'function' ? summary() : summary);
+    const message = typeof summary === 'function' ? summary() : summary;
+    if (!showOnboardingOverlay.value) toast(message);
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);

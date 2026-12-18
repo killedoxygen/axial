@@ -75,6 +75,7 @@ function applyCssVars(hue: number, dark: boolean, vibrancy: number, deferLogo = 
 }
 
 interface ApplyOptions {
+  feedback?: () => void;
   silent?: boolean;
   vibrancy?: number;
   lightness?: number;
@@ -106,10 +107,14 @@ function restorePreference(preference: ThemePreference): void {
   syncNativeResizeBackground(dark);
 }
 
-function persistTheme(payload: Record<string, unknown>, failureMessage: string): void {
+function persistTheme(
+  payload: Record<string, unknown>,
+  failureMessage: string,
+  feedback = () => Sound.ui('theme'),
+): void {
   if (hasNativeDesktopRuntime()) {
     saveLocalState();
-    Sound.ui('theme');
+    feedback();
     return;
   }
   const version = ++themeSaveVersion;
@@ -120,7 +125,7 @@ function persistTheme(payload: Record<string, unknown>, failureMessage: string):
       acceptedPreference = preference;
       if (version === themeSaveVersion) {
         saveLocalState();
-        Sound.ui('theme');
+        feedback();
       }
     } catch {
       if (version !== themeSaveVersion) return;
@@ -175,7 +180,7 @@ export function applyTheme(theme: string, hue: number | null, options: ApplyOpti
       payload.custom_hue = resolvedHue;
       payload.custom_vibrancy = vibrancy;
     }
-    persistTheme(payload, 'Failed to save theme');
+    persistTheme(payload, 'Failed to save theme', options.feedback);
   } else {
     acceptedPreference = currentPreference();
   }

@@ -163,6 +163,8 @@ function Shelf({ list, total }: { list: EnrichedInstance[]; total: number }): JS
 export function HomeView(): JSX.Element {
   const all = instances.value;
   const username = config.value?.username;
+  // Home mounts behind onboarding. Only this first visit greets the player as the overlay leaves.
+  const firstVisit = useRef(config.value?.onboarding_done === false).current;
   const recent = useMemo(() => recentFirst(all), [all]);
   const lead = recent[0];
 
@@ -170,7 +172,13 @@ export function HomeView(): JSX.Element {
     return (
       <div class="cp-view-page cp-home cp-home--empty">
         <Face size={96} />
-        <h1>No instances yet</h1>
+        {firstVisit && username ? (
+          <h1 class="cp-home-welcome">
+            <span>Welcome,</span> <span>{username}</span>
+          </h1>
+        ) : (
+          <h1>No instances yet</h1>
+        )}
         <Button size="lg" icon="plus" onClick={openCreate}>
           New instance
         </Button>
@@ -182,7 +190,7 @@ export function HomeView(): JSX.Element {
       <Vista inst={lead} />
       <h1 class="cp-home-hello">
         {greetingFor(new Date())}
-        {username ? `, ${username}` : ''}.
+        {username ? `, ${username}` : ''}
       </h1>
       <Lead inst={lead} />
       <Shelf list={recent.slice(1)} total={all.length} />

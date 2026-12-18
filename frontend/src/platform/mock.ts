@@ -89,6 +89,7 @@ const MOCK_FABRIC_MC_ALT = '1.21.4';
 const MOCK_FABRIC_BUILD_ID = 'loader-build-v1-YXhpYWwtbG9hZGVyLWJ1aWxkAAEAAAAAAAAABjEuMjEuNQAAAAAAAAAHMC4xNi4xNA';
 const MOCK_FABRIC_VERSION_ID = 'loader-v2-YXhpYWwtaW5zdGFsbGVkLWxvYWRlcgABAAYxLjIxLjUABzAuMTYuMTQ';
 const MOCK_FABRIC_LOADER_VERSION = '0.16.14';
+const onboarding = new URLSearchParams(globalThis.location?.search).has('onboarding');
 
 let configFixture: ConfigView = {
   revision: 0,
@@ -107,10 +108,10 @@ let configFixture: ConfigView = {
   custom_vibrancy: 100,
   lightness: 0,
   // `?onboarding` opens first-run onboarding in the mock.
-  onboarding_done: !new URLSearchParams(globalThis.location?.search).has('onboarding'),
+  onboarding_done: !onboarding,
   telemetry_enabled: false,
   discord_rpc_enabled: true,
-  discord_rpc_onboarding_seen: true,
+  discord_rpc_onboarding_seen: !onboarding,
   music_enabled: false,
   music_volume: 35,
   music_track: 0,
@@ -943,7 +944,7 @@ function mockEmptyInstallQueue(message?: string, detail?: string): InstallQueueS
     queue_epoch: 'mock-queue',
     revision: 0,
     registry_revision: 0,
-    failures: mockQueueFailures,
+    failures: onboarding ? [] : mockQueueFailures,
     items: [],
     view_model: {
       state_id: 'idle',
@@ -1130,7 +1131,7 @@ function accountFixture(index: number, name: string, online: boolean): AccountVi
 
 /** `?accounts=N` seeds a crowd for checking how the account row compacts. */
 const mockAccountCount = Math.max(2, Number(new URLSearchParams(globalThis.location?.search).get('accounts')) || 2);
-let accountFixtures: AccountView[] = Array.from({ length: mockAccountCount }, (_, index) =>
+let accountFixtures: AccountView[] = Array.from({ length: onboarding ? 0 : mockAccountCount }, (_, index) =>
   index === 0
     ? accountFixture(0, 'MockPlayer', true)
     : accountFixture(index, index === 1 ? 'Sandbox' : `Player${index}`, index % 3 === 0),
@@ -1143,13 +1144,31 @@ function accountListResponse(): AccountListResponse {
     selection_revision: accountSelectionRevision,
     active_account_id: accountFixtures.find((account) => account.active)?.account_id ?? null,
     launch_auth_mode: 'offline',
-    sign_in_available: true,
+    sign_in_available: !onboarding,
     accounts: accountFixtures,
   };
 }
 
 const handlers: Record<string, Handler> = {
   'GET /accounts': accountListResponse,
+  'POST /accounts/offline': (body) => {
+    if (
+      !isRecord(body) ||
+      typeof body.username !== 'string' ||
+      body.expected_selection_revision !== accountSelectionRevision
+    )
+      throw new Error('Invalid offline account request');
+    const account = { ...accountFixture(accountFixtures.length, body.username, false), active: true };
+    accountFixtures = [...accountFixtures.map((item) => ({ ...item, active: false })), account];
+    accountSelectionRevision++;
+    configFixture = { ...configFixture, username: body.username, account_selection_revision: accountSelectionRevision };
+    return {
+      status: 'account_created',
+      selection_revision: accountSelectionRevision,
+      account,
+      view_model: { summary: 'Offline account created.' },
+    };
+  },
   'POST /accounts/{id}/select': (_body, path = '') => {
     const id = decodeURIComponent(path.split('/')[2] ?? '');
     accountFixtures = accountFixtures.map((account) => ({ ...account, active: account.account_id === id }));
@@ -1342,7 +1361,7 @@ function mockUpdateInfo(): UpdateInfo {
   return {
     current_version: 'mock-dev',
     latest_version: MOCK_UPDATE_VERSION,
-    available: true,
+    available: !onboarding,
     platform: 'mock',
     arch: 'mock',
     notes_url: `https://github.com/killedoxygen/axial/releases/tag/v${MOCK_UPDATE_VERSION}`,
@@ -1381,7 +1400,7 @@ function mockUpdateFlow(): UpdateFlow {
       message: '',
       supported: true,
       can_check: true,
-      can_download: true,
+      can_download: !onboarding,
       can_apply: false,
       can_restart: false,
     };
@@ -1501,7 +1520,8 @@ const instanceFixtures: InstanceFixture[] = [
   }),
 ];
 
-let lastInstanceId: string | null = 'mock-fabric-lab';
+if (onboarding) instanceFixtures.length = 0;
+let lastInstanceId: string | null = onboarding ? null : 'mock-fabric-lab';
 
 export async function mockApi(method: string, path: string, body?: unknown): Promise<unknown> {
   const normalizedMethod = method.toUpperCase();
@@ -1593,6 +1613,7 @@ function updateInstance(id: string, body: unknown): EnrichedInstance {
     for (const key of ['jvm_preset', 'java_path', 'extra_jvm_args'] as const) {
       if (typeof body[key] === 'string') instance[key] = body[key];
     }
+    if (typeof body.auto_optimize === 'boolean') instance.auto_optimize = body.auto_optimize;
     const mode = body.performance_mode;
     if (mode === '' || mode === 'managed' || mode === 'vanilla' || mode === 'custom') {
       instance.performance_mode = mode;
@@ -1631,7 +1652,7 @@ function createInstanceView(request: MockRequest | undefined): CreateView {
     optimize_option: {
       id: 'auto_optimize',
       label: 'Auto-optimize',
-      detail: "Axial tunes this instance's performance while you play.",
+      detail: 'Reduce startup work and show launch stats in the game menu on supported vanilla versions.',
       default_enabled: true,
     },
     defaults: {

@@ -1,162 +1,179 @@
-import type { JSX } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
-import { Button, Input, Chip } from '../ui/Atoms';
+import type { ComponentChildren, JSX } from 'preact';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { USERNAME_MAX_LEN, USERNAME_MIN_LEN } from '../accounts/player-name';
+import { Ring } from '../ui/Atoms';
+import { Logo } from '../ui/Logo';
 import { Icon } from '../ui/Icons';
 import { MicrosoftMark } from '../ui/MicrosoftMark';
-import { PlayerHeadPreview } from '../ui/PlayerHeadPreview';
-import { hideTip, showTip } from '../ui/Tip';
-import type { Identity as IdentityState, IdentityView } from './use-identity';
-import { Step } from './Step';
+import { playCue, playKey } from './feedback';
+import { Face, Skins } from './Skins';
+import { Back, Next } from './Step';
+import type { Identity as IdentityState } from './use-identity';
 
-const HEADINGS: Record<IdentityView, { title: string; lead: string }> = {
-  microsoft: { title: "Who's playing?", lead: 'Sign in to bring your Minecraft profile, skin and capes.' },
-  waiting: {
-    title: 'Finish in your browser.',
-    lead: 'Axial opened the Microsoft sign-in page. Come back here when you are done.',
-  },
-  'signed-in': { title: 'Welcome in.', lead: 'Your Minecraft profile, skin and cape came with you.' },
-  offline: { title: "Who's playing?", lead: 'Pick a name and a look. You can sign in any time from Accounts.' },
-};
+export function Identity({
+  identity,
+  onBack,
+  saving,
+  busy,
+  error,
+  children,
+}: {
+  identity: IdentityState;
+  onBack: () => void;
+  saving: boolean;
+  busy: boolean;
+  error: string | null;
+  children: ComponentChildren;
+}): JSX.Element {
+  const { view, player, canSignIn, name, nameError, look, match } = identity;
+  const waiting = view === 'waiting';
+  const offline = view === 'offline';
+  const field = useRef<HTMLInputElement>(null);
+  const avatar = useRef<HTMLButtonElement>(null);
+  const [showHint, setShowHint] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const message = error ?? identity.signInError ?? identity.signInUnavailable;
+  const ready = !!identity.choice;
+  const open = choosing && offline && ready;
+  useLayoutEffect(() => {
+    if (!offline) setChoosing(false);
+  }, [offline]);
 
-function MicrosoftSignIn({ identity }: { identity: IdentityState }): JSX.Element {
   return (
     <>
-      <button
-        type="button"
-        class="cp-btn cp-btn--primary cp-btn--lg cp-btn--full cp-ob-msa"
-        disabled={identity.signInUnavailable !== null}
-        onClick={() => void identity.signIn()}
-      >
-        <span class="cp-ob-msa-mark">
-          <MicrosoftMark />
-        </span>
-        Sign in with Microsoft
-      </button>
-      {identity.signInError ? (
-        <p class="cp-ob-error" role="alert">
-          {identity.signInError}
-        </p>
-      ) : (
-        identity.signInUnavailable && <p class="cp-ob-note">{identity.signInUnavailable}</p>
-      )}
-      <Button variant="ghost" size="lg" onClick={identity.playOffline}>
-        Play offline instead
-      </Button>
-    </>
-  );
-}
-
-function Waiting(): JSX.Element {
-  return (
-    <div class="cp-ob-card" role="status">
-      <span class="cp-ob-spinner" aria-hidden="true" />
-      <span class="cp-ob-card-title">Waiting for Microsoft</span>
-    </div>
-  );
-}
-
-function SignedIn({ identity }: { identity: IdentityState }): JSX.Element {
-  return (
-    <>
-      <div class="cp-ob-card">
-        <PlayerHeadPreview textureSrc={identity.player?.src} size={44} radius={10} />
-        <div class="cp-ob-card-text">
-          <span class="cp-ob-card-title">{identity.player?.name}</span>
-          <span class="cp-ob-chips">
-            <Chip>Microsoft account</Chip>
-            <Chip>Java Edition</Chip>
-          </span>
+      <div class="cp-ob-pane" inert={open} data-waiting={waiting}>
+        <div class="cp-ob-slot" data-ready={ready}>
+          <Logo size={88} />
+          {ready && (
+            <button
+              type="button"
+              class="cp-ob-player"
+              ref={avatar}
+              aria-label={offline ? 'Change skin' : player.name}
+              aria-describedby={offline ? 'cp-current-skin' : undefined}
+              title={offline ? 'Change skin' : undefined}
+              disabled={!offline}
+              data-sound-silent="true"
+              onClick={() => {
+                playCue('tap');
+                setChoosing(true);
+              }}
+            >
+              <Face identity={identity} />
+              {offline && (
+                <span class="cp-ob-edit">
+                  <Icon name="shirt" size={16} />
+                </span>
+              )}
+            </button>
+          )}
         </div>
-        <Icon name="check-circle" size={22} color="var(--accent)" />
+        <h1>{waiting ? 'Signing in' : offline ? 'Who’s playing?' : <span class="cp-ob-name">{player.name}</span>}</h1>
+        {offline ? (
+          <div class="cp-ob-body">
+            {canSignIn && (
+              <button
+                type="button"
+                class={`cp-btn cp-btn--lg cp-ob-msa cp-btn--${name ? 'soft' : 'primary'}`}
+                onClick={() => void identity.signIn()}
+              >
+                <span class="cp-ob-msa-mark">
+                  <MicrosoftMark />
+                </span>
+                Sign in with Microsoft
+              </button>
+            )}
+            <label class="cp-ob-prompt" for="cp-player-name">
+              {canSignIn ? 'or play offline' : 'Play offline'}
+            </label>
+            <div
+              class="cp-field cp-field--lead cp-ob-field"
+              data-long={name.length > 11}
+              aria-invalid={!!nameError || undefined}
+            >
+              {saving ? (
+                <span class="cp-ob-name">{name.trim()}</span>
+              ) : (
+                <input
+                  ref={field}
+                  id="cp-player-name"
+                  aria-label="Player name"
+                  placeholder="Enter your player name"
+                  aria-describedby="cp-name-help"
+                  autoComplete="off"
+                  spellcheck={false}
+                  maxLength={USERNAME_MAX_LEN}
+                  value={name}
+                  onFocus={() => setShowHint(false)}
+                  onBlur={() => setShowHint(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.isComposing) setShowHint(true);
+                  }}
+                  onInput={(e) => {
+                    const next = e.currentTarget.value;
+                    if (next !== name && !e.isComposing) playKey(next.length < name.length);
+                    identity.setName(next);
+                  }}
+                  aria-invalid={!!nameError || undefined}
+                />
+              )}
+              {ready && (
+                <button type="submit" class="cp-btn cp-btn--primary" aria-label="Open Axial" disabled={busy}>
+                  <span>{busy ? 'Starting…' : 'Open Axial'}</span>
+                  {busy ? <Ring /> : <Icon name="arrow-right" size={16} />}
+                </button>
+              )}
+            </div>
+            <div class="cp-ob-help" id="cp-name-help" role="status">
+              {nameError ? (
+                <span class="cp-ob-error" role="alert">
+                  {nameError}
+                </span>
+              ) : showHint && name && name.length < USERNAME_MIN_LEN ? (
+                `At least ${USERNAME_MIN_LEN} characters`
+              ) : null}
+              {ready && (
+                <span class="cp-ob-a11y" id="cp-current-skin">
+                  {look === match ? 'Minecraft skin matched' : 'Current skin'} {look.name}
+                </span>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div class="cp-ob-body">
+            <p class="cp-ob-lead" role="status">
+              {waiting ? 'Close the Microsoft window to cancel.' : 'Signed in with Microsoft'}
+            </p>
+            {waiting && <Ring size={24} />}
+            {!waiting && (!saving || busy) && (
+              <Next label={busy ? 'Starting…' : 'Open Axial'} disabled={busy || !ready} busy={busy} />
+            )}
+            {!waiting && !saving && canSignIn && (
+              <button class="cp-btn cp-btn--ghost" type="button" onClick={() => void identity.signIn()}>
+                Switch account
+              </button>
+            )}
+          </div>
+        )}
+        {message && (
+          <p class="cp-ob-error" role="alert">
+            {message}
+          </p>
+        )}
       </div>
-      <Button variant="ghost" size="lg" onClick={() => void identity.signIn()}>
-        Use a different account
-      </Button>
+      {offline && ready && (
+        <Skins
+          identity={identity}
+          open={open}
+          avatar={avatar}
+          onClose={(picked) => {
+            setChoosing(false);
+            queueMicrotask(() => (picked ? field.current : avatar.current)?.focus({ preventScroll: true }));
+          }}
+        />
+      )}
+      {!open && children}
+      {!waiting && !open && <Back onClick={onBack} />}
     </>
-  );
-}
-
-let introduced = false;
-
-/** Points out the typed name's own skin the first time one is found: its tile rings and a tooltip names it. */
-function useOwnLookIntro(found: boolean): { current: HTMLLabelElement | null } {
-  const ref = useRef<HTMLLabelElement>(null);
-
-  useEffect(() => {
-    const tile = ref.current;
-    if (!found || introduced || !tile) return undefined;
-    tile.dataset.fresh = '';
-    showTip("You can wear this name's Minecraft skin", tile);
-    const done = (): void => {
-      delete tile.dataset.fresh;
-      hideTip();
-    };
-    const timer = window.setTimeout(() => {
-      introduced = true;
-      done();
-    }, 4200);
-    return () => {
-      window.clearTimeout(timer);
-      done();
-    };
-  }, [found]);
-
-  return ref;
-}
-
-function Offline({ identity }: { identity: IdentityState }): JSX.Element {
-  const own = useOwnLookIntro(identity.looks[0].lookup !== undefined);
-  return (
-    <>
-      <label class="cp-ob-field">
-        <span class="cp-ob-label">Player name</span>
-        <Input value={identity.name} onChange={identity.setName} placeholder="Steve" autoFocus />
-        <span class="cp-ob-error" role="alert">
-          {identity.nameError}
-        </span>
-      </label>
-      <fieldset class="cp-ob-looks">
-        <legend class="cp-ob-label">Your look</legend>
-        {identity.looks.map((look) => (
-          <label key={look.id} ref={look.lookup ? own : undefined} class="cp-ob-look" title={look.name}>
-            <input
-              type="radio"
-              name="look"
-              aria-label={look.name}
-              checked={look.id === identity.look.id}
-              onChange={() => identity.setLook(look.id)}
-            />
-            <PlayerHeadPreview textureSrc={look.src} size={36} radius={7} />
-          </label>
-        ))}
-      </fieldset>
-    </>
-  );
-}
-
-export function Identity({ identity }: { identity: IdentityState }): JSX.Element {
-  const { view } = identity;
-  return (
-    <Step
-      index={0}
-      view={view}
-      {...HEADINGS[view]}
-      player={identity.player}
-      aside={
-        view === 'offline' && !identity.signInUnavailable ? (
-          <Button variant="ghost" size="lg" onClick={identity.useMicrosoft}>
-            Sign in with Microsoft instead
-          </Button>
-        ) : view === 'microsoft' ? (
-          <p class="cp-ob-note">Everything here can be changed later in Settings.</p>
-        ) : null
-      }
-      next={view === 'offline' || view === 'signed-in' ? { label: 'Continue', disabled: !identity.choice } : undefined}
-    >
-      {view === 'microsoft' && <MicrosoftSignIn identity={identity} />}
-      {view === 'waiting' && <Waiting />}
-      {view === 'signed-in' && <SignedIn identity={identity} />}
-      {view === 'offline' && <Offline identity={identity} />}
-    </Step>
   );
 }
