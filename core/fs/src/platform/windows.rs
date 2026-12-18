@@ -1776,6 +1776,15 @@ pub(crate) fn open_file(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Fi
     Ok(handle)
 }
 
+pub(crate) fn open_file_with_identity(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+) -> io::Result<(File, Identity)> {
+    let file = open_file(parent, name)?;
+    let identity = object_identity(&file)?;
+    Ok((file, identity))
+}
+
 pub(crate) fn open_recoverable_stage(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -2281,27 +2290,6 @@ pub(crate) fn settle_publication(
     )
 }
 
-/// NTFS write-through renames carry their own barrier.
-pub(crate) fn settle_publication_deferring_parent_sync(
-    receipt: &mut PublicationReceipt,
-    attempt_id: u64,
-    staged_file: &File,
-    source_parent: &DirectoryHandle,
-    source_name: &OsStr,
-    destination_parent: &DirectoryHandle,
-    destination_name: &OsStr,
-) -> io::Result<()> {
-    settle_publication(
-        receipt,
-        attempt_id,
-        staged_file,
-        source_parent,
-        source_name,
-        destination_parent,
-        destination_name,
-    )
-}
-
 pub(crate) fn settle_recovery_publication(
     receipt: &mut PublicationReceipt,
     attempt_id: u64,
@@ -2486,6 +2474,7 @@ pub(crate) fn park_file_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &FileCleanupHandle,
+    _ordered: bool,
 ) -> Result<(), ParkFileError> {
     let admitted = file_identity(source)
         .and_then(|identity| {
@@ -2742,6 +2731,7 @@ pub(crate) fn park_directory_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &DirectoryCleanupHandle,
+    _ordered: bool,
 ) -> Result<(), ParkDirectoryError> {
     let admitted = directory_identity(source)
         .and_then(|identity| {

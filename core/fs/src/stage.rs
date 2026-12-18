@@ -478,19 +478,52 @@ impl StagedFile {
         writer.finish()
     }
 
+    /// Finish an unpublished slot without renaming it. The parent must be
+    /// synced before any durable record can refer to this file.
+    #[cfg(unix)]
+    pub fn finish_in_place(mut self) -> Result<FileCapability, StageSealFailure> {
+        let finish = (|| {
+            let authority = self.file.parent.authority()?;
+            let operation = authority.enter()?;
+            if stage_has_recovery(&authority, &self.token)? {
+                return Err(io::Error::other("a recovery stage requires publication"));
+            }
+            let revision = self.file.revision()?;
+            let handle = admit_publication_bytes(&self.file, SyncMode::Before(&self.file.parent))?;
+            self.file.validate_revision_in(&operation, &revision)?;
+            self.token.disarm()?;
+            Ok(handle)
+        })();
+        match finish {
+            Ok(handle) => {
+                self.file.handle = handle;
+                Ok(self.file)
+            }
+            Err(error) => Err(StageSealFailure::new(error, self)),
+        }
+    }
+
     /// Makes the staged bytes durable and advances the file to sealed authority.
     pub fn seal(self) -> Result<SealedStagedFile, StageSealFailure> {
-        self.seal_inner(true)
+        self.seal_with_sync(SyncMode::Full)
+    }
+
+    /// Recoverable stages always flush in full before journaling their proof.
+    pub fn seal_with_sync(self, sync: SyncMode<'_>) -> Result<SealedStagedFile, StageSealFailure> {
+        self.seal_inner(Some(sync))
     }
 
     /// Seals scratch bytes whose durability is deferred until promotion.
     /// Recoverable stages journal their sealed proof and stay durable at seal.
     #[cfg(any(test, not(target_os = "linux")))]
     pub(crate) fn seal_scratch(self) -> Result<SealedStagedFile, StageSealFailure> {
-        self.seal_inner(false)
+        self.seal_inner(None)
     }
 
-    pub(crate) fn seal_inner(self, durable: bool) -> Result<SealedStagedFile, StageSealFailure> {
+    fn seal_inner(
+        self,
+        mut sync: Option<SyncMode<'_>>,
+    ) -> Result<SealedStagedFile, StageSealFailure> {
         let authority = match self.file.parent.authority() {
             Ok(authority) => authority,
             Err(error) => return Err(StageSealFailure::new(error, self)),
@@ -512,16 +545,15 @@ impl StagedFile {
             size,
             stamp,
         };
-        let durable = match if durable {
-            Ok(true)
-        } else {
-            stage_has_recovery(&authority, &self.token)
-        } {
-            Ok(durable) => durable,
-            Err(error) => return Err(StageSealFailure::new(error, self)),
-        };
-        let published = if durable {
-            match admit_publication_bytes(&self.file) {
+        if !matches!(sync, Some(SyncMode::Full)) {
+            match stage_has_recovery(&authority, &self.token) {
+                Ok(true) => sync = Some(SyncMode::Full),
+                Ok(false) => {}
+                Err(error) => return Err(StageSealFailure::new(error, self)),
+            }
+        }
+        let published = if let Some(sync) = sync {
+            match admit_publication_bytes(&self.file, sync) {
                 Ok(handle) => Some(handle),
                 Err(error) => return Err(StageSealFailure::new(error, self)),
             }
@@ -711,30 +743,7 @@ impl SealedStagedFile {
         destination_parent: &Directory,
         destination_name: &LeafName,
     ) -> FilePromotionOutcome {
-        self.promote_no_replace_internal(
-            source_parent,
-            destination_parent,
-            destination_name,
-            None,
-            true,
-        )
-    }
-
-    /// Like `promote_no_replace`, but the caller must `Directory::sync` both parents before
-    /// relying on the publication being durable.
-    pub fn promote_no_replace_deferring_parent_sync(
-        self,
-        source_parent: &Directory,
-        destination_parent: &Directory,
-        destination_name: &LeafName,
-    ) -> FilePromotionOutcome {
-        self.promote_no_replace_internal(
-            source_parent,
-            destination_parent,
-            destination_name,
-            None,
-            false,
-        )
+        self.promote_no_replace_internal(source_parent, destination_parent, destination_name, None)
     }
 
     pub(crate) fn promote_no_replace_internal(
@@ -743,7 +752,6 @@ impl SealedStagedFile {
         destination_parent: &Directory,
         destination_name: &LeafName,
         displaced: Option<&ParkedFile>,
-        sync_parents: bool,
     ) -> FilePromotionOutcome {
         let authority = match source_parent.authority() {
             Ok(authority) => authority,
@@ -761,7 +769,7 @@ impl SealedStagedFile {
             return FilePromotionOutcome::NoEffect { error, item: self };
         }
         if self.published.is_none() {
-            match admit_publication_bytes(&self.file) {
+            match admit_publication_bytes(&self.file, SyncMode::Full) {
                 Ok(handle) => self.published = Some(handle),
                 Err(error) => {
                     return FilePromotionOutcome::NoEffect { error, item: self };
@@ -875,12 +883,7 @@ impl SealedStagedFile {
                         },
                     ));
                 }
-                let settle = if sync_parents {
-                    platform::settle_publication
-                } else {
-                    platform::settle_publication_deferring_parent_sync
-                };
-                let settlement = settle(
+                let settlement = platform::settle_publication(
                     &mut receipt,
                     attempt_id,
                     &self.file.handle,
@@ -1030,7 +1033,7 @@ pub(crate) fn continue_file_replace(
     receipt: Option<ExpectedContentReceipt>,
 ) -> FileReplaceOutcome {
     let source = staged.file.parent.clone();
-    match staged.promote_no_replace_internal(&source, parent, name, displaced.as_ref(), true) {
+    match staged.promote_no_replace_internal(&source, parent, name, displaced.as_ref()) {
         FilePromotionOutcome::Applied(current) => {
             FileReplaceOutcome::Replaced { current, displaced }
         }

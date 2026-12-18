@@ -78,22 +78,48 @@ impl ManagedComponentExactCache {
         root.revalidate()
             .map_err(|_| ManagedComponentExactCacheError::Admission)?;
         let component_name = component_lane_name(component);
-        if !root
-            .has_portably_exact_child_name(component_name)
-            .map_err(|_| ManagedComponentExactCacheError::Admission)?
-        {
-            return Ok(Self {
-                component_root: None,
-                workers,
-            });
-        }
         let component_root = root
-            .open_child(component_name)
+            .open_child_if_exists(component_name)
             .map_err(|_| ManagedComponentExactCacheError::Admission)?;
         Ok(Self {
-            component_root: Some(component_root),
+            component_root,
             workers,
         })
+    }
+
+    async fn with_file<T: Send + 'static>(
+        &self,
+        relative_path: &PortableRelativePath,
+        expected_size: u64,
+        read: impl FnOnce(
+            GuardedExactFile,
+            &ManagedCancellation,
+        ) -> Result<Option<T>, ManagedComponentExactCacheError>
+        + Send
+        + 'static,
+    ) -> Result<Option<T>, ManagedComponentExactCacheError> {
+        let Some(root) = self.component_root.clone() else {
+            return Ok(None);
+        };
+        let path = relative_path.clone();
+        self.workers
+            .run(move |cancellation| {
+                root.observe_validated(
+                    || {
+                        cancellation
+                            .check_io()
+                            .map_err(|_| ManagedComponentExactCacheError::Cancelled)?;
+                        let Some(source) = inspect_exact_file(root.clone(), &path, expected_size)?
+                        else {
+                            return Ok(None);
+                        };
+                        read(source, &cancellation)
+                    },
+                    |_| ManagedComponentExactCacheError::Admission,
+                )
+            })
+            .await
+            .map_err(cache_worker_error)?
     }
 
     pub(crate) async fn full_sha1(
@@ -101,40 +127,26 @@ impl ManagedComponentExactCache {
         relative_path: &PortableRelativePath,
         expected_size: u64,
     ) -> Result<Option<[u8; 20]>, ManagedComponentExactCacheError> {
-        let Some(component_root) = self.component_root.clone() else {
-            return Ok(None);
-        };
-        let relative_path = relative_path.clone();
-        self.workers
-            .run(move |cancellation| {
-                let Some(source) =
-                    inspect_exact_file(component_root, &relative_path, expected_size)?
-                else {
-                    return Ok(None);
-                };
-                cancellation
-                    .check_io()
-                    .map_err(|_| ManagedComponentExactCacheError::Cancelled)?;
-                cancellation.checkpoint(ManagedBlockingCheckpoint::CacheHash);
-                source
-                    .directory
-                    .sha1_guarded_file_bytes_with_check(
-                        &source.name,
-                        &source.guard,
-                        expected_size,
-                        || cancellation.check_io().map_err(LoaderError::Io),
-                    )
-                    .map(Some)
-                    .map_err(|_| {
-                        if cancellation.is_cancelled() {
-                            ManagedComponentExactCacheError::Cancelled
-                        } else {
-                            ManagedComponentExactCacheError::Admission
-                        }
-                    })
-            })
-            .await
-            .map_err(cache_worker_error)?
+        self.with_file(relative_path, expected_size, move |source, cancellation| {
+            cancellation.checkpoint(ManagedBlockingCheckpoint::CacheHash);
+            source
+                .directory
+                .sha1_guarded_file_bytes_with_check(
+                    &source.name,
+                    &source.guard,
+                    expected_size,
+                    || cancellation.check_io().map_err(LoaderError::Io),
+                )
+                .map(Some)
+                .map_err(|_| {
+                    if cancellation.is_cancelled() {
+                        ManagedComponentExactCacheError::Cancelled
+                    } else {
+                        ManagedComponentExactCacheError::Admission
+                    }
+                })
+        })
+        .await
     }
 
     pub(crate) async fn with_bounded_reader<T, F>(
@@ -152,41 +164,27 @@ impl ManagedComponentExactCache {
             + Send
             + 'static,
     {
-        let Some(component_root) = self.component_root.clone() else {
-            return Ok(None);
-        };
-        let relative_path = relative_path.clone();
-        self.workers
-            .run(move |cancellation| {
-                cancellation
-                    .check_io()
-                    .map_err(|_| ManagedComponentExactCacheError::Cancelled)?;
-                let Some(source) =
-                    inspect_exact_file(component_root, &relative_path, expected_size)?
-                else {
-                    return Ok(None);
-                };
-                let Ok(mut reader) = source.guard.into_bounded_reader(expected_size) else {
-                    return Ok(None);
-                };
-                let outcome = use_reader(&mut reader, &cancellation);
-                let value = match outcome {
-                    ManagedBoundedReaderOutcome::Finish(value) => match reader.finish() {
-                        Ok(()) => value,
-                        Err(failure) => {
-                            failure.cancel();
-                            return Err(ManagedComponentExactCacheError::Admission);
-                        }
-                    },
-                    ManagedBoundedReaderOutcome::Cancel(value) => {
-                        reader.cancel();
-                        value
+        self.with_file(relative_path, expected_size, move |source, cancellation| {
+            let Ok(mut reader) = source.guard.into_bounded_reader(expected_size) else {
+                return Ok(None);
+            };
+            let outcome = use_reader(&mut reader, cancellation);
+            let value = match outcome {
+                ManagedBoundedReaderOutcome::Finish(value) => match reader.finish() {
+                    Ok(()) => value,
+                    Err(failure) => {
+                        failure.cancel();
+                        return Err(ManagedComponentExactCacheError::Admission);
                     }
-                };
-                Ok(Some(value))
-            })
-            .await
-            .map_err(cache_worker_error)?
+                },
+                ManagedBoundedReaderOutcome::Cancel(value) => {
+                    reader.cancel();
+                    value
+                }
+            };
+            Ok(Some(value))
+        })
+        .await
     }
 }
 

@@ -32,19 +32,21 @@ use crate::managed::publication::ManagedPublicationLifetimeGuard;
 use crate::portable_path::PortableRelativePath;
 use axial_resource::{PhysicalScratchPermit, PhysicalWorkOwner, process_physical_work};
 use sha1::{Digest as _, Sha1};
-use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 pub(super) const LIBRARY_SOURCE_MAX_BYTES: u64 = 512 << 20;
+const IN_MEMORY_JAR_LIMIT: u64 = 4 << 20;
 const LIBRARY_SOURCE_BUDGET_UNIT_BYTES: u64 = 1 << 20;
 const LIBRARY_SOURCE_BUDGET_UNITS: u32 =
     (LIBRARY_SOURCE_MAX_BYTES / LIBRARY_SOURCE_BUDGET_UNIT_BYTES) as u32;
 const MAX_JAR_ENTRIES: u16 = 32_768;
 const MAX_JAR_CENTRAL_DIRECTORY_BYTES: u32 = 16 << 20;
+// Large sources stay on disk. Budget the central directory, decoded entries,
+// names and I/O buffers without requiring all process memory for an unknown size.
+const MAX_JAR_READER_SCRATCH: u64 = 128 << 20;
 const MAX_JAR_ENTRY_NAME_BYTES: usize = 1 << 10;
 const MAX_JAR_TOTAL_NAME_BYTES: usize = 8 << 20;
 const MAX_JAR_ENTRY_UNCOMPRESSED_BYTES: u64 = LIBRARY_SOURCE_MAX_BYTES;
@@ -101,7 +103,7 @@ impl LibrarySourcePool {
             .map_err(|_| source_integrity_error("scratch budget is closed"))?;
         let global = self
             .physical
-            .reserve_scratch(hard_limit)
+            .reserve_scratch(hard_limit.min(MAX_JAR_READER_SCRATCH))
             .await
             .map_err(|_| source_integrity_error("process scratch budget is closed"))?
             .expect("positive library scratch request returns a permit");
@@ -109,38 +111,6 @@ impl LibrarySourcePool {
             _local: local,
             _global: global,
         })
-    }
-
-    async fn retain_validated_jar(
-        &self,
-        file: File,
-        observed_size: u64,
-        observed_sha1: [u8; 20],
-        acquisition_permit: LibrarySourceScratchPermit,
-    ) -> Result<RetainedComponentSourceAllocation, DownloadError> {
-        let spool = Arc::clone(&self.spool);
-        let result = self
-            .workers
-            .run(move |cancellation| {
-                let allocation =
-                    spool.append_authenticated(file, observed_size, observed_sha1, &cancellation);
-                drop(acquisition_permit);
-                allocation
-            })
-            .await
-            .map_err(managed_blocking_download_error)?;
-        match result {
-            Ok(allocation) => Ok(allocation),
-            Err(RetainedComponentSourceAppendError::Cancelled) => Err(
-                managed_blocking_download_error(ManagedBlockingTaskError::Cancelled),
-            ),
-            Err(RetainedComponentSourceAppendError::SourceRejected) => Err(source_integrity_error(
-                "validated JAR changed during retained source admission",
-            )),
-            Err(RetainedComponentSourceAppendError::Spool(error)) => {
-                Err(retained_spool_download_error(error))
-            }
-        }
     }
 
     pub(super) async fn try_retain_authenticated_cache_jar(
@@ -867,21 +837,21 @@ async fn acquire_library_source_attempt_inner(
     validation_hook: Option<BlockingValidationHook>,
 ) -> Result<AcquiredLibrarySource, LibrarySourceAttemptError> {
     request.pool.ensure_active().map_err(nonretryable)?;
-    if request
+    let sha1 = request
         .expected
         .sha1
         .as_deref()
-        .is_some_and(|sha1| sha1.len() != 40 || !sha1.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::MetadataInvalid,
-            vec![("field", "sha1")],
-        );
-        return Err(nonretryable(source_integrity_error(
-            "checksum metadata is invalid",
-        )));
-    }
+        .map(|value| {
+            super::libraries::decode_sha1(value).ok_or_else(|| {
+                emit_source_fact(
+                    request,
+                    ExecutionDownloadFactKind::MetadataInvalid,
+                    vec![("field", "sha1")],
+                );
+                nonretryable(source_integrity_error("checksum metadata is invalid"))
+            })
+        })
+        .transpose()?;
     let hard_limit = request
         .expected
         .size
@@ -909,89 +879,30 @@ async fn acquire_library_source_attempt_inner(
         .reserve(hard_limit)
         .await
         .map_err(nonretryable)?;
-    let mut body = http::send(request.client.get(request.url), hard_limit)
-        .await
-        .map_err(|error| source_fetch_failure(request, error))?;
-
-    let file = tempfile::tempfile().map_err(|error| {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::TempWriteFailed,
-            no_download_fact_fields(),
-        );
-        nonretryable(error.into())
-    })?;
-    let mut output = tokio::fs::File::from_std(file);
-    let mut hasher = Sha1::new();
-    let mut observed_size = 0_u64;
-    while let Some(chunk) = body
-        .chunk()
-        .await
-        .map_err(|error| source_fetch_failure(request, error))?
-    {
-        let chunk = chunk.as_ref();
-        observed_size += chunk.len() as u64;
-        hasher.update(chunk);
-        output.write_all(chunk).await.map_err(|error| {
-            emit_source_fact(
-                request,
-                ExecutionDownloadFactKind::TempWriteFailed,
-                no_download_fact_fields(),
-            );
-            nonretryable(error.into())
-        })?;
-    }
-    output.flush().await.map_err(|error| {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::TempWriteFailed,
-            no_download_fact_fields(),
-        );
-        nonretryable(error.into())
-    })?;
-    output.sync_data().await.map_err(|error| {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::TempWriteFailed,
-            no_download_fact_fields(),
-        );
-        nonretryable(error.into())
-    })?;
-    let observed_sha1: [u8; 20] = hasher.finalize().into();
-    if let Some(expected_size) = request.expected.size
-        && expected_size != observed_size
-    {
-        emit_source_size_mismatch(request, expected_size, observed_size);
-        return Err(nonretryable(source_integrity_error(
-            "source size does not match metadata",
-        )));
-    }
-    if let Some(expected_sha1) = request.expected.sha1.as_deref()
-        && !expected_sha1.eq_ignore_ascii_case(&hex::encode(observed_sha1))
-    {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::ChecksumMismatch,
-            vec![("algorithm", "sha1")],
-        );
-        return Err(nonretryable(source_integrity_error(
-            "source checksum does not match metadata",
-        )));
-    }
-
-    let mut file = output.into_std().await;
-    let verified = request
+    let expected = http::Expected {
+        size: request.expected.size,
+        sha1,
+    };
+    let (mut source, observed_size, observed_sha1) =
+        fetch_jar(request, hard_limit, expected).await?;
+    let spool = request.pool.spool.clone();
+    let retained = request
         .pool
         .workers
         .run(move |cancellation| {
+            // Keep the reservation with the bytes until validation and the authenticated copy finish.
+            let _permit = permit;
             if let Some(hook) = validation_hook {
                 hook();
             }
             cancellation.checkpoint(ManagedBlockingCheckpoint::LibraryValidation);
-            cancellation.check_io()?;
-            let verified_sha1 = hash_open_file(&mut file, observed_size, &cancellation)?;
-            validate_and_rewind_bounded_jar(&mut file, &cancellation)?;
-            Ok::<_, std::io::Error>((file, verified_sha1, permit))
+            validate_bounded_jar(&mut source, &cancellation)?;
+            Ok::<_, io::Error>(spool.append_authenticated(
+                source,
+                observed_size,
+                observed_sha1,
+                &cancellation,
+            ))
         })
         .await
         .map_err(|error| {
@@ -1013,23 +924,19 @@ async fn acquire_library_source_attempt_inner(
             );
             nonretryable(error.into())
         })?;
-    let (file, verified_sha1, permit) = verified;
-    if verified_sha1 != observed_sha1 {
-        emit_source_fact(
-            request,
-            ExecutionDownloadFactKind::ChecksumMismatch,
-            vec![("algorithm", "sha1")],
-        );
-        return Err(nonretryable(source_integrity_error(
-            "retained source identity changed after download",
-        )));
-    }
-
-    let allocation = request
-        .pool
-        .retain_validated_jar(file, observed_size, observed_sha1, permit)
-        .await
-        .map_err(nonretryable)?;
+    let allocation = retained.map_err(|error| {
+        nonretryable(match error {
+            RetainedComponentSourceAppendError::Cancelled => {
+                managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
+            }
+            RetainedComponentSourceAppendError::SourceRejected => {
+                source_integrity_error("validated JAR changed during retained source admission")
+            }
+            RetainedComponentSourceAppendError::Spool(error) => {
+                retained_spool_download_error(error)
+            }
+        })
+    })?;
 
     Ok(AcquiredLibrarySource {
         allocation,
@@ -1041,37 +948,51 @@ async fn acquire_library_source_attempt_inner(
     })
 }
 
-fn hash_open_file(
-    file: &mut File,
-    expected_size: u64,
-    cancellation: &ManagedCancellation,
-) -> std::io::Result<[u8; 20]> {
-    cancellation.check_io()?;
-    if file.metadata()?.len() != expected_size {
-        return Err(std::io::Error::other(
-            "retained library source size changed",
-        ));
+trait JarReader: Read + Seek + Send {}
+impl<T: Read + Seek + Send> JarReader for T {}
+
+async fn fetch_jar(
+    request: &LibrarySourceRequest<'_>,
+    limit: u64,
+    expected: http::Expected,
+) -> Result<(Box<dyn JarReader>, u64, [u8; 20]), LibrarySourceAttemptError> {
+    use tokio::io::AsyncWriteExt;
+
+    let fetch_error = |error| source_fetch_failure(request, error);
+    if limit <= IN_MEMORY_JAR_LIMIT {
+        let fetched = http::fetch_once(request.client, request.url, limit, expected)
+            .await
+            .map_err(fetch_error)?;
+        let size = fetched.bytes.len() as u64;
+        return Ok((Box::new(Cursor::new(fetched.bytes)), size, fetched.sha1));
     }
-    file.seek(SeekFrom::Start(0))?;
+
+    // Large or unknown-length inputs use anonymous scratch. Only the verified
+    // publication needs durability, so flush buffered writes for the reader.
+    let write_error = |error: io::Error| {
+        emit_source_fact(
+            request,
+            ExecutionDownloadFactKind::TempWriteFailed,
+            no_download_fact_fields(),
+        );
+        nonretryable(error.into())
+    };
+    let mut body = http::send(request.client.get(request.url), limit)
+        .await
+        .map_err(fetch_error)?;
+    let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(write_error)?);
     let mut hasher = Sha1::new();
-    let mut observed = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        cancellation.check_io()?;
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        observed = observed.saturating_add(read as u64);
-        hasher.update(&buffer[..read]);
+    let mut size = 0;
+    while let Some(chunk) = body.chunk().await.map_err(fetch_error)? {
+        let bytes = chunk.as_ref();
+        file.write_all(bytes).await.map_err(write_error)?;
+        hasher.update(bytes);
+        size += bytes.len() as u64;
     }
-    if observed != expected_size {
-        return Err(std::io::Error::other(
-            "retained library source read was incomplete",
-        ));
-    }
-    file.seek(SeekFrom::Start(0))?;
-    Ok(hasher.finalize().into())
+    file.flush().await.map_err(write_error)?;
+    let sha1 = hasher.finalize().into();
+    expected.verify(size, sha1).map_err(fetch_error)?;
+    Ok((Box::new(file.into_std().await), size, sha1))
 }
 
 fn validate_bounded_jar<R: Read + Seek>(
@@ -1285,6 +1206,25 @@ fn source_fetch_failure(
     request: &LibrarySourceRequest<'_>,
     error: http::FetchError,
 ) -> LibrarySourceAttemptError {
+    match error {
+        http::FetchError::SizeMismatch { expected, observed } => {
+            emit_source_size_mismatch(request, expected, observed);
+            return nonretryable(source_integrity_error(
+                "source size does not match metadata",
+            ));
+        }
+        http::FetchError::DigestMismatch { .. } => {
+            emit_source_fact(
+                request,
+                ExecutionDownloadFactKind::ChecksumMismatch,
+                vec![("algorithm", "sha1")],
+            );
+            return nonretryable(source_integrity_error(
+                "source checksum does not match metadata",
+            ));
+        }
+        _ => {}
+    }
     emit_source_facts(request, [fetch_failure_fact(request.target, &error)]);
     let message = match &error {
         http::FetchError::TooLarge { .. } => "response exceeds the bounded scratch limit",
@@ -1357,10 +1297,11 @@ mod tests {
     use crate::managed::publication::ManagedRootPublicationLease;
     use sha1::Sha1;
     use std::collections::VecDeque;
+    use std::fs::File;
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
-    use tokio::io::AsyncReadExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::sync::oneshot;
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
@@ -2616,6 +2557,32 @@ mod tests {
             second_admitted,
             "an unrelated process reservation must not block the fixture's aggregate budget"
         );
+    }
+
+    #[tokio::test]
+    async fn unknown_jar_can_stream_while_runtime_bytes_remain_reserved() {
+        let (pool, _workers, _attempt) = source_pool_for_test();
+        let runtime = pool.physical.try_reserve_scratch(96 << 20).unwrap();
+        let body = jar_bytes(b"disk-backed");
+        let (url, _) = spawn_server(vec![ScriptedResponse::full(body.clone())]).await;
+        let expected = ExpectedIntegrity {
+            size: None,
+            sha1: Some(sha1_hex(&body)),
+        };
+        let acquired = tokio::time::timeout(
+            Duration::from_secs(5),
+            acquire(
+                &url,
+                &expected,
+                LIBRARY_SOURCE_MAX_BYTES,
+                "library:unknown",
+                &pool,
+            ),
+        )
+        .await;
+        drop(runtime);
+        let source = acquired.expect("must not wait for the runtime").unwrap();
+        assert_source(&source, &body, &expected);
     }
 
     #[tokio::test]

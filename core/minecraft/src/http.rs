@@ -219,13 +219,33 @@ impl Body {
         }
     }
 
-    pub async fn bytes(mut self) -> Result<Vec<u8>, FetchError> {
+    pub async fn bytes(self) -> Result<Vec<u8>, FetchError> {
+        self.collect(|_| {}).await
+    }
+
+    async fn collect(mut self, mut observe: impl FnMut(&[u8])) -> Result<Vec<u8>, FetchError> {
         let mut bytes = Vec::new();
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        // Cap both the initial hint from the server and geometric growth within the caller's budget.
+        let hint = self.declared.unwrap_or(0).min(1 << 20) as usize;
         while let Some(chunk) = self.chunk().await? {
             let chunk = chunk.as_ref();
-            bytes
-                .try_reserve(chunk.len())
-                .map_err(|_| FetchError::Allocation)?;
+            if chunk.len() > bytes.capacity() - bytes.len() {
+                let needed = bytes
+                    .len()
+                    .checked_add(chunk.len())
+                    .ok_or(FetchError::Allocation)?;
+                let capacity = bytes
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(hint)
+                    .max(needed)
+                    .min(limit);
+                bytes
+                    .try_reserve_exact(capacity - bytes.len())
+                    .map_err(|_| FetchError::Allocation)?;
+            }
+            observe(chunk);
             bytes.extend_from_slice(chunk);
         }
         Ok(bytes)
@@ -262,16 +282,26 @@ pub async fn fetch_once(
             observed: size,
         });
     }
-    let bytes = send(client.get(url), limit).await?.bytes().await?;
-    let observed = bytes.len() as u64;
-    if let Some(expected) = expected.size.filter(|size| *size != observed) {
-        return Err(FetchError::SizeMismatch { expected, observed });
-    }
-    let sha1: [u8; 20] = Sha1::digest(&bytes).into();
-    if expected.sha1.is_some_and(|expected| expected != sha1) {
-        return Err(FetchError::DigestMismatch { observed: sha1 });
-    }
+    let mut hasher = Sha1::new();
+    let bytes = send(client.get(url), limit)
+        .await?
+        .collect(|chunk| hasher.update(chunk))
+        .await?;
+    let sha1 = hasher.finalize().into();
+    expected.verify(bytes.len() as u64, sha1)?;
     Ok(Fetched { bytes, sha1 })
+}
+
+impl Expected {
+    pub(crate) fn verify(self, observed: u64, sha1: [u8; 20]) -> Result<(), FetchError> {
+        if let Some(expected) = self.size.filter(|size| *size != observed) {
+            return Err(FetchError::SizeMismatch { expected, observed });
+        }
+        if self.sha1.is_some_and(|expected| expected != sha1) {
+            return Err(FetchError::DigestMismatch { observed: sha1 });
+        }
+        Ok(())
+    }
 }
 
 /// `fetch_once`, repeated after transient failures with the shared backoff.
@@ -554,7 +584,11 @@ mod tests {
         let server = serve(vec![
             response("200 OK", &[], b"abc"),
             response("200 OK", &[], b"abd"),
-            response("200 OK", &[], b"abc"),
+            response(
+                "200 OK",
+                &[("Transfer-Encoding", "chunked")],
+                b"2\r\nab\r\n1\r\nc\r\n0\r\n\r\n",
+            ),
         ])
         .await;
         let url = server.url("/artifact");
@@ -586,9 +620,10 @@ mod tests {
         assert!(
             matches!(mismatch, FetchError::DigestMismatch { observed } if observed == digest(b"abd"))
         );
-        let fetched = fetch_once(loopback_client(), &url, 16, expected)
+        let fetched = fetch_once(loopback_client(), &url, 3, expected)
             .await
             .unwrap();
+        assert!(fetched.bytes.capacity() <= 3);
         assert_eq!(
             (fetched.bytes.as_slice(), fetched.sha1),
             (b"abc".as_slice(), digest(b"abc"))

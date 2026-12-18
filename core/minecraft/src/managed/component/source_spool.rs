@@ -209,10 +209,6 @@ impl RetainedComponentSourceSpool {
             self.budget.refund(expected_size)?;
             return Err(RetainedComponentSourceSpoolError::operation_failed().into());
         };
-        if source.seek(SeekFrom::Start(0)).is_err() {
-            self.rollback_provisional(&mut state, offset, expected_size)?;
-            return Err(RetainedComponentSourceAppendError::SourceRejected);
-        }
         if state.file.seek(SeekFrom::Start(offset)).is_err() {
             state.poison();
             self.budget.refund(expected_size)?;
@@ -220,50 +216,19 @@ impl RetainedComponentSourceSpool {
         }
         cancellation.checkpoint(ManagedBlockingCheckpoint::SourceSpool);
 
-        let mut observed = 0_u64;
-        let mut hasher = Sha1::new();
-        let mut chunk = [0_u8; 64 * 1024];
-        loop {
-            if cancellation.is_cancelled() {
-                self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceAppendError::Cancelled);
-            }
-            let read = match source.read(&mut chunk) {
-                Ok(read) => read,
-                Err(_) => {
-                    self.rollback_provisional(&mut state, offset, expected_size)?;
-                    return Err(RetainedComponentSourceAppendError::SourceRejected);
-                }
-            };
-            if read == 0 {
-                break;
-            }
-            let Some(next) = observed.checked_add(read as u64) else {
-                self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceAppendError::SourceRejected);
-            };
-            if next > expected_size {
-                self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceAppendError::SourceRejected);
-            }
-            if cancellation.is_cancelled() {
-                self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceAppendError::Cancelled);
-            }
-            if state.file.write_all(&chunk[..read]).is_err() {
-                self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceSpoolError::operation_failed().into());
-            }
-            observed = next;
-            hasher.update(&chunk[..read]);
+        if let Err(error) = copy_authenticated(
+            &mut state.file,
+            &mut source,
+            expected_size,
+            expected_sha1,
+            cancellation,
+        ) {
+            self.rollback_provisional(&mut state, offset, expected_size)?;
+            return Err(error);
         }
         if cancellation.is_cancelled() {
             self.rollback_provisional(&mut state, offset, expected_size)?;
             return Err(RetainedComponentSourceAppendError::Cancelled);
-        }
-        if observed != expected_size || <[u8; 20]>::from(hasher.finalize()) != expected_sha1 {
-            self.rollback_provisional(&mut state, offset, expected_size)?;
-            return Err(RetainedComponentSourceAppendError::SourceRejected);
         }
         if state.file.flush().is_err() {
             self.rollback_provisional(&mut state, offset, expected_size)?;
@@ -313,6 +278,43 @@ impl RetainedComponentSourceSpool {
     pub(crate) fn available_bytes(&self) -> u64 {
         self.budget.available_bytes()
     }
+}
+
+fn copy_authenticated(
+    file: &mut File,
+    source: &mut (impl Read + Seek),
+    expected_size: u64,
+    expected_sha1: [u8; 20],
+    cancellation: &ManagedCancellation,
+) -> Result<(), RetainedComponentSourceAppendError> {
+    use RetainedComponentSourceAppendError::{Cancelled, SourceRejected};
+    source.rewind().map_err(|_| SourceRejected)?;
+    let mut hasher = Sha1::new();
+    let mut remaining = expected_size;
+    let mut chunk = [0_u8; 64 * 1024];
+    loop {
+        if cancellation.is_cancelled() {
+            return Err(Cancelled);
+        }
+        let bound = remaining.saturating_add(1).min(chunk.len() as u64) as usize;
+        let read = source
+            .read(&mut chunk[..bound])
+            .map_err(|_| SourceRejected)?;
+        if read == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(read as u64).ok_or(SourceRejected)?;
+        if cancellation.is_cancelled() {
+            return Err(Cancelled);
+        }
+        file.write_all(&chunk[..read])
+            .map_err(|_| RetainedComponentSourceSpoolError::operation_failed())?;
+        hasher.update(&chunk[..read]);
+    }
+    if remaining != 0 || <[u8; 20]>::from(hasher.finalize()) != expected_sha1 {
+        return Err(SourceRejected);
+    }
+    Ok(())
 }
 
 impl RetainedComponentSourceAllocation {

@@ -1820,6 +1820,28 @@ fn runtime_tree_fixture() -> (ManagedRuntimeCache, PathBuf, ComponentManifest) {
 }
 
 #[test]
+fn warm_runtime_verification_requires_the_current_manifest_and_members() {
+    let (cache, root, mut manifest) = runtime_tree_fixture();
+    let component = admit_runtime_component(&cache, "java-runtime-delta");
+    let proof = root.join(super::manifest::COMPONENT_MANIFEST_PROOF_FILE);
+    let first = component.verified_manifest().unwrap();
+    assert_eq!(component.verified_manifest(), Some(first));
+
+    // The new proof has the same length and names but requires different bytes.
+    manifest
+        .files
+        .insert("release".into(), runtime_file_fixture(b"next"));
+    let bytes = component_manifest_proof_bytes(&manifest).unwrap();
+    assert_eq!(fs::metadata(&proof).unwrap().len(), bytes.len() as u64);
+    fs::write(&proof, bytes).unwrap();
+    assert_eq!(component.verified_manifest(), None);
+    fs::write(root.join("release"), b"next").unwrap();
+    let next = component.verified_manifest().unwrap();
+    assert_ne!(first.0, next.0);
+    assert_eq!(component.verified_manifest(), Some(next));
+}
+
+#[test]
 fn tree_verification_reuses_only_unchanged_file_digests() {
     use crate::managed::fs::DigestProof;
     let (cache, root, manifest) = runtime_tree_fixture();
@@ -2308,6 +2330,7 @@ fn managed_runtime_launch_receipt_rejects_program_and_executable_replacement() {
     let component = admit_runtime_component(&cache, "java-runtime-delta");
     let java = component.java_executable_path();
     let receipt = component.launch_receipt().expect("launch receipt");
+    assert!(!receipt.instrumentation_available());
 
     receipt
         .validate_program(&java)
@@ -3164,20 +3187,31 @@ fn runtime_download_verification_compares_only_declared_metadata() {
 }
 
 #[tokio::test]
-async fn runtime_manifest_file_streams_and_imports_verified_source() {
-    let root = unique_temp_root("axial-runtime-download-stream-test");
-    let url = serve_body(b"hello").await;
-    let file = downloadable_manifest_file(&url, 5, "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d");
-
-    install_runtime_manifest_file(&test_runtime_component(), &root, "bin/java", file)
-        .await
-        .expect("runtime download");
-
-    assert_eq!(
-        fs::read(root.join("bin/java")).expect("downloaded file"),
-        b"hello"
-    );
-    let _ = fs::remove_dir_all(root);
+async fn runtime_downloads_verify_both_sides_of_the_frame_limit_before_staging() {
+    let limit = crate::download::TransferClient::FRAME_LIMIT as usize;
+    for size in [limit, limit + 1] {
+        let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let bytes = vec![b'x'; size];
+        let server = serve_bodies(&bytes, 3).await;
+        let file =
+            |digest: &str| downloadable_manifest_file(&server.url("/runtime"), size as u64, digest);
+        let component = test_runtime_component();
+        let stage = |file| install_runtime_manifest_file(&component, temp.path(), "bin/java", file);
+        let rejected = stage(file(&sha1_hex(b"wrong"))).await;
+        let missing = !temp.path().join("bin/java").exists();
+        let installed = stage(file(&sha1_hex(&bytes))).await;
+        let collision = stage(file(&sha1_hex(&bytes))).await;
+        let requests = server.finish();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            matches!(rejected, Err(JavaRuntimeLookupError::RuntimeSource(failure))
+            if failure.kind() == RuntimeSourceFailureKind::IntegrityMismatch)
+        );
+        assert!(missing);
+        installed.unwrap();
+        assert!(collision.is_err());
+        assert_eq!(fs::read(temp.path().join("bin/java")).unwrap(), bytes);
+    }
 }
 
 #[test]

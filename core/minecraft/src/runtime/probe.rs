@@ -169,11 +169,7 @@ impl JavaProbeReceipt {
         )
         .await?;
         self.revalidate()?;
-        let applied = table.is_some_and(|table| {
-            options
-                .iter()
-                .all(|option| flag_applied(&table, option))
-        });
+        let applied = table.is_some_and(|table| flags_applied(&table, options));
         let mut remembered = self.applied.lock().unwrap();
         if remembered.len() < MAX_REMEMBERED_OPTION_SETS
             && !remembered.iter().any(|(known, _)| known.as_slice() == options)
@@ -182,6 +178,10 @@ impl JavaProbeReceipt {
         }
         Ok(applied)
     }
+}
+
+fn flags_applied(table: &str, options: &[String]) -> bool {
+    options.iter().all(|option| flag_applied(table, option))
 }
 
 /// Whether `-XX:` `option` appears in a HotSpot `-XX:+PrintFlagsFinal` table as
@@ -240,7 +240,7 @@ pub async fn probe_java(
     id_hint: Option<&str>,
     cancellation: impl Future<Output = ()>,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT).await
+    probe_with_timeout(path, id_hint, cancellation, PROBE_TIMEOUT, Vec::new()).await
 }
 
 /// `probe_java` with an explicit deadline, for fixtures whose probe is a
@@ -252,7 +252,18 @@ pub async fn probe_java_within(
     cancellation: impl Future<Output = ()>,
     timeout: Duration,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
-    probe_with_timeout(path, id_hint, cancellation, timeout).await
+    probe_with_timeout(path, id_hint, cancellation, timeout, Vec::new()).await
+}
+
+/// Check a managed VM's suggested flags in the identity probe itself. A VM
+/// that rejects the suggestion still gets a plain version probe.
+pub async fn probe_java_with_options(
+    path: &Path,
+    component: &str,
+    options: Vec<String>,
+    cancellation: impl Future<Output = ()>,
+) -> Result<JavaProbeReceipt, JavaProbeError> {
+    probe_with_timeout(path, Some(component), cancellation, PROBE_TIMEOUT, options).await
 }
 
 async fn probe_with_timeout(
@@ -260,20 +271,60 @@ async fn probe_with_timeout(
     id_hint: Option<&str>,
     cancellation: impl Future<Output = ()>,
     timeout: Duration,
+    options: Vec<String>,
 ) -> Result<JavaProbeReceipt, JavaProbeError> {
     let identity = fingerprint(path)?;
-    let output = run(
-        &identity.selected,
-        &["-XshowSettings:properties".to_owned(), "-version".to_owned()],
-        MAX_OUTPUT_BYTES,
-        cancellation,
-        timeout,
-    )
-    .await?
-    .ok_or(JavaProbeError::Failed)?;
-    if fingerprint(path).map_err(|_| JavaProbeError::Replaced)? != identity {
-        return Err(JavaProbeError::Replaced);
+    let basic = [
+        "-XshowSettings:properties".to_owned(),
+        "-version".to_owned(),
+    ];
+    tokio::pin!(cancellation);
+    let started = tokio::time::Instant::now();
+    let mut diagnostic = async |args: &[String], limit| {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let result = run(
+            &identity.selected,
+            args,
+            limit,
+            &mut cancellation,
+            remaining,
+        )
+        .await;
+        if result == Err(JavaProbeError::Cancelled) {
+            return result;
+        }
+        if fingerprint(path).map_err(|_| JavaProbeError::Replaced)? != identity {
+            return Err(JavaProbeError::Replaced);
+        }
+        result
+    };
+    let mut applied = Vec::new();
+    let mut output = None;
+    if !options.is_empty() {
+        if options.iter().any(|arg| !arg.starts_with("-XX:")) {
+            return Err(JavaProbeError::Failed);
+        }
+        let mut args = options.clone();
+        args.push("-XX:+PrintFlagsFinal".to_owned());
+        args.extend_from_slice(&basic);
+        output = match diagnostic(&args, MAX_FLAG_TABLE_BYTES).await {
+            Ok(reply) => reply.filter(|table| {
+                parse_java_version(table).is_some() && property(table, "os.arch").is_some()
+            }),
+            Err(JavaProbeError::OutputLimit) => None,
+            Err(error) => return Err(error),
+        };
+        let proven = output
+            .as_ref()
+            .is_some_and(|table| flags_applied(table, &options));
+        applied.push((options, proven));
     }
+    let output = match output {
+        Some(output) => output,
+        None => diagnostic(&basic, MAX_OUTPUT_BYTES)
+            .await?
+            .ok_or(JavaProbeError::Failed)?,
+    };
     let (major, update) = parse_java_version(&output).ok_or(JavaProbeError::InvalidVersion)?;
     Ok(JavaProbeReceipt {
         info: JavaRuntimeInfo {
@@ -287,7 +338,7 @@ async fn probe_with_timeout(
         architecture: property(&output, "os.arch")
             .map_or(JavaArchitecture::Unknown, JavaArchitecture::parse),
         timeout,
-        applied: std::sync::Arc::default(),
+        applied: std::sync::Arc::new(std::sync::Mutex::new(applied)),
     })
 }
 
@@ -781,6 +832,7 @@ mod tests {
                 None,
                 std::future::pending(),
                 Duration::from_millis(50),
+                Vec::new(),
             ),
         )
         .await
@@ -852,6 +904,46 @@ mod tests {
         // OpenJ9 ignores HotSpot options it does not know and prints no table.
         let openj9 = include_str!("flag_tables/openj9-no-table.txt");
         assert!(!flag_applied(openj9, "-XX:+UseG1GC"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn combined_probe_remembers_success_ignored_and_rejected_options() {
+        let root = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let calls = root.path().join("calls");
+        let java = script(
+            root.path(),
+            &format!(
+                r#"
+echo run >> '{}'
+case "$*" in
+  *Tier4CompileThreshold=30000*PrintFlagsFinal*XshowSettings*)
+    echo 'intx Tier4CompileThreshold = 30000 {{product}} {{command line}}';;
+  *UseZGC*) exit 1;;
+esac
+{VALID}"#,
+                calls.display()
+            ),
+        );
+        for (arg, accepted, count) in [
+            ("-XX:Tier4CompileThreshold=30000", true, 1),
+            ("-XX:Tier4CompileThreshold=20000", false, 2),
+            ("-XX:+UseZGC", false, 4),
+        ] {
+            let options = vec![arg.to_owned()];
+            let receipt =
+                probe_java_with_options(&java, "managed", options.clone(), std::future::pending())
+                    .await
+                    .unwrap();
+            let result = receipt
+                .applies_options(&options, std::future::pending())
+                .await;
+            let runs = fs::read_to_string(&calls).unwrap().lines().count();
+            assert_eq!(
+                (receipt.info().major, result, runs),
+                (21, Ok(accepted), count)
+            );
+        }
     }
 
     #[cfg(unix)]

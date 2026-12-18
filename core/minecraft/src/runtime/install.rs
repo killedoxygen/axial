@@ -21,16 +21,14 @@ use super::model::{
     RuntimeSourceFailureKind,
 };
 use crate::cancellation::{Cancellation, ThreadCancellation};
-use crate::managed::fs::{
-    DigestProof, ManagedDir, ManagedDirectoryMoveFailure,
-};
-use crate::portable_path::{PortableFileName, PortablePathKey, PortableRelativePath};
+use crate::managed::fs::{DigestProof, ManagedDir, ManagedDirectoryMoveFailure};
+use crate::portable_path::{PortablePathKey, PortableRelativePath};
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkRequest, process_physical_work,
 };
 use futures_util::StreamExt;
 use sha1::{Digest as _, Sha1};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -42,8 +40,8 @@ const MAX_RUNTIME_TREE_TOTAL_BYTES: u64 = 512 << 20;
 const RUNTIME_LZMA_DICTIONARY_BYTES: usize = 128 << 20;
 // Each sealed-source read revalidates its binding, so reads are kept large.
 const RUNTIME_LZMA_INPUT_BYTES: usize = 256 << 10;
-const RUNTIME_LZMA_SCRATCH_BYTES: u64 =
-    MAX_RUNTIME_FILE_BYTES + RUNTIME_LZMA_DICTIONARY_BYTES as u64 + RUNTIME_LZMA_INPUT_BYTES as u64;
+// Decoder probability tables (up to 2^12 contexts), input and import buffers.
+const RUNTIME_LZMA_OVERHEAD: u64 = (7 << 20) + RUNTIME_LZMA_INPUT_BYTES as u64;
 
 pub(super) fn runtime_source_failure(
     component: &RuntimeId,
@@ -1254,7 +1252,7 @@ pub(super) async fn runtime_tree_matches_source_inner(
 }
 
 pub(super) const fn verification_scratch_bytes(manifest_bytes: u64, members: usize) -> u64 {
-    // Input-sized clone/canonical/read buffers, two path maps, pending entries
+    // Input-sized clone/canonical/read buffers, expected nodes, pending entries
     // and both native and cloned listings. Include nested capacity and wide names.
     manifest_bytes
         .saturating_mul(6)
@@ -1293,6 +1291,238 @@ enum RuntimeTreeNodeKind {
     Link,
 }
 
+type RuntimeDirectory = BTreeMap<Box<str>, RuntimeMember>;
+
+enum RuntimeMember {
+    Directory(RuntimeDirectory),
+    File {
+        size: u64,
+        sha1: [u8; 20],
+        executable: bool,
+    },
+    Link(Box<str>),
+    Marker,
+}
+
+impl RuntimeMember {
+    fn kind(&self) -> axial_fs::EntryKind {
+        match self {
+            Self::Directory(_) => axial_fs::EntryKind::Directory,
+            Self::File { .. } | Self::Marker => axial_fs::EntryKind::File,
+            Self::Link(_) => axial_fs::EntryKind::Link,
+        }
+    }
+}
+
+/// Immutable expectations only. Every observation still walks the actual tree.
+pub(super) struct RuntimeTree {
+    pub(super) proof: Box<[u8]>,
+    members: RuntimeDirectory,
+}
+
+impl RuntimeTree {
+    pub(super) fn new(
+        component: &RuntimeId,
+        manifest: &ComponentManifest,
+        proof: Vec<u8>,
+    ) -> Option<Self> {
+        let mut members = RuntimeDirectory::from([
+            (COMPONENT_MANIFEST_PROOF_FILE.into(), RuntimeMember::Marker),
+            (".axial-ready".into(), RuntimeMember::Marker),
+        ]);
+        let mut count = members.len();
+        for (relative, file) in &manifest.files {
+            component_manifest_destination(component, Path::new(""), relative).ok()?;
+            let mut parent = &mut members;
+            let mut path = relative.split('/');
+            let name = path.next_back()?;
+            for (depth, part) in path.enumerate() {
+                if depth + 1 >= MAX_RUNTIME_TREE_DEPTH {
+                    return None;
+                }
+                let member = parent.entry(part.into()).or_insert_with(|| {
+                    count += 1;
+                    RuntimeMember::Directory(RuntimeDirectory::new())
+                });
+                let RuntimeMember::Directory(children) = member else {
+                    return None;
+                };
+                parent = children;
+            }
+            let member = match file.kind.as_str() {
+                "directory" => RuntimeMember::Directory(RuntimeDirectory::new()),
+                "file" => {
+                    let raw = file.downloads.as_ref()?.raw.as_ref()?;
+                    RuntimeMember::File {
+                        size: raw.size?,
+                        sha1: runtime_sha1_bytes(raw.sha1.as_deref()?)?,
+                        executable: file.executable,
+                    }
+                }
+                "link" => RuntimeMember::Link(file.target.as_deref()?.into()),
+                _ => return None,
+            };
+            match parent.entry(name.into()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(member);
+                    count += 1;
+                }
+                std::collections::btree_map::Entry::Occupied(slot)
+                    if matches!(
+                        (slot.get(), member),
+                        (RuntimeMember::Directory(_), RuntimeMember::Directory(_))
+                    ) => {}
+                _ => return None,
+            }
+            if count > MAX_RUNTIME_TREE_ENTRIES {
+                return None;
+            }
+        }
+        Some(Self {
+            proof: proof.into_boxed_slice(),
+            members,
+        })
+    }
+
+    pub(super) fn verify(
+        &self,
+        root: &ManagedDir,
+        proof: DigestProof,
+        cancellation: &ThreadCancellation,
+    ) -> Option<RuntimeTreeSample> {
+        let sample = root
+            .observe_validated(
+                || {
+                    Ok::<_, crate::loaders::types::LoaderError>(self.sample(
+                        root,
+                        proof,
+                        cancellation,
+                    ))
+                },
+                |error| error,
+            )
+            .ok()??;
+        tracing::debug!(
+            stage = "runtime_tree",
+            entries = sample.entries,
+            directories = sample.directories,
+            hashed_files = sample.hashed_files,
+            hashed_bytes = sample.hashed_bytes,
+            digest_hits = sample.digest_hits,
+            "Managed runtime tree verified."
+        );
+        Some(sample)
+    }
+
+    fn sample(
+        &self,
+        root: &ManagedDir,
+        proof: DigestProof,
+        cancellation: &ThreadCancellation,
+    ) -> Option<RuntimeTreeSample> {
+        if root
+            .read_authenticated(
+                COMPONENT_MANIFEST_PROOF_FILE,
+                Some(self.proof.len() as u64),
+                None,
+            )
+            .ok()?
+            .as_slice()
+            != self.proof.as_ref()
+            || root
+                .read_authenticated(".axial-ready", Some(5), None)
+                .ok()?
+                != b"ready"
+        {
+            return None;
+        }
+        let mut sample = RuntimeTreeSample::default();
+        // Open a child only when visiting it so live handles follow the walk's depth.
+        let mut directories = vec![(root.clone(), None, &self.members)];
+        while let Some((parent, entry, expected)) = directories.pop() {
+            if cancellation.is_cancelled() {
+                return None;
+            }
+            let directory = match entry {
+                Some(entry) => parent.open_observed_child(&entry).ok()?,
+                None => parent,
+            };
+            let mut entries = directory
+                .guarded_entries_bounded(MAX_RUNTIME_TREE_ENTRIES)
+                .ok()?;
+            if entries.len() != expected.len() {
+                return None;
+            }
+            // Compare all names and kinds before reading any member. Exact
+            // equality with admitted portable names also rejects aliases.
+            entries.sort_unstable_by(|a, b| a.utf8_name().cmp(&b.utf8_name()));
+            for (entry, (name, member)) in entries.iter().zip(expected) {
+                if entry.utf8_name()? != name.as_ref() || entry.kind() != member.kind() {
+                    return None;
+                }
+            }
+            sample.directories += 1;
+            sample.entries += entries.len();
+            for (entry, (name, member)) in entries.into_iter().zip(expected) {
+                #[cfg(test)]
+                if matches!(member, RuntimeMember::File { .. } | RuntimeMember::Link(_)) {
+                    super::cancellation::wait_for_runtime_test_hook_blocking(
+                        RuntimeTestHookPoint::TreeMember,
+                        &directory.path().join(name.as_ref()),
+                    );
+                }
+                if cancellation.is_cancelled() {
+                    return None;
+                }
+                match member {
+                    RuntimeMember::Directory(children) => {
+                        directories.push((directory.clone(), Some(entry), children))
+                    }
+                    RuntimeMember::Marker => {}
+                    RuntimeMember::File {
+                        size,
+                        sha1,
+                        executable,
+                    } => {
+                        let observed = directory
+                            .verify_file_sha1(name, *size, sha1, *executable, proof, || {
+                                if cancellation.is_cancelled() {
+                                    Err(crate::loaders::types::LoaderError::Verify(
+                                        "runtime verification was cancelled".into(),
+                                    ))
+                                } else {
+                                    Ok(())
+                                }
+                            })
+                            .ok()?;
+                        sample.hashed_files += u64::from(!observed.cache_hit);
+                        sample.hashed_bytes += observed.bytes_hashed;
+                        sample.digest_hits += u64::from(observed.cache_hit);
+                    }
+                    RuntimeMember::Link(target) => {
+                        #[cfg(unix)]
+                        {
+                            let leaf = PortableRelativePath::new_exact(name.as_ref()).ok()?;
+                            if directory.read_symlink_relative(&leaf).ok()?
+                                != std::ffi::OsStr::new(target.as_ref())
+                            {
+                                return None;
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            let _ = target;
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        root.revalidate().ok()?;
+        (!cancellation.is_cancelled()).then_some(sample)
+    }
+}
+
 pub(super) fn managed_runtime_tree_matches_manifest(
     component: &RuntimeId,
     root: &ManagedDir,
@@ -1300,33 +1530,8 @@ pub(super) fn managed_runtime_tree_matches_manifest(
     proof: DigestProof,
     cancellation: &ThreadCancellation,
 ) -> Option<RuntimeTreeSample> {
-    let sample = root.observe_validated(
-        || {
-            Ok::<_, crate::loaders::types::LoaderError>(managed_runtime_tree_sample(
-                component,
-                root,
-                manifest,
-                proof,
-                cancellation,
-            ))
-        },
-        |error| error,
-    );
-    match sample {
-        Ok(Some(sample)) => {
-            tracing::debug!(
-                stage = "runtime_tree",
-                entries = sample.entries,
-                directories = sample.directories,
-                hashed_files = sample.hashed_files,
-                hashed_bytes = sample.hashed_bytes,
-                digest_hits = sample.digest_hits,
-                "Managed runtime tree verified."
-            );
-            Some(sample)
-        }
-        _ => None,
-    }
+    let bytes = component_manifest_proof_bytes(manifest).ok()?;
+    RuntimeTree::new(component, manifest, bytes)?.verify(root, proof, cancellation)
 }
 
 #[derive(Default)]
@@ -1336,217 +1541,6 @@ pub(super) struct RuntimeTreeSample {
     pub(super) hashed_files: u64,
     pub(super) hashed_bytes: u64,
     pub(super) digest_hits: u64,
-}
-
-fn managed_runtime_tree_sample(
-    component: &RuntimeId,
-    root: &ManagedDir,
-    manifest: &ComponentManifest,
-    proof: DigestProof,
-    cancellation: &ThreadCancellation,
-) -> Option<RuntimeTreeSample> {
-    let Ok(expected_proof) = component_manifest_proof_bytes(manifest) else {
-        return None;
-    };
-    if !matches!(
-        root.read_authenticated(
-            COMPONENT_MANIFEST_PROOF_FILE,
-            Some(expected_proof.len() as u64),
-            None,
-        ),
-        Ok(actual) if actual == expected_proof
-    ) {
-        return None;
-    }
-    if !matches!(
-        root.read_authenticated(".axial-ready", Some(5), None),
-        Ok(actual) if actual == b"ready"
-    ) {
-        return None;
-    }
-
-    let mut expected = HashMap::new();
-    if !insert_runtime_tree_node(
-        &mut expected,
-        PathBuf::from(COMPONENT_MANIFEST_PROOF_FILE),
-        RuntimeTreeNodeKind::File,
-    ) {
-        return None;
-    }
-    if !insert_runtime_tree_node(
-        &mut expected,
-        PathBuf::from(".axial-ready"),
-        RuntimeTreeNodeKind::File,
-    ) {
-        return None;
-    }
-    for (relative, file) in &manifest.files {
-        let Ok(path) = component_manifest_destination(component, Path::new(""), relative) else {
-            return None;
-        };
-        let kind = match file.kind.as_str() {
-            "directory" => RuntimeTreeNodeKind::Directory,
-            "file" => RuntimeTreeNodeKind::File,
-            "link" => RuntimeTreeNodeKind::Link,
-            _ => return None,
-        };
-        if !insert_runtime_tree_node(&mut expected, path, kind)
-            || expected.len() > MAX_RUNTIME_TREE_ENTRIES
-        {
-            return None;
-        }
-    }
-
-    let expected_node_count = expected.len();
-    let mut child_counts = HashMap::<PathBuf, usize>::new();
-    for relative in expected.keys() {
-        *child_counts
-            .entry(relative.parent().unwrap_or(Path::new("")).to_owned())
-            .or_default() += 1;
-    }
-    let mut observed_node_count = 0_usize;
-    let mut hashed_files = 0_u64;
-    let mut hashed_bytes = 0_u64;
-    let mut digest_hits = 0_u64;
-    let mut directory_count = 0_u64;
-    // Pending siblings share their parent's handle. Open a child only when
-    // visiting it, so distinct live directory handles follow the walk's depth.
-    let mut directories = vec![(root.clone(), None, PathBuf::new())];
-    while let Some((parent, entry, prefix)) = directories.pop() {
-        if cancellation.is_cancelled() {
-            return None;
-        }
-        let directory = match entry {
-            Some(entry) => match parent.open_observed_child(&entry) {
-                Ok(directory) => directory,
-                Err(_) => return None,
-            },
-            None => parent,
-        };
-        let Ok(entries) = directory.guarded_entries_bounded(MAX_RUNTIME_TREE_ENTRIES) else {
-            return None;
-        };
-        if entries.len() != child_counts.get(&prefix).copied().unwrap_or(0) {
-            return None;
-        }
-        directory_count += 1;
-        // Prove this directory's complete membership before reading any member.
-        for entry in &entries {
-            let Some(name) = entry.utf8_name() else {
-                return None;
-            };
-            if PortableFileName::new_exact(name).is_err() {
-                return None;
-            }
-            observed_node_count += 1;
-            if observed_node_count > expected_node_count {
-                return None;
-            }
-            let actual = match entry.kind() {
-                axial_fs::EntryKind::Directory => RuntimeTreeNodeKind::Directory,
-                axial_fs::EntryKind::File => RuntimeTreeNodeKind::File,
-                axial_fs::EntryKind::Link => RuntimeTreeNodeKind::Link,
-                axial_fs::EntryKind::Other => return None,
-            };
-            if expected.remove(&prefix.join(name)) != Some(actual) {
-                return None;
-            }
-        }
-        for entry in entries {
-            let name = entry
-                .utf8_name()
-                .expect("membership checked its portable name");
-            let relative = prefix.join(name);
-            if entry.kind() == axial_fs::EntryKind::Directory {
-                directories.push((directory.clone(), Some(entry), relative));
-                continue;
-            }
-            // The proof and ready marker were authenticated above.
-            if prefix.as_os_str().is_empty()
-                && matches!(name, COMPONENT_MANIFEST_PROOF_FILE | ".axial-ready")
-            {
-                continue;
-            }
-            let Ok(relative_path) = PortableRelativePath::from_path(&relative) else {
-                return None;
-            };
-            let Some(file) = manifest.files.get(relative_path.as_str()) else {
-                return None;
-            };
-            #[cfg(test)]
-            super::cancellation::wait_for_runtime_test_hook_blocking(
-                RuntimeTestHookPoint::TreeMember,
-                &root.path().join(&relative),
-            );
-            if cancellation.is_cancelled() {
-                return None;
-            }
-            match file.kind.as_str() {
-                "file" => {
-                    let Some(raw) = file
-                        .downloads
-                        .as_ref()
-                        .and_then(|downloads| downloads.raw.as_ref())
-                    else {
-                        return None;
-                    };
-                    let (Some(size), Some(sha1)) =
-                        (raw.size, raw.sha1.as_deref().and_then(runtime_sha1_bytes))
-                    else {
-                        return None;
-                    };
-                    let Ok(sample) = directory.verify_file_sha1(
-                        name,
-                        size,
-                        &sha1,
-                        file.executable,
-                        proof,
-                        || {
-                            if cancellation.is_cancelled() {
-                                Err(crate::loaders::types::LoaderError::Verify(
-                                    "runtime verification was cancelled".into(),
-                                ))
-                            } else {
-                                Ok(())
-                            }
-                        },
-                    ) else {
-                        return None;
-                    };
-                    hashed_files += u64::from(!sample.cache_hit);
-                    hashed_bytes += sample.bytes_hashed;
-                    digest_hits += u64::from(sample.cache_hit);
-                }
-                "link" => {
-                    #[cfg(unix)]
-                    {
-                        let Some(target) = file.target.as_deref() else {
-                            return None;
-                        };
-                        let Ok(leaf_path) = PortableRelativePath::new_exact(name) else {
-                            return None;
-                        };
-                        if !matches!(directory.read_symlink_relative(&leaf_path), Ok(actual) if actual == std::ffi::OsStr::new(target))
-                        {
-                            return None;
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    return None;
-                }
-                _ => return None,
-            }
-        }
-    }
-    (expected.is_empty() && root.revalidate().is_ok() && !cancellation.is_cancelled()).then_some(
-        RuntimeTreeSample {
-            entries: observed_node_count,
-            directories: directory_count,
-            hashed_files,
-            hashed_bytes,
-            digest_hits,
-        },
-    )
 }
 
 fn insert_runtime_tree_node(
@@ -2449,7 +2443,10 @@ async fn install_runtime_manifest_files_with_concurrency(
     admission: RuntimeManifestAdmission,
     cancellation: &mut Cancellation,
 ) -> Result<(), JavaRuntimeLookupError> {
-    let plan = plan_runtime_manifest_files(files);
+    let mut plan = plan_runtime_manifest_files(files);
+    // Keep alphabetical order for ties and start the largest transfers early.
+    plan.file_entries
+        .sort_by_key(|(_, file)| std::cmp::Reverse(download_size(file)));
 
     for (relative_path, file) in plan.directory_entries.into_iter().chain(plan.other_entries) {
         let mut entry_cancellation = RuntimeCancellationSet::single(cancellation.clone());
@@ -2479,40 +2476,24 @@ async fn install_runtime_manifest_files_with_concurrency(
     }
 
     let (lane_cancellation_sender, lane_cancellation) = crate::cancellation::channel();
-    let source_urls = plan
-        .file_entries
-        .iter()
-        .flat_map(|(_, file)| {
-            file.downloads.as_ref().into_iter().flat_map(|downloads| {
-                downloads
-                    .raw
-                    .iter()
-                    .chain(downloads.lzma.iter())
-                    .map(|download| download.url.as_str())
-            })
-        })
-        .collect::<Vec<_>>();
-    let download_client = if source_urls.is_empty() || archive.is_some() {
+    let download_client = if archive.is_some() {
         None
     } else {
-        Some(runtime_transfer_client(component, source_urls)?)
+        file_download_client(component, plan.file_entries.iter().map(|(_, file)| file))?
     };
     let mut file_downloads =
         futures_util::stream::iter(plan.file_entries.into_iter().map(|entry| {
             let download_client = download_client.clone();
             let archive = archive.clone();
-            let temp_dir = temp_dir.clone();
-            let projection = projection.to_path_buf();
-            let component = component.clone();
             let mut cancellation =
                 RuntimeCancellationSet::pair(cancellation.clone(), lane_cancellation.clone());
             async move {
                 let (relative_path, file) = entry;
-                let bytes = runtime_manifest_file_download_bytes(&component, &file)?;
+                let bytes = runtime_manifest_file_download_bytes(component, &file)?;
                 Box::pin(install_runtime_manifest_file_until_cancelled(
-                    &component,
-                    &temp_dir,
-                    &projection,
+                    component,
+                    temp_dir,
+                    projection,
                     &relative_path,
                     file,
                     download_client,
@@ -2520,9 +2501,7 @@ async fn install_runtime_manifest_files_with_concurrency(
                     &mut cancellation,
                 ))
                 .await?;
-                Ok::<CompletedRuntimeManifestFile, JavaRuntimeLookupError>(
-                    CompletedRuntimeManifestFile { bytes },
-                )
+                Ok::<_, JavaRuntimeLookupError>(bytes)
             }
         }))
         .buffer_unordered(admission.download_concurrency.max(1));
@@ -2532,10 +2511,9 @@ async fn install_runtime_manifest_files_with_concurrency(
     let mut first_error = None;
     while let Some(result) = file_downloads.next().await {
         match result {
-            Ok(completed) if first_error.is_none() && !cancellation.is_cancelled() => {
+            Ok(bytes) if first_error.is_none() && !cancellation.is_cancelled() => {
                 completed_files += 1;
-                let Some(next_completed_bytes) = completed_bytes.checked_add(completed.bytes)
-                else {
+                let Some(next_completed_bytes) = completed_bytes.checked_add(bytes) else {
                     first_error = Some(JavaRuntimeLookupError::Install(
                         "runtime download progress byte total overflowed".to_string(),
                     ));
@@ -2593,28 +2571,27 @@ async fn install_runtime_manifest_files_with_concurrency(
         });
     }
 
-    Ok(())
+    temp_dir
+        .sync()
+        .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))
 }
 
-pub(super) struct CompletedRuntimeManifestFile {
-    pub(super) bytes: u64,
+fn download_size(file: &ComponentManifestFile) -> Option<u64> {
+    let downloads = file.downloads.as_ref()?;
+    downloads.lzma.as_ref().or(downloads.raw.as_ref())?.size
 }
 
 fn runtime_manifest_file_download_bytes(
     component: &RuntimeId,
     file: &ComponentManifestFile,
 ) -> Result<u64, JavaRuntimeLookupError> {
-    file.downloads
-        .as_ref()
-        .and_then(|downloads| downloads.lzma.as_ref().or(downloads.raw.as_ref()))
-        .and_then(|raw| raw.size)
-        .ok_or_else(|| {
-            runtime_source_failure(
-                component,
-                RuntimeSourceFailureKind::MetadataInvalid,
-                "runtime file is missing its admitted download size",
-            )
-        })
+    download_size(file).ok_or_else(|| {
+        runtime_source_failure(
+            component,
+            RuntimeSourceFailureKind::MetadataInvalid,
+            "runtime file is missing its admitted download size",
+        )
+    })
 }
 
 #[derive(Debug, Default)]
@@ -2644,6 +2621,22 @@ pub(crate) fn plan_runtime_manifest_files(
     plan
 }
 
+fn file_download_client<'a>(
+    component: &RuntimeId,
+    files: impl IntoIterator<Item = &'a ComponentManifestFile>,
+) -> Result<Option<crate::download::TransferClient>, JavaRuntimeLookupError> {
+    let mut urls = files
+        .into_iter()
+        .filter_map(|file| file.downloads.as_ref())
+        .flat_map(|downloads| downloads.raw.iter().chain(&downloads.lzma))
+        .map(|download| download.url.as_str())
+        .peekable();
+    urls.peek()
+        .is_some()
+        .then(|| runtime_transfer_client(component, urls))
+        .transpose()
+}
+
 #[cfg(test)]
 pub(super) async fn install_runtime_manifest_file(
     component: &RuntimeId,
@@ -2651,21 +2644,7 @@ pub(super) async fn install_runtime_manifest_file(
     relative_path: &str,
     file: ComponentManifestFile,
 ) -> Result<(), JavaRuntimeLookupError> {
-    let urls = file
-        .downloads
-        .as_ref()
-        .into_iter()
-        .flat_map(|downloads| {
-            downloads
-                .raw
-                .iter()
-                .chain(downloads.lzma.iter())
-                .map(|download| download.url.as_str())
-        })
-        .collect::<Vec<_>>();
-    let client = (!urls.is_empty())
-        .then(|| runtime_transfer_client(component, urls))
-        .transpose()?;
+    let client = file_download_client(component, [&file])?;
     let managed = ManagedDir::open_root(temp_dir)
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
     let (_cancellation_sender, cancellation) = crate::cancellation::channel();
@@ -2680,7 +2659,10 @@ pub(super) async fn install_runtime_manifest_file(
         None,
         &mut cancellation,
     ))
-    .await
+    .await?;
+    managed
+        .sync()
+        .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))
 }
 
 async fn install_runtime_manifest_file_until_cancelled(
@@ -2741,109 +2723,59 @@ async fn install_runtime_manifest_file_until_cancelled(
     }
     let RuntimeFileDownloadSelection { raw, lzma } =
         select_runtime_file_downloads(component, relative_path, file.downloads)?;
-    if let Some(archive) = archive {
-        // Bytes proven by the archive digest; the manifest digest is rechecked
-        // as they are imported.
-        let bytes = archive.get(relative_path).cloned().ok_or_else(|| {
-            JavaRuntimeLookupError::Install("runtime archive entry is absent".to_string())
+    let size = raw
+        .size
+        .filter(|size| *size <= MAX_RUNTIME_FILE_BYTES)
+        .ok_or_else(|| {
+            JavaRuntimeLookupError::Install("runtime raw file size is invalid".to_string())
         })?;
-        let (Some(size), Some(sha1)) = (raw.size, raw.sha1.as_deref().and_then(runtime_sha1_bytes))
-        else {
-            return Err(JavaRuntimeLookupError::Install(
-                "runtime archive entry proof is invalid".to_string(),
-            ));
-        };
-        temp_dir
-            .import_relative_authenticated(&relative, std::io::Cursor::new(bytes), size, sha1)
-            .await
-            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-        #[cfg(unix)]
-        if file.executable {
-            temp_dir
-                .make_file_executable_relative(&relative)
-                .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-        }
-        return Ok(());
-    }
-
-    let client = download_client.ok_or_else(|| {
-        JavaRuntimeLookupError::Install("runtime transfer client is absent".to_string())
-    })?;
-    let raw_size = raw.size.ok_or_else(|| {
-        JavaRuntimeLookupError::Install("runtime raw file size is absent".to_string())
-    })?;
-    let raw_sha1 = raw
+    let sha1 = raw
         .sha1
         .as_deref()
         .and_then(runtime_sha1_bytes)
         .ok_or_else(|| {
             JavaRuntimeLookupError::Install("runtime raw file digest is invalid".to_string())
         })?;
-    if let Some(lzma) = lzma {
-        let source = fetch_runtime_source_until_cancelled(
-            component,
-            temp_dir,
-            client,
-            &lzma.url,
-            RuntimeDownloadEvidence::from(&lzma),
-            relative_path,
-            cancellation,
-        )
-        .await?;
-        let bytes = decompress_lzma_runtime_source(
-            component.clone(),
-            temp_dir.clone(),
-            source,
-            RuntimeDownloadEvidence::from(&raw),
-            relative_path.to_string(),
-            cancellation.thread(),
-        )
-        .await?;
-        temp_dir
-            .import_relative_authenticated(
-                &relative,
-                std::io::Cursor::new(bytes),
-                raw_size,
-                raw_sha1,
-            )
-            .await
-            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    } else if raw_size == 0 {
-        temp_dir
-            .import_relative_authenticated(
-                &relative,
-                std::io::Cursor::new([0_u8; 0]),
-                raw_size,
-                raw_sha1,
-            )
-            .await
-            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+    let compressed = lzma.is_some() && archive.is_none();
+    let scratch = if compressed {
+        // The circular dictionary grows geometrically up to the exact output bound.
+        size + size.max(8).next_power_of_two() + RUNTIME_LZMA_OVERHEAD
     } else {
-        let source = fetch_runtime_source_until_cancelled(
+        128 << 10
+    };
+    let source = if let Some(archive) = archive {
+        RuntimeVerifiedSource::Archive(archive)
+    } else if size == 0 && !compressed {
+        RuntimeVerifiedSource::Empty
+    } else {
+        let client = download_client.ok_or_else(|| {
+            JavaRuntimeLookupError::Install("runtime transfer client is absent".to_string())
+        })?;
+        fetch_runtime_source_until_cancelled(
             component,
             temp_dir,
             client,
-            &raw.url,
-            RuntimeDownloadEvidence::from(&raw),
+            lzma.as_ref().unwrap_or(&raw),
+            scratch,
             relative_path,
             cancellation,
         )
-        .await?;
-        let (source, authority) = source.into_parts();
-        temp_dir
-            .import_verified_source_relative(&relative, source, authority, raw_size, raw_sha1)
-            .await
-            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    }
-    if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
-    }
-    #[cfg(unix)]
-    if file.executable {
-        temp_dir
-            .make_file_executable_relative(&relative)
-            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    }
+        .await?
+    };
+    let worker = RuntimeFileInstall {
+        component: component.clone(),
+        root: temp_dir.clone(),
+        relative,
+        #[cfg(unix)]
+        executable: file.executable,
+        size,
+        sha1,
+        compressed: compressed.then(|| RuntimeDownloadEvidence::from(&raw)),
+        cancellation: cancellation.thread(),
+    };
+    tokio::spawn(worker.run(source, scratch))
+        .await
+        .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))??;
     if cancellation.is_cancelled() {
         return Err(runtime_materialization_cancelled());
     }
@@ -2975,113 +2907,171 @@ fn wait_for_decompression_test_release(output_path: &Path) {
 #[cfg(not(test))]
 fn wait_for_decompression_test_release(_output_path: &Path) {}
 
-async fn decompress_lzma_runtime_source(
+struct RuntimeFileInstall {
     component: RuntimeId,
-    destination_root: ManagedDir,
-    source: RuntimeVerifiedSource,
-    expected: RuntimeDownloadEvidence,
-    relative_path: String,
+    root: ManagedDir,
+    relative: PortableRelativePath,
+    #[cfg(unix)]
+    executable: bool,
+    size: u64,
+    sha1: [u8; 20],
+    compressed: Option<RuntimeDownloadEvidence>,
     cancellation: ThreadCancellation,
-) -> Result<Vec<u8>, JavaRuntimeLookupError> {
-    let hook_path = destination_root.path().join(&relative_path);
-    let worker = tokio::spawn(async move {
-        let (source, authority) = source.into_parts();
-        let work = match process_physical_work()
-            .admit(PhysicalWorkRequest::foreground(
-                PhysicalIoClass::Heavy,
-                RUNTIME_LZMA_SCRATCH_BYTES,
-            ))
-            .await
-        {
-            Ok(admission) => {
-                admission
-                    .run(move |_| {
-                        wait_for_decompression_test_release(&hook_path);
-                        if cancellation.is_cancelled() {
-                            return (Err(runtime_materialization_cancelled()), source.discard());
-                        }
-                        let mut input = RuntimeInstallReader::with_cancellation(
-                            BufReader::with_capacity(RUNTIME_LZMA_INPUT_BYTES, source),
-                            cancellation.clone(),
-                        );
-                        let capacity = expected
-                            .size
-                            .and_then(|size| usize::try_from(size).ok())
-                            .unwrap_or(0);
-                        let mut output = RuntimeIntegrityWriter::with_cancellation(
-                            Vec::with_capacity(capacity),
-                            component.clone(),
-                            expected.clone(),
-                            &relative_path,
-                            cancellation,
-                        );
-                        let decompressed =
-                            decompress_lzma_stream(&component, &mut input, &mut output);
-                        let flushed = output
-                            .flush()
-                            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()));
-                        let RuntimeIntegrityWriter {
-                            output: bytes,
-                            hasher,
-                            size,
-                            ..
-                        } = output;
-                        let actual = RuntimeDownloadActual {
-                            size,
-                            sha1: format!("{:x}", hasher.finalize()),
-                        };
-                        let verified = decompressed.and(flushed).and_then(|()| {
-                            verify_runtime_download(&relative_path, &expected, &actual).map_err(
-                                |error| {
-                                    runtime_source_failure(
-                                        &component,
-                                        RuntimeSourceFailureKind::IntegrityMismatch,
-                                        error.to_string(),
-                                    )
-                                },
-                            )
-                        });
-                        let source = input.input.into_inner();
-                        (verified.map(|()| bytes), source.discard())
-                    })
-                    .await
-            }
-            Err(error) => Ok((
-                Err(JavaRuntimeLookupError::Install(error.to_string())),
-                source.discard(),
-            )),
+}
+
+impl RuntimeFileInstall {
+    async fn run(
+        self,
+        source: RuntimeVerifiedSource,
+        scratch: u64,
+    ) -> Result<(), JavaRuntimeLookupError> {
+        let io = if self.compressed.is_some() {
+            PhysicalIoClass::Heavy
+        } else {
+            PhysicalIoClass::Write
         };
-        (work, authority)
-    });
-    let (work, authority) = worker
-        .await
-        .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    let (result, discard) =
-        work.map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    match discard {
-        crate::download::VerifiedTransferDiscardOutcome::Discarded {
-            authority: terminal,
-            ..
-        } if terminal.shares_retained_authority(&authority) => {
-            destination_root
+        let work = process_physical_work();
+        // An expanded archive retains its own reservation. Never queue behind
+        // a request that needs those bytes to become available first.
+        let archive_scratch = if matches!(source, RuntimeVerifiedSource::Archive(_)) {
+            work.try_reserve_scratch(scratch).map_err(|_| {
+                runtime_source_failure(
+                    &self.component,
+                    RuntimeSourceFailureKind::Unavailable,
+                    "runtime import capacity is unavailable",
+                )
+            })?
+        } else {
+            None
+        };
+        let reserved =
+            archive_scratch.is_some() || matches!(source, RuntimeVerifiedSource::Buffered { .. });
+        let request = PhysicalWorkRequest::foreground(io, if reserved { 0 } else { scratch });
+        let admission = match work.admit(request).await {
+            Ok(admission) => admission,
+            Err(error) => {
+                self.discard(source)?;
+                return Err(JavaRuntimeLookupError::Install(error.to_string()));
+            }
+        };
+        admission
+            .run(move |_| {
+                let _scratch = archive_scratch;
+                let mut source = source;
+                let result = match &mut source {
+                    RuntimeVerifiedSource::Empty => self.stage(std::io::Cursor::new([])),
+                    RuntimeVerifiedSource::Archive(archive) => archive
+                        .get(self.relative.as_str())
+                        .ok_or_else(|| {
+                            JavaRuntimeLookupError::Install(
+                                "runtime archive entry is absent".to_string(),
+                            )
+                        })
+                        .and_then(|bytes| self.stage(std::io::Cursor::new(bytes.as_ref()))),
+                    RuntimeVerifiedSource::Buffered { bytes, .. } => {
+                        self.stage(std::io::Cursor::new(bytes.as_slice()))
+                    }
+                    RuntimeVerifiedSource::Staged { source, .. } => self.stage(source),
+                };
+                self.discard(source)?;
+                result
+            })
+            .await
+            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?
+    }
+
+    fn discard(&self, source: RuntimeVerifiedSource) -> Result<(), JavaRuntimeLookupError> {
+        let RuntimeVerifiedSource::Staged { source, authority } = source else {
+            return Ok(());
+        };
+        match source.discard() {
+            crate::download::VerifiedTransferDiscardOutcome::Discarded {
+                authority: terminal,
+                ..
+            } if terminal.shares_retained_authority(&authority) => self
+                .root
                 .settle()
-                .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-        }
-        crate::download::VerifiedTransferDiscardOutcome::Discarded { .. } => {
-            return Err(JavaRuntimeLookupError::Install(
-                "runtime decompression returned unrelated authority".to_string(),
-            ));
-        }
-        crate::download::VerifiedTransferDiscardOutcome::Pending(obligation) => {
-            destination_root
-                .retain_verified_transfer_discard(obligation, authority)
-                .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-            return Err(JavaRuntimeLookupError::Install(
-                "runtime compressed source discard remains unsettled".to_string(),
-            ));
+                .map_err(|error| JavaRuntimeLookupError::Install(error.to_string())),
+            crate::download::VerifiedTransferDiscardOutcome::Discarded { .. } => {
+                Err(JavaRuntimeLookupError::Install(
+                    "runtime source returned unrelated authority".to_string(),
+                ))
+            }
+            crate::download::VerifiedTransferDiscardOutcome::Pending(obligation) => {
+                self.root
+                    .retain_verified_transfer_discard(obligation, authority)
+                    .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+                Err(JavaRuntimeLookupError::Install(
+                    "runtime source discard remains unsettled".to_string(),
+                ))
+            }
         }
     }
-    result
+
+    fn stage(&self, source: impl Read + std::io::Seek) -> Result<(), JavaRuntimeLookupError> {
+        if self.cancellation.is_cancelled() {
+            return Err(runtime_materialization_cancelled());
+        }
+        let result = if let Some(expected) = &self.compressed {
+            let bytes = self.decompress(source, expected)?;
+            self.root.stage_relative_authenticated(
+                &self.relative,
+                std::io::Cursor::new(bytes),
+                self.size,
+                self.sha1,
+            )
+        } else {
+            self.root
+                .stage_relative_authenticated(&self.relative, source, self.size, self.sha1)
+        };
+        result.map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+        #[cfg(unix)]
+        if self.executable && !self.cancellation.is_cancelled() {
+            self.root
+                .make_file_executable_relative(&self.relative)
+                .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn decompress(
+        &self,
+        source: impl Read,
+        expected: &RuntimeDownloadEvidence,
+    ) -> Result<Vec<u8>, JavaRuntimeLookupError> {
+        let relative = self.relative.as_str();
+        wait_for_decompression_test_release(&self.root.path().join(relative));
+        if self.cancellation.is_cancelled() {
+            return Err(runtime_materialization_cancelled());
+        }
+        let mut input = RuntimeInstallReader::with_cancellation(
+            BufReader::with_capacity(RUNTIME_LZMA_INPUT_BYTES, source),
+            self.cancellation.clone(),
+        );
+        let mut output = RuntimeIntegrityWriter::with_cancellation(
+            Vec::with_capacity(self.size as usize),
+            self.component.clone(),
+            expected.clone(),
+            relative,
+            self.cancellation.clone(),
+        );
+        decompress_lzma_stream(&self.component, &mut input, &mut output)?;
+        output
+            .flush()
+            .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+        let actual = RuntimeDownloadActual {
+            size: output.size,
+            sha1: format!("{:x}", output.hasher.finalize()),
+        };
+        verify_runtime_download(relative, expected, &actual).map_err(|error| {
+            runtime_source_failure(
+                &self.component,
+                RuntimeSourceFailureKind::IntegrityMismatch,
+                error.to_string(),
+            )
+        })?;
+        Ok(output.output)
+    }
 }
 
 fn decompress_lzma_stream<R: BufRead, W: Write>(
@@ -3090,7 +3080,13 @@ fn decompress_lzma_stream<R: BufRead, W: Write>(
     output: &mut RuntimeIntegrityWriter<W>,
 ) -> Result<(), JavaRuntimeLookupError> {
     let options = lzma_rs::decompress::Options {
-        memlimit: Some(RUNTIME_LZMA_DICTIONARY_BYTES),
+        memlimit: Some(
+            output
+                .expected
+                .size
+                .unwrap_or(MAX_RUNTIME_FILE_BYTES)
+                .min(RUNTIME_LZMA_DICTIONARY_BYTES as u64) as usize,
+        ),
         ..lzma_rs::decompress::Options::default()
     };
     if let Err(error) = lzma_rs::lzma_decompress_with_options(input, output, &options) {

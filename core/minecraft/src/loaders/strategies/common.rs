@@ -46,6 +46,7 @@ use crate::managed::fs::{ManagedLibraryFile, ManagedLibraryOperation};
 use crate::portable_path::PortableRelativePath;
 use crate::runtime::{ManagedRuntimeCache, acquire_preferred_runtime_source};
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
+use bytes::Bytes;
 use sha1::{Digest as _, Sha1};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -64,20 +65,6 @@ const MAX_LEGACY_OVERLAY_OUTPUT_BYTES: usize = 272 << 20;
 const MAX_LEGACY_OVERLAY_INPUT_BYTES: usize = 64 << 20;
 const INSTALLER_EXTRACTION_SCRATCH_BYTES: u64 = 512 << 20;
 const LEGACY_OVERLAY_SCRATCH_BYTES: u64 = 384 << 20;
-
-enum LegacyOverlayBaseBytes {
-    Owned(Vec<u8>),
-    Shared(Arc<[u8]>),
-}
-
-impl AsRef<[u8]> for LegacyOverlayBaseBytes {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Owned(bytes) => bytes,
-            Self::Shared(bytes) => bytes,
-        }
-    }
-}
 
 pub(crate) struct AuthenticatedLegacyOverlayAuthority {
     base: KnownGoodReconstructionReceipt,
@@ -326,7 +313,7 @@ async fn reconstruct_legacy_with_downloader_inner(
     let (resolved_version, version_bytes, child_client_bytes) = derive_legacy_archive_inputs(
         reconstructed_effective_version(&base),
         &plan.record,
-        LegacyOverlayBaseBytes::Shared(base_client_source.shared_bytes()),
+        base_client_source.shared_bytes(),
         archive_source.shared_bytes(),
     )
     .await?;
@@ -381,7 +368,7 @@ async fn reconstruct_legacy_with_downloader_inner(
 async fn derive_legacy_archive_inputs(
     base_version: &crate::launch::VersionJson,
     record: &LoaderBuildRecord,
-    base_client_bytes: LegacyOverlayBaseBytes,
+    base_client_bytes: Bytes,
     archive_bytes: Arc<[u8]>,
 ) -> Result<(crate::launch::VersionJson, Vec<u8>, Vec<u8>), LoaderError> {
     let child_client_bytes =
@@ -1117,7 +1104,7 @@ where
     let (version, version_bytes, child_client_bytes) = derive_legacy_archive_inputs(
         base_derivation.effective_version(),
         &plan.record,
-        LegacyOverlayBaseBytes::Owned(base_client_bytes),
+        base_client_bytes.into(),
         archive_bytes,
     )
     .await?;
@@ -1511,10 +1498,10 @@ async fn extract_installer_blocking(
 }
 
 async fn overlay_legacy_archive_bytes_blocking(
-    base_client_bytes: LegacyOverlayBaseBytes,
+    base_client_bytes: Bytes,
     archive_data: Arc<[u8]>,
 ) -> Result<Vec<u8>, LoaderError> {
-    if !legacy_overlay_inputs_are_bounded(base_client_bytes.as_ref().len(), archive_data.len()) {
+    if !legacy_overlay_inputs_are_bounded(base_client_bytes.len(), archive_data.len()) {
         return Err(legacy_overlay_limit_error());
     }
     let admission = process_physical_work()
@@ -3086,7 +3073,7 @@ printf '%s' 'processor-terminal' > "$last"
         record.minecraft_version = "1.4.7".into();
         record.loader_version = "6.6.2.534".into();
         canonicalize_record_identity(&mut record);
-        let base_client: Arc<[u8]> = zip_entries(&[
+        let base_client: bytes::Bytes = zip_entries(&[
             ("net/minecraft/client/Minecraft.class", b"base"),
             ("META-INF/MANIFEST.MF", b"manifest"),
         ])
@@ -3125,7 +3112,7 @@ printf '%s' 'processor-terminal' > "$last"
             let (version, metadata, child) = super::derive_legacy_archive_inputs(
                 &base,
                 &record,
-                super::LegacyOverlayBaseBytes::Shared(Arc::clone(&base_client)),
+                base_client.clone(),
                 Arc::clone(&archive),
             )
             .await
@@ -3315,7 +3302,7 @@ printf '%s' 'processor-terminal' > "$last"
         let (version, canonical_metadata, child) = super::derive_legacy_archive_inputs(
             base.effective_version(),
             &record,
-            super::LegacyOverlayBaseBytes::Owned(base_client),
+            base_client.into(),
             archive,
         )
         .await

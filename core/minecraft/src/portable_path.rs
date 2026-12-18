@@ -65,14 +65,8 @@ impl PortableRelativePath {
             return Err(PortablePathError::Unsafe);
         }
 
-        let spelling = value
-            .split('/')
-            .map(PortableFileName::new)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|name| name.0)
-            .collect::<Vec<_>>()
-            .join("/");
+        let spelling = nfc(value);
+        spelling.split('/').try_for_each(validate_file_name)?;
         validate_relative_path_bound(&spelling)?;
         Ok(Self(spelling))
     }
@@ -149,6 +143,14 @@ impl PortablePathKey {
         Self(folded.as_str().nfc().collect())
     }
 
+    pub(crate) fn matches_file_name(&self, name: &str) -> Result<bool, PortablePathError> {
+        if name.is_ascii() {
+            validate_file_name(name)?;
+            return Ok(self.0.eq_ignore_ascii_case(name));
+        }
+        Ok(*self == PortableFileName::new_exact(name)?.key())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -187,7 +189,7 @@ fn nfc(value: &str) -> String {
 
 fn validate_file_name(value: &str) -> Result<(), PortablePathError> {
     if value.len() > MAX_PORTABLE_FILE_NAME_BYTES
-        || value.encode_utf16().count() > MAX_PORTABLE_FILE_NAME_UTF16_UNITS
+        || (!value.is_ascii() && value.encode_utf16().count() > MAX_PORTABLE_FILE_NAME_UTF16_UNITS)
         || !windows_file_name_is_safe(value)
     {
         return Err(PortablePathError::Unsafe);
@@ -197,17 +199,21 @@ fn validate_file_name(value: &str) -> Result<(), PortablePathError> {
 
 pub(crate) fn windows_file_name_is_safe(value: &str) -> bool {
     !value.is_empty()
-        && value != "."
-        && value != ".."
-        && !value.bytes().any(|byte| b"<>:\"/\\|?*".contains(&byte))
-        && !value.chars().any(char::is_control)
         && !value.ends_with(['.', ' '])
+        && !value.bytes().any(|byte| {
+            matches!(
+                byte,
+                0..=31 | 127 | b'<' | b'>' | b':' | b'"' | b'/' | b'\\' | b'|' | b'?' | b'*'
+            )
+        })
+        && (value.is_ascii() || !value.chars().any(char::is_control))
         && !windows_device_name(value)
 }
 
 fn validate_relative_path_bound(value: &str) -> Result<(), PortablePathError> {
     if value.len() > MAX_PORTABLE_RELATIVE_PATH_BYTES
-        || value.encode_utf16().count() > MAX_PORTABLE_RELATIVE_PATH_UTF16_UNITS
+        || (!value.is_ascii()
+            && value.encode_utf16().count() > MAX_PORTABLE_RELATIVE_PATH_UTF16_UNITS)
     {
         return Err(PortablePathError::Unsafe);
     }
@@ -216,10 +222,11 @@ fn validate_relative_path_bound(value: &str) -> Result<(), PortablePathError> {
 
 fn windows_device_name(value: &str) -> bool {
     let basename = value
-        .split('.')
-        .next()
-        .unwrap_or(value)
-        .trim_end_matches(['.', ' ']);
+        .split_once('.')
+        .map_or(value, |(stem, _)| stem.trim_end_matches(' '));
+    if !(3..=7).contains(&basename.len()) {
+        return false;
+    }
     if ["CON", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$"]
         .iter()
         .any(|device| basename.eq_ignore_ascii_case(device))
@@ -338,6 +345,8 @@ mod tests {
             "bad/name",
             r"bad\name",
             "bad\nname",
+            "bad\u{007f}name",
+            "bad\u{0085}name",
             "name.",
             "name ",
             "CON",

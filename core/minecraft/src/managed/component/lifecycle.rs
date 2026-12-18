@@ -21,9 +21,9 @@ use crate::managed::component::effects::{
 use crate::managed::component::publication::component_retains_settlement;
 use crate::managed::component::spool::{ComponentTableSpool, ComponentTableSpoolError};
 use crate::managed::component::table::{
-    COMPONENT_TABLE_ROWS_PER_SHARD, ComponentIntentManifest, ComponentPriorFile,
-    ComponentTableBuilder, ComponentTableError, ComponentTableRow, ComponentTableSummary,
-    ManagedComponentArtifactKind, ManagedComponentKind,
+    COMPONENT_TABLE_ROWS_PER_SHARD, ComponentIntentManifest, ComponentTableBuilder,
+    ComponentTableError, ComponentTableRow, ComponentTableSummary, ManagedComponentArtifactKind,
+    ManagedComponentKind,
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{ManagedDir, ManagedFileIdentity, ManagedPassiveFileRevision};
@@ -33,7 +33,7 @@ use crate::managed::publication::{
 };
 use crate::portable_path::PortableRelativePath;
 use futures_util::StreamExt as _;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
@@ -194,7 +194,7 @@ impl StagedComponentPublicationSource {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 struct ComponentProjectionRow {
     inventory_ordinal: u32,
     path: PortableRelativePath,
@@ -358,7 +358,7 @@ where
     } else {
         lease
     };
-    let (lease, _, planned, sources, source_counts) =
+    let (lease, planned, sources, source_counts) =
         plan_component_publication(lease, projection, component, sources).await?;
     // A retained settlement is the install record's witness, so even an exact projection
     // publishes one.
@@ -644,31 +644,6 @@ async fn classify_settled_component(
     }
 }
 
-#[cfg(test)]
-async fn prepare_component_intent_projection<S>(
-    lease: ManagedRootPublicationLease,
-    projection: ManagedComponentProjection<'_>,
-    component: ManagedComponentKind,
-    sources: Vec<S>,
-) -> Result<(ComponentIntentCandidate, Vec<ComponentProjectionRow>), PrepareComponentIntentError>
-where
-    S: RetainedComponentPublicationSource + 'static,
-{
-    let (lease, projection, planned, sources, source_counts) =
-        plan_component_publication(lease, projection, component, sources).await?;
-    let candidate = prepare_component_intent_from_plan(
-        lease,
-        component,
-        None,
-        planned.table_rows,
-        planned.authority,
-        sources,
-        source_counts,
-    )
-    .await?;
-    Ok((candidate, projection))
-}
-
 async fn plan_component_publication<S>(
     lease: ManagedRootPublicationLease,
     projection: ManagedComponentProjection<'_>,
@@ -677,7 +652,6 @@ async fn plan_component_publication<S>(
 ) -> Result<
     (
         ManagedRootPublicationLease,
-        Vec<ComponentProjectionRow>,
         PlannedComponentProjection,
         BTreeMap<PortableRelativePath, S>,
         SparseSourceCounts,
@@ -689,23 +663,16 @@ where
 {
     let projection_rows = projection_rows(component, &projection)?;
     let sources = index_sparse_sources(&projection_rows, sources)?;
-    let retained_projection = projection_rows.clone();
     run_publication_blocking(move || {
         let planned = plan_projection(&lease, component, projection_rows)?;
         let source_counts = validate_sparse_source_coverage(&planned.table_rows, &sources)?;
-        Ok::<_, PrepareComponentIntentError>((
-            lease,
-            retained_projection,
-            planned,
-            sources,
-            source_counts,
-        ))
+        Ok::<_, PrepareComponentIntentError>((lease, planned, sources, source_counts))
     })
     .await?
 }
 
 /// Bounded by the process worker limit; overlaps per-file durability barriers.
-const COMPONENT_STAGING_CONCURRENCY: usize = 4;
+const MAX_STAGING_WORKERS: usize = 4;
 
 async fn prepare_component_intent_from_plan<S>(
     lease: ManagedRootPublicationLease,
@@ -736,6 +703,8 @@ where
     if planned_rows.len() != planned_authority.len() {
         return Err(PrepareComponentIntentError::SourceSet);
     }
+    let staging_workers = std::thread::available_parallelism()
+        .map_or(2, |cores| cores.get().min(MAX_STAGING_WORKERS));
     let mut planned_rows = VecDeque::from(planned_rows);
     let mut planned_authority = VecDeque::from(planned_authority);
     let mut staged_sources = 0_usize;
@@ -816,7 +785,7 @@ where
                     None => Ok(None),
                 }
             })
-            .buffered(COMPONENT_STAGING_CONCURRENCY)
+            .buffered(staging_workers)
             .collect()
             .await;
         let mut staged_shard = Vec::new();
@@ -827,8 +796,9 @@ where
             staged_shard.push(staged?);
         }
         let bucket = bucket.clone();
+        let table = lane.table().clone();
         let (staged_shard, revisions) = run_publication_blocking(move || {
-            bucket.sync()?;
+            bucket.sync_with(table.before_sync())?;
             let mut revisions = Vec::new();
             revisions
                 .try_reserve_exact(staged_shard.len())
@@ -912,9 +882,18 @@ where
     let projection = authority
         .component_projection(component_projection_contract(component))
         .map_err(|_| PrepareComponentIntentError::Projection)?;
-    prepare_component_intent_projection(lease, projection, component, sources)
-        .await
-        .map(|(candidate, _)| candidate)
+    let (lease, planned, sources, source_counts) =
+        plan_component_publication(lease, projection, component, sources).await?;
+    prepare_component_intent_from_plan(
+        lease,
+        component,
+        None,
+        planned.table_rows,
+        planned.authority,
+        sources,
+        source_counts,
+    )
+    .await
 }
 
 fn projection_rows(
@@ -925,17 +904,13 @@ fn projection_rows(
         return Err(PrepareComponentIntentError::Projection);
     }
     let mut rows = Vec::new();
-    let mut portable_paths = BTreeMap::new();
+    let mut portable_paths = BTreeSet::new();
     rows.try_reserve_exact(projection.entry_count())
         .map_err(|_| PrepareComponentIntentError::SourceSet)?;
     for projected in projection.entries().iter().copied() {
         let entry = projected.entry();
         let relative_path = component_row_path(component, entry)?;
-        let portable_path = relative_path.key();
-        if portable_paths
-            .insert(portable_path, relative_path.clone())
-            .is_some()
-        {
+        if !portable_paths.insert(relative_path.key()) {
             return Err(PrepareComponentIntentError::Projection);
         }
         let kind = component_artifact_kind(component, entry.kind())?;
@@ -963,25 +938,20 @@ fn index_sparse_sources<S>(
 where
     S: RetainedComponentPublicationSource,
 {
-    let mut projected = BTreeMap::new();
-    for row in projection {
-        if projected.insert(row.path.clone(), row).is_some() {
-            return Err(PrepareComponentIntentError::Projection);
-        }
-    }
     let mut indexed = BTreeMap::new();
     for source in sources {
-        let relative_path = source.relative_path().clone();
-        let expected = projected
-            .get(&relative_path)
-            .ok_or(PrepareComponentIntentError::SourceSet)?;
+        let relative_path = source.relative_path();
+        let index = projection
+            .binary_search_by(|row| row.path.cmp(relative_path))
+            .map_err(|_| PrepareComponentIntentError::SourceSet)?;
+        let expected = &projection[index];
         if source.kind() != expected.kind
             || source.observed_size() != expected.size
             || source.observed_sha1() != expected.sha1
         {
             return Err(PrepareComponentIntentError::SourceSet);
         }
-        if indexed.insert(relative_path, source).is_some() {
+        if indexed.insert(relative_path.clone(), source).is_some() {
             return Err(PrepareComponentIntentError::SourceSet);
         }
     }
@@ -1003,37 +973,23 @@ fn plan_projection(
                 .try_reserve_exact(projection.len())
                 .map_err(|_| PrepareComponentIntentError::SourceSet)?;
             let mut all_exact = true;
-            let mut parents = ComponentCanonicalParents::default();
+            let mut parents = ComponentCanonicalParents::read_only(lease.root(), component);
             for projected in projection {
-                let path_plan = parents.plan(lease.root(), component, &projected.path)?;
-                let first_created_depth = path_plan.first_created_depth();
-                let (observed, prepared) = path_plan.observe_prepared()?;
-                let prior = match observed {
-                    ComponentCanonicalObservation::Absent => {
-                        all_exact = false;
-                        None
-                    }
-                    ComponentCanonicalObservation::Regular(observed) => {
-                        let prior = Some(ComponentPriorFile {
-                            size: observed.size(),
-                            sha1: observed.sha1(),
-                        });
-                        all_exact &=
-                            observed.size() == projected.size && observed.sha1() == projected.sha1;
-                        prior
-                    }
-                };
-                rows.push(ComponentTableRow {
+                let prepared = parents.observe_prepared(&projected.path)?;
+                let row = ComponentTableRow {
                     inventory_ordinal: projected.inventory_ordinal,
                     final_size: projected.size,
                     final_sha1: projected.sha1,
                     kind: projected.kind,
                     path: projected.path,
-                    first_created_depth,
-                    prior,
-                });
-                authority.push(prepared);
+                    first_created_depth: prepared.first_created_depth,
+                    prior: prepared.prior,
+                };
+                all_exact &= row.prior_is_final();
+                rows.push(row);
+                authority.push(prepared.authority);
             }
+            parents.finish()?;
             lease.revalidate()?;
             Ok(PlannedComponentProjection {
                 table_rows: rows,
@@ -1054,9 +1010,9 @@ async fn revalidate_exact_component_projection(
         lease.revalidate()?;
         lease.root().observe_validated(
             || {
-                let mut parents = ComponentCanonicalParents::default();
+                let mut parents = ComponentCanonicalParents::read_only(lease.root(), component);
                 for row in rows {
-                    let planned = parents.plan(lease.root(), component, &row.path)?;
+                    let planned = parents.plan(&row.path)?;
                     let ComponentCanonicalObservation::Regular(observed) = planned.observe()?
                     else {
                         return Err(PrepareComponentIntentError::CanonicalChanged);
@@ -1065,6 +1021,7 @@ async fn revalidate_exact_component_projection(
                         return Err(PrepareComponentIntentError::CanonicalChanged);
                     }
                 }
+                parents.finish()?;
                 Ok(())
             },
             PrepareComponentIntentError::from,
@@ -1375,12 +1332,9 @@ mod tests {
         fs::write(&canonical, &inherited_bytes).unwrap();
         let authority =
             test_authority(ManagedComponentKind::Libraries, &[inherited, fresh.clone()]);
-        let projection = authority
-            .component_projection(ManagedKnownGoodComponent::Libraries)
-            .expect("mixed projection");
-        let (candidate, _) = prepare_component_intent_projection(
+        let candidate = prepare_component_intent(
             test_lease(temporary).await,
-            projection,
+            &authority,
             ManagedComponentKind::Libraries,
             vec![fresh],
         )

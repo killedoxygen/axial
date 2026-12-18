@@ -8,8 +8,8 @@ use super::model::{
     ExpectedIntegrity, SelectedDownloadArtifactKind,
 };
 use crate::http;
+use bytes::Bytes;
 use hex::FromHex as _;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -117,7 +117,7 @@ fn processor_mappings_contract(
 }
 
 pub(crate) struct AuthenticatedSelectedArtifactSource {
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
     observed_size: u64,
     observed_sha1: [u8; 20],
     kind: SelectedDownloadArtifactKind,
@@ -127,7 +127,7 @@ pub(crate) struct AuthenticatedSelectedArtifactSource {
 }
 
 pub(crate) struct AuthenticatedSelectedArtifactVersionBundleParts {
-    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) bytes: Bytes,
     pub(crate) observed_size: u64,
     pub(crate) observed_sha1: [u8; 20],
     pub(crate) kind: SelectedDownloadArtifactKind,
@@ -156,8 +156,8 @@ impl AuthenticatedSelectedArtifactSource {
         &self.expected
     }
 
-    pub(crate) fn shared_bytes(&self) -> Arc<[u8]> {
-        Arc::clone(&self.bytes)
+    pub(crate) fn shared_bytes(&self) -> Bytes {
+        self.bytes.clone()
     }
 
     pub(crate) fn observed_size(&self) -> u64 {
@@ -253,7 +253,7 @@ async fn acquire_with_retry_delays(
     Ok(AuthenticatedSelectedArtifactSource {
         observed_size: fetched.bytes.len() as u64,
         observed_sha1: fetched.sha1,
-        bytes: Arc::from(fetched.bytes),
+        bytes: fetched.bytes.into(),
         kind: request.kind,
         provider_url: request.url.to_string(),
         logical_identity: request.logical_identity.to_string(),

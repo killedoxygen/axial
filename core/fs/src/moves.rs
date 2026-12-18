@@ -70,6 +70,7 @@ impl DirectoryMoveObligation {
             &self.destination_name,
             self.reported_success,
             &mut self.token,
+            SyncMode::Full,
         ) {
             Ok((true, directory)) => DirectoryMoveResolution::Applied(directory),
             Ok((false, directory)) => DirectoryMoveResolution::NoEffect(directory),
@@ -117,7 +118,8 @@ pub(crate) fn settle_file_move(
     );
     match classify_move_topology(reported_success, source.ok(), target.ok()) {
         MoveTopology::Applied => {
-            if (sync_parents && sync_rename_parents(&file.parent, destination).is_err())
+            if (sync_parents
+                && sync_rename_parents(&file.parent, destination, SyncMode::Full).is_err())
                 || destination.validate(&operation).is_err()
             {
                 return Err(file);
@@ -158,6 +160,7 @@ pub(crate) fn settle_directory_move(
     destination_name: &LeafName,
     reported_success: bool,
     token: &mut MoveEffectToken,
+    sync: SyncMode<'_>,
 ) -> Result<(bool, Directory), Directory> {
     let Some(binding) = directory.inner.parent.as_ref() else {
         return Err(directory);
@@ -191,7 +194,7 @@ pub(crate) fn settle_directory_move(
     );
     match classify_move_topology(reported_success, source.ok(), target.ok()) {
         MoveTopology::Applied => {
-            if sync_rename_parents(&source_parent, destination).is_err()
+            if sync_rename_parents(&source_parent, destination, sync).is_err()
                 || destination.validate(&operation).is_err()
             {
                 return Err(directory);
@@ -250,10 +253,14 @@ pub(crate) fn classify_move_topology(
     }
 }
 
-pub(crate) fn sync_rename_parents(source: &Directory, destination: &Directory) -> io::Result<()> {
-    platform::sync_directory(destination.inner.handle())?;
+fn sync_rename_parents(
+    source: &Directory,
+    destination: &Directory,
+    sync: SyncMode<'_>,
+) -> io::Result<()> {
+    sync.sync_directory(destination)?;
     if !Arc::ptr_eq(&source.inner, &destination.inner) {
-        platform::sync_directory(source.inner.handle())?;
+        sync.sync_directory(source)?;
     }
     Ok(())
 }

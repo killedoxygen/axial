@@ -19,7 +19,7 @@ use crate::portable_path::{PortablePathKey, PortableRelativePath};
 use axial_resource::{PhysicalScratchPermit, process_physical_work};
 #[cfg(test)]
 use sha1::{Digest as _, Sha1};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Cursor};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -51,7 +51,7 @@ pub(crate) struct RetainedAssetComponentSource {
 #[derive(Default)]
 pub(crate) struct RetainedAssetSourceSet {
     sources: BTreeMap<PortableRelativePath, RetainedAssetComponentSource>,
-    portable_paths: BTreeMap<PortablePathKey, PortableRelativePath>,
+    portable_paths: BTreeSet<PortablePathKey>,
     retained_bytes: u64,
 }
 
@@ -117,11 +117,14 @@ impl AssetSourcePool {
         source: &AuthenticatedSelectedArtifactSource,
         relative_path: PortableRelativePath,
     ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        self.retain(
-            source,
+        if source.kind() != SelectedDownloadArtifactKind::AssetIndex {
+            return Err(asset_source_integrity_error("kind is invalid"));
+        }
+        self.retain_bytes(
+            source.shared_bytes(),
+            source.observed_sha1(),
             relative_path,
             ManagedComponentArtifactKind::AssetIndex,
-            SelectedDownloadArtifactKind::AssetIndex,
             AssetSourceScratchPermit {
                 _local: None,
                 _global: None,
@@ -132,34 +135,35 @@ impl AssetSourcePool {
 
     pub(super) async fn retain_object(
         &self,
-        source: &AuthenticatedSelectedArtifactSource,
+        source: AuthenticatedSelectedArtifactSource,
         relative_path: PortableRelativePath,
         permit: AssetSourceScratchPermit,
     ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        self.retain(
-            source,
+        if source.kind() != SelectedDownloadArtifactKind::AssetObject {
+            return Err(asset_source_integrity_error("kind is invalid"));
+        }
+        let bytes = source.shared_bytes();
+        let digest = source.observed_sha1();
+        drop(source);
+        self.retain_bytes(
+            bytes,
+            digest,
             relative_path,
             ManagedComponentArtifactKind::AssetObject,
-            SelectedDownloadArtifactKind::AssetObject,
             permit,
         )
         .await
     }
 
-    async fn retain(
+    async fn retain_bytes(
         &self,
-        source: &AuthenticatedSelectedArtifactSource,
+        bytes: bytes::Bytes,
+        observed_sha1: [u8; 20],
         relative_path: PortableRelativePath,
         kind: ManagedComponentArtifactKind,
-        source_kind: SelectedDownloadArtifactKind,
         permit: AssetSourceScratchPermit,
     ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        if source.kind() != source_kind {
-            return Err(asset_source_integrity_error("kind is invalid"));
-        }
-        let bytes = source.shared_bytes();
-        let observed_size = source.observed_size();
-        let observed_sha1 = source.observed_sha1();
+        let observed_size = bytes.len() as u64;
         let spool = Arc::clone(&self.spool);
         let allocation = self
             .workers
@@ -174,23 +178,18 @@ impl AssetSourcePool {
                 allocation
             })
             .await
-            .map_err(managed_blocking_download_error)?;
-        let allocation = match allocation {
-            Ok(allocation) => allocation,
-            Err(RetainedComponentSourceAppendError::Cancelled) => {
-                return Err(managed_blocking_download_error(
-                    ManagedBlockingTaskError::Cancelled,
-                ));
-            }
-            Err(RetainedComponentSourceAppendError::SourceRejected) => {
-                return Err(asset_source_integrity_error(
-                    "changed during retained admission",
-                ));
-            }
-            Err(RetainedComponentSourceAppendError::Spool(error)) => {
-                return Err(retained_spool_download_error(error));
-            }
-        };
+            .map_err(managed_blocking_download_error)?
+            .map_err(|error| match error {
+                RetainedComponentSourceAppendError::Cancelled => {
+                    managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
+                }
+                RetainedComponentSourceAppendError::SourceRejected => {
+                    asset_source_integrity_error("changed during retained admission")
+                }
+                RetainedComponentSourceAppendError::Spool(error) => {
+                    retained_spool_download_error(error)
+                }
+            })?;
         Ok(RetainedAssetComponentSource {
             allocation,
             relative_path,
@@ -217,39 +216,8 @@ impl AssetSourcePool {
             .map_err(|_| asset_source_integrity_error("size exceeds the platform bound"))?;
         let observed_sha1 = Sha1::digest(&bytes).into();
         let permit = self.reserve(observed_size).await?;
-        let spool = Arc::clone(&self.spool);
-        let allocation = self
-            .workers
-            .run(move |cancellation| {
-                let allocation = spool.append_authenticated(
-                    Cursor::new(bytes),
-                    observed_size,
-                    observed_sha1,
-                    &cancellation,
-                );
-                drop(permit);
-                allocation
-            })
+        self.retain_bytes(bytes.into(), observed_sha1, relative_path, kind, permit)
             .await
-            .map_err(managed_blocking_download_error)?
-            .map_err(|error| match error {
-                RetainedComponentSourceAppendError::Cancelled => {
-                    managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
-                }
-                RetainedComponentSourceAppendError::SourceRejected => {
-                    asset_source_integrity_error("changed during retained local admission")
-                }
-                RetainedComponentSourceAppendError::Spool(error) => {
-                    retained_spool_download_error(error)
-                }
-            })?;
-        Ok(RetainedAssetComponentSource {
-            allocation,
-            relative_path,
-            observed_size,
-            observed_sha1,
-            kind,
-        })
     }
 }
 
@@ -264,12 +232,7 @@ impl RetainedAssetSourceSet {
     ) -> Result<(), DownloadError> {
         let path = source.relative_path.clone();
         let portable = path.key();
-        if self.sources.contains_key(&path)
-            || self
-                .portable_paths
-                .get(&portable)
-                .is_some_and(|existing| existing != &path)
-        {
+        if self.portable_paths.contains(&portable) {
             return Err(asset_source_integrity_error(
                 "duplicates a retained source identity",
             ));
@@ -279,7 +242,7 @@ impl RetainedAssetSourceSet {
             .checked_add(source.observed_size)
             .filter(|bytes| *bytes <= MAX_TIER2_AGGREGATE_BYTES)
             .ok_or_else(|| asset_source_integrity_error("exceeds the retained aggregate limit"))?;
-        self.portable_paths.insert(portable, path.clone());
+        self.portable_paths.insert(portable);
         self.sources.insert(path, source);
         self.retained_bytes = retained_bytes;
         Ok(())

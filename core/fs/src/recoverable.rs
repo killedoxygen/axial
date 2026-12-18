@@ -327,10 +327,12 @@ pub(crate) fn stage_has_recovery(
         .is_some())
 }
 
-/// Makes staged bytes durable and opens the shared read handle that becomes the
-/// promoted capability, so on-access scanning stays out of serialized promotion.
-pub(crate) fn admit_publication_bytes(file: &FileCapability) -> io::Result<File> {
-    platform::sync_publication_file(&file.handle)?;
+/// Open the shared read handle early so on-access scanning stays out of serialized promotion.
+pub(crate) fn admit_publication_bytes(
+    file: &FileCapability,
+    sync: SyncMode<'_>,
+) -> io::Result<File> {
+    sync.sync_file(file)?;
     let handle = platform::open_file(file.parent.inner.handle(), file.name.as_os_str())?;
     if platform::file_identity(&handle)? != file.identity {
         return Err(identity_changed(

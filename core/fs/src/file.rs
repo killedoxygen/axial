@@ -792,7 +792,7 @@ impl FileCapability {
     /// Relies on an exact binding this thread's window remembers, if any.
     pub(crate) fn observe_remembered_binding(&self, authority: &Arc<CapabilityAuthority>) -> bool {
         with_observation_window(authority, |window| {
-            let remembered = window.files.iter_mut().find(|file| {
+            let remembered = window.files.iter_mut().rev().find(|file| {
                 Arc::ptr_eq(&file.parent, &self.parent.inner)
                     && file.identity == self.identity
                     && file.name == self.name

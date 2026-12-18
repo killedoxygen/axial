@@ -333,7 +333,7 @@ where
                 })
                 .await?;
             let retained = source_pool
-                .retain_object(&source, job.relative_path, permit)
+                .retain_object(source, job.relative_path, permit)
                 .await?;
             Ok((job.expected_size, Some(retained)))
         }
@@ -577,7 +577,8 @@ pub(super) fn unique_asset_object_jobs<'a>(
             hash,
         });
     }
-    jobs.sort_by(|left, right| left.hash.cmp(&right.hash));
+    // Start large objects early so the smallest transfers fill the remaining slots.
+    jobs.sort_unstable_by_key(|job| (std::cmp::Reverse(job.expected_size), job.expected_sha1));
     Ok(jobs)
 }
 

@@ -157,6 +157,7 @@ impl std::fmt::Debug for ManagedRuntimeComponent {
 struct ManagedRuntimeCacheInner {
     root_path: PathBuf,
     root: ManagedDir,
+    manifest: Mutex<Option<Arc<super::discovery::PreparedManifest>>>,
     install_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     #[cfg(any(test, feature = "test-support"))]
     _test_root: Option<tempfile::TempDir>,
@@ -202,11 +203,16 @@ impl ManagedRuntimeCache {
             inner: Arc::new(ManagedRuntimeCacheInner {
                 root_path,
                 root,
+                manifest: Mutex::new(None),
                 install_locks: Mutex::new(HashMap::new()),
                 #[cfg(any(test, feature = "test-support"))]
                 _test_root: None,
             }),
         })
+    }
+
+    pub(super) fn manifest_cache(&self) -> &Mutex<Option<Arc<super::discovery::PreparedManifest>>> {
+        &self.inner.manifest
     }
 
     pub fn root(&self) -> &Path {
@@ -257,6 +263,7 @@ impl ManagedRuntimeCache {
             inner: Arc::new(ManagedRuntimeCacheInner {
                 root_path,
                 root,
+                manifest: Mutex::new(None),
                 install_locks: Mutex::new(HashMap::new()),
                 _test_root: Some(test_root),
             }),
@@ -329,6 +336,33 @@ impl ManagedRuntimeLaunchReceipt {
 
     pub fn component(&self) -> &ManagedRuntimeComponent {
         &self.inner.component
+    }
+
+    /// Optional javaagents must never be requested from a stripped runtime.
+    pub fn instrumentation_available(&self) -> bool {
+        let paths: &[&str] = if cfg!(windows) {
+            &["bin/instrument.dll"]
+        } else if cfg!(target_os = "macos") {
+            &["jre.bundle/Contents/Home/lib/libinstrument.dylib"]
+        } else if self.component().component() == crate::launch::JAVA_RUNTIME_LEGACY {
+            // Linux Java 8 keeps native VM libraries under an architecture directory.
+            &[
+                "lib/amd64/libinstrument.so",
+                "lib/i386/libinstrument.so",
+                "lib/aarch64/libinstrument.so",
+            ]
+        } else {
+            &["lib/libinstrument.so"]
+        };
+        paths.iter().any(|path| {
+            let Ok(relative) = PortableRelativePath::new_exact(*path) else {
+                return false;
+            };
+            matches!(
+                self.component().root.inspect_relative_regular_file(&relative),
+                Ok(Some(file)) if file.size() > 0
+            )
+        })
     }
 
     pub fn validate_program(&self, program: &Path) -> std::io::Result<()> {

@@ -348,6 +348,7 @@ dependencies = [
  "ts-rs",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]
@@ -409,6 +410,7 @@ dependencies = [
  "axial-fs",
  "axial-resource",
  "base64 0.22.1",
+ "bytes",
  "flate2",
  "futures-util",
  "hex",

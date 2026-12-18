@@ -8,15 +8,16 @@ use crate::managed::component::publication::{
 };
 use crate::managed::component::spool::{ComponentTableReplay, ComponentTableSpoolError};
 use crate::managed::component::table::{
-    ComponentIntentManifest, ComponentTableError, ComponentTableParser, ComponentTableRow,
-    ComponentTableSummary, MAX_COMPONENT_INTENT_BYTES, MAX_COMPONENT_TABLE_SHARD_BYTES,
-    MAX_COMPONENT_TABLE_SHARDS, MAX_CREATED_ANCESTORS, ManagedComponentKind, component_table_path,
-    decode_component_table_shard, encode_component_intent_manifest,
+    ComponentIntentManifest, ComponentPriorFile, ComponentTableError, ComponentTableParser,
+    ComponentTableRow, ComponentTableSummary, MAX_COMPONENT_INTENT_BYTES,
+    MAX_COMPONENT_TABLE_SHARD_BYTES, MAX_COMPONENT_TABLE_SHARDS, MAX_CREATED_ANCESTORS,
+    ManagedComponentKind, component_table_path, decode_component_table_shard,
+    encode_component_intent_manifest,
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{
-    ManagedCreateOnlyWriteFailure, ManagedDir, ManagedDirectoryIdentity, ManagedEmptyChildRemoval,
-    ManagedFileGuard, ManagedFileIdentity, ManagedPassiveFileRevision,
+    ManagedChildNames, ManagedCreateOnlyWriteFailure, ManagedDir, ManagedDirectoryIdentity,
+    ManagedEmptyChildRemoval, ManagedFileGuard, ManagedFileIdentity, ManagedPassiveFileRevision,
 };
 use crate::managed::publication::{ManagedPublicationError, ManagedRootPublicationLease};
 use crate::portable_path::PortableRelativePath;
@@ -73,6 +74,12 @@ pub(crate) struct ComponentLane {
 pub(crate) struct ComponentShardBuckets {
     staging: ManagedDir,
     quarantine: ManagedDir,
+}
+
+pub(crate) struct PreparedCanonicalFile {
+    pub(crate) first_created_depth: Option<u16>,
+    pub(crate) prior: Option<ComponentPriorFile>,
+    pub(crate) authority: ComponentPreparedCanonicalAuthority,
 }
 
 pub(crate) struct ComponentPreparedCanonicalAuthority {
@@ -320,12 +327,22 @@ impl ComponentLane {
         shard_index: usize,
     ) -> Result<ComponentShardBuckets, ComponentEffectsError> {
         let name = component_bucket_name(shard_index)?;
-        let staging = self.staging.create_child_new(&name)?;
-        let quarantine = self.quarantine.create_child_new(&name)?;
+        // The table is synced before publishing intent. Until then these are
+        // private buckets covered by preintent cleanup.
+        let staging = self
+            .staging
+            .create_child_new_with_sync(&name, self.table.before_sync())?;
+        let quarantine = self
+            .quarantine
+            .create_child_new_with_sync(&name, self.table.before_sync())?;
         Ok(ComponentShardBuckets {
             staging,
             quarantine,
         })
+    }
+
+    pub(crate) fn table(&self) -> &ManagedDir {
+        &self.table
     }
 
     pub(crate) fn publish_table(
@@ -377,6 +394,8 @@ impl ComponentLane {
         if next_shard != manifest.shards.len() {
             return Err(ComponentEffectsError::Topology);
         }
+        // Each table promotion syncs the table directory, including the last
+        // one after all buckets. An empty table has no buckets to flush.
         Ok((parser.finish()?, identities))
     }
 
@@ -579,10 +598,12 @@ impl ComponentIntentCandidate {
 }
 
 impl ComponentCanonicalPathPlan {
+    #[cfg(test)]
     pub(crate) fn first_created_depth(&self) -> Option<u16> {
         self.first_created_depth
     }
 
+    #[cfg(test)]
     pub(crate) fn creation_anchor(&self) -> &ManagedDir {
         &self.creation_anchor
     }
@@ -592,10 +613,13 @@ impl ComponentCanonicalPathPlan {
         &self.remaining_parent_segments
     }
 
-    pub(crate) fn parent(&self) -> Option<&ManagedDir> {
-        self.remaining_parent_segments
-            .is_empty()
-            .then_some(&self.creation_anchor)
+    pub(crate) fn checked_parent(&self) -> Result<&ManagedDir, ComponentEffectsError> {
+        if !self.remaining_parent_segments.is_empty() {
+            return Err(ComponentEffectsError::Topology);
+        }
+        self.creation_anchor
+            .has_portably_exact_child_name(&self.file_name)?;
+        Ok(&self.creation_anchor)
     }
 
     pub(crate) fn file_name(&self) -> &str {
@@ -627,28 +651,16 @@ impl ComponentCanonicalPathPlan {
                     }
                     return Ok(ComponentCanonicalObservation::Absent);
                 }
-                let parent = &self.creation_anchor;
-                let _ = parent.has_portably_exact_child_name(&self.file_name)?;
-                let Some(guard) = parent.inspect_regular_file(&self.file_name)? else {
+                let parent = self.checked_parent()?;
+                let Some((guard, sha1)) = parent.inspect_hashed_file(
+                    &self.file_name,
+                    MAX_TIER2_ARTIFACT_BYTES,
+                    reverify,
+                )?
+                else {
                     return Ok(ComponentCanonicalObservation::Absent);
                 };
                 let size = guard.size();
-                if size > MAX_TIER2_ARTIFACT_BYTES {
-                    return Err(ComponentEffectsError::Topology);
-                }
-                let sha1 = if reverify {
-                    parent.sha1_reverified_file_bytes(
-                        &self.file_name,
-                        &guard,
-                        MAX_TIER2_ARTIFACT_BYTES,
-                    )?
-                } else {
-                    parent.sha1_guarded_file_bytes(
-                        &self.file_name,
-                        &guard,
-                        MAX_TIER2_ARTIFACT_BYTES,
-                    )?
-                };
                 Ok(ComponentCanonicalObservation::Regular(
                     ComponentObservedFile {
                         parent: parent.clone(),
@@ -661,31 +673,6 @@ impl ComponentCanonicalPathPlan {
             },
             ComponentEffectsError::from,
         )
-    }
-
-    pub(crate) fn observe_prepared(
-        &self,
-    ) -> Result<
-        (
-            ComponentCanonicalObservation,
-            ComponentPreparedCanonicalAuthority,
-        ),
-        ComponentEffectsError,
-    > {
-        let observation = self.observe()?;
-        let canonical = match &observation {
-            ComponentCanonicalObservation::Absent => None,
-            ComponentCanonicalObservation::Regular(observed) => {
-                Some(observed.guard.passive_revision())
-            }
-        };
-        Ok((
-            observation,
-            ComponentPreparedCanonicalAuthority {
-                canonical_anchor: self.creation_anchor.identity()?,
-                canonical,
-            },
-        ))
     }
 }
 
@@ -713,6 +700,7 @@ impl ComponentObservedFile {
         &self.file_name
     }
 
+    #[cfg(test)]
     pub(crate) fn guard(&self) -> &ManagedFileGuard {
         &self.guard
     }
@@ -726,21 +714,124 @@ impl ComponentObservedFile {
     }
 }
 
-/// Plans one pass over path-sorted rows, reusing the previous row's existing
-/// canonical parent instead of reopening and relisting its ancestry. Each
-/// reuse still revalidates the parent's binding and lists it for the leaf's
-/// portable aliases; ancestor alias checks run once per parent per pass.
-/// A pass using it must not create, move or remove canonical directories.
+/// Only read-only passes can share a sibling listing. Confirm the whole
+/// namespace before releasing the parent, including at the end of the pass.
 #[derive(Default)]
+struct CanonicalSiblings {
+    current: Option<(ManagedDir, ManagedChildNames)>,
+}
+
+impl CanonicalSiblings {
+    fn contains(&mut self, parent: &ManagedDir, name: &str) -> Result<bool, ComponentEffectsError> {
+        if let Some((previous, names)) = &self.current
+            && previous.identity()? == parent.identity()?
+        {
+            return Ok(names.contains_exact(name)?);
+        }
+        self.finish()?;
+        let names = parent.portable_child_names()?;
+        let present = names.contains_exact(name)?;
+        self.current = Some((parent.clone(), names));
+        Ok(present)
+    }
+
+    fn finish(&mut self) -> Result<(), ComponentEffectsError> {
+        if let Some((parent, names)) = self.current.take()
+            && names != parent.portable_child_names()?
+        {
+            return Err(ComponentEffectsError::Topology);
+        }
+        Ok(())
+    }
+}
+
+/// Plans one pass over path-sorted rows, reusing the previous row's existing
+/// canonical parent. Check leaf aliases when using the plan for a read or move.
+/// A pass using it must not create, move or remove canonical directories.
 pub(crate) struct ComponentCanonicalParents {
+    root: ManagedDir,
+    component: ManagedComponentKind,
     last: Option<(String, ManagedDir)>,
+    missing_root: Option<ManagedDirectoryIdentity>,
+    siblings: Option<CanonicalSiblings>,
 }
 
 impl ComponentCanonicalParents {
+    fn new(root: &ManagedDir, component: ManagedComponentKind) -> Self {
+        Self {
+            root: root.clone(),
+            component,
+            last: None,
+            missing_root: None,
+            siblings: None,
+        }
+    }
+
+    pub(crate) fn read_only(root: &ManagedDir, component: ManagedComponentKind) -> Self {
+        Self {
+            siblings: Some(CanonicalSiblings::default()),
+            ..Self::new(root, component)
+        }
+    }
+
+    /// Preparation is read-only. When the entire component is absent, its
+    /// absence covers every descendant until the closing namespace check.
+    pub(crate) fn observe_prepared(
+        &mut self,
+        path: &PortableRelativePath,
+    ) -> Result<PreparedCanonicalFile, ComponentEffectsError> {
+        if let Some(canonical_anchor) = self.missing_root {
+            return Ok(PreparedCanonicalFile {
+                first_created_depth: Some(0),
+                prior: None,
+                authority: ComponentPreparedCanonicalAuthority {
+                    canonical_anchor,
+                    canonical: None,
+                },
+            });
+        }
+        let plan = self.plan(path)?;
+        let observed = plan.observe()?;
+        let canonical_anchor = plan.creation_anchor.identity()?;
+        let (prior, canonical) = match observed {
+            ComponentCanonicalObservation::Absent => (None, None),
+            ComponentCanonicalObservation::Regular(file) => (
+                Some(ComponentPriorFile {
+                    size: file.size,
+                    sha1: file.sha1,
+                }),
+                Some(file.guard.passive_revision()),
+            ),
+        };
+        if plan.first_created_depth == Some(0) {
+            self.missing_root = Some(canonical_anchor);
+        }
+        Ok(PreparedCanonicalFile {
+            first_created_depth: plan.first_created_depth,
+            prior,
+            authority: ComponentPreparedCanonicalAuthority {
+                canonical_anchor,
+                canonical,
+            },
+        })
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), ComponentEffectsError> {
+        if let Some(siblings) = &mut self.siblings {
+            siblings.finish()?;
+        }
+        if let Some(anchor) = self.missing_root {
+            let name =
+                component_canonical_root(self.component).ok_or(ComponentEffectsError::Topology)?;
+            if self.root.identity()? != anchor || self.root.has_portably_exact_child_name(name)? {
+                return Err(ComponentEffectsError::Topology);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn plan(
         &mut self,
-        root: &ManagedDir,
-        component: ManagedComponentKind,
         relative: &PortableRelativePath,
     ) -> Result<ComponentCanonicalPathPlan, ComponentEffectsError> {
         let (parent_path, file_name) = relative
@@ -751,8 +842,6 @@ impl ComponentCanonicalParents {
             && last_path == parent_path
         {
             let file_name = copy_bounded_string(file_name)?;
-            // Reject a portable alias during planning; observation repeats the check.
-            let _ = parent.has_portably_exact_child_name(&file_name)?;
             return Ok(ComponentCanonicalPathPlan {
                 creation_anchor: parent.clone(),
                 remaining_parent_segments: Vec::new(),
@@ -761,7 +850,8 @@ impl ComponentCanonicalParents {
             });
         }
         self.last = None;
-        let plan = plan_component_canonical_path(root, component, relative)?;
+        let plan =
+            plan_canonical_path(&self.root, self.component, relative, self.siblings.as_mut())?;
         if plan.first_created_depth.is_none() {
             self.last = Some((
                 copy_bounded_string(parent_path)?,
@@ -777,6 +867,15 @@ pub(crate) fn plan_component_canonical_path(
     component: ManagedComponentKind,
     relative: &PortableRelativePath,
 ) -> Result<ComponentCanonicalPathPlan, ComponentEffectsError> {
+    plan_canonical_path(root, component, relative, None)
+}
+
+fn plan_canonical_path(
+    root: &ManagedDir,
+    component: ManagedComponentKind,
+    relative: &PortableRelativePath,
+    siblings: Option<&mut CanonicalSiblings>,
+) -> Result<ComponentCanonicalPathPlan, ComponentEffectsError> {
     root.observe_validated(
         || {
             root.revalidate()?;
@@ -789,7 +888,12 @@ pub(crate) fn plan_component_canonical_path(
             let file_name =
                 copy_bounded_string(segments.pop().ok_or(ComponentEffectsError::Topology)?)?;
             let Some(component_root_name) = component_canonical_root(component) else {
-                return plan_component_canonical_descendant(root.clone(), &segments, file_name);
+                return plan_component_canonical_descendant(
+                    root.clone(),
+                    &segments,
+                    file_name,
+                    siblings,
+                );
             };
             if !root.has_portably_exact_child_name(component_root_name)? {
                 let parent_count = segments
@@ -816,6 +920,7 @@ pub(crate) fn plan_component_canonical_path(
                 root.open_child(component_root_name)?,
                 &segments,
                 file_name,
+                siblings,
             )
         },
         ComponentEffectsError::from,
@@ -828,9 +933,14 @@ fn plan_component_canonical_descendant(
     mut parent: ManagedDir,
     segments: &[&str],
     file_name: String,
+    mut siblings: Option<&mut CanonicalSiblings>,
 ) -> Result<ComponentCanonicalPathPlan, ComponentEffectsError> {
     for (index, segment) in segments.iter().copied().enumerate() {
-        if !parent.has_portably_exact_child_name(segment)? {
+        let present = match siblings.as_deref_mut() {
+            Some(names) if index + 1 == segments.len() => names.contains(&parent, segment)?,
+            _ => parent.has_portably_exact_child_name(segment)?,
+        };
+        if !present {
             let mut remaining_parent_segments = Vec::new();
             remaining_parent_segments
                 .try_reserve_exact(segments.len() - index)
@@ -849,8 +959,6 @@ fn plan_component_canonical_descendant(
         }
         parent = parent.open_child(segment)?;
     }
-    // Reject a portable alias during planning; observation repeats the check.
-    let _ = parent.has_portably_exact_child_name(&file_name)?;
     Ok(ComponentCanonicalPathPlan {
         creation_anchor: parent,
         remaining_parent_segments: Vec::new(),
@@ -900,7 +1008,7 @@ fn admit_component_preintent(
             )?;
 
             let mut parser = ComponentTableParser::new(manifest.clone())?;
-            let mut parents = ComponentCanonicalParents::default();
+            let mut parents = ComponentCanonicalParents::read_only(lease.root(), lane.component);
             let mut shard_authority = Vec::new();
             shard_authority
                 .try_reserve_exact(manifest.shards.len())
@@ -941,8 +1049,6 @@ fn admit_component_preintent(
                     .map_err(|_| ComponentEffectsError::Topology)?;
                 for (row_index, row) in shard.rows.iter().enumerate() {
                     row_authority.push(admit_component_preintent_row(
-                        lease.root(),
-                        lane.component,
                         row,
                         &staging,
                         &staging_names,
@@ -964,6 +1070,7 @@ fn admit_component_preintent(
                 });
             }
             let summary = parser.finish()?;
+            parents.finish()?;
             lease.revalidate()?;
             Ok((
                 summary,
@@ -986,8 +1093,6 @@ fn admit_component_preintent(
 }
 
 fn admit_component_preintent_row(
-    root: &ManagedDir,
-    component: ManagedComponentKind,
     row: &ComponentTableRow,
     staging: &ManagedDir,
     staging_names: &BTreeSet<String>,
@@ -1005,37 +1110,24 @@ fn admit_component_preintent_row(
         if !staged {
             return Err(ComponentEffectsError::Topology);
         }
-        let guard = staging
-            .inspect_regular_file(&slot_name)?
+        let (guard, digest) = staging
+            .inspect_hashed_file(
+                &slot_name,
+                row.final_size.min(MAX_TIER2_ARTIFACT_BYTES),
+                false,
+            )?
             .ok_or(ComponentEffectsError::Topology)?;
-        if guard.size() != row.final_size
-            || staging.sha1_guarded_file_bytes(&slot_name, &guard, MAX_TIER2_ARTIFACT_BYTES)?
-                != row.final_sha1
-        {
+        if guard.size() != row.final_size || digest != row.final_sha1 {
             return Err(ComponentEffectsError::Topology);
         }
         staging_identity = Some(guard.passive_revision());
     }
 
-    let canonical = parents.plan(root, component, &row.path)?;
-    if canonical.first_created_depth() != row.first_created_depth {
+    let prepared = parents.observe_prepared(&row.path)?;
+    if prepared.first_created_depth != row.first_created_depth || prepared.prior != row.prior {
         return Err(ComponentEffectsError::Topology);
     }
-    let canonical_anchor = canonical.creation_anchor().identity()?;
-    let canonical_identity = match (&row.prior, canonical.observe()?) {
-        (None, ComponentCanonicalObservation::Absent) => None,
-        (Some(prior), ComponentCanonicalObservation::Regular(observed))
-            if observed.size() == prior.size && observed.sha1() == prior.sha1 =>
-        {
-            Some(observed.guard().passive_revision())
-        }
-        _ => return Err(ComponentEffectsError::Topology),
-    };
-    Ok(ComponentPreintentRowAuthority {
-        staging: staging_identity,
-        canonical_anchor,
-        canonical: canonical_identity,
-    })
+    Ok(prepared.authority.with_staging(staging_identity))
 }
 
 fn validate_indexed_names(
@@ -1705,9 +1797,8 @@ mod tests {
     use super::*;
     use crate::managed::component::spool::ComponentTableSpool;
     use crate::managed::component::table::{
-        COMPONENT_TABLE_HEADER_BYTES, ComponentIntentManifest, ComponentPriorFile,
-        ComponentShardDescriptor, ComponentTableBuilder, ComponentTableRow,
-        ManagedComponentArtifactKind,
+        COMPONENT_TABLE_HEADER_BYTES, ComponentIntentManifest, ComponentShardDescriptor,
+        ComponentTableBuilder, ComponentTableRow, ManagedComponentArtifactKind,
     };
     use crate::managed::fault::{self, Fault};
     use sha2::{Digest as _, Sha256};
@@ -2185,6 +2276,12 @@ mod tests {
             .write_new_exact(&component_slot_name(5).unwrap(), b"stage-five")
             .unwrap();
         let later = lane.create_shard_buckets(7).unwrap();
+        // An interrupted private write may leave an empty slot before intent.
+        fs::write(
+            later.staging().path().join(component_slot_name(2).unwrap()),
+            b"",
+        )
+        .unwrap();
         later
             .quarantine()
             .write_new_exact(&component_slot_name(255).unwrap(), b"prior-last")
@@ -3644,7 +3741,7 @@ mod tests {
         .unwrap();
         assert_eq!(existing.first_created_depth(), None);
         assert_eq!(existing.file_name(), "library.jar");
-        assert!(existing.parent().is_some());
+        assert!(existing.checked_parent().is_ok());
         assert!(existing.remaining_parent_segments().is_empty());
         let ComponentCanonicalObservation::Regular(observed) = existing.observe().unwrap() else {
             panic!("existing regular file was not observed")
@@ -3666,7 +3763,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(missing_parent.first_created_depth(), Some(2));
-        assert!(missing_parent.parent().is_none());
+        assert!(missing_parent.checked_parent().is_err());
         assert_eq!(
             missing_parent.remaining_parent_segments(),
             &["missing".to_string()]
@@ -3708,6 +3805,52 @@ mod tests {
     }
 
     #[test]
+    fn preparation_rechecks_an_absent_component_before_accepting_descendants() {
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let root = ManagedDir::open_root(temporary.path()).unwrap();
+        let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
+        for path in ["objects/aa/first", "objects/bb/second"] {
+            let observed = parents
+                .observe_prepared(&PortableRelativePath::new(path).unwrap())
+                .unwrap();
+            assert_eq!(observed.first_created_depth, Some(0));
+            assert!(observed.prior.is_none());
+        }
+        fs::create_dir(temporary.path().join("Assets")).unwrap();
+        assert!(parents.finish().is_err());
+    }
+
+    #[test]
+    fn sibling_listing_rejects_aliases_at_admission_and_close() {
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let objects = temporary.path().join("assets/objects");
+        fs::create_dir_all(objects.join("aa")).unwrap();
+        let root = ManagedDir::open_root(temporary.path()).unwrap();
+        let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
+        let first = PortableRelativePath::new("objects/aa/first").unwrap();
+        let second = PortableRelativePath::new("objects/bb/second").unwrap();
+        assert_eq!(
+            parents
+                .observe_prepared(&first)
+                .unwrap()
+                .first_created_depth,
+            None
+        );
+        assert_eq!(
+            parents
+                .observe_prepared(&second)
+                .unwrap()
+                .first_created_depth,
+            Some(2)
+        );
+        fs::create_dir(objects.join("BB")).unwrap();
+        assert!(parents.finish().is_err());
+
+        let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
+        assert!(parents.observe_prepared(&second).is_err());
+    }
+
+    #[test]
     fn canonical_walk_rejects_portable_ancestor_aliases() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
         fs::create_dir_all(temporary.path().join("libraries/Org/example")).unwrap();
@@ -3739,6 +3882,7 @@ mod tests {
         )
         .unwrap();
 
+        assert!(plan.checked_parent().is_err());
         assert!(plan.observe().is_err());
     }
 

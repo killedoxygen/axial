@@ -11,7 +11,7 @@ use axial_fs::{
     FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, FileReplaceOutcome,
     FileReplaceReceipt, FileReplaceReceiptOutcome, LeafName, ParkedDirectory, ParkedFile,
     ROOT_LEASE_NAME, ReplaceDestination, RootSession, RootSessionAcquireOutcome, SealedStagedFile,
-    StageDiscardOutcome, StagedFile,
+    StageDiscardOutcome, StagedFile, SyncMode,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use sha1::{Digest as _, Sha1};
@@ -249,6 +249,23 @@ impl std::fmt::Debug for ManagedFileIdentity {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ManagedDirectoryIdentity(DirectoryIdentity);
 
+/// A bounded snapshot for checking several siblings. Ambiguity only
+/// invalidates lookups of the colliding key, just as in a single lookup.
+#[derive(PartialEq, Eq)]
+pub(crate) struct ManagedChildNames(HashMap<PortablePathKey, Option<String>>);
+
+impl ManagedChildNames {
+    pub(crate) fn contains_exact(&self, name: &str) -> Result<bool, LoaderError> {
+        match self.0.get(&portable_key(name)?) {
+            None => Ok(false),
+            Some(Some(actual)) if actual == name => Ok(true),
+            _ => Err(LoaderError::Verify(
+                "managed directory contains a portable path alias".into(),
+            )),
+        }
+    }
+}
+
 impl ManagedDirectoryIdentity {
     pub(crate) fn hash_filesystem_binding(&self, hasher: &mut impl Hasher) {
         self.0.filesystem_identity().hash(hasher);
@@ -277,12 +294,8 @@ struct ManagedLibraryAuthority {
 }
 
 struct ManagedLibraryAdmissionVerifier {
-    state: Arc<ManagedLibraryAdmissionState>,
-    root_identity: axial_fs::DirectoryFilesystemIdentity,
-}
-
-struct ManagedLibraryAdmissionState {
     current: ManagedLibraryAdmission,
+    root_identity: axial_fs::DirectoryFilesystemIdentity,
 }
 
 enum ManagedLibraryAdmission {
@@ -355,23 +368,10 @@ impl Drop for ManagedLibraryRoot {
 impl ManagedOperationPin {
     fn verify_admission(&self) -> io::Result<()> {
         match &self.admission {
-            Some(admission) => admission.verify().map(|_| ()),
+            Some(admission) => admission.verify(),
             None => Ok(()),
         }
     }
-}
-
-/// Runs `work` in an observation window of the admitted library directory, so
-/// its repeated admission checks share one validation.
-fn observe_operation_admission<T>(
-    pin: &Option<Arc<ManagedOperationPin>>,
-    work: impl FnOnce() -> T,
-) -> io::Result<T> {
-    let Some(admission) = pin.as_ref().and_then(|pin| pin.admission.as_ref()) else {
-        return Ok(work());
-    };
-    admission.snapshot()?;
-    Ok(work())
 }
 
 impl ManagedAuthorityLifecycle {
@@ -654,7 +654,7 @@ enum PublicationLockMode {
 
 pub(crate) struct ManagedPersistentFile {
     directory: ManagedDir,
-    name: String,
+    name: LeafName,
     identity: ManagedFileIdentity,
     lock: Arc<PublicationLock>,
     held: Mutex<Option<PublicationLockMode>>,
@@ -738,8 +738,11 @@ impl ManagedDeferredDirectorySyncs {
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), LoaderError> {
-        for directory in &self.directories {
-            directory.sync()?;
+        if let Some((last, rest)) = self.directories.split_last() {
+            for directory in rest {
+                directory.sync_with(last.before_sync())?;
+            }
+            last.sync()?;
         }
         self.directories.clear();
         Ok(())
@@ -1348,49 +1351,50 @@ fn refresh_moved_file_guard(
     Ok(())
 }
 
-fn has_portably_exact_name(
-    entries: Vec<DirectoryEntry>,
-    expected: &str,
-) -> Result<bool, LoaderError> {
-    let expected_key = portable_key(expected)?;
-    let mut exact = false;
-    for entry in entries {
-        let name = entry.utf8_name().ok_or_else(|| {
-            LoaderError::Verify("managed directory contains a non-UTF-8 name".to_string())
+fn hash_file(
+    file: &FileCapability,
+    revision: &axial_fs::FileRevision,
+    mut check: impl FnMut() -> Result<(), LoaderError>,
+    mut sample: Option<&mut FileHashSample>,
+) -> Result<[u8; 20], LoaderError> {
+    let mut reader = file.reader(revision.size())?;
+    let mut observed = 0_u64;
+    let mut hasher = Sha1::new();
+    let mut chunk = vec![0_u8; revision.size().clamp(1, 64 * 1024) as usize];
+    while observed < revision.size() {
+        check()?;
+        let started = sample.as_ref().map(|_| Instant::now());
+        let read = reader.read(&mut chunk)?;
+        if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
+            sample.read_time += started.elapsed();
+        }
+        if read == 0 {
+            break;
+        }
+        observed = observed.checked_add(read as u64).ok_or_else(|| {
+            LoaderError::Verify("managed guarded hash size overflowed".to_string())
         })?;
-        let key = portable_key(name)?;
-        if key == expected_key {
-            if exact || name != expected {
-                return Err(LoaderError::Verify(
-                    "managed directory contains a portable path alias".to_string(),
-                ));
-            }
-            exact = true;
+        let started = sample.as_ref().map(|_| Instant::now());
+        hasher.update(&chunk[..read]);
+        if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
+            sample.hash_time += started.elapsed();
         }
     }
-    Ok(exact)
-}
-
-fn exact_portable_entry_kind(
-    entries: Vec<DirectoryEntry>,
-    expected: &str,
-) -> Result<Option<EntryKind>, LoaderError> {
-    let expected_key = portable_key(expected)?;
-    let mut exact = None;
-    for entry in entries {
-        let name = entry.utf8_name().ok_or_else(|| {
-            LoaderError::Verify("managed directory contains a non-UTF-8 name".to_string())
-        })?;
-        if portable_key(name)? == expected_key {
-            if exact.is_some() || name != expected {
-                return Err(LoaderError::Verify(
-                    "managed directory contains a portable path alias".to_string(),
-                ));
-            }
-            exact = Some(entry.kind());
-        }
+    check()?;
+    reader.finish()?;
+    file.validate_revision(revision)?;
+    if observed != revision.size() {
+        return Err(LoaderError::Verify(
+            "managed guarded hash source changed size".to_string(),
+        ));
     }
-    Ok(exact)
+    let started = sample.as_ref().map(|_| Instant::now());
+    let digest = <[u8; 20]>::from(hasher.finalize());
+    if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
+        sample.hash_time += started.elapsed();
+        sample.bytes_hashed = observed;
+    }
+    Ok(digest)
 }
 
 impl ManagedDir {
@@ -1656,14 +1660,12 @@ impl ManagedDir {
     ) -> Result<T, E> {
         let mut observed = None;
         let directory = &self.inner.directory;
-        let closing = observe_operation_admission(&self.inner.operation_pin, || {
-            if batch {
-                directory.batch_validated(|| observed = Some(observe()))
-            } else {
-                directory.observe_validated(|| observed = Some(observe()))
-            }
-        })
-        .and_then(|closing| closing);
+        let work = || observed = Some(observe());
+        let closing = if batch {
+            directory.batch_validated(work)
+        } else {
+            directory.observe_validated(work)
+        };
         match (observed, closing) {
             (Some(Err(error)), _) => Err(error),
             (Some(Ok(value)), Ok(())) => Ok(value),
@@ -1793,9 +1795,17 @@ impl ManagedDir {
         Ok(())
     }
 
+    pub(crate) fn before_sync(&self) -> SyncMode<'_> {
+        SyncMode::Before(&self.inner.directory)
+    }
+
     pub(crate) fn sync(&self) -> Result<(), LoaderError> {
+        self.sync_with(SyncMode::Full)
+    }
+
+    pub(crate) fn sync_with(&self, sync: SyncMode<'_>) -> Result<(), LoaderError> {
         self.revalidate()?;
-        self.inner.directory.sync()?;
+        self.inner.directory.sync_with(sync)?;
         self.revalidate()
     }
 
@@ -1809,7 +1819,7 @@ impl ManagedDir {
     }
 
     pub(crate) fn open_child_if_exists(&self, name: &str) -> Result<Option<Self>, LoaderError> {
-        match exact_portable_entry_kind(self.listing(MAX_MANAGED_DIRECTORY_ENTRIES)?, name)? {
+        match self.exact_entry_kind(name)? {
             None => Ok(None),
             Some(EntryKind::Directory) => self.open_child(name).map(Some),
             Some(_) => Err(LoaderError::Verify(
@@ -1841,71 +1851,54 @@ impl ManagedDir {
     }
 
     pub(crate) fn open_or_create_child(&self, name: &str) -> Result<Self, LoaderError> {
+        self.create_child(name, true, SyncMode::Full)
+    }
+
+    pub(crate) fn create_child_new(&self, name: &str) -> Result<Self, LoaderError> {
+        self.create_child_new_with_sync(name, SyncMode::Full)
+    }
+
+    pub(crate) fn create_child_new_with_sync(
+        &self,
+        name: &str,
+        sync: SyncMode<'_>,
+    ) -> Result<Self, LoaderError> {
+        self.create_child(name, false, sync)
+    }
+
+    fn create_child(
+        &self,
+        name: &str,
+        open_existing: bool,
+        sync: SyncMode<'_>,
+    ) -> Result<Self, LoaderError> {
         let name_leaf = leaf(name)?;
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)?;
         self.revalidate_locked(&transition)?;
-        if self.has_portably_exact_child_name_locked(&transition, name)? {
+        if self.exact_entry_kind_locked(&transition, name)?.is_some() {
+            if !open_existing {
+                return Err(LoaderError::Io(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "managed child already exists",
+                )));
+            }
             let directory = self.inner.directory.open_directory(&name_leaf)?;
             return self.child_from_directory_locked(&transition, name, directory);
         }
         match self.inner.directory.create_directory(&name_leaf) {
             DirectoryCreateOutcome::Created(directory) => {
-                self.inner.directory.sync()?;
+                self.inner.directory.sync_with(sync)?;
                 self.child_from_directory_locked(&transition, name, directory)
             }
             DirectoryCreateOutcome::NoEffect(error)
-                if error.kind() == io::ErrorKind::AlreadyExists =>
+                if open_existing && error.kind() == io::ErrorKind::AlreadyExists =>
             {
-                if !self.has_portably_exact_child_name_locked(&transition, name)? {
+                if self.exact_entry_kind_locked(&transition, name)?.is_none() {
                     return Err(error.into());
                 }
                 let directory = self.inner.directory.open_directory(&name_leaf)?;
-                self.child_from_directory_locked(&transition, name, directory)
-            }
-            DirectoryCreateOutcome::NoEffect(error) => Err(error.into()),
-            DirectoryCreateOutcome::CreatedUnclassified {
-                error,
-                preservation,
-            } => {
-                if let Err(preservation) = preservation.acknowledge_preserved() {
-                    root.retain_linear_locked(
-                        &transition,
-                        preservation,
-                        EffectOwner::retain_directory_create_preservation,
-                    );
-                    root.settle_locked(&transition)?;
-                }
-                Err(LoaderError::Io(error))
-            }
-            DirectoryCreateOutcome::AppliedUnverified(obligation) => {
-                root.retain_linear_locked(
-                    &transition,
-                    obligation,
-                    EffectOwner::retain_directory_create_completion,
-                );
-                root.settle_locked(&transition)?;
-                Err(unsettled("managed child creation remains unsettled"))
-            }
-        }
-    }
-
-    pub(crate) fn create_child_new(&self, name: &str) -> Result<Self, LoaderError> {
-        let name_leaf = leaf(name)?;
-        let root = self.inner.root.clone();
-        let transition = root.transition();
-        root.settle_locked(&transition)?;
-        self.revalidate_locked(&transition)?;
-        if self.has_portably_exact_child_name_locked(&transition, name)? {
-            return Err(LoaderError::Io(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "managed child already exists",
-            )));
-        }
-        match self.inner.directory.create_directory(&name_leaf) {
-            DirectoryCreateOutcome::Created(directory) => {
-                self.inner.directory.sync()?;
                 self.child_from_directory_locked(&transition, name, directory)
             }
             DirectoryCreateOutcome::NoEffect(error) => Err(error.into()),
@@ -2143,12 +2136,10 @@ impl ManagedDir {
                 "managed directory exceeds its listing bound".to_string(),
             ));
         }
-        let entries = listing
-            .entries()
-            .iter()
-            .filter(|entry| !(self.inner.is_root && entry.name().to_str() == Some(ROOT_LEASE_NAME)))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut entries = listing.into_entries();
+        if self.inner.is_root {
+            entries.retain(|entry| entry.name() != ROOT_LEASE_NAME);
+        }
         if entries.len() > limit {
             return Err(LoaderError::Verify(
                 "managed directory exceeds its listing bound".to_string(),
@@ -2202,21 +2193,76 @@ impl ManagedDir {
         self.revalidate()
     }
 
+    pub(crate) fn portable_child_names(&self) -> Result<ManagedChildNames, LoaderError> {
+        let entries = self.entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)?;
+        let mut names = HashMap::new();
+        names.try_reserve(entries.len()).map_err(io::Error::other)?;
+        for entry in entries {
+            let name = entry.into_string().map_err(|_| {
+                LoaderError::Verify("managed directory contains a non-UTF-8 name".into())
+            })?;
+            names
+                .entry(portable_key(&name)?)
+                .and_modify(|exact| *exact = None)
+                .or_insert(Some(name));
+        }
+        Ok(ManagedChildNames(names))
+    }
+
     pub(crate) fn has_portably_exact_child_name(
         &self,
         expected: &str,
     ) -> Result<bool, LoaderError> {
-        let entries = self.listing(MAX_MANAGED_DIRECTORY_ENTRIES)?;
-        has_portably_exact_name(entries, expected)
+        Ok(self.exact_entry_kind(expected)?.is_some())
     }
 
-    fn has_portably_exact_child_name_locked(
+    fn exact_entry_kind_locked(
         &self,
         transition: &ManagedEffectTransition<'_>,
         expected: &str,
-    ) -> Result<bool, LoaderError> {
-        let entries = self.listing_locked(transition, MAX_MANAGED_DIRECTORY_ENTRIES)?;
-        has_portably_exact_name(entries, expected)
+    ) -> Result<Option<EntryKind>, LoaderError> {
+        self.revalidate_locked(transition)?;
+        self.exact_kind_after_revalidation(expected)
+    }
+
+    fn exact_kind_after_revalidation(
+        &self,
+        expected: &str,
+    ) -> Result<Option<EntryKind>, LoaderError> {
+        let key = portable_key(expected)?;
+        let mut exact = None;
+        let mut invalid = None;
+        let mut count = 0;
+        let limit = MAX_MANAGED_DIRECTORY_ENTRIES + usize::from(self.inner.is_root);
+        let state = self.inner.directory.visit_entries(limit, |name, kind| {
+            if self.inner.is_root && name == ROOT_LEASE_NAME {
+                return;
+            }
+            count += 1;
+            if invalid.is_some() {
+                return;
+            }
+            let Some(name) = name.to_str() else {
+                invalid = Some("managed directory contains a non-UTF-8 name");
+                return;
+            };
+            match key.matches_file_name(name) {
+                Ok(false) => {}
+                Ok(true) if exact.is_none() && name == expected => exact = Some(kind),
+                Ok(true) => invalid = Some("managed directory contains a portable path alias"),
+                Err(_) => invalid = Some("managed leaf name is not portable"),
+            }
+        })?;
+        verify_operation_admission(&self.inner.operation_pin)?;
+        if state != DirectoryListingState::Complete || count > MAX_MANAGED_DIRECTORY_ENTRIES {
+            return Err(LoaderError::Verify(
+                "managed directory exceeds its listing bound".into(),
+            ));
+        }
+        if let Some(message) = invalid {
+            return Err(LoaderError::Verify(message.into()));
+        }
+        Ok(exact)
     }
 
     pub(crate) fn open_or_create_relative_parent(
@@ -2259,9 +2305,10 @@ impl ManagedDir {
     }
 
     pub(crate) fn exact_entry_kind(&self, name: &str) -> Result<Option<EntryKind>, LoaderError> {
-        PortableFileName::new_exact(name)
-            .map_err(|_| LoaderError::Verify("managed entry name is not portable".to_string()))?;
-        exact_portable_entry_kind(self.listing(MAX_MANAGED_DIRECTORY_ENTRIES)?, name)
+        self.observe(|| {
+            self.revalidate()?;
+            self.exact_kind_after_revalidation(name)
+        })
     }
 
     pub(crate) fn inspect_relative_regular_file(
@@ -2420,6 +2467,49 @@ impl ManagedDir {
         &self,
         name: &str,
     ) -> Result<Option<ManagedFileGuard>, LoaderError> {
+        Ok(self
+            .inspect_file(name, |_, _| Ok(()))?
+            .map(|(guard, ())| guard))
+    }
+
+    /// The open establishes the name and identity. Check the same revision
+    /// after reading, before the observation window confirms the binding.
+    pub(crate) fn inspect_hashed_file(
+        &self,
+        name: &str,
+        limit: u64,
+        reverify: bool,
+    ) -> Result<Option<(ManagedFileGuard, [u8; 20])>, LoaderError> {
+        self.observe(|| {
+            self.revalidate()?;
+            let hashed = self.inspect_file(name, |file, revision| {
+                if revision.size() > limit {
+                    return Err(LoaderError::Verify(
+                        "managed file exceeds its hash bound".into(),
+                    ));
+                }
+                if reverify && let Some(digest) = self.inner.root.verified_sha1(revision) {
+                    return Ok((digest, true));
+                }
+                let digest = hash_file(file, revision, || Ok(()), None)?;
+                Ok((digest, false))
+            })?;
+            Ok(hashed.map(|(guard, (digest, cached))| {
+                if !cached {
+                    self.inner
+                        .root
+                        .record_verified_sha1(&guard.revision, digest);
+                }
+                (guard, digest)
+            }))
+        })
+    }
+
+    fn inspect_file<T>(
+        &self,
+        name: &str,
+        inspect: impl FnOnce(&FileCapability, &axial_fs::FileRevision) -> Result<T, LoaderError>,
+    ) -> Result<Option<(ManagedFileGuard, T)>, LoaderError> {
         verify_operation_admission(&self.inner.operation_pin)?;
         let name_leaf = leaf(name)?;
         let file = match self.inner.directory.open_file(&name_leaf) {
@@ -2431,19 +2521,8 @@ impl ManagedDir {
             Err(error) => return Err(error.into()),
         };
         let revision = file.revision()?;
-        let size = revision.size();
-        let identity = self
-            .inner
-            .root
-            .intern_file(file, self.inner.operation_pin.clone());
-        let guard = ManagedFileGuard {
-            directory: self.inner.directory.clone(),
-            name: name_leaf,
-            identity,
-            revision,
-            size,
-            _operation_pin: self.inner.operation_pin.clone(),
-        };
+        let observed = inspect(&file, &revision)?;
+        let guard = self.guard_from_revision(name_leaf, file, revision);
         // The open bound the name; validating the interned capability rechecks
         // that binding, immediately or before the window returns.
         if !guard
@@ -2454,7 +2533,7 @@ impl ManagedDir {
                 "managed file changed during admission".to_string(),
             ));
         }
-        Ok(Some(guard))
+        Ok(Some((guard, observed)))
     }
 
     pub(crate) fn file_guard_matches(
@@ -2584,7 +2663,7 @@ impl ManagedDir {
         guard: &ManagedFileGuard,
         max_size: u64,
         mut check: impl FnMut() -> Result<(), LoaderError>,
-        mut sample: Option<&mut FileHashSample>,
+        sample: Option<&mut FileHashSample>,
     ) -> Result<[u8; 20], LoaderError> {
         self.observe(|| {
             check()?;
@@ -2601,51 +2680,7 @@ impl ManagedDir {
             })?;
             // Callbacks may acquire the root transition lock, whose writers also
             // acquire file-proof locks. Keep this read on its own matched capability.
-            if !guard.identity.matches(&file)? {
-                return Err(LoaderError::Verify(
-                    "managed guarded hash source changed before hashing".to_string(),
-                ));
-            }
-            let digest = {
-                file.validate_revision(&guard.revision)?;
-                let mut reader = file.reader(max_size)?;
-                let mut observed = 0_u64;
-                let mut hasher = Sha1::new();
-                let mut chunk = [0_u8; 64 * 1024];
-                loop {
-                    check()?;
-                    let started = sample.as_ref().map(|_| Instant::now());
-                    let read = reader.read(&mut chunk)?;
-                    if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-                        sample.read_time += started.elapsed();
-                    }
-                    if read == 0 {
-                        break;
-                    }
-                    observed = observed.checked_add(read as u64).ok_or_else(|| {
-                        LoaderError::Verify("managed guarded hash size overflowed".to_string())
-                    })?;
-                    let started = sample.as_ref().map(|_| Instant::now());
-                    hasher.update(&chunk[..read]);
-                    if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-                        sample.hash_time += started.elapsed();
-                    }
-                }
-                reader.finish()?;
-                file.validate_revision(&guard.revision)?;
-                if observed != guard.size {
-                    return Err(LoaderError::Verify(
-                        "managed guarded hash source changed size".to_string(),
-                    ));
-                }
-                let started = sample.as_ref().map(|_| Instant::now());
-                let digest = <[u8; 20]>::from(hasher.finalize());
-                if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-                    sample.hash_time += started.elapsed();
-                    sample.bytes_hashed = observed;
-                }
-                digest
-            };
+            let digest = hash_file(&file, &guard.revision, &mut check, sample)?;
             check()?;
             self.revalidate()?;
             // `file` was opened at `name`, so validating it rechecks that binding.
@@ -2789,12 +2824,17 @@ impl ManagedDir {
         Ok(hex::encode(&digest))
     }
 
-    fn create_stage(&self) -> Result<StagedFile, LoaderError> {
+    fn create_stage(&self, slot: Option<&LeafName>) -> Result<StagedFile, LoaderError> {
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)?;
         self.revalidate_locked(&transition)?;
-        match self.inner.directory.create_stage() {
+        let directory = &self.inner.directory;
+        let created = match slot {
+            Some(name) => directory.create_stage_at(name),
+            None => directory.create_stage(),
+        };
+        match created {
             FileCreateOutcome::Created(staged) => Ok(staged),
             FileCreateOutcome::NoEffect(error) => Err(error.into()),
             FileCreateOutcome::AppliedUnverified(obligation) => {
@@ -2825,9 +2865,20 @@ impl ManagedDir {
         self.inner.root.settle_locked(transition)
     }
 
-    fn seal_stage(&self, stage: StagedFile) -> Result<SealedStagedFile, LoaderError> {
-        match stage.seal() {
-            Ok(sealed) => Ok(sealed),
+    fn seal_stage(
+        &self,
+        stage: StagedFile,
+        sync: SyncMode<'_>,
+    ) -> Result<SealedStagedFile, LoaderError> {
+        self.finish_stage(stage.seal_with_sync(sync))
+    }
+
+    fn finish_stage<T>(
+        &self,
+        result: Result<T, axial_fs::StageSealFailure>,
+    ) -> Result<T, LoaderError> {
+        match result {
+            Ok(file) => Ok(file),
             Err(failure) => {
                 let error = io::Error::new(failure.error().kind(), failure.error().to_string());
                 self.discard_stage(failure.into_staged())?;
@@ -2842,38 +2893,41 @@ impl ManagedDir {
         file: FileCapability,
     ) -> Result<ManagedFileGuard, LoaderError> {
         let revision = file.revision()?;
+        Ok(self.guard_from_revision(name, file, revision))
+    }
+
+    fn guard_from_revision(
+        &self,
+        name: LeafName,
+        file: FileCapability,
+        revision: axial_fs::FileRevision,
+    ) -> ManagedFileGuard {
         let size = revision.size();
         let identity = self
             .inner
             .root
             .intern_file(file, self.inner.operation_pin.clone());
-        Ok(ManagedFileGuard {
+        ManagedFileGuard {
             directory: self.inner.directory.clone(),
             name,
             identity,
             revision,
             size,
             _operation_pin: self.inner.operation_pin.clone(),
-        })
+        }
     }
 
     fn promote_create_new(
         &self,
         name: LeafName,
         sealed: SealedStagedFile,
-        sync_parent: bool,
     ) -> Result<ManagedFileGuard, ManagedCreateOnlyWriteFailure> {
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)
             .map_err(|_| ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })?;
         let directory = &self.inner.directory;
-        let promoted = if sync_parent {
-            sealed.promote_no_replace(directory, directory, &name)
-        } else {
-            sealed.promote_no_replace_deferring_parent_sync(directory, directory, &name)
-        };
-        match promoted {
+        match sealed.promote_no_replace(directory, directory, &name) {
             FilePromotionOutcome::Applied(file) => self.guard_from_file(name, file).map_err(|_| {
                 ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
             }),
@@ -2950,7 +3004,7 @@ impl ManagedDir {
             ));
         }
         let mut staged = self
-            .create_stage()
+            .create_stage(None)
             .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
         if let Err(error) = staged.write_all(bytes) {
             self.discard_stage(staged)
@@ -2958,13 +3012,14 @@ impl ManagedDir {
             return Err(ManagedCreateOnlyWriteFailure::BeforePromotion(error.into()));
         }
         let sealed = self
-            .seal_stage(staged)
+            .seal_stage(staged, self.before_sync())
             .map_err(ManagedCreateOnlyWriteFailure::BeforePromotion)?;
-        let guard = self.promote_create_new(name_leaf, sealed, true)?;
+        let guard = self.promote_create_new(name_leaf, sealed)?;
         let verified = self
             .read_guarded_file_bounded(name, &guard, size)
             .is_ok_and(|written| written == bytes);
-        if self.sync().is_err() || !verified {
+        // Promotion already synced this parent. Recheck admission after the readback.
+        if self.revalidate().is_err() || !verified {
             return Err(ManagedCreateOnlyWriteFailure::PromotionAttempted {
                 final_guard: Some(guard),
             });
@@ -3089,7 +3144,7 @@ impl ManagedDir {
             ));
         }
         let name_leaf = leaf(name)?;
-        let mut staged = self.create_stage()?;
+        let mut staged = self.create_stage(None)?;
         let digest =
             match source.stream_guarded_file_into_stage(source_name, source_guard, &mut staged) {
                 Ok(digest) => digest,
@@ -3104,7 +3159,7 @@ impl ManagedDir {
                 "managed guarded copy source failed authentication".to_string(),
             ));
         }
-        let sealed = self.seal_stage(staged)?;
+        let sealed = self.seal_stage(staged, self.before_sync())?;
         let guard = self.replace_or_promote(name_leaf, sealed)?;
         if guard.size != source_guard.size
             || self.sha1_guarded_file_bytes(name, &guard, source_guard.size)? != expected_sha1
@@ -3113,7 +3168,7 @@ impl ManagedDir {
                 "managed guarded copy changed after publication".to_string(),
             ));
         }
-        self.sync()
+        self.revalidate()
     }
 
     fn stream_guarded_file_into_stage(
@@ -3169,12 +3224,12 @@ impl ManagedDir {
 
     pub(crate) fn write_exact_blocking(&self, name: &str, bytes: &[u8]) -> Result<(), LoaderError> {
         let name_leaf = leaf(name)?;
-        let mut staged = self.create_stage()?;
+        let mut staged = self.create_stage(None)?;
         if let Err(error) = staged.write_all(bytes) {
             self.discard_stage(staged)?;
             return Err(error.into());
         }
-        let sealed = self.seal_stage(staged)?;
+        let sealed = self.seal_stage(staged, SyncMode::Full)?;
         let guard = self.replace_or_promote(name_leaf, sealed)?;
         let expected_sha256 = <[u8; 32]>::from(Sha256::digest(bytes));
         if guard.size != bytes.len() as u64
@@ -3367,12 +3422,24 @@ impl ManagedDir {
         Ok(true)
     }
 
+    /// Both parents are synced by the filesystem owner before it returns an applied move.
     pub(crate) fn move_child_guarded_no_replace(
         &self,
         name: &str,
         child: ManagedDir,
         destination: &ManagedDir,
         destination_name: &str,
+    ) -> Result<ManagedDir, ManagedDirectoryMoveFailure> {
+        self.move_child_with_sync(name, child, destination, destination_name, SyncMode::Full)
+    }
+
+    pub(crate) fn move_child_with_sync(
+        &self,
+        name: &str,
+        child: ManagedDir,
+        destination: &ManagedDir,
+        destination_name: &str,
+        sync: SyncMode<'_>,
     ) -> Result<ManagedDir, ManagedDirectoryMoveFailure> {
         let source_name = leaf(name).map_err(|_| ManagedDirectoryMoveFailure::BeforeMove)?;
         let destination_leaf =
@@ -3398,12 +3465,11 @@ impl ManagedDir {
         {
             return Err(ManagedDirectoryMoveFailure::BeforeMove);
         }
-        match child
-            .inner
-            .directory
-            .clone()
-            .move_no_replace(&destination.inner.directory, &destination_leaf)
-        {
+        match child.inner.directory.clone().move_no_replace_with_sync(
+            &destination.inner.directory,
+            &destination_leaf,
+            sync,
+        ) {
             DirectoryMoveOutcome::Applied(directory) => destination
                 .child_from_directory_locked(&transition, destination_name, directory)
                 .map_err(|_| ManagedDirectoryMoveFailure::MoveAttempted),
@@ -3477,24 +3543,15 @@ impl ManagedDir {
     ) -> Result<(), FileRemovalFailure> {
         use FileRemovalFailure::NoEffect;
         let (file, expected) = (|| {
-            let name_leaf = leaf(name)?;
-            if !self.file_guard_matches_locked(transition, name, guard)? {
-                return Err(LoaderError::Verify(
-                    "managed file removal source changed".to_string(),
-                ));
-            }
-            let file = self.inner.directory.open_file(&name_leaf)?;
-            if !guard.identity.matches(&file)? {
-                return Err(LoaderError::Verify(
-                    "managed file removal source changed before parking".to_string(),
-                ));
-            }
+            self.revalidate_locked(transition)?;
+            let file = self.open_matching_file(name, guard)?.ok_or_else(|| {
+                LoaderError::Verify("managed file removal source changed".to_string())
+            })?;
             if guard.size > MAX_MANAGED_GUARDED_REMOVAL_BYTES {
                 return Err(LoaderError::Verify(
                     "managed file removal source exceeds its bound".to_string(),
                 ));
             }
-            file.validate_revision(&guard.revision)?;
             let mut reader = file.reader(MAX_MANAGED_GUARDED_REMOVAL_BYTES)?;
             let mut observed = 0_u64;
             let mut hasher = Sha256::new();
@@ -3531,7 +3588,12 @@ impl ManagedDir {
         expected: ExpectedFileContent,
     ) -> Result<(), FileRemovalFailure> {
         use FileRemovalFailure::{AppliedUnsettled, Indeterminate, NoEffect};
-        match self.inner.directory.park_file(file.park_request(expected)) {
+        // Removing the parked file fully syncs this same parent.
+        match self
+            .inner
+            .directory
+            .park_file_with_sync(file.park_request(expected), self.before_sync())
+        {
             FileParkOutcome::Parked(parked) => {
                 retain_parked_file_removal_locked(transition, parked);
                 self.inner
@@ -3590,7 +3652,12 @@ impl ManagedDir {
                 "managed empty-directory removal target is not empty".to_string(),
             ));
         }
-        match child.inner.directory.clone().park_as(park_name) {
+        match child
+            .inner
+            .directory
+            .clone()
+            .park_as_with_sync(park_name, self.before_sync())
+        {
             DirectoryParkOutcome::Applied(parked) => {
                 retain_parked_directory_removal_locked(&transition, parked);
                 root.settle_locked(&transition)?;
@@ -3760,21 +3827,13 @@ impl ManagedDir {
         name_leaf: &LeafName,
     ) -> Result<Option<Directory>, LoaderError> {
         self.inner.root.require_transition(transition);
-        let kind = exact_portable_entry_kind(
-            self.listing_locked(transition, MAX_MANAGED_DIRECTORY_ENTRIES)?,
-            name,
-        )?;
-        if kind != Some(EntryKind::Directory) {
+        if self.exact_entry_kind_locked(transition, name)? != Some(EntryKind::Directory) {
             return Ok(None);
         }
         match self.inner.directory.open_directory(name_leaf) {
             Ok(directory) => Ok(Some(directory)),
             Err(error) => {
-                let kind = exact_portable_entry_kind(
-                    self.listing_locked(transition, MAX_MANAGED_DIRECTORY_ENTRIES)?,
-                    name,
-                )?;
-                if kind != Some(EntryKind::Directory) {
+                if self.exact_entry_kind_locked(transition, name)? != Some(EntryKind::Directory) {
                     Ok(None)
                 } else {
                     Err(error.into())
@@ -4017,61 +4076,23 @@ impl ManagedDir {
             .map(drop)
     }
 
-    pub(crate) async fn import_verified_source_relative(
+    /// The admitted worker owns the source. Its unpublished tree owns partial
+    /// files and syncs the root after all writers finish, before publishing intent.
+    pub(crate) fn stage_relative_authenticated<R: Read + Seek>(
         &self,
         relative: &PortableRelativePath,
-        mut source: crate::download::VerifiedSource,
-        authority: crate::download::ManagedTransferAuthority,
+        source: R,
         expected_size: u64,
         expected_sha1: [u8; 20],
     ) -> Result<(), LoaderError> {
-        if !source.shares_retained_authority(&authority) {
-            return Err(LoaderError::Verify(
-                "verified runtime source authority does not match its destination".to_string(),
-            ));
-        }
-        let (parent, name) = self.open_or_create_relative_parent(relative)?;
-        let directory = parent.clone();
-        let (import, discard) = run_managed_import(
-            MANAGED_IMPORT,
-            "managed verified-source import worker stopped",
-            move || {
-                let import = directory.batch_validated(
-                    || {
-                        directory.import_authenticated(
-                            &name,
-                            &mut source,
-                            expected_size,
-                            expected_sha1,
-                            true,
-                        )
-                    },
-                    |error| error,
-                );
-                (import, source.discard())
+        self.batch_validated(
+            || {
+                let (parent, name) = self.open_or_create_relative_parent(relative)?;
+                parent.import_authenticated(&name, source, expected_size, expected_sha1, false)?;
+                parent.sync_with(self.before_sync())
             },
+            |error| error,
         )
-        .await?;
-        match discard {
-            crate::download::VerifiedTransferDiscardOutcome::Discarded {
-                authority: terminal,
-                ..
-            } if terminal.shares_retained_authority(&authority) => {
-                parent.settle()?;
-            }
-            crate::download::VerifiedTransferDiscardOutcome::Discarded { .. } => {
-                return Err(LoaderError::Verify(
-                    "verified runtime source returned unrelated terminal authority".to_string(),
-                ));
-            }
-            crate::download::VerifiedTransferDiscardOutcome::Pending(obligation) => {
-                parent.retain_verified_transfer_discard(obligation, authority)?;
-                return Err(unsettled(
-                    "verified runtime source discard remains unsettled",
-                ));
-            }
-        }
-        import.map(drop)
     }
 
     /// The caller must `sync` this directory before relying on the import being durable.
@@ -4140,11 +4161,6 @@ impl ManagedDir {
         R: Read + Seek + Send + 'static,
         G: Send + 'static,
     {
-        if expected_size > MAX_MANAGED_READ_BYTES {
-            return Err(LoaderError::Verify(
-                "managed authenticated import exceeds its size bound".to_string(),
-            ));
-        }
         let directory = self.clone();
         run_managed_import(
             MANAGED_IMPORT,
@@ -4180,9 +4196,16 @@ impl ManagedDir {
         expected_sha1: [u8; 20],
         replace_existing: bool,
     ) -> Result<ManagedFileIdentity, LoaderError> {
+        if expected_size > MAX_MANAGED_READ_BYTES {
+            return Err(LoaderError::Verify(
+                "managed authenticated import exceeds its size bound".to_string(),
+            ));
+        }
         let name_leaf = leaf(name)?;
         source.seek(SeekFrom::Start(0))?;
-        let mut staged = self.create_stage()?;
+        // NTFS relies on the write-through rename for durable publication.
+        let private_slot = cfg!(unix) && !replace_existing;
+        let mut staged = self.create_stage(private_slot.then_some(&name_leaf))?;
         let transfer = (|| -> Result<[u8; 20], LoaderError> {
             let mut writer = staged.writer()?;
             let mut hasher = Sha1::new();
@@ -4225,12 +4248,26 @@ impl ManagedDir {
                 "managed authenticated import failed integrity verification".to_string(),
             ));
         }
-        let sealed = self.seal_stage(staged)?;
+        #[cfg(unix)]
+        if private_slot {
+            // The private tree owns incomplete slots and syncs before intent.
+            let file = self.finish_stage(staged.finish_in_place())?;
+            let revision = file.revision()?;
+            if revision.size() != expected_size
+                || hash_file(&file, &revision, || Ok(()), None)? != expected_sha1
+            {
+                return Err(LoaderError::Verify("staged file failed readback".into()));
+            }
+            return Ok(self
+                .inner
+                .root
+                .intern_file(file, self.inner.operation_pin.clone()));
+        }
+        let sealed = self.seal_stage(staged, self.before_sync())?;
         let guard = if replace_existing {
             self.replace_or_promote(name_leaf, sealed)?
         } else {
-            // Create-only imports fill component staging buckets, which their publisher syncs.
-            self.promote_create_new(name_leaf, sealed, false)
+            self.promote_create_new(name_leaf, sealed)
                 .map_err(|failure| match failure {
                     ManagedCreateOnlyWriteFailure::BeforePromotion(error) => error,
                     ManagedCreateOnlyWriteFailure::PromotionAttempted { .. } => unsettled(
@@ -4525,7 +4562,7 @@ impl ManagedDir {
             .publication_lock(self.inner.identity, name)?;
         let persistent = ManagedPersistentFile {
             directory: self.clone(),
-            name: name.to_string(),
+            name: leaf(name)?,
             identity: guard.identity(),
             lock,
             held: Mutex::new(None),
@@ -4537,16 +4574,27 @@ impl ManagedDir {
 
 impl ManagedPersistentFile {
     pub(crate) fn revalidate(&self) -> Result<(), LoaderError> {
-        let guard = self
-            .directory
-            .inspect_regular_file(&self.name)?
-            .ok_or_else(|| LoaderError::Verify("managed persistent file is absent".to_string()))?;
-        if guard.identity() != self.identity {
-            return Err(LoaderError::Verify(
-                "managed persistent file changed identity".to_string(),
-            ));
-        }
-        Ok(())
+        self.directory.observe(|| {
+            self.directory.revalidate()?;
+            let current = self
+                .directory
+                .inner
+                .directory
+                .open_file(&self.name)
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        LoaderError::Verify("managed persistent file is absent".into())
+                    } else {
+                        error.into()
+                    }
+                })?;
+            if !self.identity.matches(&current)? {
+                return Err(LoaderError::Verify(
+                    "managed persistent file changed identity".to_string(),
+                ));
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn try_lock_exclusive(&self) -> Result<bool, LoaderError> {
@@ -4766,7 +4814,7 @@ impl ManagedLibraryRoot {
         admission: ManagedLibraryAdmission,
     ) -> io::Result<Self> {
         let admission = Arc::new(ManagedLibraryAdmissionVerifier {
-            state: Arc::new(ManagedLibraryAdmissionState { current: admission }),
+            current: admission,
             root_identity: root.inner.identity.filesystem_identity(),
         });
         let managed = Self {
@@ -4888,36 +4936,27 @@ impl ManagedLibraryAuthority {
     }
 
     fn revalidate(&self) -> io::Result<()> {
-        let admission = self.admission.verify()?;
-        match &admission.current {
+        self.admission.verify()?;
+        match &self.admission.current {
             ManagedLibraryAdmission::Root(root) => root.require_settled().map_err(loader_io)?,
             #[cfg(any(test, feature = "test-support"))]
             ManagedLibraryAdmission::Retained(_) => self.root.revalidate().map_err(loader_io)?,
         }
-        self.admission.verify().map(|_| ())
+        self.admission.verify()
     }
 
     fn admission_binding(&self) -> io::Result<ManagedLibraryBinding> {
         self.admission.binding().map(ManagedLibraryBinding)
     }
-
-    fn admission_snapshot(&self) -> io::Result<Arc<ManagedLibraryAdmissionState>> {
-        self.admission.snapshot()
-    }
 }
 
 impl ManagedLibraryAdmissionVerifier {
-    fn snapshot(&self) -> io::Result<Arc<ManagedLibraryAdmissionState>> {
-        Ok(Arc::clone(&self.state))
-    }
-
-    fn verify(&self) -> io::Result<Arc<ManagedLibraryAdmissionState>> {
-        self.state.current.revalidate(self.root_identity)?;
-        Ok(Arc::clone(&self.state))
+    fn verify(&self) -> io::Result<()> {
+        self.current.revalidate(self.root_identity)
     }
 
     fn binding(&self) -> io::Result<axial_fs::DirectoryFilesystemIdentity> {
-        self.state.current.filesystem_identity()
+        self.current.filesystem_identity()
     }
 }
 
@@ -4948,8 +4987,7 @@ impl ManagedLibraryOperation {
                 .directory
                 .observe_validated(observe)
         };
-        let admission = self.authority.admission_snapshot()?;
-        match &admission.current {
+        match &self.authority.admission.current {
             ManagedLibraryAdmission::Root(root) => root.anchor.observe_validated(library)?,
             #[cfg(any(test, feature = "test-support"))]
             ManagedLibraryAdmission::Retained(directory) => directory.observe_validated(library)?,
@@ -5406,9 +5444,13 @@ enum FileCheck<'a> {
 
 impl FileBatchParent {
     fn revalidate(&mut self) -> io::Result<()> {
-        // The deepest retained capability checks managed admission and every
-        // ancestor binding. Native revision reads still fence each namespace.
         self.directory.revalidate().map_err(loader_io)?;
+        self.revalidate_namespaces()
+    }
+
+    // The deepest retained capability checks managed admission and every
+    // ancestor binding. Native revision reads still fence each namespace.
+    fn revalidate_namespaces(&mut self) -> io::Result<()> {
         let unchanged = if let Some((anchor, _)) = self.revisions.first() {
             match anchor.inner.directory.parent_revisions_to(
                 &self.directory.inner.directory,
@@ -5453,36 +5495,40 @@ impl FileBatchParent {
         Ok(())
     }
 
-    fn finish_observation(
+    fn finish_observation<'a>(
         &mut self,
-        name: &str,
         revision: &DirectoryRevision,
-        check: FileCheck<'_>,
+        checks: impl IntoIterator<Item = (&'a str, FileCheck<'a>)>,
     ) -> io::Result<()> {
         self.revalidate()?;
-        match check {
-            FileCheck::Guard(guard) => {
-                if !self
-                    .directory
-                    .file_guard_matches_after_revalidation(name, guard)
-                    .map_err(loader_io)?
-                {
-                    return Err(io::Error::other(
-                        "managed batch file changed during observation",
-                    ));
+        for (name, check) in checks {
+            match check {
+                FileCheck::Guard(guard) => {
+                    if !self
+                        .directory
+                        .file_guard_matches_after_revalidation(name, guard)
+                        .map_err(loader_io)?
+                    {
+                        return Err(io::Error::other(
+                            "managed batch file changed during observation",
+                        ));
+                    }
                 }
+                FileCheck::Revision(expected) => self
+                    .directory
+                    .inner
+                    .directory
+                    .validate_file_revision_observation(
+                        &leaf(name).map_err(loader_io)?,
+                        expected,
+                    )?,
+                FileCheck::Missing => {}
             }
-            FileCheck::Revision(expected) => self
-                .directory
-                .inner
-                .directory
-                .validate_file_revision_observation(&leaf(name).map_err(loader_io)?, expected)?,
-            FileCheck::Missing => {}
         }
         // Unlike cached ancestor proofs, the leaf namespace is fenced for
         // this observation only, including absence and newly added aliases.
         self.directory.inner.directory.validate_revision(revision)?;
-        self.directory.revalidate().map_err(loader_io)
+        self.revalidate_namespaces()
     }
 }
 
@@ -5528,18 +5574,43 @@ impl ManagedLibraryFileBatch {
         relative: &PortableRelativePath,
         expected: &axial_fs::FileRevisionObservation,
     ) -> io::Result<()> {
+        self.validate_revisions(std::iter::once((relative, expected)))
+    }
+
+    /// Adjacent siblings share the parent and namespace checks. Each leaf still
+    /// opens against its own original revision inside the directory fence.
+    pub fn validate_revisions<'a>(
+        &mut self,
+        files: impl Iterator<
+            Item = (
+                &'a PortableRelativePath,
+                &'a axial_fs::FileRevisionObservation,
+            ),
+        >,
+    ) -> io::Result<()> {
+        let mut files = files
+            .map(|(path, revision)| {
+                let path = path.as_str();
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                (parent, name, revision)
+            })
+            .peekable();
         let result = (|| {
-            let (parent_path, name) = relative
-                .as_str()
-                .rsplit_once('/')
-                .unwrap_or(("", relative.as_str()));
-            if self.prepare_parent(parent_path)?.is_some() {
-                return Err(io::Error::from(io::ErrorKind::NotFound));
+            while let Some(&(parent_path, _, _)) = files.peek() {
+                if self.prepare_parent(parent_path)?.is_some() {
+                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                }
+                let parent = self.parent.as_mut().expect("observed parent chain");
+                let revision = parent.directory.inner.directory.revision()?;
+                let siblings = std::iter::from_fn(|| {
+                    files
+                        .next_if(|(path, _, _)| *path == parent_path)
+                        .map(|(_, name, expected)| (name, FileCheck::Revision(expected)))
+                });
+                parent.finish_observation(&revision, siblings)?;
+                self.operation.revalidate()?;
             }
-            let parent = self.parent.as_mut().expect("observed parent chain");
-            let revision = parent.directory.inner.directory.revision()?;
-            parent.finish_observation(name, &revision, FileCheck::Revision(expected))?;
-            self.operation.revalidate()
+            Ok(())
         })();
         if result.is_err() {
             self.parent = None;
@@ -5585,9 +5656,11 @@ impl ManagedLibraryFileBatch {
             .inspect_regular_file_after_revalidation(name)
             .map_err(loader_io)?;
         parent.finish_observation(
-            name,
             &revision,
-            guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard),
+            [(
+                name,
+                guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard),
+            )],
         )?;
         self.operation.revalidate()?;
         match guard {
@@ -7678,12 +7751,12 @@ mod library_lifecycle_tests {
         batch.observe_file(&batch_path("first")).unwrap().unwrap();
         comparisons.store(0, Ordering::Relaxed);
         validations.store(0, Ordering::Relaxed);
+        let mut siblings = Vec::new();
         for index in 0..32 {
-            let file = batch
-                .observe_file(&batch_path(&format!("observed-{index}")))
-                .unwrap()
-                .unwrap();
+            let path = batch_path(&format!("observed-{index}"));
+            let file = batch.observe_file(&path).unwrap().unwrap();
             assert_eq!(file.size(), 5);
+            siblings.push((path, file.revision_observation()));
         }
         assert_eq!(
             comparisons.swap(0, Ordering::Relaxed),
@@ -7718,6 +7791,17 @@ mod library_lifecycle_tests {
             revalidations <= 32 * 5,
             "Repeated parent checks: {revalidations}"
         );
+
+        let revisions = || siblings.iter().map(|(path, revision)| (path, revision));
+        validations.store(0, Ordering::Relaxed);
+        batch.validate_revisions(revisions()).unwrap();
+        let grouped = validations.load(Ordering::Relaxed);
+        assert!(
+            grouped <= 5,
+            "Repeated parent checks for siblings: {grouped}"
+        );
+        std::fs::write(temporary.path().join(siblings[31].0.as_str()), b"changed").unwrap();
+        assert!(batch.validate_revisions(revisions()).is_err());
 
         let (path, expected) = &retained[0];
         let reopened = batch.observe_file(path).unwrap().unwrap();
@@ -7855,7 +7939,7 @@ mod library_lifecycle_tests {
         std::fs::remove_file(journal).unwrap();
 
         parent
-            .finish_observation("second", &revision, FileCheck::Guard(&guard))
+            .finish_observation(&revision, [("second", FileCheck::Guard(&guard))])
             .unwrap();
         assert!(
             parent
@@ -7910,9 +7994,11 @@ mod library_lifecycle_tests {
             assert!(
                 parent
                     .finish_observation(
-                        name,
                         &revision,
-                        guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard),
+                        [(
+                            name,
+                            guard.as_ref().map_or(FileCheck::Missing, FileCheck::Guard)
+                        )],
                     )
                     .is_err(),
                 "accepted {change} during file observation"
@@ -7921,9 +8007,8 @@ mod library_lifecycle_tests {
                 assert!(
                     parent
                         .finish_observation(
-                            name,
                             &revision,
-                            FileCheck::Revision(&guard.revision.observation()),
+                            [(name, FileCheck::Revision(&guard.revision.observation()))],
                         )
                         .is_err(),
                     "accepted {change} during revision validation"

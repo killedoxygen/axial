@@ -2531,7 +2531,9 @@ fn adaptive_download_concurrency_scales_with_bounds() {
     assert_eq!(adaptive_download_concurrency(1, 4, 16, 2), 4);
     assert_eq!(adaptive_download_concurrency(4, 4, 16, 2), 8);
     assert_eq!(adaptive_download_concurrency(32, 4, 16, 2), 16);
-    assert_eq!(adaptive_download_concurrency(0, 8, 32, 4), 8);
+    assert_eq!(super::client::asset_concurrency_for(1), 8);
+    assert_eq!(super::client::asset_concurrency_for(4), 16);
+    assert_eq!(super::client::asset_concurrency_for(16), 64);
 }
 
 #[test]
@@ -2694,19 +2696,19 @@ fn native_selection_uses_supplied_environment_architecture() {
 }
 
 #[test]
-fn unique_asset_object_jobs_deduplicate_same_hash() {
-    let hash_a = "abcdef1234567890abcdef1234567890abcdef12";
-    let hash_b = "1234567890abcdef1234567890abcdef12345678";
+fn asset_jobs_deduplicate_hashes_and_start_largest_first() {
+    let hash_a = "1234567890abcdef1234567890abcdef12345678";
+    let hash_b = "abcdef1234567890abcdef1234567890abcdef12";
 
     let jobs = unique_asset_object_jobs(16, [(hash_a, 4), (hash_a, 4), (hash_b, 8)])
         .expect("valid asset jobs");
 
     assert_eq!(jobs.len(), 2);
-    let job_a = jobs.iter().find(|job| job.hash == hash_a).expect("hash a");
-    let job_b = jobs.iter().find(|job| job.hash == hash_b).expect("hash b");
-    assert_eq!(job_a.relative_path.as_str(), format!("objects/ab/{hash_a}"));
+    let job_a = &jobs[1];
+    let job_b = &jobs[0];
+    assert_eq!(job_a.relative_path.as_str(), format!("objects/12/{hash_a}"));
     assert_eq!(job_a.expected, ExpectedIntegrity::from_mojang(4, hash_a));
-    assert_eq!(job_b.relative_path.as_str(), format!("objects/12/{hash_b}"));
+    assert_eq!(job_b.relative_path.as_str(), format!("objects/ab/{hash_b}"));
     assert_eq!(job_b.expected, ExpectedIntegrity::from_mojang(8, hash_b));
 }
 

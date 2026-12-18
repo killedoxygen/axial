@@ -214,7 +214,7 @@ pub(crate) async fn read_committed_version_metadata(
             return Err(ComponentEffectsError::Topology);
         }
         let plan = plan_component_canonical_path(lease.root(), component, &row.path)?;
-        let parent = plan.parent().ok_or(ComponentEffectsError::Topology)?;
+        let parent = plan.checked_parent()?;
         let file = parent
             .inspect_regular_file(plan.file_name())?
             .ok_or(ComponentEffectsError::Topology)?;
@@ -318,18 +318,15 @@ fn validate_retained_canonical_rows(
     lease: &ManagedRootPublicationLease,
     settlement: &ComponentSettlementRecord,
 ) -> Result<(), ComponentEffectsError> {
-    let mut parents = ComponentCanonicalParents::default();
+    lease.revalidate()?;
+    let mut parents =
+        ComponentCanonicalParents::read_only(lease.root(), settlement.intent.component);
     for row in &settlement.rows {
-        validate_settlement_canonical_row(
-            lease,
-            settlement.intent.component,
-            row,
-            settlement.outcome.terminal,
-            &mut parents,
-            false,
-        )
-        .map_err(effects_error)?;
+        validate_settlement_canonical_row(row, settlement.outcome.terminal, &mut parents, false)
+            .map_err(effects_error)?;
     }
+    parents.finish()?;
+    lease.revalidate()?;
     Ok(())
 }
 

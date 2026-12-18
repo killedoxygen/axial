@@ -1219,7 +1219,9 @@ fn create_and_promote_ancestors(
             for row_in_shard in 0..count {
                 let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
                 let ordinal = first + row_in_shard;
-                let slot = bucket.create_child_new(&slot_name).map_err(tx)?;
+                let slot = bucket
+                    .create_child_new_with_sync(&slot_name, bucket.before_sync())
+                    .map_err(tx)?;
                 retain_runtime_ancestor_entry(published, ordinal, &slot)?;
                 slots.push(slot);
                 records.push(
@@ -1227,7 +1229,7 @@ fn create_and_promote_ancestors(
                         .map_err(tx)?,
                 );
             }
-            Ok::<_, ComponentTransactionError>(())
+            bucket.sync().map_err(tx)
         })();
         if staging_result.is_err() {
             cleanup_unjournaled_bucket(
@@ -1284,16 +1286,25 @@ fn create_and_promote_ancestors(
             let (destination, destination_name) =
                 canonical_ancestor_parent(published, &targets[ordinal])?;
             let moved = bucket
-                .move_child_guarded_no_replace(&slot_name, slot, &destination, &destination_name)
+                .move_child_with_sync(
+                    &slot_name,
+                    slot,
+                    &destination,
+                    &destination_name,
+                    bucket.before_sync(),
+                )
                 .map_err(forward_directory_move_error)?;
-            bucket.sync().map_err(forward_post_effect_error)?;
-            destination.sync().map_err(forward_post_effect_error)?;
+            bucket.revalidate().map_err(forward_post_effect_error)?;
+            destination
+                .revalidate()
+                .map_err(forward_post_effect_error)?;
             drop(moved);
             revalidate_transaction_root(published).map_err(forward_post_effect_error)?;
             if fault::hit(published.lane.lane.path(), Fault::AncestorUnsettled) {
                 return Err(ComponentForwardFailure::EffectUnsettled);
             }
         }
+        bucket.sync().map_err(forward_post_effect_error)?;
     }
     prove_ancestors_committed(published, authority, targets).map_err(forward_post_effect_error)?;
     Ok(())
@@ -1410,7 +1421,8 @@ fn execute_rows_forward(
     published: &ComponentIntentPublished,
 ) -> Result<(), ComponentForwardFailure> {
     let mut parser = ComponentTableParser::new(published.manifest.clone()).map_err(tx)?;
-    let mut parents = ComponentCanonicalParents::default();
+    let mut parents =
+        ComponentCanonicalParents::new(published.lease.root(), published.lane.component);
     // Rows recover from any per-row state, so canonical moves are made durable together
     // before the committed outcome can be published.
     let mut syncs = ManagedDeferredDirectorySyncs::default();
@@ -1436,7 +1448,6 @@ fn execute_rows_forward(
                 &quarantine,
                 row_in_shard,
                 &mut parents,
-                true,
             )?;
             match observed.state {
                 ComponentRecoveryEntryState::Exact => {}
@@ -1481,7 +1492,6 @@ fn execute_rows_forward(
                         &quarantine,
                         row_in_shard,
                         &mut parents,
-                        true,
                     )?;
                     if intermediate.state != ComponentRecoveryEntryState::QuarantinedReplacement {
                         return Err(ComponentForwardFailure::EffectUnsettled);
@@ -1527,10 +1537,8 @@ fn move_staged_to_canonical(
     parents: &mut ComponentCanonicalParents,
     syncs: &mut ManagedDeferredDirectorySyncs,
 ) -> Result<(), ComponentForwardFailure> {
-    let plan = parents
-        .plan(published.lease.root(), published.lane.component, &row.path)
-        .map_err(tx)?;
-    let parent = plan.parent().ok_or(ComponentTransactionError)?;
+    let plan = parents.plan(&row.path).map_err(tx)?;
+    let parent = plan.checked_parent().map_err(tx)?;
     let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
     staging
         .rename_guarded_file_no_replace_deferring_sync(
@@ -1576,7 +1584,8 @@ fn rollback_live(
 }
 
 fn rollback_rows(published: &ComponentIntentPublished) -> Result<(), ComponentTransactionError> {
-    let mut parents = ComponentCanonicalParents::default();
+    let mut parents =
+        ComponentCanonicalParents::new(published.lease.root(), published.lane.component);
     for shard_index in (0..published.manifest.shards.len()).rev() {
         let shard = read_authenticated_table_shard(published, shard_index)?;
         let bucket_name = component_bucket_name(shard_index).map_err(tx)?;
@@ -1598,7 +1607,6 @@ fn rollback_rows(published: &ComponentIntentPublished) -> Result<(), ComponentTr
                 &quarantine,
                 row_in_shard,
                 &mut parents,
-                true,
             )?;
             match observed.state {
                 ComponentRecoveryEntryState::Exact
@@ -1634,7 +1642,6 @@ fn rollback_rows(published: &ComponentIntentPublished) -> Result<(), ComponentTr
                         &quarantine,
                         row_in_shard,
                         &mut parents,
-                        true,
                     )?;
                     if intermediate.state != ComponentRecoveryEntryState::QuarantinedReplacement {
                         return Err(ComponentTransactionError);
@@ -1692,10 +1699,8 @@ fn move_quarantine_to_canonical(
     mut guard: ManagedFileGuard,
     parents: &mut ComponentCanonicalParents,
 ) -> Result<(), ComponentTransactionError> {
-    let plan = parents
-        .plan(published.lease.root(), published.lane.component, &row.path)
-        .map_err(tx)?;
-    let parent = plan.parent().ok_or(ComponentTransactionError)?;
+    let plan = parents.plan(&row.path).map_err(tx)?;
+    let parent = plan.checked_parent().map_err(tx)?;
     let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
     let prior = row.prior.as_ref().ok_or(ComponentTransactionError)?;
     quarantine
@@ -1744,7 +1749,8 @@ fn plan_all_rows(
     let expected_rows = usize::try_from(published.manifest.total_rows).map_err(tx)?;
     let mut planner = ComponentRecoveryPlanner::new(expected_rows).map_err(tx)?;
     let mut parser = ComponentTableParser::new(published.manifest.clone()).map_err(tx)?;
-    let mut parents = ComponentCanonicalParents::default();
+    let mut parents =
+        ComponentCanonicalParents::read_only(published.lease.root(), published.lane.component);
     for shard_index in 0..published.manifest.shards.len() {
         let bytes = read_table_shard_bytes(published, shard_index)?;
         let shard = parser.parse_next(&bytes).map_err(tx)?;
@@ -1759,38 +1765,43 @@ fn plan_all_rows(
             .quarantine
             .open_child(&bucket_name)
             .map_err(tx)?;
-        let mut staging_names = BTreeSet::new();
-        let mut quarantine_names = BTreeSet::new();
+        // A read-only pass can prove missing slots by listing the bucket.
+        // Confirm both complete namespaces again after inspecting the files.
+        let limit = shard.rows.len() + 1;
+        let staging_names = exact_entry_names(&staging, limit).map_err(tx)?;
+        let quarantine_names = exact_entry_names(&quarantine, limit).map_err(tx)?;
+        let mut staged = 0;
+        let mut quarantined = 0;
         for (row_in_shard, row) in shard.rows.iter().enumerate() {
-            let observed = observe_row(
-                published,
-                row,
-                &staging,
-                &quarantine,
-                row_in_shard,
-                &mut parents,
-                reverify,
-            )?;
-            let observation = recovery_observation(row, &observed)?;
-            planner.observe(row, observation).map_err(tx)?;
-            let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
-            if observed.staging.is_some() {
-                staging_names.insert(slot_name.clone());
-            }
-            if observed.quarantine.is_some() {
-                quarantine_names.insert(slot_name);
-            }
+            let name = component_slot_name(row_in_shard).map_err(tx)?;
+            let slots = RowSlots {
+                name: &name,
+                staging: staging_names.contains(&name).then_some(&staging),
+                quarantine: quarantine_names.contains(&name).then_some(&quarantine),
+            };
+            let observed = observe_row_in_window(row, slots, &mut parents, reverify, &mut planner)?;
+            staged += usize::from(observed.staging.is_some());
+            quarantined += usize::from(observed.quarantine.is_some());
         }
-        if exact_entry_names(&staging, shard.rows.len() + 1).map_err(tx)? != staging_names
-            || exact_entry_names(&quarantine, shard.rows.len() + 1).map_err(tx)? != quarantine_names
+        if staged != staging_names.len()
+            || quarantined != quarantine_names.len()
+            || exact_entry_names(&staging, limit).map_err(tx)? != staging_names
+            || exact_entry_names(&quarantine, limit).map_err(tx)? != quarantine_names
         {
             return Err(ComponentTransactionError);
         }
     }
     parser.finish().map_err(tx)?;
+    parents.finish().map_err(tx)?;
     let plan = planner.finish().map_err(tx)?;
     revalidate_transaction_root(published)?;
     Ok(plan)
+}
+
+struct RowSlots<'a> {
+    name: &'a str,
+    staging: Option<&'a ManagedDir>,
+    quarantine: Option<&'a ManagedDir>,
 }
 
 fn observe_row(
@@ -1800,45 +1811,43 @@ fn observe_row(
     quarantine: &ManagedDir,
     row_in_shard: usize,
     parents: &mut ComponentCanonicalParents,
-    reverify: bool,
 ) -> Result<ObservedRow, ComponentTransactionError> {
     observe_validated(published.lease.root(), || {
-        observe_row_in_window(
-            published,
-            row,
-            staging,
-            quarantine,
-            row_in_shard,
-            parents,
-            reverify,
-        )
+        let slots = RowSlots {
+            name: &component_slot_name(row_in_shard).map_err(tx)?,
+            staging: Some(staging),
+            quarantine: Some(quarantine),
+        };
+        let mut planner = ComponentRecoveryPlanner::new(1).map_err(tx)?;
+        observe_row_in_window(row, slots, parents, true, &mut planner)
     })
 }
 
 fn observe_row_in_window(
-    published: &ComponentIntentPublished,
     row: &ComponentTableRow,
-    staging: &ManagedDir,
-    quarantine: &ManagedDir,
-    row_in_shard: usize,
+    slots: RowSlots<'_>,
     parents: &mut ComponentCanonicalParents,
     reverify: bool,
+    planner: &mut ComponentRecoveryPlanner,
 ) -> Result<ObservedRow, ComponentTransactionError> {
-    let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
-    let staging_guard = exact_file(
-        staging,
-        &slot_name,
-        row.final_size,
-        row.final_sha1,
-        reverify,
-    )?;
-    let quarantine_guard = match &row.prior {
-        Some(prior) if !row.prior_is_final() => {
-            exact_file(quarantine, &slot_name, prior.size, prior.sha1, reverify)?
+    let staging_guard = match slots.staging {
+        Some(directory) => exact_file(
+            directory,
+            slots.name,
+            row.final_size,
+            row.final_sha1,
+            reverify,
+        )?,
+        None => None,
+    };
+    let quarantine_guard = match (slots.quarantine, &row.prior) {
+        (None, _) => None,
+        (Some(directory), Some(prior)) if !row.prior_is_final() => {
+            exact_file(directory, slots.name, prior.size, prior.sha1, reverify)?
         }
-        _ => {
-            if quarantine
-                .inspect_regular_file(&slot_name)
+        (Some(directory), _) => {
+            if directory
+                .inspect_regular_file(slots.name)
                 .map_err(tx)?
                 .is_some()
             {
@@ -1847,9 +1856,7 @@ fn observe_row_in_window(
             None
         }
     };
-    let canonical_plan = parents
-        .plan(published.lease.root(), published.lane.component, &row.path)
-        .map_err(tx)?;
+    let canonical_plan = parents.plan(&row.path).map_err(tx)?;
     let canonical_observation = if reverify {
         canonical_plan.reobserve()
     } else {
@@ -1859,13 +1866,12 @@ fn observe_row_in_window(
         ComponentCanonicalObservation::Absent => None,
         ComponentCanonicalObservation::Regular(file) => Some(file),
     };
-    let observation = recovery_observation_from_parts(
+    let observation = recovery_observation(
         row,
         canonical.as_ref(),
         staging_guard.is_some(),
         quarantine_guard.is_some(),
     );
-    let mut planner = ComponentRecoveryPlanner::new(1).map_err(tx)?;
     let state = planner.observe(row, observation).map_err(tx)?;
     Ok(ObservedRow {
         state,
@@ -1876,18 +1882,6 @@ fn observe_row_in_window(
 }
 
 fn recovery_observation(
-    row: &ComponentTableRow,
-    observed: &ObservedRow,
-) -> Result<ComponentRecoveryObservation, ComponentTransactionError> {
-    Ok(recovery_observation_from_parts(
-        row,
-        observed.canonical.as_ref(),
-        observed.staging.is_some(),
-        observed.quarantine.is_some(),
-    ))
-}
-
-fn recovery_observation_from_parts(
     row: &ComponentTableRow,
     canonical: Option<&ComponentObservedFile>,
     stage_present: bool,
@@ -1923,18 +1917,13 @@ fn exact_file(
     sha1: [u8; 20],
     reverify: bool,
 ) -> Result<Option<ManagedFileGuard>, ComponentTransactionError> {
-    let Some(guard) = directory.inspect_regular_file(name).map_err(tx)? else {
+    let Some((guard, digest)) = directory
+        .inspect_hashed_file(name, size.min(MAX_TIER2_ARTIFACT_BYTES), reverify)
+        .map_err(tx)?
+    else {
         return Ok(None);
     };
-    if guard.size() != size {
-        return Err(ComponentTransactionError);
-    }
-    let digest = if reverify {
-        directory.sha1_reverified_file_bytes(name, &guard, MAX_TIER2_ARTIFACT_BYTES)
-    } else {
-        directory.sha1_guarded_file_bytes(name, &guard, MAX_TIER2_ARTIFACT_BYTES)
-    };
-    if digest.map_err(tx)? != sha1 {
+    if guard.size() != size || digest != sha1 {
         return Err(ComponentTransactionError);
     }
     Ok(Some(guard))
@@ -1993,8 +1982,8 @@ fn rollback_ancestors(
             let moved = parent
                 .move_child_guarded_no_replace(&name, canonical, &bucket, &slot_name)
                 .map_err(directory_move_error)?;
-            parent.sync().map_err(tx)?;
-            bucket.sync().map_err(tx)?;
+            parent.revalidate().map_err(tx)?;
+            bucket.revalidate().map_err(tx)?;
             drop(moved);
             revalidate_transaction_root(published)?;
         }
@@ -2029,15 +2018,13 @@ fn prove_ancestors_committed(
         {
             return Err(ComponentTransactionError);
         }
-        for record in shard.records() {
-            let (parent, name) = canonical_ancestor_parent(published, record.target())?;
-            let canonical = parent.open_child(&name).map_err(tx)?;
-            validate_runtime_ancestor_entry(
-                published.runtime_ancestors.as_ref(),
-                record.ordinal(),
-                &canonical,
-            )?;
-        }
+        validate_terminal_ancestors(
+            &published.lease,
+            published.lane.component,
+            shard.records(),
+            ComponentTerminalOutcome::Committed,
+            published.runtime_ancestors.as_ref(),
+        )?;
     }
     if authority.total_records() != targets.len() {
         return Err(ComponentTransactionError);
@@ -2095,46 +2082,21 @@ fn prove_ancestors_rolled_back(
     if authority.total_records() != targets.len() {
         return Err(ComponentTransactionError);
     }
-    for target in targets {
-        if canonical_ancestor_is_present(published, target)? {
-            return Err(ComponentTransactionError);
-        }
-    }
-    Ok(())
+    require_absent_ancestors(published, targets)
 }
 
-fn canonical_ancestor_is_present(
+fn require_absent_ancestors(
     published: &ComponentIntentPublished,
-    target: &ComponentCreatedAncestor,
-) -> Result<bool, ComponentTransactionError> {
-    published.lease.revalidate().map_err(tx)?;
-    let root = published.lease.root();
-    let component = published.lane.component;
-    let present = (|| match target {
-        ComponentCreatedAncestor::ComponentRoot => root
-            .has_portably_exact_child_name(
-                component_canonical_root(component).ok_or(ComponentTransactionError)?,
-            )
-            .map_err(tx),
-        ComponentCreatedAncestor::Relative(path) => {
-            let Some(mut parent) = open_component_root(root, component)? else {
-                return Ok(false);
-            };
-            let segments = path.as_str().split('/').collect::<Vec<_>>();
-            for (index, segment) in segments.iter().enumerate() {
-                if !parent.has_portably_exact_child_name(segment).map_err(tx)? {
-                    return Ok(false);
-                }
-                if index + 1 == segments.len() {
-                    return Ok(true);
-                }
-                parent = parent.open_child(segment).map_err(tx)?;
+    targets: &[ComponentCreatedAncestor],
+) -> Result<(), ComponentTransactionError> {
+    observe_ancestors(&published.lease, published.lane.component, |ancestors| {
+        for target in targets {
+            if ancestors.open(target)?.is_some() {
+                return Err(ComponentTransactionError);
             }
-            Err(ComponentTransactionError)
         }
-    })()?;
-    published.lease.revalidate().map_err(tx)?;
-    Ok(present)
+        Ok(())
+    })
 }
 
 fn durable_ancestor_prefix(
@@ -2173,6 +2135,82 @@ fn durable_ancestor_prefix(
         read_ancestor_journal(published, authority, shard_index)?;
     }
     Ok(prefix)
+}
+
+fn admit_ancestor_prefix(
+    published: &ComponentIntentPublished,
+    authority: &ComponentAncestorJournalAuthority<'_>,
+    targets: &[ComponentCreatedAncestor],
+    durable_shards: usize,
+    ancestors: &mut CanonicalAncestors,
+) -> Result<usize, ComponentTransactionError> {
+    let mut canonical_records = 0_usize;
+    let mut staged_suffix_started = false;
+    let mut journaled_records = 0_usize;
+    for shard_index in 0..durable_shards {
+        let shard = read_ancestor_journal(published, authority, shard_index)?;
+        let bucket_name = component_ancestor_bucket_name(shard_index).map_err(tx)?;
+        let bucket = published
+            .lane
+            .ancestor_staging
+            .open_child(&bucket_name)
+            .map_err(tx)?;
+        validate_runtime_ancestor_bucket(
+            published.runtime_ancestors.as_ref(),
+            shard_index,
+            &bucket,
+        )?;
+        let limit = COMPONENT_ANCESTOR_RECORDS_PER_SHARD + 1;
+        let staged_names = exact_entry_names(&bucket, limit).map_err(tx)?;
+        let mut expected_staged = 0;
+        for record in shard.records() {
+            journaled_records = journaled_records
+                .checked_add(1)
+                .ok_or(ComponentTransactionError)?;
+            let slot_name =
+                component_slot_name(record.ordinal() % COMPONENT_ANCESTOR_RECORDS_PER_SHARD)
+                    .map_err(tx)?;
+            let canonical = ancestors.open(record.target())?;
+            let staged = if staged_names.contains(&slot_name) {
+                Some(bucket.open_child(&slot_name).map_err(tx)?)
+            } else {
+                None
+            };
+            match (canonical, staged) {
+                (Some(canonical), None) if !staged_suffix_started => {
+                    validate_runtime_ancestor_entry(
+                        published.runtime_ancestors.as_ref(),
+                        record.ordinal(),
+                        &canonical,
+                    )?;
+                    canonical_records = canonical_records
+                        .checked_add(1)
+                        .ok_or(ComponentTransactionError)?;
+                }
+                (None, Some(staged)) if exact_entry_names(&staged, 1).map_err(tx)?.is_empty() => {
+                    validate_runtime_ancestor_entry(
+                        published.runtime_ancestors.as_ref(),
+                        record.ordinal(),
+                        &staged,
+                    )?;
+                    staged_suffix_started = true;
+                    expected_staged += 1;
+                }
+                _ => return Err(ComponentTransactionError),
+            }
+        }
+        if expected_staged != staged_names.len()
+            || exact_entry_names(&bucket, limit).map_err(tx)? != staged_names
+        {
+            return Err(ComponentTransactionError);
+        }
+    }
+    for target in targets.iter().skip(journaled_records) {
+        if ancestors.open(target)?.is_some() {
+            return Err(ComponentTransactionError);
+        }
+    }
+    Ok(canonical_records)
 }
 
 fn admit_ancestor_recovery(
@@ -2217,73 +2255,10 @@ fn admit_ancestor_recovery(
     {
         return Err(ComponentTransactionError);
     }
-    let mut canonical_records = 0_usize;
-    let mut staged_suffix_started = false;
-    let mut journaled_records = 0_usize;
-    for shard_index in 0..durable_shards {
-        let shard = read_ancestor_journal(published, authority, shard_index)?;
-        let bucket_name = component_ancestor_bucket_name(shard_index).map_err(tx)?;
-        let bucket = published
-            .lane
-            .ancestor_staging
-            .open_child(&bucket_name)
-            .map_err(tx)?;
-        validate_runtime_ancestor_bucket(
-            published.runtime_ancestors.as_ref(),
-            shard_index,
-            &bucket,
-        )?;
-        let mut expected_staged = BTreeSet::new();
-        for record in shard.records() {
-            journaled_records = journaled_records
-                .checked_add(1)
-                .ok_or(ComponentTransactionError)?;
-            let slot_name =
-                component_slot_name(record.ordinal() % COMPONENT_ANCESTOR_RECORDS_PER_SHARD)
-                    .map_err(tx)?;
-            let canonical = open_canonical_ancestor(published, record.target())?;
-            let staged = if bucket
-                .has_portably_exact_child_name(&slot_name)
-                .map_err(tx)?
-            {
-                Some(bucket.open_child(&slot_name).map_err(tx)?)
-            } else {
-                None
-            };
-            match (canonical, staged) {
-                (Some(canonical), None) if !staged_suffix_started => {
-                    validate_runtime_ancestor_entry(
-                        published.runtime_ancestors.as_ref(),
-                        record.ordinal(),
-                        &canonical,
-                    )?;
-                    canonical_records = canonical_records
-                        .checked_add(1)
-                        .ok_or(ComponentTransactionError)?;
-                }
-                (None, Some(staged)) if exact_entry_names(&staged, 1).map_err(tx)?.is_empty() => {
-                    validate_runtime_ancestor_entry(
-                        published.runtime_ancestors.as_ref(),
-                        record.ordinal(),
-                        &staged,
-                    )?;
-                    staged_suffix_started = true;
-                    expected_staged.insert(slot_name);
-                }
-                _ => return Err(ComponentTransactionError),
-            }
-        }
-        if exact_entry_names(&bucket, COMPONENT_ANCESTOR_RECORDS_PER_SHARD + 1).map_err(tx)?
-            != expected_staged
-        {
-            return Err(ComponentTransactionError);
-        }
-    }
-    for target in targets.iter().skip(journaled_records) {
-        if open_canonical_ancestor(published, target)?.is_some() {
-            return Err(ComponentTransactionError);
-        }
-    }
+    let canonical_records =
+        observe_ancestors(&published.lease, published.lane.component, |ancestors| {
+            admit_ancestor_prefix(published, authority, targets, durable_shards, ancestors)
+        })?;
     if bucket_prefix == durable_shards + 1 {
         if !allow_unjournaled_cleanup {
             return Err(ComponentTransactionError);
@@ -2394,18 +2369,15 @@ fn cleanup_unjournaled_ancestor_bucket(
     let slot_prefix = exact_prefix_len(&names, expected_slots, component_slot_name)?;
     let mut slots = Vec::new();
     slots.try_reserve_exact(slot_prefix).map_err(tx)?;
+    let end = first
+        .checked_add(slot_prefix)
+        .ok_or(ComponentTransactionError)?;
+    require_absent_ancestors(
+        published,
+        targets.get(first..end).ok_or(ComponentTransactionError)?,
+    )?;
     for row_in_shard in 0..slot_prefix {
-        let ordinal = first
-            .checked_add(row_in_shard)
-            .ok_or(ComponentTransactionError)?;
-        if open_canonical_ancestor(
-            published,
-            targets.get(ordinal).ok_or(ComponentTransactionError)?,
-        )?
-        .is_some()
-        {
-            return Err(ComponentTransactionError);
-        }
+        let ordinal = first + row_in_shard;
         let slot_name = component_slot_name(row_in_shard).map_err(tx)?;
         let slot = bucket.open_child(&slot_name).map_err(tx)?;
         if !exact_entry_names(&slot, 1).map_err(tx)?.is_empty() {
@@ -2434,35 +2406,62 @@ fn cleanup_unjournaled_ancestor_bucket(
     revalidate_transaction_root(published)
 }
 
-fn open_canonical_ancestor(
-    published: &ComponentIntentPublished,
-    target: &ComponentCreatedAncestor,
-) -> Result<Option<ManagedDir>, ComponentTransactionError> {
-    observe_validated(published.lease.root(), || {
-        published.lease.revalidate().map_err(tx)?;
-        let root = published.lease.root();
-        let component = published.lane.component;
-        let result = (|| -> Result<Option<ManagedDir>, ComponentTransactionError> {
-            match target {
-                ComponentCreatedAncestor::ComponentRoot => {
-                    component_canonical_root(component).ok_or(ComponentTransactionError)?;
-                    open_component_root(root, component)
-                }
-                ComponentCreatedAncestor::Relative(path) => {
-                    let Some(mut current) = open_component_root(root, component)? else {
-                        return Ok(None);
-                    };
-                    for segment in path.as_str().split('/') {
-                        if !current.has_portably_exact_child_name(segment).map_err(tx)? {
-                            return Ok(None);
-                        }
-                        current = current.open_child(segment).map_err(tx)?;
-                    }
-                    Ok(Some(current))
-                }
+struct CanonicalAncestors {
+    parents: ComponentCanonicalParents,
+    siblings: CanonicalSiblings,
+}
+
+impl CanonicalAncestors {
+    fn open(
+        &mut self,
+        target: &ComponentCreatedAncestor,
+    ) -> Result<Option<ManagedDir>, ComponentTransactionError> {
+        let parents = &mut self.parents;
+        if parents.missing_root.is_some() {
+            return Ok(None);
+        }
+        let ComponentCreatedAncestor::Relative(path) = target else {
+            component_canonical_root(parents.component).ok_or(ComponentTransactionError)?;
+            let component = open_component_root(&parents.root, parents.component)?;
+            if component.is_none() {
+                parents.missing_root = Some(parents.root.identity().map_err(tx)?);
             }
-        })()?;
-        published.lease.revalidate().map_err(tx)?;
+            return Ok(component);
+        };
+        let plan = parents.plan(path).map_err(tx)?;
+        if plan.first_created_depth.is_some() {
+            plan.observe().map_err(tx)?;
+            return Ok(None);
+        }
+        if !self
+            .siblings
+            .contains(&plan.creation_anchor, &plan.file_name)
+            .map_err(tx)?
+        {
+            return Ok(None);
+        }
+        plan.creation_anchor
+            .open_child(&plan.file_name)
+            .map(Some)
+            .map_err(tx)
+    }
+}
+
+fn observe_ancestors<T>(
+    lease: &ManagedRootPublicationLease,
+    component: ManagedComponentKind,
+    observe: impl FnOnce(&mut CanonicalAncestors) -> Result<T, ComponentTransactionError>,
+) -> Result<T, ComponentTransactionError> {
+    observe_validated(lease.root(), || {
+        lease.revalidate().map_err(tx)?;
+        let mut ancestors = CanonicalAncestors {
+            parents: ComponentCanonicalParents::new(lease.root(), component),
+            siblings: CanonicalSiblings::default(),
+        };
+        let result = observe(&mut ancestors)?;
+        ancestors.siblings.finish().map_err(tx)?;
+        ancestors.parents.finish().map_err(tx)?;
+        lease.revalidate().map_err(tx)?;
         Ok(result)
     })
 }
@@ -2800,9 +2799,6 @@ fn authenticate_file_move(
     observe_validated(published.lease.root(), || {
         revalidate_transaction_root(published)?;
         if source.file_guard_matches(source_name, guard).map_err(tx)?
-            || !destination
-                .file_guard_matches(destination_name, guard)
-                .map_err(tx)?
             || guard.size() != expected_size
             || destination
                 .sha1_guarded_file_bytes(destination_name, guard, MAX_TIER2_ARTIFACT_BYTES)
@@ -3502,25 +3498,13 @@ fn admit_settlement_ancestors(
             return Err(ComponentTransactionError);
         }
 
-        for record in journal.records() {
-            let canonical =
-                open_settlement_canonical_ancestor(lease, lane.component, record.target())?;
-            match settlement.outcome.terminal {
-                ComponentTerminalOutcome::Committed => {
-                    let canonical = canonical.ok_or(ComponentTransactionError)?;
-                    validate_runtime_ancestor_entry(
-                        runtime_ancestors,
-                        record.ordinal(),
-                        &canonical,
-                    )?;
-                }
-                ComponentTerminalOutcome::RolledBack => {
-                    if canonical.is_some() {
-                        return Err(ComponentTransactionError);
-                    }
-                }
-            }
-        }
+        validate_terminal_ancestors(
+            lease,
+            lane.component,
+            journal.records(),
+            settlement.outcome.terminal,
+            runtime_ancestors,
+        )?;
     }
     lease.revalidate().map_err(tx)?;
     Ok(SettlementAncestorPlan {
@@ -3665,15 +3649,13 @@ fn cleanup_one_settlement_ancestor_shard(
                 .ok_or(ComponentTransactionError)?;
             validate_runtime_ancestor_entry(runtime_ancestors, record.ordinal(), &slot)?;
         }
-        for record in journal.records() {
-            validate_settlement_ancestor_terminal(
-                lease,
-                lane.component,
-                record,
-                settlement.outcome.terminal,
-                runtime_ancestors,
-            )?;
-        }
+        validate_terminal_ancestors(
+            lease,
+            lane.component,
+            journal.records(),
+            settlement.outcome.terminal,
+            runtime_ancestors,
+        )?;
         if let Some(parked) = parked_slot {
             finish_empty_recovery_park(&bucket, parked)?;
         }
@@ -3705,15 +3687,13 @@ fn cleanup_one_settlement_ancestor_shard(
             return Err(ComponentTransactionError);
         }
     } else {
-        for record in journal.records() {
-            validate_settlement_ancestor_terminal(
-                lease,
-                lane.component,
-                record,
-                settlement.outcome.terminal,
-                runtime_ancestors,
-            )?;
-        }
+        validate_terminal_ancestors(
+            lease,
+            lane.component,
+            journal.records(),
+            settlement.outcome.terminal,
+            runtime_ancestors,
+        )?;
     }
     if let Some(parked) = parked_bucket {
         finish_empty_recovery_park(&lane.ancestor_staging, parked)?;
@@ -3732,55 +3712,74 @@ fn cleanup_one_settlement_ancestor_shard(
     Ok(())
 }
 
-fn validate_settlement_ancestor_terminal(
+fn validate_terminal_ancestors(
     lease: &ManagedRootPublicationLease,
     component: ManagedComponentKind,
-    record: &ComponentAncestorJournalRecord,
+    records: &[ComponentAncestorJournalRecord],
     terminal: ComponentTerminalOutcome,
     runtime_ancestors: Option<&ComponentRuntimeAncestorAuthority>,
 ) -> Result<(), ComponentTransactionError> {
-    observe_validated(lease.root(), || {
-        let canonical = open_settlement_canonical_ancestor(lease, component, record.target())?;
-        match terminal {
-            ComponentTerminalOutcome::Committed => {
-                let canonical = canonical.ok_or(ComponentTransactionError)?;
-                validate_runtime_ancestor_entry(runtime_ancestors, record.ordinal(), &canonical)?;
+    observe_ancestors(lease, component, |ancestors| {
+        for record in records {
+            let canonical = ancestors.open(record.target())?;
+            match (terminal, canonical) {
+                (ComponentTerminalOutcome::Committed, Some(directory)) => {
+                    validate_runtime_ancestor_entry(
+                        runtime_ancestors,
+                        record.ordinal(),
+                        &directory,
+                    )?;
+                }
+                (ComponentTerminalOutcome::RolledBack, None) => {}
+                _ => return Err(ComponentTransactionError),
             }
-            ComponentTerminalOutcome::RolledBack if canonical.is_none() => {}
-            ComponentTerminalOutcome::RolledBack => return Err(ComponentTransactionError),
         }
         Ok(())
     })
 }
 
-fn open_settlement_canonical_ancestor(
+struct SettlementResidue {
+    staging: Vec<(String, u64, [u8; 20])>,
+    quarantine: Vec<(String, u64, [u8; 20])>,
+}
+
+fn settlement_residue(
     lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-    target: &ComponentCreatedAncestor,
-) -> Result<Option<ManagedDir>, ComponentTransactionError> {
-    observe_validated(lease.root(), || {
-        lease.revalidate().map_err(tx)?;
-        let root = lease.root();
-        let result = (|| match target {
-            ComponentCreatedAncestor::ComponentRoot => {
-                component_canonical_root(component).ok_or(ComponentTransactionError)?;
-                open_component_root(root, component)
-            }
-            ComponentCreatedAncestor::Relative(path) => {
-                let Some(mut current) = open_component_root(root, component)? else {
-                    return Ok(None);
-                };
-                for segment in path.as_str().split('/') {
-                    if !current.has_portably_exact_child_name(segment).map_err(tx)? {
-                        return Ok(None);
-                    }
-                    current = current.open_child(segment).map_err(tx)?;
+    settlement: &ComponentSettlementRecord,
+    shard: &ComponentTableShard,
+    parents: &mut ComponentCanonicalParents,
+    reverify: bool,
+) -> Result<SettlementResidue, ComponentTransactionError> {
+    lease.revalidate().map_err(tx)?;
+    let mut expected_staging = Vec::new();
+    let mut expected_quarantine = Vec::new();
+    expected_staging
+        .try_reserve_exact(shard.rows.len())
+        .map_err(tx)?;
+    expected_quarantine
+        .try_reserve_exact(shard.rows.len())
+        .map_err(tx)?;
+    for (row_in_shard, row) in shard.rows.iter().enumerate() {
+        validate_settlement_canonical_row(row, settlement.outcome.terminal, parents, reverify)?;
+        let slot = component_slot_name(row_in_shard).map_err(tx)?;
+        match settlement.outcome.terminal {
+            ComponentTerminalOutcome::Committed => {
+                if let Some(prior) = row.prior.as_ref().filter(|_| !row.prior_is_final()) {
+                    expected_quarantine.push((slot, prior.size, prior.sha1));
                 }
-                Ok(Some(current))
             }
-        })()?;
-        lease.revalidate().map_err(tx)?;
-        Ok(result)
+            ComponentTerminalOutcome::RolledBack => {
+                if !row.prior_is_final() {
+                    expected_staging.push((slot, row.final_size, row.final_sha1));
+                }
+            }
+        }
+    }
+
+    lease.revalidate().map_err(tx)?;
+    Ok(SettlementResidue {
+        staging: expected_staging,
+        quarantine: expected_quarantine,
     })
 }
 
@@ -3832,7 +3831,7 @@ fn admit_settlement_rows_in_window(
         return Ok(SettlementRowsPlan { table_count: 0 });
     }
 
-    let mut parents = ComponentCanonicalParents::default();
+    let mut parents = ComponentCanonicalParents::read_only(lease.root(), lane.component);
     for shard_index in 0..table_count {
         let (shard, table_guard) =
             read_settlement_table_shard(lane, &settlement.intent, shard_index)?;
@@ -3846,58 +3845,28 @@ fn admit_settlement_rows_in_window(
             .then(|| lane.quarantine.open_child(&bucket_name).map_err(tx))
             .transpose()?;
 
-        let mut expected_staging = Vec::new();
-        let mut expected_quarantine = Vec::new();
-        expected_staging
-            .try_reserve_exact(shard.rows.len())
-            .map_err(tx)?;
-        expected_quarantine
-            .try_reserve_exact(shard.rows.len())
-            .map_err(tx)?;
-        for (row_in_shard, row) in shard.rows.iter().enumerate() {
-            validate_settlement_canonical_row(
-                lease,
-                lane.component,
-                row,
-                settlement.outcome.terminal,
-                &mut parents,
-                false,
-            )?;
-            let slot = component_slot_name(row_in_shard).map_err(tx)?;
-            match settlement.outcome.terminal {
-                ComponentTerminalOutcome::Committed => {
-                    if let Some(prior) = row.prior.as_ref().filter(|_| !row.prior_is_final()) {
-                        expected_quarantine.push((slot, prior.size, prior.sha1));
-                    }
-                }
-                ComponentTerminalOutcome::RolledBack => {
-                    if !row.prior_is_final() {
-                        expected_staging.push((slot, row.final_size, row.final_sha1));
-                    }
-                }
-            }
-        }
-
+        let residue = settlement_residue(lease, settlement, &shard, &mut parents, false)?;
         let staging_files = validate_settlement_residue_bucket(
             staging_directory.as_ref(),
-            &expected_staging,
+            &residue.staging,
             is_current,
             false,
         )?;
         let quarantine_files = validate_settlement_residue_bucket(
             quarantine_directory.as_ref(),
-            &expected_quarantine,
+            &residue.quarantine,
             is_current,
             false,
         )?;
         if !is_current
-            && (staging_files != expected_staging.len()
-                || quarantine_files != expected_quarantine.len())
+            && (staging_files != residue.staging.len()
+                || quarantine_files != residue.quarantine.len())
         {
             return Err(ComponentTransactionError);
         }
         drop((table_name, table_guard, bucket_name));
     }
+    parents.finish().map_err(tx)?;
     lease.revalidate().map_err(tx)?;
     Ok(SettlementRowsPlan { table_count })
 }
@@ -3964,47 +3933,18 @@ fn cleanup_one_settlement_row_shard(
     let (shard, table_guard) = read_settlement_table_shard(lane, &settlement.intent, shard_index)?;
     let table_name = component_table_file_name(shard_index).map_err(tx)?;
     let bucket_name = component_bucket_name(shard_index).map_err(tx)?;
-    let mut expected_staging = Vec::new();
-    let mut expected_quarantine = Vec::new();
-    expected_staging
-        .try_reserve_exact(shard.rows.len())
-        .map_err(tx)?;
-    expected_quarantine
-        .try_reserve_exact(shard.rows.len())
-        .map_err(tx)?;
-    let mut parents = ComponentCanonicalParents::default();
-    observe_validated(lease.root(), || {
-        for (row_in_shard, row) in shard.rows.iter().enumerate() {
-            validate_settlement_canonical_row(
-                lease,
-                lane.component,
-                row,
-                settlement.outcome.terminal,
-                &mut parents,
-                true,
-            )?;
-            let slot = component_slot_name(row_in_shard).map_err(tx)?;
-            match settlement.outcome.terminal {
-                ComponentTerminalOutcome::Committed => {
-                    if let Some(prior) = row.prior.as_ref().filter(|_| !row.prior_is_final()) {
-                        expected_quarantine.push((slot, prior.size, prior.sha1));
-                    }
-                }
-                ComponentTerminalOutcome::RolledBack => {
-                    if !row.prior_is_final() {
-                        expected_staging.push((slot, row.final_size, row.final_sha1));
-                    }
-                }
-            }
-        }
-        Ok(())
+    let residue = observe_validated(lease.root(), || {
+        let mut parents = ComponentCanonicalParents::read_only(lease.root(), lane.component);
+        let residue = settlement_residue(lease, settlement, &shard, &mut parents, true)?;
+        parents.finish().map_err(tx)?;
+        Ok(residue)
     })?;
     cleanup_one_settlement_residue_bucket(
         &lane.staging,
         settlement.intent.shards.len(),
         shard_index,
         &bucket_name,
-        &expected_staging,
+        &residue.staging,
     )?;
     revalidate_component_lane(lease)?;
     if fault::hit(lane.lane.path(), Fault::AfterStagingBucket) {
@@ -4015,7 +3955,7 @@ fn cleanup_one_settlement_row_shard(
         settlement.intent.shards.len(),
         shard_index,
         &bucket_name,
-        &expected_quarantine,
+        &residue.quarantine,
     )?;
     revalidate_component_lane(lease)?;
     if fault::hit(lane.lane.path(), Fault::AfterQuarantineBucket) {
@@ -4078,31 +4018,12 @@ fn cleanup_one_settlement_residue_bucket(
 /// Admission hashes the canonical file in full; a later recheck of an admitted
 /// row may `reverify` against the admitted exact revision.
 fn validate_settlement_canonical_row(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
     row: &ComponentTableRow,
     terminal: ComponentTerminalOutcome,
     parents: &mut ComponentCanonicalParents,
     reverify: bool,
 ) -> Result<(), ComponentTransactionError> {
-    observe_validated(lease.root(), || {
-        validate_settlement_canonical_row_in_window(
-            lease, component, row, terminal, parents, reverify,
-        )
-    })
-}
-
-fn validate_settlement_canonical_row_in_window(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-    row: &ComponentTableRow,
-    terminal: ComponentTerminalOutcome,
-    parents: &mut ComponentCanonicalParents,
-    reverify: bool,
-) -> Result<(), ComponentTransactionError> {
-    let plan = parents
-        .plan(lease.root(), component, &row.path)
-        .map_err(tx)?;
+    let plan = parents.plan(&row.path).map_err(tx)?;
     let observation = if reverify {
         plan.reobserve()
     } else {
@@ -4125,7 +4046,7 @@ fn validate_settlement_canonical_row_in_window(
     if !exact {
         return Err(ComponentTransactionError);
     }
-    lease.revalidate().map_err(tx)
+    Ok(())
 }
 
 fn read_settlement_table_shard(

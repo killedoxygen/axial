@@ -1993,29 +1993,13 @@ pub(crate) fn copy_create_only_transfer(
             authority,
         );
     }
-    let digests = hashers.finish();
-    let digest_failure = contract
-        .digests
-        .sha1
-        .as_ref()
-        .filter(|expected| digests.sha1.as_ref() != Some(*expected))
-        .map(|_| TransferDigestAlgorithm::Sha1)
-        .or_else(|| {
-            contract
-                .digests
-                .sha512
-                .as_ref()
-                .filter(|expected| digests.sha512.as_ref() != Some(*expected))
-                .map(|_| TransferDigestAlgorithm::Sha512)
-        });
-    if let Some(algorithm) = digest_failure {
-        reader.take().expect("local reader is retained").cancel();
-        return local_copy_failure(
-            stage,
-            TransferFailureKind::DigestMismatch(algorithm),
-            authority,
-        );
-    }
+    let digests = match hashers.verify(&contract.digests) {
+        Ok(digests) => digests,
+        Err(failure) => {
+            reader.take().expect("local reader is retained").cancel();
+            return local_copy_failure(stage, failure, authority);
+        }
+    };
     if reader
         .take()
         .expect("local reader is retained")
@@ -2419,6 +2403,111 @@ async fn run_attempt(
     merge_attempt_outcome(producer, writer_exit)
 }
 
+impl TransferClient {
+    /// Stream checked frames to either the stage writer or a bounded in-memory source.
+    async fn stream_frames<F, Fut>(
+        &self,
+        url: &reqwest::Url,
+        contract: &TransferContract,
+        mut send: F,
+    ) -> Result<(u64, Option<u64>), TransferFailureKind>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), TransferFailureKind>>,
+    {
+        if !self.admits_url(url) {
+            return Err(TransferFailureKind::RequestPolicy);
+        }
+        let mut response = self
+            .inner
+            .get(url.clone())
+            .headers(identity_request_headers())
+            .send()
+            .await
+            .map_err(|error| classify_request_error(&error))?;
+        if let Some(failure) = provider_status_failure(response.status()) {
+            return Err(failure);
+        }
+        if !response_has_identity_encoding(&response) {
+            return Err(TransferFailureKind::ContentEncodingRejected);
+        }
+        let declared_length = response.content_length();
+        if let Some(declared) = declared_length
+            && !contract.bytes.admits_final(declared)
+        {
+            return Err(TransferFailureKind::ContentLengthContractMismatch {
+                declared,
+                contract: contract.bytes,
+            });
+        }
+        let mut produced = 0_u64;
+        let mut pending = Vec::with_capacity(FRAME_BYTES);
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| classify_request_error(&error))?
+        {
+            produced = admit_bytes(contract.bytes, produced, chunk.len())?;
+            let mut remaining = &chunk[..];
+            while !remaining.is_empty() {
+                let taken = remaining.len().min(FRAME_BYTES - pending.len());
+                pending.extend_from_slice(&remaining[..taken]);
+                remaining = &remaining[taken..];
+                if pending.len() == FRAME_BYTES {
+                    let frame = std::mem::replace(&mut pending, Vec::with_capacity(FRAME_BYTES));
+                    send(frame).await?;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            send(pending).await?;
+        }
+
+        if let Some(declared) = declared_length
+            && declared != produced
+        {
+            return Err(TransferFailureKind::ContentLengthMismatch {
+                declared,
+                observed: produced,
+            });
+        }
+        if !contract.bytes.admits_final(produced) {
+            return Err(final_size_failure(contract.bytes, produced));
+        }
+        Ok((produced, declared_length))
+    }
+
+    /// The caller reserves space for the frame and subsequent processing together.
+    pub(crate) async fn fetch_frame(
+        &self,
+        url: &reqwest::Url,
+        contract: &TransferContract,
+    ) -> Result<Vec<u8>, TransferFailureKind> {
+        if contract.bytes.limit() > FRAME_BYTES as u64 {
+            return Err(TransferFailureKind::RequestPolicy);
+        }
+        let mut bytes = Vec::new();
+        let (size, _) = self
+            .stream_frames(url, contract, |frame| {
+                bytes = frame;
+                std::future::ready(Ok(()))
+            })
+            .await?;
+        if size != bytes.len() as u64 {
+            return Err(TransferFailureKind::ProducerWorkerMismatch {
+                producer: size,
+                writer: bytes.len() as u64,
+            });
+        }
+        let mut hashers = WriterHashers::new(&contract.digests);
+        hashers.update(&bytes);
+        hashers.verify(&contract.digests)?;
+        Ok(bytes)
+    }
+
+    pub(crate) const FRAME_LIMIT: u64 = FRAME_BYTES as u64;
+}
+
 async fn run_producer(
     client: &TransferClient,
     url: &reqwest::Url,
@@ -2426,78 +2515,18 @@ async fn run_producer(
     messages: tokio::sync::mpsc::Sender<WriterMessage>,
     mut cancellation: TransferCancellation,
 ) -> ProducerExit {
-    let request = client
-        .inner
-        .get(url.clone())
-        .headers(identity_request_headers())
-        .send();
-    let mut response = match wait_for_writer(&mut cancellation, &messages, request).await {
-        Some(Ok(response)) => response,
-        Some(Err(error)) => return ProducerExit::Failed(classify_request_error(&error)),
-        None => return ProducerExit::Failed(wait_interruption(&cancellation, &messages)),
-    };
-    if let Some(failure) = provider_status_failure(response.status()) {
-        return ProducerExit::Failed(failure);
-    }
-    if !response_has_identity_encoding(&response) {
-        return ProducerExit::Failed(TransferFailureKind::ContentEncodingRejected);
-    }
-    let declared_length = response.content_length();
-    if let Some(declared) = declared_length
-        && !contract.bytes.admits_final(declared)
-    {
-        return ProducerExit::Failed(TransferFailureKind::ContentLengthContractMismatch {
-            declared,
-            contract: contract.bytes,
-        });
-    }
-
-    let mut produced = 0_u64;
-    // Small response chunks are coalesced so each stage write carries a full frame.
-    let mut pending = Vec::with_capacity(FRAME_BYTES);
-    loop {
-        let chunk = match wait_for_writer(&mut cancellation, &messages, response.chunk()).await {
-            Some(Ok(chunk)) => chunk,
-            Some(Err(error)) => return ProducerExit::Failed(classify_request_error(&error)),
+    let stream = client.stream_frames(url, contract, |frame| async {
+        messages
+            .send(WriterMessage::Frame(frame.into_boxed_slice()))
+            .await
+            .map_err(|_| TransferFailureKind::ChannelClosed)
+    });
+    let (produced, declared_length) =
+        match wait_for_writer(&mut cancellation, &messages, stream).await {
+            Some(Ok(finish)) => finish,
+            Some(Err(failure)) => return ProducerExit::Failed(failure),
             None => return ProducerExit::Failed(wait_interruption(&cancellation, &messages)),
         };
-        let Some(chunk) = chunk else {
-            break;
-        };
-        produced = match admit_bytes(contract.bytes, produced, chunk.len()) {
-            Ok(produced) => produced,
-            Err(failure) => return ProducerExit::Failed(failure),
-        };
-        let mut remaining = &chunk[..];
-        while !remaining.is_empty() {
-            let taken = remaining.len().min(FRAME_BYTES - pending.len());
-            pending.extend_from_slice(&remaining[..taken]);
-            remaining = &remaining[taken..];
-            if pending.len() == FRAME_BYTES {
-                let frame = std::mem::replace(&mut pending, Vec::with_capacity(FRAME_BYTES));
-                if let Err(failure) = send_frame(&mut cancellation, &messages, frame).await {
-                    return ProducerExit::Failed(failure);
-                }
-            }
-        }
-    }
-    if !pending.is_empty()
-        && let Err(failure) = send_frame(&mut cancellation, &messages, pending).await
-    {
-        return ProducerExit::Failed(failure);
-    }
-
-    if let Some(declared) = declared_length
-        && declared != produced
-    {
-        return ProducerExit::Failed(TransferFailureKind::ContentLengthMismatch {
-            declared,
-            observed: produced,
-        });
-    }
-    if !contract.bytes.admits_final(produced) {
-        return ProducerExit::Failed(final_size_failure(contract.bytes, produced));
-    }
     match wait_for_writer(
         &mut cancellation,
         &messages,
@@ -2511,19 +2540,6 @@ async fn run_producer(
         Some(Ok(())) => ProducerExit::Finished,
         Some(Err(_)) => ProducerExit::Failed(TransferFailureKind::ChannelClosed),
         None => ProducerExit::Failed(wait_interruption(&cancellation, &messages)),
-    }
-}
-
-async fn send_frame(
-    cancellation: &mut TransferCancellation,
-    messages: &tokio::sync::mpsc::Sender<WriterMessage>,
-    frame: Vec<u8>,
-) -> Result<(), TransferFailureKind> {
-    let message = WriterMessage::Frame(frame.into_boxed_slice());
-    match wait_for_writer(cancellation, messages, messages.send(message)).await {
-        Some(Ok(())) => Ok(()),
-        Some(Err(_)) => Err(TransferFailureKind::ChannelClosed),
-        None => Err(wait_interruption(cancellation, messages)),
     }
 }
 
@@ -2703,23 +2719,10 @@ fn run_writer(
     if !contract.bytes.admits_final(written) {
         return discard_writer_stage(stage, final_size_failure(contract.bytes, written));
     }
-    let digests = hashers.finish();
-    if let Some(expected) = contract.digests.sha1.as_ref()
-        && digests.sha1.as_ref() != Some(expected)
-    {
-        return discard_writer_stage(
-            stage,
-            TransferFailureKind::DigestMismatch(TransferDigestAlgorithm::Sha1),
-        );
-    }
-    if let Some(expected) = contract.digests.sha512.as_ref()
-        && digests.sha512.as_ref() != Some(expected)
-    {
-        return discard_writer_stage(
-            stage,
-            TransferFailureKind::DigestMismatch(TransferDigestAlgorithm::Sha512),
-        );
-    }
+    let digests = match hashers.verify(&contract.digests) {
+        Ok(digests) => digests,
+        Err(failure) => return discard_writer_stage(stage, failure),
+    };
     if cancellation.is_cancelled() {
         return discard_writer_stage(stage, TransferFailureKind::Cancelled);
     }
@@ -2805,6 +2808,24 @@ impl WriterHashers {
         if let Some(hasher) = self.sha512.as_mut() {
             hasher.update(bytes);
         }
+    }
+
+    fn verify(
+        self,
+        expected: &ExpectedTransferDigests,
+    ) -> Result<VerifiedTransferDigests, TransferFailureKind> {
+        let digests = self.finish();
+        if expected.sha1.is_some() && expected.sha1 != digests.sha1 {
+            return Err(TransferFailureKind::DigestMismatch(
+                TransferDigestAlgorithm::Sha1,
+            ));
+        }
+        if expected.sha512.is_some() && expected.sha512 != digests.sha512 {
+            return Err(TransferFailureKind::DigestMismatch(
+                TransferDigestAlgorithm::Sha512,
+            ));
+        }
+        Ok(digests)
     }
 
     fn finish(self) -> VerifiedTransferDigests {

@@ -149,27 +149,29 @@ fn normalize_path_lexically(path: &Path) -> PathBuf {
     normalized
 }
 
-pub(super) struct RuntimeVerifiedSource {
-    source: VerifiedSource,
-    authority: ManagedTransferAuthority,
-}
-
-impl RuntimeVerifiedSource {
-    pub(super) fn into_parts(self) -> (VerifiedSource, ManagedTransferAuthority) {
-        (self.source, self.authority)
-    }
+pub(super) enum RuntimeVerifiedSource {
+    Archive(Arc<super::temurin::RuntimeArchive>),
+    Empty,
+    Buffered {
+        bytes: Vec<u8>,
+        _scratch: axial_resource::PhysicalScratchPermit,
+    },
+    Staged {
+        source: VerifiedSource,
+        authority: ManagedTransferAuthority,
+    },
 }
 
 pub(super) async fn fetch_runtime_source_until_cancelled(
     component: &RuntimeId,
     destination_root: &ManagedDir,
     client: TransferClient,
-    url: &str,
-    expected: RuntimeDownloadEvidence,
+    download: &ComponentManifestDownload,
+    install_scratch: u64,
     relative_path: &str,
     cancellation: &mut RuntimeCancellationSet,
 ) -> Result<RuntimeVerifiedSource, JavaRuntimeLookupError> {
-    let size = expected.size.and_then(NonZeroU64::new).ok_or_else(|| {
+    let size = download.size.and_then(NonZeroU64::new).ok_or_else(|| {
         runtime_source_failure(
             component,
             RuntimeSourceFailureKind::MetadataInvalid,
@@ -180,7 +182,7 @@ pub(super) async fn fetch_runtime_source_until_cancelled(
         )
     })?;
     let digests =
-        ExpectedTransferDigests::from_hex(expected.sha1.as_deref(), None).map_err(|error| {
+        ExpectedTransferDigests::from_hex(download.sha1.as_deref(), None).map_err(|error| {
             runtime_source_failure(
                 component,
                 RuntimeSourceFailureKind::MetadataInvalid,
@@ -194,13 +196,34 @@ pub(super) async fn fetch_runtime_source_until_cancelled(
             error.to_string(),
         )
     })?;
-    let parsed_url = reqwest::Url::parse(url).map_err(|error| {
+    let parsed_url = reqwest::Url::parse(&download.url).map_err(|error| {
         runtime_source_failure(
             component,
             RuntimeSourceFailureKind::MetadataInvalid,
             error.to_string(),
         )
     })?;
+    // A single frame can go straight to the install worker. Reserve its
+    // complete working set now, so holding a response never blocks admission.
+    if size.get() <= TransferClient::FRAME_LIMIT
+        && let Ok(Some(scratch)) = axial_resource::process_physical_work()
+            .try_reserve_scratch(install_scratch + 2 * TransferClient::FRAME_LIMIT)
+    {
+        let fetch = crate::http::retry(
+            &crate::http::RETRY_DELAYS,
+            || client.fetch_frame(&parsed_url, &contract),
+            |failure| failure.is_retryable(),
+        );
+        let bytes = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(runtime_download_cancelled()),
+            result = fetch => result.map_err(|failure| runtime_transfer_failure(component, relative_path, failure))?,
+        };
+        return Ok(RuntimeVerifiedSource::Buffered {
+            bytes,
+            _scratch: scratch,
+        });
+    }
     let authority = ManagedTransferAuthority::retain(Arc::new(destination_root.clone()));
     let destination_name = runtime_transfer_destination_name();
     let destination = destination_root
@@ -233,7 +256,7 @@ pub(super) async fn fetch_runtime_source_until_cancelled(
                     "runtime transfer returned unrelated authority".to_string(),
                 ));
             }
-            Ok(RuntimeVerifiedSource { source, authority })
+            Ok(RuntimeVerifiedSource::Staged { source, authority })
         }
         TransferOutcome::Failed {
             report,

@@ -425,6 +425,48 @@ fn admitted_absolute_directory_supports_staged_file_effects() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
+#[cfg(unix)]
+#[test]
+fn private_slot_finishes_once_without_replacing_an_existing_file() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let slot = LeafName::new("slot").expect("slot name");
+    let FileCreateOutcome::Created(mut stage) = root.create_stage_at(&slot) else {
+        panic!("exclusive slot creation failed");
+    };
+    stage.write_all(b"payload").expect("write slot");
+    let file = stage.finish_in_place().expect("finish private slot");
+    assert!(matches!(
+        root.create_stage_at(&slot),
+        FileCreateOutcome::NoEffect(_)
+    ));
+    assert_eq!(file.read_bounded(32).expect("read slot"), b"payload");
+    let control = LeafName::new(ROOT_LEASE_NAME).expect("control leaf");
+    assert!(matches!(
+        root.create_stage_at(&control),
+        FileCreateOutcome::NoEffect(_)
+    ));
+    drop((file, root));
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
+#[cfg(unix)]
+#[test]
+fn recoverable_stage_cannot_bypass_publication() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let target = LeafName::new("target").expect("target name");
+    let FileCreateOutcome::Created(stage) = root.create_recoverable_stage(&target) else {
+        panic!("recovery stage creation failed");
+    };
+    let failure = stage.finish_in_place().expect_err("publication required");
+    require_test_stage_discard(failure.into_staged().discard());
+    drop(root);
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
 #[test]
 fn scratch_sealed_stage_admits_durable_read_capability_at_promotion() {
     let temporary = crate::test_tempdir().expect("temporary root");
@@ -2380,6 +2422,7 @@ fn restored_file_park_obligation(
         request.file.identity,
         park_name.as_os_str(),
         &guard.record().cleanup,
+        false,
     ) {
         Ok(()) => {}
         Err(platform::ParkFileError::NoEffect(error)) => {
@@ -4594,6 +4637,77 @@ fn file_move_parent_barrier_failures_retain_receipt_until_reconciled() {
         drop((moved, owner, source, destination, root));
         assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn ordered_parking_still_requires_the_removal_flush() {
+    let temporary = crate::test_tempdir().unwrap();
+    std::fs::write(temporary.path().join("record"), b"proof").unwrap();
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let name = LeafName::new("record").unwrap();
+    let file = root.open_file(&name).unwrap();
+    let content =
+        ExpectedFileContent::new(file.revision().unwrap(), Sha256::digest(b"proof").into());
+    {
+        let _fault = platform::install_publication_directory_sync_test_outcomes([
+            Ok(()),
+            Err(io::ErrorKind::Other),
+        ]);
+        let FileParkOutcome::Parked(parked) =
+            root.park_file_with_sync(file.park_request(content), SyncMode::Before(&root))
+        else {
+            panic!("ordered parking failed")
+        };
+        let FileRemovalOutcome::AppliedUnverified(obligation) = parked.remove() else {
+            panic!("failed removal flush must retain recovery authority")
+        };
+        owner.retain_file_removal(obligation).unwrap();
+    }
+    owner.settle().unwrap();
+    assert!(matches!(root.open_file(&name), Err(error) if error.kind() == io::ErrorKind::NotFound));
+    drop((owner, root));
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
+#[cfg(unix)]
+#[test]
+fn ordered_directory_move_retains_a_failed_parent_sync_until_reconciled() {
+    let temporary = crate::test_tempdir().unwrap();
+    std::fs::create_dir_all(temporary.path().join("bucket/slot")).unwrap();
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().unwrap();
+    let owner = root.create_effect_owner().unwrap();
+    let bucket = root
+        .open_directory(&LeafName::new("bucket").unwrap())
+        .unwrap();
+    let slot = bucket
+        .open_directory(&LeafName::new("slot").unwrap())
+        .unwrap();
+    let identity = slot.identity().unwrap();
+    let receipt = {
+        let _fault = platform::install_publication_directory_sync_test_outcomes([
+            Err(io::ErrorKind::Interrupted),
+            Ok(()),
+            Err(io::ErrorKind::Other),
+        ]);
+        let name = LeafName::new("published").unwrap();
+        match slot.move_no_replace_with_sync(&root, &name, SyncMode::Before(&bucket)) {
+            DirectoryMoveOutcome::AppliedUnverified(obligation) => {
+                owner.retain_directory_move(obligation).unwrap()
+            }
+            outcome => panic!("failed source sync became terminal: {outcome:?}"),
+        }
+    };
+    owner.settle().unwrap();
+    let DirectoryMoveReceiptOutcome::Applied(moved) = receipt.claim() else {
+        panic!("directory move did not settle");
+    };
+    assert_eq!(moved.identity().unwrap(), identity);
+    drop((moved, bucket, owner, root));
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
 #[test]

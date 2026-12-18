@@ -15,6 +15,7 @@ use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedRuntimeMarkerState {
@@ -184,6 +185,12 @@ impl ManagedRuntimeCache {
     }
 }
 
+pub(super) struct PreparedManifest {
+    component: RuntimeId,
+    digest: [u8; 32],
+    tree: super::install::RuntimeTree,
+}
+
 impl ManagedRuntimeComponent {
     pub fn launch_receipt(&self) -> std::io::Result<super::layout::ManagedRuntimeLaunchReceipt> {
         self.validate_projection()?;
@@ -252,7 +259,7 @@ impl ManagedRuntimeComponent {
             && self.validate_projection().is_ok()
     }
 
-    fn persisted_manifest(&self) -> Option<(ComponentManifest, [u8; 32])> {
+    fn persisted_manifest(&self) -> Option<Arc<PreparedManifest>> {
         self.validate_projection().ok()?;
         let guard = self
             .root
@@ -269,6 +276,15 @@ impl ManagedRuntimeComponent {
                 MAX_RUNTIME_MANIFEST_BYTES,
             )
             .ok()?;
+        let cache = self.cache.manifest_cache();
+        let cached = cache.lock().ok()?.clone();
+        if let Some(prepared) = cached
+            && prepared.component.as_str() == self.component
+            && prepared.tree.proof.as_ref() == bytes.as_slice()
+        {
+            self.validate_projection().ok()?;
+            return Some(prepared);
+        }
         let manifest = serde_json::from_slice::<ComponentManifest>(&bytes).ok()?;
         let component = RuntimeId::from(self.component.clone());
         if component_manifest_proof_bytes(&manifest).ok()? != bytes
@@ -281,7 +297,17 @@ impl ManagedRuntimeComponent {
             return None;
         }
         self.validate_projection().ok()?;
-        Some((manifest, sha2::Sha256::digest(&bytes).into()))
+        // Retain one small canonical proof and its bounded directory tree.
+        // Names and link targets are subsets of the proof, with at most 4096 nodes.
+        let prepared = Arc::new(PreparedManifest {
+            digest: sha2::Sha256::digest(&bytes).into(),
+            tree: super::install::RuntimeTree::new(&component, &manifest, bytes)?,
+            component,
+        });
+        if prepared.tree.proof.len() <= 1 << 20 {
+            *cache.lock().ok()? = Some(prepared.clone());
+        }
+        Some(prepared)
     }
 
     /// Verifies exact tree membership, kinds, links, executable bits and every
@@ -309,20 +335,18 @@ impl ManagedRuntimeComponent {
     /// proof (the identity of the exact runtime build these contents are)
     /// and the number of tree entries the verification walked.
     pub fn verified_manifest(&self) -> Option<([u8; 32], u64)> {
-        let (manifest, digest) = self.persisted_manifest()?;
+        let prepared = self.persisted_manifest()?;
         if !self.executable_ready() {
             return None;
         }
         let (_sender, cancellation) = crate::cancellation::channel();
-        let sample = super::install::managed_runtime_tree_matches_manifest(
-            &RuntimeId::from(self.component.clone()),
+        let sample = prepared.tree.verify(
             &self.root,
-            &manifest,
             crate::managed::fs::DigestProof::Reverified,
             &cancellation.thread(),
         )?;
         self.validate_projection().ok()?;
-        Some((digest, sample.entries as u64))
+        Some((prepared.digest, sample.entries as u64))
     }
 }
 

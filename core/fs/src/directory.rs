@@ -1,5 +1,42 @@
 use super::*;
 
+/// A batch may order writes individually and finish with one full device flush.
+/// With `Before`, the caller must sync the named directory before reporting
+/// success. Other volumes and platforms without ordered writes sync in full.
+#[derive(Clone, Copy)]
+pub enum SyncMode<'a> {
+    Full,
+    Before(&'a Directory),
+}
+
+impl SyncMode<'_> {
+    #[cfg(target_os = "macos")]
+    fn can_batch(self, identity: platform::Identity) -> bool {
+        matches!(self, Self::Before(end) if end.inner.identity.physical.device == identity.device)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn can_batch(self, _: platform::Identity) -> bool {
+        false
+    }
+
+    pub(crate) fn sync_file(self, file: &FileCapability) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.can_batch(file.identity) {
+            return platform::sync_before_flush(&file.handle);
+        }
+        platform::sync_publication_file(&file.handle)
+    }
+
+    pub(crate) fn sync_directory(self, directory: &Directory) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.can_batch(directory.inner.identity.physical) {
+            return platform::sync_directory_inner(directory.inner.handle(), true);
+        }
+        platform::sync_directory(directory.inner.handle())
+    }
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct DirectoryIdentity {
     pub(crate) session: [u8; 16],
@@ -90,6 +127,10 @@ pub struct DirectoryListing {
 impl DirectoryListing {
     pub fn entries(&self) -> &[DirectoryEntry] {
         &self.entries
+    }
+
+    pub fn into_entries(self) -> Vec<DirectoryEntry> {
+        self.entries
     }
 
     pub fn state(&self) -> DirectoryListingState {
@@ -710,6 +751,15 @@ impl Directory {
         destination: &Directory,
         destination_name: &LeafName,
     ) -> DirectoryMoveOutcome {
+        self.move_no_replace_with_sync(destination, destination_name, SyncMode::Full)
+    }
+
+    pub fn move_no_replace_with_sync(
+        self,
+        destination: &Directory,
+        destination_name: &LeafName,
+        sync: SyncMode<'_>,
+    ) -> DirectoryMoveOutcome {
         let Some(binding) = self.inner.parent.as_ref() else {
             return DirectoryMoveOutcome::NoEffect {
                 error: io::Error::new(
@@ -801,6 +851,7 @@ impl Directory {
             destination_name,
             reported_success,
             &mut token,
+            sync,
         ) {
             Ok((true, directory)) => DirectoryMoveOutcome::Applied(directory),
             Ok((false, directory)) => DirectoryMoveOutcome::NoEffect {
@@ -850,6 +901,14 @@ impl Directory {
     }
 
     pub fn park_as(self, park_name: LeafName) -> DirectoryParkOutcome {
+        self.park_as_with_sync(park_name, SyncMode::Full)
+    }
+
+    pub fn park_as_with_sync(
+        self,
+        park_name: LeafName,
+        sync: SyncMode<'_>,
+    ) -> DirectoryParkOutcome {
         let Some(binding) = self.inner.parent.as_ref() else {
             return DirectoryParkOutcome::NoEffect {
                 error: io::Error::new(
@@ -948,6 +1007,7 @@ impl Directory {
             self.inner.identity.physical,
             park_name.as_os_str(),
             &guard.record().cleanup,
+            sync.can_batch(parent.inner.identity.physical),
         );
         match effect {
             Ok(()) => {
@@ -1710,8 +1770,8 @@ impl Directory {
         authority.ensure_leaf_not_root_control(operation, self, name)?;
         authority.ensure_leaf_not_directory_create_reserved(operation, self, name)?;
         authority.ensure_leaf_not_transient_reserved(operation, self, name)?;
-        let handle = platform::open_file(self.inner.handle(), name.as_os_str())?;
-        let identity = platform::file_identity(&handle)?;
+        let (handle, identity) =
+            platform::open_file_with_identity(self.inner.handle(), name.as_os_str())?;
         Ok(FileCapability::new(
             handle,
             identity,
@@ -1737,12 +1797,17 @@ impl Directory {
         file.validate_revision_observation_in(&operation, expected)
     }
 
-    pub(crate) fn create_file_create_only(&self, name: &LeafName) -> FileCreateOutcome {
+    /// Reserve an exclusive slot in a private directory. The caller must own
+    /// cleanup of the entire directory, including incomplete slots after a crash.
+    pub fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
         let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
         let authority = &operation.authority;
+        if let Err(error) = authority.ensure_leaf_not_root_control(&operation, self, name) {
+            return FileCreateOutcome::NoEffect(error);
+        }
         let reservation = match authority.reserve_stage_create(&operation, self, name, None) {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
@@ -1758,7 +1823,7 @@ impl Directory {
             rand::rngs::OsRng.fill_bytes(&mut nonce);
             let name = format!(".axial-stage-{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
-            match self.create_file_create_only(&name) {
+            match self.create_stage_at(&name) {
                 FileCreateOutcome::NoEffect(error)
                     if error.kind() == io::ErrorKind::AlreadyExists => {}
                 outcome => return outcome,
@@ -1771,6 +1836,25 @@ impl Directory {
     }
 
     pub fn entries(&self, limit: usize) -> io::Result<DirectoryListing> {
+        let mut entries = Vec::new();
+        let state = self.visit_entries(limit, |name, kind| {
+            entries.push(DirectoryEntry {
+                name: name.to_owned(),
+                kind,
+                parent: self.inner.identity,
+            });
+        })?;
+        Ok(DirectoryListing { entries, state })
+    }
+
+    /// Borrow each native name while scanning. Results are provisional until
+    /// the scan completes and the directory binding is confirmed. The visitor
+    /// must not start another scan on the same handle.
+    pub fn visit_entries(
+        &self,
+        limit: usize,
+        mut visit: impl FnMut(&OsStr, EntryKind),
+    ) -> io::Result<DirectoryListingState> {
         if limit == 0 || limit > MAX_DIRECTORY_LIST_ENTRIES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1780,23 +1864,16 @@ impl Directory {
         let authority = self.authority()?;
         let operation = authority.enter_observation()?;
         self.validate(&operation)?;
-        let listing = platform::entries(self.inner.handle(), limit)?;
+        let completion = platform::visit_entries(self.inner.handle(), limit, |name, kind| {
+            visit(name, kind);
+            Ok(ControlFlow::Continue(()))
+        })?;
         self.validate(&operation)?;
-        let state = if listing.complete {
+        Ok(if completion == platform::VisitCompletion::Complete {
             DirectoryListingState::Complete
         } else {
             DirectoryListingState::Truncated
-        };
-        let entries = listing
-            .entries
-            .into_iter()
-            .map(|(name, kind)| DirectoryEntry {
-                name,
-                kind,
-                parent: self.inner.identity,
-            })
-            .collect();
-        Ok(DirectoryListing { entries, state })
+        })
     }
 
     /// Creates one link inside an application-owned unpublished tree.
@@ -2176,11 +2253,19 @@ impl Directory {
     }
 
     pub fn park_file(&self, request: FileParkRequest) -> FileParkOutcome {
+        self.park_file_with_sync(request, SyncMode::Full)
+    }
+
+    pub fn park_file_with_sync(
+        &self,
+        request: FileParkRequest,
+        sync: SyncMode<'_>,
+    ) -> FileParkOutcome {
         let mut request = request;
         let mut last_collision = None;
         for _ in 0..MAX_STAGE_ATTEMPTS {
             let park_name = random_leaf(".axial-park-");
-            match self.park_file_as(request, park_name) {
+            match self.park_file_as_with_sync(request, park_name, sync) {
                 FileParkOutcome::NoEffect {
                     error,
                     request: returned,
@@ -2203,6 +2288,15 @@ impl Directory {
     }
 
     pub fn park_file_as(&self, request: FileParkRequest, park_name: LeafName) -> FileParkOutcome {
+        self.park_file_as_with_sync(request, park_name, SyncMode::Full)
+    }
+
+    fn park_file_as_with_sync(
+        &self,
+        request: FileParkRequest,
+        park_name: LeafName,
+        sync: SyncMode<'_>,
+    ) -> FileParkOutcome {
         if platform::leaf_names_equal(request.file.name.as_os_str(), park_name.as_os_str()) {
             return FileParkOutcome::NoEffect {
                 error: io::Error::new(
@@ -2269,6 +2363,7 @@ impl Directory {
             request.file.identity,
             park_name.as_os_str(),
             &guard.record().cleanup,
+            sync.can_batch(self.inner.identity.physical),
         );
         match effect {
             Ok(()) => {
@@ -2296,10 +2391,14 @@ impl Directory {
     }
 
     pub fn sync(&self) -> io::Result<()> {
+        self.sync_with(SyncMode::Full)
+    }
+
+    pub fn sync_with(&self, sync: SyncMode<'_>) -> io::Result<()> {
         let authority = self.authority()?;
         let operation = authority.enter()?;
         self.validate(&operation)?;
-        platform::sync_directory(self.inner.handle())?;
+        sync.sync_directory(self)?;
         self.validate(&operation)
     }
 

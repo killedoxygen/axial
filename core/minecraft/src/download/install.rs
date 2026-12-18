@@ -85,6 +85,7 @@ use crate::runtime::{ManagedRuntimeCache, RuntimeSourceReceipt, acquire_preferre
 use crate::runtime::{
     TestRuntimeSourceDescriptor, acquire_test_runtime_source, authenticated_test_runtime_source,
 };
+use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt};
 use sha1::{Digest as _, Sha1};
 use std::io;
@@ -240,7 +241,7 @@ pub(crate) struct AuthenticatedVersionBundleSource {
 pub struct RecordedVersionMetadata {
     version_id: String,
     expected: super::model::ManagedInstallActivationContractId,
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
 }
 
 impl RecordedVersionMetadata {
@@ -310,7 +311,7 @@ struct VersionBundleMemberContract {
 pub(crate) struct AuthenticatedVersionBundleMemberSource {
     kind: KnownGoodArtifactKind,
     logical_identity: String,
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
     observed_sha1: String,
     observed_size: u64,
 }
@@ -321,7 +322,7 @@ struct VersionBundleComponentSource {
     kind: ManagedComponentArtifactKind,
     observed_size: u64,
     observed_sha1: [u8; 20],
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
 }
 
 impl RetainedComponentPublicationSource for VersionBundleComponentSource {
@@ -2172,16 +2173,16 @@ impl Downloader {
                     "library declaration classification failed: {error:?}"
                 ))
             })?;
-        let asset_index_source = self.acquire_asset_index_source(&version, fact_tx).await?;
-        let runtime_source = if version.java_version.major_version > 0 {
-            Some(
+        let (asset_index_source, runtime_source) =
+            tokio::try_join!(self.acquire_asset_index_source(&version, fact_tx), async {
+                if version.java_version.major_version == 0 {
+                    return Ok(None);
+                }
                 self.acquire_runtime_source(&version.java_version)
                     .await
-                    .map_err(super::runtime::runtime_lookup_error_to_download_error)?,
-            )
-        } else {
-            None
-        };
+                    .map(Some)
+                    .map_err(super::runtime::runtime_lookup_error_to_download_error)
+            })?;
         Ok(AuthenticatedVanillaPlan {
             version,
             environment,
