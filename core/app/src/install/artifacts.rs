@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -524,7 +524,7 @@ impl ActivatedVersion {
                     let mut expected_digest = [0; 20];
                     hex::decode_to_slice(&expected.sha1, &mut expected_digest)
                         .map_err(|_| InstallError::NotReady)?;
-                    if hex::encode(expected_digest) != expected.sha1 {
+                    if expected.sha1.bytes().any(|byte| byte.is_ascii_uppercase()) {
                         return Err(InstallError::NotReady);
                     }
                     let path = PortableRelativePath::new_exact(&expected.path)
@@ -737,6 +737,7 @@ impl ActivatedVersion {
             let receipt = InstalledVersionReceipt {
                 evidence: Arc::new(evidence),
                 version,
+                objects_only: Arc::default(),
                 exact: Arc::new(
                     self.files
                         .into_iter()
@@ -797,6 +798,7 @@ struct RetainedInventory {
     record: [u8; 32],
     guards: Arc<Vec<FileGuard>>,
     version: VersionJson,
+    objects_only: Arc<OnceLock<()>>,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     client: PortableRelativePath,
     bytes: u64,
@@ -819,15 +821,25 @@ impl InventoryRetention {
         pin: &GenerationPin,
         version_id: &str,
         record: &[u8; 32],
+        budget: Option<&std::sync::Mutex<InventoryBudget>>,
         workers: &PhysicalWorkParallelism,
-    ) -> Option<InstalledVersionReceipt> {
-        let retained = self
+    ) -> Result<Option<InstalledVersionReceipt>, super::queue::InstallError> {
+        let Some(retained) = self
             .entries
             .lock()
             .unwrap()
             .iter()
             .find(|entry| entry.matches(pin, version_id, record))
-            .cloned()?;
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if let Some(budget) = budget {
+            budget
+                .lock()
+                .unwrap()
+                .reserve_checks(retained.guards.len() as u64)?;
+        }
         let receipt = (|| {
             let projection = pin.read_projection().ok()?;
             let receipt = InstalledVersionReceipt {
@@ -839,6 +851,7 @@ impl InventoryRetention {
                     scratch: None,
                 }),
                 version: retained.version.clone(),
+                objects_only: retained.objects_only.clone(),
                 exact: retained.exact.clone(),
                 client_jar: retained.client.join_under(&projection),
             };
@@ -851,7 +864,7 @@ impl InventoryRetention {
                 .unwrap()
                 .retain(|entry| !Arc::ptr_eq(entry, &retained));
         }
-        receipt
+        Ok(receipt)
     }
 
     /// Retains a fresh ready inspection of `record`, charging its revision
@@ -880,6 +893,7 @@ impl InventoryRetention {
             .and_then(|bytes| bytes.checked_add((receipt.exact.len() as u64).checked_mul(128)?))
             // Parsed metadata is charged at twice its verified file size.
             .and_then(|bytes| bytes.checked_add(metadata_bytes.checked_mul(2)?))
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<OnceLock<()>>() as u64))
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<RetainedInventory>() as u64))
         else {
             return;
@@ -894,6 +908,7 @@ impl InventoryRetention {
             record: *record,
             guards: receipt.evidence.guards.clone(),
             version: receipt.version.clone(),
+            objects_only: receipt.objects_only.clone(),
             exact: receipt.exact.clone(),
             client,
             bytes,
@@ -1094,17 +1109,16 @@ impl InventoryEvidence {
             let started = measured.then(Instant::now);
             let (first, end) = (range.start, range.end);
             observe_inventory(&self.operation, || {
-                let mut batch = self.operation.file_batch();
-                for guard in &self.guards[range] {
-                    let (path, expected) = guard;
-                    if previous.and_then(|prior| prior.guard(path.as_str())) == Some(guard) {
-                        continue;
-                    }
-                    batch
-                        .validate_revision(path, expected)
-                        .map_err(|_| InstallError::NotReady)?;
-                }
-                Ok(())
+                let files = self.guards[range]
+                    .iter()
+                    .filter(|guard| {
+                        previous.and_then(|prior| prior.guard(guard.0.as_str())) != Some(*guard)
+                    })
+                    .map(|(path, revision)| (path, revision));
+                self.operation
+                    .file_batch()
+                    .validate_revisions(files)
+                    .map_err(|_| InstallError::NotReady)
             })?;
             if let Some(started) = started {
                 tracing::debug!(
@@ -1169,6 +1183,8 @@ fn observe_inventory<T>(
 pub struct InstalledVersionReceipt {
     evidence: Arc<InventoryEvidence>,
     version: VersionJson,
+    /// Only a successfully parsed index can rule out both legacy layouts.
+    objects_only: Arc<OnceLock<()>>,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     client_jar: PathBuf,
 }
@@ -1333,10 +1349,13 @@ impl InstalledVersionReceipt {
         use super::queue::InstallError;
         use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 
-        let index_id = self.version.asset_index.id.clone();
-        if index_id.is_empty() {
+        // Reuse is scoped to the exact inventory revalidated at receipt creation,
+        // command construction and spawn. Legacy destinations stay mutable.
+        if self.version.asset_index.id.is_empty() || self.objects_only.get().is_some() {
             return Ok(None);
         }
+        let index_id = self.version.asset_index.id.clone();
+        let objects_only = self.objects_only.clone();
         let index_path = format!("assets/indexes/{index_id}.json");
         let size = self
             .exact
@@ -1362,6 +1381,7 @@ impl InstalledVersionReceipt {
                 let Some(assets) =
                     axial_minecraft::legacy_assets(&bytes).map_err(|_| InstallError::NotReady)?
                 else {
+                    let _ = objects_only.set(());
                     return Ok(None);
                 };
                 for file in &assets.files {
@@ -1395,6 +1415,7 @@ impl InstalledVersionReceipt {
         root: &Path,
         environment: &Environment,
         retention: Option<super::vanilla::NativeRetention>,
+        bridge: bool,
     ) -> Result<Option<super::vanilla::PreparedNatives>, super::vanilla::NativePreparationError>
     {
         self.evidence
@@ -1408,6 +1429,7 @@ impl InstalledVersionReceipt {
             environment,
             self.exact.clone(),
             retention,
+            bridge,
         )
         .await
     }
@@ -1658,6 +1680,45 @@ pub(crate) mod tests {
                 format!(r#"{{"version_id":"fixture","contract_id":"fixture","files":[{file}]}}"#);
             assert!(DecodedVersion::decode(&record).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn asset_layout_follows_the_verified_inventory() {
+        let (temporary, library, mut activated) = fixture();
+        let metadata = br#"{"id":"1.21.4","assetIndex":{"id":"30"}}"#;
+        let index = br#"{"objects":{}}"#;
+        let index_path = "assets/indexes/30.json";
+        std::fs::create_dir_all(temporary.path().join("assets/indexes")).unwrap();
+        for (path, bytes) in [
+            ("versions/1.21.4/1.21.4.json", metadata.as_slice()),
+            (index_path, index.as_slice()),
+        ] {
+            std::fs::write(temporary.path().join(path), bytes).unwrap();
+            activated.files.retain(|file| file.path != path);
+            activated.files.push(ActivatedFile {
+                path: path.into(),
+                sha1: hex::encode(Sha1::digest(bytes)),
+                size: bytes.len() as u64,
+            });
+        }
+        let pin = library.admit().unwrap();
+        let inventory = InventoryRetention::default();
+        let first = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
+        inventory.insert(&pin, &[1; 32], 1024, &first);
+        let first_result = first.legacy_assets().await;
+        let reused = admitted(|workers| inventory.reuse(&pin, "1.21.4", &[1; 32], None, workers))
+            .unwrap()
+            .unwrap();
+        let cached = reused.objects_only.get().is_some();
+        let second_result = reused.legacy_assets().await;
+        std::fs::write(temporary.path().join(index_path), b"{}").unwrap();
+        let stale = admitted(|workers| inventory.reuse(&pin, "1.21.4", &[1; 32], None, workers));
+        let changed = admitted(|workers| reused.revalidate(workers));
+        drop((pin, first, reused));
+        let settled = library.try_preserve();
+        assert!(cached && matches!(first_result, Ok(None)) && matches!(second_result, Ok(None)));
+        assert!(matches!(stale, Ok(None)) && matches!(changed, Err(InstallError::NotReady)));
+        assert!(settled.is_ok());
     }
 
     fn historical_fixture() -> (tempfile::TempDir, LibraryLifecycle, ActivatedVersion) {
@@ -2203,6 +2264,7 @@ pub(crate) mod tests {
                             temporary.path(),
                             &axial_minecraft::default_environment(),
                             None,
+                            false,
                         )
                         .await
                         .unwrap()

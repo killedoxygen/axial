@@ -2023,21 +2023,7 @@ impl InstallQueue {
                     }));
                 }
             };
-        let storage = self.inner.storage.clone();
-        let install_id = id.to_owned();
-        let work = self.work.clone();
-        let activation_pin = pin.clone();
-        let activation_checkpoint = checkpoint.clone();
-        let activate = move |source| {
-            persist_activation(
-                storage,
-                work,
-                activation_pin,
-                install_id,
-                Arc::new(source),
-                activation_checkpoint,
-            )
-        };
+        let activate = |source| self.persist_activation(pin, id, source, &checkpoint);
         let (continuation, acknowledgement) = if checkpoint.kind == CheckpointKind::Base {
             let commit = match axial_minecraft::loaders::resume_install_build_after_base(
                 &item.version_id,
@@ -2294,14 +2280,14 @@ impl InstallQueue {
         let storage = self.inner.storage.clone();
         let pin = pin.clone();
         let work = self.work.clone();
-        // Only launch-time readiness reuses a retained inventory; projections
-        // charge their own budgets and diagnostics need every damaged file.
-        let retention =
-            (inspection == artifacts::Inspection::Reverified && !diagnostics && budget.is_none())
-                .then(|| self.inner.inventories.clone());
+        let retention = (inspection == artifacts::Inspection::Reverified)
+            .then(|| self.inner.inventories.clone());
         tokio::task::spawn_blocking(move || {
             let record = storage.read(|db| {
-                let mut statement = db.prepare("SELECT length(CAST(inventory_json AS BLOB)), inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'")?;
+                let mut statement = db.prepare(
+                    "SELECT length(CAST(inventory_json AS BLOB)), inventory_json
+                     FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'"
+                )?;
                 let mut rows = statement.query(params![library_id, version_id])?;
                 let Some(row) = rows.next()? else { return Ok(None); };
                 let bytes: u64 = row.get(0)?;
@@ -2320,23 +2306,25 @@ impl InstallQueue {
             work.try_run_inline_parallel(
                 axial_resource::PhysicalWorkRequest::foreground(axial_resource::PhysicalIoClass::Read, 0),
                 move |workers| {
-                    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(record.as_bytes()).into();
-                    if let Some(receipt) = retention
-                        .as_ref()
-                        .and_then(|retention| retention.reuse(&pin, &version_id, &digest, workers))
+                    let retained = retention.map(|cache| (cache, inventory_digest(&record)));
+                    if let Some((cache, digest)) = &retained
+                        && let Some(receipt) = cache.reuse(
+                            &pin, &version_id, digest, budget.as_deref(), workers,
+                        )?
                     {
-                        return Ok(artifacts::VersionInspection::Ready(receipt));
+                        return Ok(VersionInspection::Ready(receipt));
                     }
                     let record_bytes = record.len() as u64;
                     let activated = artifacts::DecodedVersion::decode(&record)?;
                     drop(record);
                     drop(scratch);
-                    let inspected =
-                        activated.inspect(pin.clone(), &version_id, inspection, diagnostics, budget, workers)?;
-                    if let (Some(retention), artifacts::VersionInspection::Ready(receipt)) =
-                        (&retention, &inspected)
+                    let inspected = activated.inspect(
+                        pin.clone(), &version_id, inspection, diagnostics, budget, workers,
+                    )?;
+                    if let (Some((cache, digest)), VersionInspection::Ready(receipt)) =
+                        (retained, &inspected)
                     {
-                        retention.insert(&pin, &digest, record_bytes, receipt);
+                        cache.insert(&pin, &digest, record_bytes, receipt);
                     }
                     Ok(inspected)
                 },
@@ -3010,6 +2998,86 @@ impl InstallQueue {
         }
     }
 
+    /// Admit the full inventory proof and its metadata transaction together.
+    async fn persist_activation(
+        &self,
+        pin: &GenerationPin,
+        id: &str,
+        source: KnownGoodActivationSource,
+        checkpoint: &PublicationCheckpoint,
+    ) -> Result<(), KnownGoodActivationRejected> {
+        let storage = self.inner.storage.clone();
+        let inventories = self.inner.inventories.clone();
+        let pin = pin.clone();
+        let install_id = id.to_owned();
+        let checkpoint = checkpoint.clone();
+        let admission = self
+            .work
+            .admit(axial_resource::PhysicalWorkRequest::foreground(
+                axial_resource::PhysicalIoClass::Read,
+                0,
+            ))
+            .await
+            .map_err(|error| {
+                tracing::warn!(stage = "activation_admission", cause = ?error, "Installation activation rejected.");
+                KnownGoodActivationRejected
+            })?;
+        admission.run_parallel(move |_, workers| {
+            let activated = ActivatedVersion::from_source(&source);
+            if activated.version_id != checkpoint.version_id
+                || Some(&activated.contract_id) != checkpoint.contract_id.as_ref()
+            {
+                tracing::warn!(stage = "contract", "Installation activation rejected.");
+                return Err(InstallError::SettlementRequired);
+            }
+            let library_id = pin.library_id().to_string();
+            let encoded = serde_json::to_string(&activated).map_err(|_| {
+                tracing::warn!(stage = "inventory_encoding", "Installation activation rejected.");
+                InstallError::Storage
+            })?;
+            let receipt = activated.verify(pin.clone(), &workers).inspect_err(|error| {
+                tracing::warn!(stage = "inventory", ?error, "Installation activation rejected.");
+            })?;
+            let checkpoint_json = serde_json::to_string(&checkpoint).map_err(|_| {
+                tracing::warn!(stage = "checkpoint_encoding", "Installation activation rejected.");
+                InstallError::Storage
+            })?;
+            storage.transaction(|db| {
+                let write_one = |stage: &'static str, result: rusqlite::Result<usize>| match result {
+                    Ok(1) => Ok(()),
+                    Ok(changed) => {
+                        tracing::warn!(stage, changed, "Installation activation was not persisted.");
+                        Err(InstallError::Storage)
+                    }
+                    Err(error) => {
+                        tracing::warn!(stage, sqlite_code = ?error.sqlite_error_code(), "Installation activation rejected.");
+                        Err(InstallError::Storage)
+                    }
+                };
+                write_one("activation_write", db.execute(
+                    "INSERT INTO installed_versions(library_id,version_id,contract_id,inventory_json,install_id,state)
+                     VALUES(?1,?2,?3,?4,?5,'activating')
+                     ON CONFLICT(library_id,version_id) DO UPDATE SET
+                         contract_id=excluded.contract_id, inventory_json=excluded.inventory_json,
+                         install_id=excluded.install_id, state='activating'",
+                    params![library_id, checkpoint.version_id, checkpoint.contract_id, encoded, install_id],
+                ))?;
+                write_one("checkpoint_write", db.execute(
+                    "UPDATE install_queue SET checkpoint_json=?1 WHERE id=?2",
+                    params![checkpoint_json, install_id],
+                ))
+            }).inspect_err(|error| {
+                tracing::warn!(stage = "metadata_transaction", ?error, "Installation activation rejected.");
+            })?;
+            // Only a ready row with these exact bytes can reuse the proof after acknowledgement.
+            inventories.insert(&pin, &inventory_digest(&encoded), encoded.len() as u64, &receipt);
+            Ok::<_, InstallError>(())
+        }).await.map_err(|_| {
+            tracing::warn!(stage = "activation_task", "Installation activation interrupted.");
+            KnownGoodActivationRejected
+        })?.map_err(|_| KnownGoodActivationRejected)
+    }
+
     async fn settle_receipt(
         &self,
         id: &str,
@@ -3026,22 +3094,8 @@ impl InstallQueue {
                     evidence_id: evidence,
                     contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
                 };
-                let storage = self.inner.storage.clone();
-                let install_id = id.to_owned();
-                let work = self.work.clone();
-                let activation_pin = pin.clone();
-                let activation_checkpoint = checkpoint.clone();
                 let ack = verified
-                    .activate_with(move |source| {
-                        persist_activation(
-                            storage,
-                            work,
-                            activation_pin,
-                            install_id,
-                            Arc::new(source),
-                            activation_checkpoint,
-                        )
-                    })
+                    .activate_with(|source| self.persist_activation(pin, id, source, &checkpoint))
                     .await
                     .map_err(|_| InstallError::Storage)?;
                 match ack.acknowledge().await {
@@ -3087,22 +3141,8 @@ impl InstallQueue {
                     evidence_id: evidence,
                     contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
                 };
-                let storage = self.inner.storage.clone();
-                let install_id = id.to_owned();
-                let work = self.work.clone();
-                let activation_pin = pin.clone();
-                let activation_checkpoint = checkpoint.clone();
                 let (continuation, ack) = verified
-                    .activate_with(move |source| {
-                        persist_activation(
-                            storage,
-                            work,
-                            activation_pin,
-                            install_id,
-                            Arc::new(source),
-                            activation_checkpoint,
-                        )
-                    })
+                    .activate_with(|source| self.persist_activation(pin, id, source, &checkpoint))
                     .await
                     .map_err(base_activation_error)?;
                 match ack.acknowledge().await {
@@ -3509,72 +3549,9 @@ impl PublicationCheckpoint {
     }
 }
 
-/// The inventory proof and its metadata transaction run in one admitted
-/// worker; no caller holds physical work while this admission waits.
-async fn persist_activation(
-    storage: Arc<MetadataStore>,
-    work: PhysicalWorkOwner,
-    pin: GenerationPin,
-    install_id: String,
-    source: Arc<KnownGoodActivationSource>,
-    checkpoint: PublicationCheckpoint,
-) -> Result<(), KnownGoodActivationRejected> {
-    let activated = ActivatedVersion::from_source(&source);
-    let admission = work
-        .admit(axial_resource::PhysicalWorkRequest::foreground(
-            axial_resource::PhysicalIoClass::Read,
-            0,
-        ))
-        .await
-        .map_err(|error| {
-            tracing::warn!(stage = "activation_admission", cause = ?error, "Installation activation rejected.");
-            KnownGoodActivationRejected
-        })?;
-    admission.run_parallel(move |_, workers| {
-        activated.clone().verify(pin.clone(), &workers).map_err(|error| {
-            tracing::warn!(stage = "inventory", ?error, "Installation activation rejected.");
-            error
-        })?;
-        if activated.version_id != checkpoint.version_id || Some(&activated.contract_id) != checkpoint.contract_id.as_ref() {
-            tracing::warn!(stage = "contract", "Installation activation rejected.");
-            return Err(InstallError::SettlementRequired);
-        }
-        let library_id = pin.library_id().to_string();
-        let encoded = serde_json::to_string(&activated).map_err(|_| {
-            tracing::warn!(stage = "inventory_encoding", "Installation activation rejected.");
-            InstallError::Storage
-        })?;
-        let checkpoint = serde_json::to_string(&checkpoint).map_err(|_| {
-            tracing::warn!(stage = "checkpoint_encoding", "Installation activation rejected.");
-            InstallError::Storage
-        })?;
-        storage.transaction(|db| {
-            let changed = db.execute("INSERT INTO installed_versions(library_id,version_id,contract_id,inventory_json,install_id,state) VALUES(?1,?2,?3,?4,?5,'activating') ON CONFLICT(library_id,version_id) DO UPDATE SET contract_id=excluded.contract_id,inventory_json=excluded.inventory_json,install_id=excluded.install_id,state='activating'",
-                params![library_id, activated.version_id, activated.contract_id, encoded, install_id]).map_err(|error| {
-                    tracing::warn!(stage = "activation_write", sqlite_code = ?error.sqlite_error_code(), "Installation activation rejected.");
-                    InstallError::Storage
-                })?;
-            if changed != 1 {
-                tracing::warn!(stage = "activation_write", changed, "Installation activation was not persisted.");
-                return Err(InstallError::Storage);
-            }
-            let changed = db.execute("UPDATE install_queue SET checkpoint_json=?1 WHERE id=?2", params![checkpoint, install_id]).map_err(|error| {
-                tracing::warn!(stage = "checkpoint_write", sqlite_code = ?error.sqlite_error_code(), "Installation activation rejected.");
-                InstallError::Storage
-            })?;
-            if changed != 1 {
-                tracing::warn!(stage = "checkpoint_write", changed, "Installation activation was not persisted.");
-                return Err(InstallError::Storage);
-            }
-            Ok::<_, InstallError>(())
-        }).map_err(|error| {
-            tracing::warn!(stage = "metadata_transaction", ?error, "Installation activation rejected.");
-            error
-        })
-    }).await.map_err(|_| {
-        tracing::warn!(stage = "activation_task", "Installation activation interrupted.");
-        KnownGoodActivationRejected
-    })?.map_err(|_| KnownGoodActivationRejected)
+fn inventory_digest(record: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(record.as_bytes()).into()
 }
 
 fn item_for_loader(record: &LoaderBuildRecord) -> InstallItem {
@@ -6138,22 +6115,8 @@ pub(crate) mod tests {
             evidence_id: evidence,
             contract_id: Some(verified.activation_contract_id().as_str().to_owned()),
         };
-        let activation_checkpoint = checkpoint.clone();
-        let storage = queue.inner.storage.clone();
-        let activation_pin = pin.clone();
-        let install_id = id.to_owned();
-        let work = queue.work.clone();
         let acknowledgement = verified
-            .activate_with(move |source| {
-                persist_activation(
-                    storage,
-                    work,
-                    activation_pin,
-                    install_id,
-                    Arc::new(source),
-                    activation_checkpoint,
-                )
-            })
+            .activate_with(|source| queue.persist_activation(pin, id, source, &checkpoint))
             .await
             .unwrap();
         if matches!(point, CrashPoint::BeforeAcknowledgement) {
@@ -6308,6 +6271,8 @@ pub(crate) mod tests {
             CrashPoint::BeforeReady,
         )
         .await;
+        let retained = queue.inner.inventories.len();
+        let before_ready = queue.ready_version(&pin, version).await.map(drop);
         let original: (String, String, String) = storage
             .read(|db| {
                 db.query_row(
@@ -6436,6 +6401,8 @@ pub(crate) mod tests {
         let runtime_settled = runtime.settle();
         let preserved = library.try_preserve();
         let final_state = work.snapshot(PhysicalWorkClass::Foreground);
+        assert_eq!(retained, 1);
+        assert_eq!(before_ready, Err(InstallError::NotReady));
         let healthy = original.2 == "activating"
             && no_effect
             && initial.available_scratch_bytes == work.scratch_limit_bytes()
@@ -7533,9 +7500,28 @@ pub(crate) mod tests {
         let version = "retained-inventory-fixture";
         install_ready_fixture(&queue, version).await;
         let pin = library.admit().unwrap();
-        let first = queue.ready_version(&pin, version).await.unwrap();
+        let mut first = queue.ready_version(&pin, version).await.unwrap();
         assert_eq!(queue.inner.inventories.len(), 1);
-        let reused = queue.ready_version(&pin, version).await.unwrap();
+        let entries = first.retain_inventory().unwrap().entry_count();
+        let mut budget = artifacts::InventoryBudget::projection();
+        budget
+            .reserve_checks(artifacts::MAX_INVENTORY_ENTRIES as u64 - entries)
+            .unwrap();
+        let budget = Arc::new(Mutex::new(budget));
+        let reused = queue
+            .inspect_version(
+                &pin,
+                version,
+                artifacts::Inspection::Reverified,
+                true,
+                Some(budget.clone()),
+            )
+            .await
+            .unwrap()
+            .into_ready()
+            .unwrap();
+        let exhausted = budget.lock().unwrap().reserve_checks(1);
+        assert!(matches!(exhausted, Err(InstallError::AtCapacity)));
         assert_eq!(reused.version(), first.version());
         assert_eq!(reused.client_jar(), first.client_jar());
         assert!(
