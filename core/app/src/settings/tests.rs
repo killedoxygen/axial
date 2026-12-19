@@ -3,9 +3,13 @@ use serde_json::json;
 
 fn store() -> (Arc<MetadataStore>, SettingsStore) {
     let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-    metadata.migrate(&[SETTINGS_MIGRATION]).unwrap();
     let settings = SettingsStore::new_with_telemetry_identity(metadata.clone(), true).unwrap();
     (metadata, settings)
+}
+
+fn disk_database() -> impl Fn() -> Arc<MetadataStore> {
+    let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    move || Arc::new(MetadataStore::open(directory.path().join("settings.sqlite")).unwrap())
 }
 
 fn patch(value: serde_json::Value) -> ConfigPatch {
@@ -63,17 +67,30 @@ fn authenticated_profile_names_do_not_weaken_offline_name_validation() {
 }
 
 #[test]
+fn ignored_initial_insert_refuses_to_open_settings() {
+    let metadata = Arc::new(MetadataStore::in_memory().unwrap());
+    metadata.migrate(&[SETTINGS_MIGRATION]).unwrap();
+    metadata
+        .transaction(|tx| -> Result<(), StorageError> {
+            tx.execute_batch(
+                "CREATE TRIGGER ignore_initial_settings BEFORE INSERT ON settings_config
+                 BEGIN SELECT RAISE(IGNORE); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        SettingsStore::new(metadata.clone()),
+        Err(SettingsError::Conflict)
+    ));
+    assert!(metadata.read(read_document).unwrap().is_none());
+}
+
+#[test]
 fn preferences_survive_real_database_reopen_without_reinitializing() {
-    let directory = tempfile::tempdir().unwrap();
-    let database = directory
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("settings.sqlite");
+    let open = disk_database();
     let saved = {
-        let metadata = Arc::new(MetadataStore::open(&database).unwrap());
-        metadata.migrate(&[SETTINGS_MIGRATION]).unwrap();
-        let settings = SettingsStore::new(metadata).unwrap();
+        let settings = SettingsStore::new(open()).unwrap();
         let saved = settings
             .update(patch(json!({"expected_revision":0,"theme":"nether",
             "min_memory_mb":1024,"max_memory_mb":6144,"window_width":1280,"window_height":720,
@@ -114,9 +131,7 @@ fn preferences_survive_real_database_reopen_without_reinitializing() {
         ..ConfigView::default()
     };
     assert_eq!(saved, expected);
-    let metadata = Arc::new(MetadataStore::open(&database).unwrap());
-    metadata.migrate(&[SETTINGS_MIGRATION]).unwrap();
-    let settings = SettingsStore::new(metadata).unwrap();
+    let settings = SettingsStore::new(open()).unwrap();
     assert_eq!(
         settings.current().unwrap(),
         ConfigView {
@@ -338,8 +353,8 @@ fn telemetry_identity_is_private_and_rotates_after_consent_revocation() {
 
 #[test]
 fn keyless_consent_persists_without_identity_and_configured_restart_creates_it_once() {
-    let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-    let keyless = SettingsStore::new(metadata.clone()).unwrap();
+    let open = disk_database();
+    let keyless = SettingsStore::new(open()).unwrap();
     let config = keyless
         .update(patch(
             json!({"expected_revision":0,"telemetry_enabled":true}),
@@ -347,10 +362,29 @@ fn keyless_consent_persists_without_identity_and_configured_restart_creates_it_o
         .unwrap();
     assert!(config.telemetry_enabled);
     assert_eq!(keyless.telemetry_identity().unwrap(), None);
-    let configured = SettingsStore::new_with_telemetry_identity(metadata.clone(), true).unwrap();
+    keyless
+        .metadata()
+        .transaction(|tx| -> Result<(), StorageError> {
+            tx.execute_batch(
+                "CREATE TEMP TRIGGER ignore_identity BEFORE UPDATE ON settings_config
+                 BEGIN SELECT RAISE(IGNORE); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        SettingsStore::new_with_telemetry_identity(keyless.metadata().clone(), true),
+        Err(SettingsError::Conflict)
+    ));
+    assert_eq!(keyless.current().unwrap(), config);
+    assert_eq!(keyless.telemetry_identity().unwrap(), None);
+    drop(keyless);
+
+    let configured = SettingsStore::new_with_telemetry_identity(open(), true).unwrap();
     let identity = configured.telemetry_identity().unwrap().unwrap();
     assert_eq!(configured.current().unwrap().revision, 2);
-    let reopened = SettingsStore::new_with_telemetry_identity(metadata, true).unwrap();
+    drop(configured);
+    let reopened = SettingsStore::new_with_telemetry_identity(open(), true).unwrap();
     assert_eq!(reopened.telemetry_identity().unwrap(), Some(identity));
     assert_eq!(reopened.current().unwrap().revision, 2);
 }
@@ -451,5 +485,8 @@ fn instance_settings_inherit_and_reset_with_retained_memory_clamping() {
         (overridden.window_width, overridden.window_height),
         (1920, 720)
     );
-    assert_eq!(InstanceSettings::default().effective(&global).unwrap(), inherited);
+    assert_eq!(
+        InstanceSettings::default().effective(&global).unwrap(),
+        inherited
+    );
 }

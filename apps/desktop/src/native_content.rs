@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot;
 
 const CLOSED: &str = "File selection is unavailable while Axial is closing.";
@@ -139,19 +139,16 @@ impl NativeContentFiles {
             },
             &[kind.extension()],
         );
-        let respond = move |paths: Option<Vec<PathBuf>>| {
-            let _ = sender.send(paths.map(|paths| owner.capture(kind, &paths)).transpose());
+        let respond = move |selected| {
+            let captured = picker_paths(selected)
+                .and_then(|paths| paths.map(|paths| owner.capture(kind, &paths)).transpose());
+            let _ = sender.send(captured);
         };
-        let into_path = |selected: tauri_plugin_dialog::FilePath| selected.into_path().ok();
         match kind {
-            ContentFileKind::Mod => dialog.pick_files(move |selected| {
-                respond(
-                    selected.map(|selected| selected.into_iter().filter_map(into_path).collect()),
-                )
-            }),
-            ContentFileKind::Modpack => dialog.pick_file(move |selected| {
-                respond(selected.and_then(into_path).map(|path| vec![path]))
-            }),
+            ContentFileKind::Mod => dialog.pick_files(respond),
+            ContentFileKind::Modpack => {
+                dialog.pick_file(move |selected| respond(selected.map(|file| vec![file])))
+            }
         }
         let captured = receiver
             .await
@@ -246,6 +243,18 @@ impl FileTarget for NativeContentFiles {
     }
 }
 
+fn picker_paths(selected: Option<Vec<FilePath>>) -> Result<Option<Vec<PathBuf>>, String> {
+    let Some(files) = selected else {
+        return Ok(None);
+    };
+    files
+        .into_iter()
+        .map(FilePath::into_path)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+        .map_err(|_| "The file picker returned an invalid file path.".to_string())
+}
+
 fn has_extension(path: &Path, kind: ContentFileKind) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
@@ -295,6 +304,32 @@ pub fn take_content_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_preserves_order_and_cancellation() {
+        let paths = vec![PathBuf::from("b.jar"), PathBuf::from("a.jar")];
+        let files = paths.iter().cloned().map(FilePath::Path).collect();
+        assert_eq!(picker_paths(Some(files)), Ok(Some(paths)));
+        assert_eq!(picker_paths(None), Ok(None));
+        assert_eq!(picker_paths(Some(vec![])), Ok(Some(vec![])));
+    }
+
+    #[test]
+    fn picker_rejects_the_whole_selection_on_conversion_failure() {
+        let invalid = |url: &str| FilePath::Url(url.parse().unwrap());
+        for files in [
+            vec![
+                FilePath::Path("valid.jar".into()),
+                invalid("https://example.invalid/mod.jar"),
+            ],
+            vec![invalid("https://example.invalid/pack.mrpack")],
+        ] {
+            assert_eq!(
+                picker_paths(Some(files)).unwrap_err(),
+                "The file picker returned an invalid file path."
+            );
+        }
+    }
 
     #[test]
     fn drops_classify_jars_together_and_one_modpack_alone() {

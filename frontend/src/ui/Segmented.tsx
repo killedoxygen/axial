@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
-import { useRef } from 'preact/hooks';
 import { Icon, type IconName } from './Icons';
 import { glideThumb } from './motion';
+import { useChoiceNavigation } from './use-choice-navigation';
 
 export type SegmentedOption<T extends string> = {
   value: T;
@@ -32,43 +32,14 @@ export function Segmented<T extends string>({
   role?: 'radiogroup' | 'tablist';
   class?: string;
 }): JSX.Element {
-  const trackRef = useRef<HTMLDivElement>(null);
-  const activeIndex = options.findIndex((opt) => opt.value === value);
-  const focusAndSelect = (index: number): void => {
-    const option = options[index];
-    if (!option || option.disabled) return;
-    trackRef.current?.querySelectorAll('button')[index]?.focus();
-    if (option.value !== value) onChange(option.value);
-  };
-
-  const step = (from: number, dir: 1 | -1): number => {
-    for (let i = 1; i <= options.length; i++) {
-      const idx = (from + dir * i + options.length * i) % options.length;
-      if (!options[idx]?.disabled) return idx;
-    }
-    return from;
-  };
-
-  const onKeyDown = (e: KeyboardEvent, index: number): void => {
-    let target: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') target = step(index, 1);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') target = step(index, -1);
-    else if (e.key === 'Home') target = step(options.length - 1, 1);
-    else if (e.key === 'End') target = step(0, -1);
-    if (target === null) return;
-    e.preventDefault();
-    focusAndSelect(target);
-  };
-
-  const tabStop =
-    activeIndex >= 0 && !options[activeIndex]?.disabled ? activeIndex : options.findIndex((opt) => !opt.disabled);
+  const { ref, buttonProps } = useChoiceNavigation(options, value, onChange);
 
   const rootCls = ['cp-seg', size !== 'md' ? `cp-seg--${size}` : '', full ? 'cp-seg--full' : '', cls ?? '']
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div ref={trackRef} class={rootCls} role={role} aria-label={ariaLabel}>
+    <div ref={ref} class={rootCls} role={role} aria-label={ariaLabel}>
       <span class="cp-thumb" aria-hidden="true" ref={(thumb) => glideThumb(thumb)} />
       {options.map((opt, index) => {
         const active = opt.value === value;
@@ -80,13 +51,8 @@ export function Segmented<T extends string>({
             aria-checked={role === 'radiogroup' ? active : undefined}
             aria-selected={role === 'tablist' ? active : undefined}
             data-active={active}
-            disabled={opt.disabled}
             title={opt.title}
-            tabIndex={index === tabStop ? 0 : -1}
-            onClick={() => {
-              if (!opt.disabled && !active) onChange(opt.value);
-            }}
-            onKeyDown={(e) => onKeyDown(e as unknown as KeyboardEvent, index)}
+            {...buttonProps(index)}
           >
             {opt.icon && <Icon name={opt.icon} size={15} />}
             {opt.label}

@@ -311,7 +311,7 @@ impl ParkedFile {
         Ok((operation, guard))
     }
 
-    pub fn remove(mut self) -> FileRemovalOutcome {
+    pub fn remove(self) -> FileRemovalOutcome {
         if !self.verified {
             return FileRemovalOutcome::NoEffect {
                 error: identity_changed("unverified parked file can only be restored"),
@@ -330,46 +330,7 @@ impl ParkedFile {
                 return FileRemovalOutcome::NoEffect { error, item: self };
             }
         };
-        if let Err(error) = self.validate(&operation) {
-            return FileRemovalOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_file_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return FileRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        let removal = {
-            let record = guard.record_mut();
-            platform::remove_parked_file(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-            )
-        };
-        match removal {
-            Ok(()) if self.parent.validate(&operation).is_ok() => {
-                guard.disarm(&mut self.token, &operation);
-                FileRemovalOutcome::Applied(())
-            }
-            Ok(()) => FileRemovalOutcome::AppliedUnverified(FileRemovalObligation {
-                error: identity_changed("file removal lost its authority chain"),
-                parked: Some(self),
-            }),
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        FileRemovalOutcome::NoEffect { error, item: self }
-                    }
-                    _ => FileRemovalOutcome::AppliedUnverified(FileRemovalObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
-            }
-        }
+        self.remove_admitted(authority, operation)
     }
 
     pub(crate) fn remove_with_recovery(self, permit: &DrainRecoveryPermit) -> FileRemovalOutcome {
@@ -441,7 +402,7 @@ impl ParkedFile {
         }
     }
 
-    pub fn restore(mut self) -> FileRestoreOutcome {
+    pub fn restore(self) -> FileRestoreOutcome {
         let authority = match self.authority() {
             Ok(authority) => authority,
             Err(error) => {
@@ -454,57 +415,7 @@ impl ParkedFile {
                 return FileRestoreOutcome::NoEffect { error, item: self };
             }
         };
-        if let Err(error) = self.validate(&operation) {
-            return FileRestoreOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_file_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return FileRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let restoration = {
-            let record = guard.record_mut();
-            platform::restore_parked_file(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-                record.original_name.as_os_str(),
-            )
-        };
-        match restoration {
-            Ok(handle) => {
-                let restored = FileCapability::new(
-                    handle,
-                    self.identity,
-                    self.parent.clone(),
-                    self.original_name.clone(),
-                    self.authority.clone(),
-                );
-                if restored.validate(&operation).is_ok() {
-                    guard.disarm(&mut self.token, &operation);
-                    FileRestoreOutcome::Applied(restored)
-                } else {
-                    FileRestoreOutcome::AppliedUnverified(FileRestoreObligation {
-                        error: identity_changed("restored file lost its authority chain"),
-                        parked: Some(self),
-                    })
-                }
-            }
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        FileRestoreOutcome::NoEffect { error, item: self }
-                    }
-                    _ => FileRestoreOutcome::AppliedUnverified(FileRestoreObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
-            }
-        }
+        self.restore_admitted(authority, operation)
     }
 
     pub(crate) fn restore_with_recovery(self, permit: &DrainRecoveryPermit) -> FileRestoreOutcome {
@@ -914,7 +825,7 @@ pub(crate) fn settle_directory_park(
 }
 
 impl ParkedDirectory {
-    pub fn remove_empty(mut self) -> DirectoryRemovalOutcome {
+    pub fn remove_empty(self) -> DirectoryRemovalOutcome {
         let authority = match self.authority() {
             Ok(authority) => authority,
             Err(error) => {
@@ -927,46 +838,7 @@ impl ParkedDirectory {
                 return DirectoryRemovalOutcome::NoEffect { error, item: self };
             }
         };
-        if let Err(error) = self.validate(&operation) {
-            return DirectoryRemovalOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_directory_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return DirectoryRemovalOutcome::NoEffect { error, item: self };
-            }
-        };
-        let removal = {
-            let record = guard.record_mut();
-            platform::remove_parked_directory(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-            )
-        };
-        match removal {
-            Ok(()) if self.parent.validate(&operation).is_ok() => {
-                guard.disarm(&mut self.token, &operation);
-                DirectoryRemovalOutcome::Applied(())
-            }
-            Ok(()) => DirectoryRemovalOutcome::AppliedUnverified(DirectoryRemovalObligation {
-                error: identity_changed("directory removal lost its authority chain"),
-                parked: Some(self),
-            }),
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        DirectoryRemovalOutcome::NoEffect { error, item: self }
-                    }
-                    _ => DirectoryRemovalOutcome::AppliedUnverified(DirectoryRemovalObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
-            }
-        }
+        self.remove_empty_admitted(authority, operation)
     }
 
     pub(crate) fn remove_empty_with_recovery(
@@ -1113,7 +985,7 @@ impl ParkedDirectory {
         }
     }
 
-    pub fn restore(mut self) -> DirectoryRestoreOutcome {
+    pub fn restore(self) -> DirectoryRestoreOutcome {
         let authority = match self.authority() {
             Ok(authority) => authority,
             Err(error) => {
@@ -1126,59 +998,7 @@ impl ParkedDirectory {
                 return DirectoryRestoreOutcome::NoEffect { error, item: self };
             }
         };
-        if let Err(error) = self.validate(&operation) {
-            return DirectoryRestoreOutcome::NoEffect { error, item: self };
-        }
-        let mut guard = match authority.take_directory_park(&operation, &self.token) {
-            Ok(guard) => guard,
-            Err(error) => {
-                return DirectoryRestoreOutcome::NoEffect { error, item: self };
-            }
-        };
-        let restoration = {
-            let record = guard.record_mut();
-            platform::restore_parked_directory(
-                record.parent.inner.handle(),
-                record.name.as_os_str(),
-                &mut record.cleanup,
-                record.identity,
-                record.original_name.as_os_str(),
-            )
-        };
-        match restoration {
-            Ok(handle) => {
-                let restored = Directory::from_handle(
-                    handle,
-                    self.identity,
-                    self.authority.clone(),
-                    Some(DirectoryParent {
-                        directory: self.parent.clone(),
-                        name: self.original_name.as_os_str().to_os_string(),
-                    }),
-                );
-                if restored.validate(&operation).is_ok() {
-                    guard.disarm(&mut self.token, &operation);
-                    DirectoryRestoreOutcome::Applied(restored)
-                } else {
-                    DirectoryRestoreOutcome::AppliedUnverified(DirectoryRestoreObligation {
-                        error: identity_changed("restored directory lost its authority chain"),
-                        parked: Some(self),
-                    })
-                }
-            }
-            Err(error) => {
-                drop(guard);
-                match self.binding_state() {
-                    Ok(platform::BindingState::Exact) if self.validate(&operation).is_ok() => {
-                        DirectoryRestoreOutcome::NoEffect { error, item: self }
-                    }
-                    _ => DirectoryRestoreOutcome::AppliedUnverified(DirectoryRestoreObligation {
-                        error,
-                        parked: Some(self),
-                    }),
-                }
-            }
-        }
+        self.restore_admitted(authority, operation)
     }
 
     pub(crate) fn restore_with_recovery(

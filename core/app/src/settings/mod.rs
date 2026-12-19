@@ -11,8 +11,9 @@ pub use flags::{
 };
 pub use model::{
     AUTOMATIC_HEAP_MB, ConfigJvmPreset, ConfigLaunchAuthMode, ConfigPatch, ConfigPerformanceMode,
-    ConfigTheme, ConfigView, EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HeapChoice, HEAP_MAX_MB, HEAP_MIN_MB,
-    INITIAL_HEAP_MIN_MB, InstanceSettings, NullablePatch, OverrideOrigin, validate_username,
+    ConfigTheme, ConfigView, EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HEAP_MAX_MB, HEAP_MIN_MB,
+    HeapChoice, INITIAL_HEAP_MIN_MB, InstanceSettings, NullablePatch, OverrideOrigin,
+    validate_username,
 };
 pub use preferences::{
     InterfacePreferences, InterfacePreferencesChange, InterfacePreferencesReceipt,
@@ -137,18 +138,25 @@ impl SettingsStore {
         let config = metadata.transaction(|tx| -> Result<_, SettingsError> {
             match read_document(tx)? {
                 Some(mut document) => {
-                    if exporter_configured && document.config.telemetry_enabled && document.telemetry_install_id.is_none() {
+                    if exporter_configured
+                        && document.config.telemetry_enabled
+                        && document.telemetry_install_id.is_none()
+                    {
+                        let revision = document.config.revision;
                         document.telemetry_install_id = Some(uuid::Uuid::new_v4().to_string());
-                        document.config.revision = next_revision(document.config.revision)?;
-                        tx.execute("UPDATE settings_config SET revision=?1, document=?2 WHERE singleton=1",
-                            params![document.config.revision, encode(&document)?])?;
+                        write_updated_document(tx, &mut document, revision)?;
                     }
                     Ok(document.config)
                 }
                 None => {
                     let document = Document::default();
-                    tx.execute("INSERT INTO settings_config(singleton, revision, document) VALUES(1, 0, ?1)",
-                        [encode(&document)?])?;
+                    let inserted = tx.execute(
+                        "INSERT INTO settings_config(singleton, revision, document) VALUES(1, 0, ?1)",
+                        [encode(&document)?],
+                    )?;
+                    if inserted != 1 {
+                        return Err(SettingsError::Conflict);
+                    }
                     Ok(document.config)
                 }
             }

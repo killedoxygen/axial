@@ -1,7 +1,7 @@
 import { isValidElement, type ComponentChildren, type JSX } from 'preact';
-import { useRef } from 'preact/hooks';
 import { Chip, Toggle } from './Atoms';
 import { Icon } from './Icons';
+import { useChoiceNavigation } from './use-choice-navigation';
 
 /** A page of settings: one stack of blocks on the page's left edge. */
 export function SettingsSection({ title, children }: { title?: string; children: ComponentChildren }): JSX.Element {
@@ -69,38 +69,6 @@ export function OverrideChip({ onReset, label = 'Overridden' }: { onReset: () =>
 
 export type OptionTile<T extends string> = { value: T; label: string; note?: string; disabled?: boolean };
 
-/** Arrow keys move the choice through the enabled options, as a radio group does. */
-function useRadioKeys<T extends string>(
-  options: Array<{ value: T; disabled?: boolean }>,
-  value: T,
-  onChange: (value: T) => void,
-  disabled?: boolean,
-): { ref: { current: HTMLDivElement | null }; tabStop: number; onKeyDown: (e: KeyboardEvent, index: number) => void } {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const blocked = (index: number): boolean => Boolean(disabled || options[index]?.disabled);
-  const step = (from: number, dir: 1 | -1): number => {
-    for (let i = 1; i <= options.length; i++) {
-      const index = (((from + dir * i) % options.length) + options.length) % options.length;
-      if (!blocked(index)) return index;
-    }
-    return from;
-  };
-  const active = options.findIndex((option) => option.value === value);
-  const tabStop = active >= 0 && !blocked(active) ? active : options.findIndex((_, i) => !blocked(i));
-  const onKeyDown = (e: KeyboardEvent, index: number): void => {
-    let target: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') target = step(index, 1);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') target = step(index, -1);
-    else if (e.key === 'Home') target = step(options.length - 1, 1);
-    else if (e.key === 'End') target = step(0, -1);
-    if (target === null) return;
-    e.preventDefault();
-    ref.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[target]?.focus();
-    if (options[target].value !== value) onChange(options[target].value);
-  };
-  return { ref, tabStop, onKeyDown };
-}
-
 function Mark(): JSX.Element {
   return (
     <span class="cp-check cp-choice-mark" data-selected="true" aria-hidden="true">
@@ -123,9 +91,9 @@ export function OptionTiles<T extends string>({
   ariaLabel: string;
   disabled?: boolean;
 }): JSX.Element {
-  const keys = useRadioKeys(options, value, onChange, disabled);
+  const { ref, buttonProps } = useChoiceNavigation(options, value, onChange, disabled);
   return (
-    <div ref={keys.ref} class="cp-options" data-count={options.length} role="radiogroup" aria-label={ariaLabel}>
+    <div ref={ref} class="cp-options" data-count={options.length} role="radiogroup" aria-label={ariaLabel}>
       {options.map((option, index) => {
         const active = option.value === value;
         return (
@@ -135,12 +103,7 @@ export function OptionTiles<T extends string>({
             role="radio"
             class="cp-option"
             aria-checked={active}
-            disabled={disabled || option.disabled}
-            tabIndex={index === keys.tabStop ? 0 : -1}
-            onClick={() => {
-              if (!active) onChange(option.value);
-            }}
-            onKeyDown={(e) => keys.onKeyDown(e as unknown as KeyboardEvent, index)}
+            {...buttonProps(index)}
           >
             <strong>{option.label}</strong>
             {option.note && <span>{option.note}</span>}
@@ -166,13 +129,13 @@ export function ThemeTiles<T extends string>({
   onChange: (value: T) => void;
   ariaLabel: string;
 }): JSX.Element {
-  const keys = useRadioKeys(
+  const { ref, buttonProps } = useChoiceNavigation(
     options.map((option) => ({ value: option.value, disabled: Boolean(option.disabledReason) })),
     value,
     onChange,
   );
   return (
-    <div ref={keys.ref} class="cp-themes" role="radiogroup" aria-label={ariaLabel}>
+    <div ref={ref} class="cp-themes" role="radiogroup" aria-label={ariaLabel}>
       {options.map((option, index) => {
         const active = option.value === value;
         return (
@@ -182,12 +145,7 @@ export function ThemeTiles<T extends string>({
             role="radio"
             class="cp-theme"
             aria-checked={active}
-            disabled={Boolean(option.disabledReason)}
-            tabIndex={index === keys.tabStop ? 0 : -1}
-            onClick={() => {
-              if (!active) onChange(option.value);
-            }}
-            onKeyDown={(e) => keys.onKeyDown(e as unknown as KeyboardEvent, index)}
+            {...buttonProps(index)}
           >
             <span class="cp-theme-art" data-theme={option.value} aria-hidden="true">
               <i>

@@ -160,7 +160,8 @@ impl SavedSkinStore {
             snapshot.record.updated_at = crate::timestamp::now();
             validate_record(&snapshot.record)?;
             let revision = next_revision(transaction)?;
-            transaction.execute(
+            write_one(
+                transaction,
                 "UPDATE saved_skins SET name=?2, variant=?3, cape_id=?4, updated_at=?5, revision=?6 WHERE texture_key=?1",
                 params![key, snapshot.record.name, snapshot.record.variant.as_str(), snapshot.record.cape_id,
                     snapshot.record.updated_at, revision],
@@ -210,7 +211,7 @@ impl SavedSkinStore {
                 // A different texture does not change what was remotely applied.
                 // Pending intents are retargeted by the library's post-commit observer.
                 clear_texture_accounts(transaction, old_key)?;
-                transaction.execute("DELETE FROM saved_skins WHERE texture_key=?1", [old_key])?;
+                delete_record(transaction, old_key)?;
             }
             enforce_capacity(transaction)?;
             Ok(Some(require_record(transaction, &new_key)?))
@@ -233,7 +234,7 @@ impl SavedSkinStore {
             if applied {
                 return Ok(SavedSkinDeleteResult::Applied);
             }
-            transaction.execute("DELETE FROM saved_skins WHERE texture_key=?1", [key])?;
+            delete_record(transaction, key)?;
             next_revision(transaction)?;
             Ok(SavedSkinDeleteResult::Deleted(snapshot.record))
         })
@@ -249,7 +250,8 @@ impl SavedSkinStore {
         self.metadata.transaction(|transaction| {
             let Some(snapshot) = get(transaction, key)? else { return Ok(false) };
             if expected_revision.is_some_and(|revision| revision != snapshot.revision) { return Ok(false); }
-            transaction.execute(
+            write_one(
+                transaction,
                 "INSERT INTO saved_skin_accounts(account_id,texture_key,applied_at) VALUES (?1,?2,?3)
                  ON CONFLICT(account_id) DO UPDATE SET texture_key=excluded.texture_key,applied_at=excluded.applied_at",
                 params![account_id, key, crate::timestamp::now()],
@@ -355,6 +357,25 @@ fn require_identical_png(
     }
 }
 
+fn write_one(
+    transaction: &Transaction<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<(), SkinLibraryError> {
+    if transaction.execute(sql, params)? != 1 {
+        return Err(SkinLibraryError::InvalidData);
+    }
+    Ok(())
+}
+
+fn delete_record(transaction: &Transaction<'_>, key: &str) -> Result<(), SkinLibraryError> {
+    write_one(
+        transaction,
+        "DELETE FROM saved_skins WHERE texture_key=?1",
+        [key],
+    )
+}
+
 fn write_record(
     transaction: &Transaction<'_>,
     record: &SavedSkinRecord,
@@ -362,7 +383,8 @@ fn write_record(
 ) -> Result<(), SkinLibraryError> {
     validate_record(record)?;
     let revision = next_revision(transaction)?;
-    transaction.execute(
+    write_one(
+        transaction,
         "INSERT INTO saved_skins(texture_key,name,variant,source,cape_id,created_at,updated_at,byte_size,png,revision)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(texture_key) DO UPDATE SET name=excluded.name,variant=excluded.variant,
@@ -371,8 +393,7 @@ fn write_record(
          byte_size=excluded.byte_size,png=excluded.png,revision=excluded.revision",
         params![record.texture_key,record.name,record.variant.as_str(),record.source,record.cape_id,
             record.created_at,record.updated_at,record.byte_size as i64,png,revision],
-    )?;
-    Ok(())
+    )
 }
 
 fn next_revision(transaction: &Transaction<'_>) -> Result<i64, SkinLibraryError> {
@@ -385,7 +406,8 @@ fn next_revision(transaction: &Transaction<'_>) -> Result<i64, SkinLibraryError>
         .checked_add(1)
         .filter(|revision| *revision > 0)
         .ok_or(SkinLibraryError::InvalidData)?;
-    transaction.execute(
+    write_one(
+        transaction,
         "UPDATE skin_library_state SET revision=?1 WHERE singleton=1",
         [next],
     )?;
@@ -500,6 +522,7 @@ impl From<StorageError> for SkinLibraryError {
 mod tests {
     use super::*;
     use crate::accounts::{directory::AccountDirectory, model::offline_uuid};
+    use crate::testing::Fixture;
 
     fn alice() -> String {
         format!("offline-{}", offline_uuid("Alice"))
@@ -559,29 +582,20 @@ mod tests {
 
     #[test]
     fn png_and_metadata_survive_reopen_with_exact_content_identity() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("skin-fixture.sqlite");
+        let fixture = Fixture::new();
+        accounts(fixture.storage.clone());
         let bytes = png(11);
-        let key;
-        let applied_at;
-        {
-            let metadata = Arc::new(MetadataStore::open(&path).unwrap());
-            accounts(metadata.clone());
-            metadata.migrate(&[MIGRATION]).unwrap();
-            let store = SavedSkinStore::new(metadata);
-            key = save(&store, &bytes, "A retained skin").texture_key;
+        let (key, applied_at) = {
+            let store = SavedSkinStore::new(fixture.storage.clone());
+            let key = save(&store, &bytes, "A retained skin").texture_key;
             save(&store, &bytes, "Renamed without a duplicate");
             store.mark_applied(&alice(), &key, None).unwrap();
-            applied_at = store.get(&key).unwrap().unwrap().record.applied_at;
-            assert!(applied_at.is_some());
-        }
-        let metadata = Arc::new(MetadataStore::open(&path).unwrap());
-        metadata.migrate(&[MIGRATION]).unwrap();
-        let reopened = SavedSkinStore::new(metadata);
+            let applied_at = store.get(&key).unwrap().unwrap().record.applied_at;
+            (key, applied_at)
+        };
+        let fixture = Fixture::builder().reopen(fixture);
+        let reopened = SavedSkinStore::new(fixture.storage.clone());
+        assert!(applied_at.is_some());
         let records = reopened.list(Some(&alice())).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name, "Renamed without a duplicate");
@@ -633,6 +647,90 @@ mod tests {
         ));
         assert!(store.list(Some(&bob())).unwrap()[0].applied_at.is_some());
         assert!(store.list(Some(&alice())).unwrap()[0].applied_at.is_none());
+    }
+
+    fn ignore_write(metadata: &MetadataStore, operation: &str) {
+        metadata
+            .transaction(|tx| -> Result<(), StorageError> {
+                tx.execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS temp.ignore_write;
+                     CREATE TEMP TRIGGER ignore_write BEFORE {operation}
+                     BEGIN SELECT RAISE(IGNORE); END;"
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn ignored_profile_writes_preserve_the_snapshot_and_account_markers() {
+        let (metadata, store) = store();
+        let bytes = png(11);
+        let key = save(&store, &bytes, "Original").texture_key;
+        assert!(store.mark_applied(&alice(), &key, None).unwrap());
+        let before = store.get(&key).unwrap().unwrap();
+        assert!(before.record.applied_at.is_some());
+
+        ignore_write(&metadata, "INSERT ON saved_skin_accounts");
+        assert_eq!(
+            store.mark_applied(&bob(), &key, Some(before.revision)),
+            Err(SkinLibraryError::InvalidData)
+        );
+        assert!(store.list(Some(&bob())).unwrap()[0].applied_at.is_none());
+        ignore_write(&metadata, "UPDATE ON saved_skins");
+        assert_eq!(
+            store.update_metadata(&key, None, Some(SkinVariant::Slim), None),
+            Err(SkinLibraryError::InvalidData)
+        );
+        let edited = store.save(
+            "Edited".into(),
+            SkinVariant::Slim,
+            "local_upload",
+            None,
+            &bytes,
+        );
+        assert_eq!(edited, Err(SkinLibraryError::InvalidData));
+        assert_eq!(store.get(&key).unwrap().unwrap(), before);
+        store.clear_applied(&alice()).unwrap();
+        store.clear_applied(&alice()).unwrap();
+        let next = save(&store, &png(22), "Next");
+        assert_eq!(
+            store.get(&next.texture_key).unwrap().unwrap().revision,
+            before.revision + 1
+        );
+    }
+
+    #[test]
+    fn ignored_delete_or_revision_rolls_back_without_notifying_observers() {
+        use crate::skins::library::{ReplaceSkinOptions, SavedSkinLibrary};
+
+        let fixture = Fixture::new();
+        let store = SavedSkinStore::new(fixture.storage.clone());
+        let bytes = png(11);
+        let original = save(&store, &bytes, "Original");
+        let key = &original.texture_key;
+        let library =
+            SavedSkinLibrary::new(store, fixture.library.admit_application_root().unwrap());
+        let (send, changes) = std::sync::mpsc::channel();
+        library
+            .set_change_observer(Arc::new(move |change| send.send(change.clone()).unwrap()))
+            .unwrap();
+        ignore_write(&fixture.storage, "DELETE ON saved_skins");
+        let deleted = library.delete_unapplied(key);
+        let replaced = library.replace_texture(key, &png(22), ReplaceSkinOptions::default());
+        ignore_write(&fixture.storage, "UPDATE ON skin_library_state");
+        let revised = library.delete_unapplied(key);
+        let notification = changes.try_recv();
+        drop(library);
+
+        let fixture = Fixture::builder().reopen(fixture);
+        let reopened = SavedSkinStore::new(fixture.storage.clone());
+        assert_eq!(deleted, Err(SkinLibraryError::InvalidData));
+        assert_eq!(replaced, Err(SkinLibraryError::InvalidData));
+        assert_eq!(revised, Err(SkinLibraryError::InvalidData));
+        assert_eq!(notification, Err(std::sync::mpsc::TryRecvError::Empty));
+        assert_eq!(reopened.read_png(key).unwrap().unwrap(), bytes);
+        assert_eq!(reopened.list(None).unwrap(), [original]);
     }
 
     #[test]

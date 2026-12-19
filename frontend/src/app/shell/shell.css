@@ -411,10 +411,6 @@
 .cp-status-pill[data-state='downloading'] .cp-status-pill-label {
   color: var(--text);
 }
-.cp-status-pill-pct {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
 .cp-status-pill .cp-chip {
   --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
   flex: none;
