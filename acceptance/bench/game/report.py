@@ -22,6 +22,7 @@ def summary(wd):
     end = record.get("world", record.get("options"))
     pauses = (wd / "pauses.log").read_text().splitlines()
     young, remarks, stops = [], [], []
+    metadata = 0
     for line in pauses:
         pause = re.search(
             r"^\[(\d+)ms\].*GC\(\d+\) Pause (Young|Remark).* (\d+)M->(\d+)M\((\d+)M\) ([.\d]+)ms$",
@@ -29,6 +30,8 @@ def summary(wd):
         )
         if pause:
             t, kind, before, after, cap, ms = pause.groups()
+            if kind == "Young" and int(t) < end and "(Metadata GC Threshold)" in line:
+                metadata += 1
             series = young if kind == "Young" else remarks
             reason = re.search(r"Pause Young \(([^)]+)\)", line)
             series.append(
@@ -45,7 +48,11 @@ def summary(wd):
         if point and end <= int(point[1]) < record.get("pause", record["quit"]):
             stops.append(int(point[2]) / 1e6)
     require(young, "missing G1 log")
-    out.update(young=young[0][1], prior=sum(t[0] < end for t in young))
+    out.update(
+        young=young[0][1],
+        prior=sum(t[0] < end for t in young),
+        metadata_prior=metadata,
+    )
     if record["mode"] == "menu":
         if "reload_done" in record:
             out["reload_done"] = record["reload_done"] - record["begin"]

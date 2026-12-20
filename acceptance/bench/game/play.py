@@ -207,7 +207,7 @@ def run(args, wd):
         [
             f"-Djava.io.tmpdir={wd / 'scratch'}",
             f"-Duser.home={wd / 'home'}",
-            "-Xlog:gc,gc+heap=info,safepoint:file=pauses.log:timemillis,uptimemillis,level,tags",
+            "-Xlog:gc,gc+heap=info,gc+ergo+heap=debug,safepoint:file=pauses.log:timemillis,uptimemillis,level,tags",
             f"-Dbench.main={main}",
             f"-Dbench.mode={args.mode}",
             f"-Dbench.seconds={args.seconds}",
