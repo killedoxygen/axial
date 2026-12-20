@@ -168,6 +168,14 @@ pub(crate) fn build(
         .filter(|_| request.managed_launch.is_some() && settings.extra_jvm_args.is_empty())
         .and_then(|prepared| {
             prepared.admit(&request.library_operation, &request.library_dir, &args)
+        })
+        .map(|selection| {
+            let paths = request
+                .prepared_natives
+                .as_ref()
+                .map(|tree| tree.paths())
+                .unwrap_or_default();
+            selection.with_properties(native_properties(&args, &natives, paths))
         });
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
@@ -224,6 +232,29 @@ fn check_natives<'a>(
     } else {
         Ok(())
     }
+}
+
+fn native_properties(
+    args: &[String],
+    path: &str,
+    paths: crate::install::vanilla::NativePaths,
+) -> Vec<String> {
+    let mut properties = Vec::new();
+    if path.is_empty() || path.contains(if cfg!(windows) { ';' } else { ':' }) {
+        return properties;
+    }
+    if paths.jna && !args.iter().any(|arg| arg.starts_with("-Djna.")) {
+        properties.push(format!("-Djna.boot.library.path={path}"));
+        properties.push("-Djna.nounpack=true".into());
+    }
+    if paths.lwjgl
+        && !args
+            .iter()
+            .any(|arg| arg.starts_with("-Dorg.lwjgl.librarypath"))
+    {
+        properties.push(format!("-Dorg.lwjgl.librarypath={path}"));
+    }
+    properties
 }
 
 fn configure_native_paths(args: &mut Vec<String>, natives: &str) {

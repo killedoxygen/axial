@@ -562,7 +562,14 @@ impl LaunchCoordinator {
                             &library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            crate::install::vanilla::NativeUse::Launch,
+                            if effective.auto_optimize
+                                && self.delivery.is_some()
+                                && options.extra_jvm_args.is_empty()
+                            {
+                                crate::install::vanilla::NativeUse::Optimized
+                            } else {
+                                crate::install::vanilla::NativeUse::Launch
+                            },
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?

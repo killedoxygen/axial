@@ -30,9 +30,16 @@ const MAX_NATIVE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_NATIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_NATIVE_ENTRIES: usize = 16_384;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NativePaths {
+    pub jna: bool,
+    pub lwjgl: bool,
+}
+
 /// One published, verified native directory and the exact source archives it
 /// was extracted from. Immutable while any session uses it.
 struct NativeTree {
+    paths: NativePaths,
     directory: ManagedNativeDirectory,
     path: PathBuf,
     sources: Vec<NativeSource>,
@@ -153,7 +160,8 @@ impl Drop for NativeReservation {
 
 impl NativeRetention {
     pub(super) fn can_warm(&self, inputs: &LaunchInputs) -> bool {
-        !inputs.natives.is_empty() && self.has_room_for(&native_key(&inputs.natives))
+        let (required, _) = split_sources(&inputs.natives);
+        !required.is_empty() && self.has_room_for(&native_key(required))
     }
 
     fn has_room_for(&self, key: &[u8; 32]) -> bool {
@@ -462,6 +470,10 @@ impl PreparedNatives {
         Ok(())
     }
 
+    pub(crate) fn paths(&self) -> NativePaths {
+        self.tree.paths
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.tree.path
     }
@@ -475,7 +487,7 @@ impl PreparedNatives {
         libraries: impl Iterator<Item = &'a ResolvedLibrary>,
     ) -> Result<(), NativePreparationError> {
         let selected = libraries
-            .filter(|library| library.is_native)
+            .filter(|library| library.is_native || self.tree.paths.jna && jna(library))
             .map(|library| (&library.abs_path, &library.name))
             .collect::<BTreeSet<_>>();
         let prepared = self
@@ -580,6 +592,7 @@ pub(crate) fn recover_native_directories(
 }
 
 struct NativeExtraction {
+    paths: NativePaths,
     sources: Vec<NativeSource>,
     files: Vec<(PortableFileName, Vec<u8>)>,
 }
@@ -685,6 +698,7 @@ pub(crate) async fn prepare_natives_with_exact_files(
 #[derive(Clone, Copy)]
 pub(crate) enum NativeUse {
     Launch,
+    Optimized,
     Warm,
 }
 
@@ -730,10 +744,17 @@ pub(super) async fn prepare_natives(
                     select_native_sources(&root, &version, &environment, &exact, libraries)?
                 }
             };
+            // A missing dispatch binary may only disable direct loading. Mandatory
+            // classifiers still go through their complete, independent checks.
+            let selected = if matches!(purpose, NativeUse::Optimized) {
+                &selected[..]
+            } else {
+                split_sources(&selected).0
+            };
             if selected.is_empty() {
                 return Ok(NativePreparation::Skipped);
             }
-            let key = native_key(&selected);
+            let key = native_key(selected);
             let lock = retention.as_ref().map(|owner| owner.preparation(key));
             let _preparing = match &lock {
                 Some(lock) if warming => match lock.try_lock() {
@@ -756,8 +777,16 @@ pub(super) async fn prepare_natives(
             } else if let Some(tree) = retention.as_ref().and_then(|owner| owner.reuse(&key)) {
                 return Ok(NativePreparation::Ready(tree, retention));
             }
-            let extraction =
-                plan_native_extraction(&operation, &root, &selected, &workers, warming)?;
+            let Some(extraction) =
+                plan_native_extraction(&operation, &root, selected, &workers, warming)?
+            else {
+                return Ok(NativePreparation::Skipped);
+            };
+            let key = if extraction.paths.jna {
+                key
+            } else {
+                native_key(split_sources(selected).0)
+            };
             let reservation = retention.as_ref().and_then(|owner| {
                 owner.reserve_for(key, native_entry_bytes(&extraction, &root), warming)
             });
@@ -778,6 +807,7 @@ pub(super) async fn prepare_natives(
                 }
             };
             let tree = NativeTree {
+                paths: extraction.paths,
                 path: directory.relative_path().join_under(&root),
                 directory,
                 sources: extraction.sources,
@@ -852,9 +882,42 @@ impl NativePreparation {
 }
 
 pub(super) struct SelectedNative {
+    dispatch: Option<&'static str>,
     library: ResolvedLibrary,
     relative: PortableRelativePath,
     expected: ExpectedIntegrity,
+}
+
+fn dispatch_entry(environment: &Environment) -> Option<&'static str> {
+    Some(
+        match (environment.os_name.as_str(), environment.os_arch.as_str()) {
+            ("osx", "arm64") => "com/sun/jna/darwin-aarch64/libjnidispatch.jnilib",
+            ("osx", "x86_64") => "com/sun/jna/darwin-x86-64/libjnidispatch.jnilib",
+            ("linux", "arm64") => "com/sun/jna/linux-aarch64/libjnidispatch.so",
+            ("linux", "x86_64") => "com/sun/jna/linux-x86-64/libjnidispatch.so",
+            ("windows", "arm64") => "com/sun/jna/win32-aarch64/jnidispatch.dll",
+            ("windows", "x86_64") => "com/sun/jna/win32-x86-64/jnidispatch.dll",
+            _ => return None,
+        },
+    )
+}
+
+fn split_sources(sources: &[SelectedNative]) -> (&[SelectedNative], Option<&SelectedNative>) {
+    match sources.split_last() {
+        Some((last, rest)) if last.dispatch.is_some() => (rest, Some(last)),
+        _ => (sources, None),
+    }
+}
+
+fn jna(library: &ResolvedLibrary) -> bool {
+    !library.is_native
+        && library
+            .name
+            .strip_prefix("net.java.dev.jna:jna:")
+            .is_some_and(|version| !version.is_empty() && !version.contains([':', '@']))
+        && library
+            .abs_path
+            .ends_with(axial_minecraft::launch::maven_to_path(&library.name))
 }
 
 /// The native archives this version selects for `environment`, each with the
@@ -866,11 +929,17 @@ fn select_native_sources(
     exact: &BTreeMap<String, (String, u64)>,
     libraries: Vec<ResolvedLibrary>,
 ) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
+    let dispatch = dispatch_entry(environment);
+    let mut candidates = libraries.iter().filter(|lib| jna(lib));
+    let optional = dispatch
+        .and_then(|_| candidates.next())
+        .filter(|_| candidates.next().is_none())
+        .cloned();
     let selected = libraries
         .into_iter()
-        .filter(|library| library.is_native)
+        .filter(|lib| lib.is_native)
         .collect::<Vec<_>>();
-    if selected.is_empty() {
+    if selected.is_empty() && optional.is_none() {
         return Ok(Arc::default());
     }
     if selected.len() > MAX_NATIVE_ENTRIES {
@@ -882,36 +951,41 @@ fn select_native_sources(
             .into_iter()
             .map(|plan| (plan.path, plan.integrity))
             .collect::<BTreeMap<_, _>>();
-    selected
-        .into_iter()
-        .map(|library| {
-            let relative = library
-                .abs_path
-                .strip_prefix(library_root)
-                .ok()
-                .and_then(|path| PortableRelativePath::from_path(path).ok())
-                .ok_or(NativePreparationError::Integrity)?;
-            let expected = match verification.get(&library.abs_path) {
-                Some(LibraryVerificationIntegrity::Sha1(expected)) => expected.clone(),
-                Some(LibraryVerificationIntegrity::MissingChecksum) => {
-                    let (sha1, size) = exact
-                        .get(relative.as_str())
-                        .ok_or(NativePreparationError::Integrity)?;
-                    ExpectedIntegrity {
-                        size: Some(*size),
-                        sha1: Some(sha1.clone()),
-                    }
+    let resolve = |library: ResolvedLibrary| {
+        let relative = library
+            .abs_path
+            .strip_prefix(library_root)
+            .ok()
+            .and_then(|path| PortableRelativePath::from_path(path).ok())
+            .ok_or(NativePreparationError::Integrity)?;
+        let expected = match verification.get(&library.abs_path) {
+            Some(LibraryVerificationIntegrity::Sha1(expected)) => expected.clone(),
+            Some(LibraryVerificationIntegrity::MissingChecksum) => {
+                let (sha1, size) = exact
+                    .get(relative.as_str())
+                    .ok_or(NativePreparationError::Integrity)?;
+                ExpectedIntegrity {
+                    size: Some(*size),
+                    sha1: Some(sha1.clone()),
                 }
-                None => return Err(NativePreparationError::Integrity),
-            };
-            Ok(SelectedNative {
-                library,
-                relative,
-                expected,
-            })
+            }
+            None => return Err(NativePreparationError::Integrity),
+        };
+        Ok(SelectedNative {
+            dispatch: if library.is_native { None } else { dispatch },
+            library,
+            relative,
+            expected,
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Arc::from)
+    };
+    let mut inputs = selected
+        .into_iter()
+        .map(resolve)
+        .collect::<Result<Vec<_>, _>>()?;
+    if inputs.len() < MAX_NATIVE_ENTRIES {
+        inputs.extend(optional.and_then(|lib| resolve(lib).ok()));
+    }
+    Ok(inputs.into())
 }
 
 fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
@@ -927,12 +1001,18 @@ fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
                 source.expected.sha1.as_deref().unwrap_or_default(),
                 source.expected.size.unwrap_or_default(),
                 source.library.name.as_str(),
+                source.dispatch.unwrap_or_default(),
             )
         })
         .collect::<Vec<_>>();
     entries.sort_unstable();
-    for (path, sha1, size, name) in entries {
-        for part in [path.as_bytes(), sha1.as_bytes(), name.as_bytes()] {
+    for (path, sha1, size, name, dispatch) in entries {
+        for part in [
+            path.as_bytes(),
+            sha1.as_bytes(),
+            name.as_bytes(),
+            dispatch.as_bytes(),
+        ] {
             digest.update((part.len() as u64).to_le_bytes());
             digest.update(part);
         }
@@ -947,7 +1027,8 @@ fn plan_native_extraction(
     selected: &[SelectedNative],
     workers: &axial_resource::PhysicalWorkParallelism,
     warming: bool,
-) -> Result<NativeExtraction, NativePreparationError> {
+) -> Result<Option<NativeExtraction>, NativePreparationError> {
+    let (selected, dispatch) = split_sources(selected);
     library
         .validate_read_projection(library_root)
         .map_err(|_| NativePreparationError::Changed)?;
@@ -989,6 +1070,7 @@ fn plan_native_extraction(
     let busy = workers.activity_check();
     let parts = workers.run_ranges(selected.len(), parallelism, |range| {
         let mut part = NativePayload::new(&budget);
+        let mut lwjgl = false;
         let mut manifest = Vec::with_capacity(range.len());
         for index in range {
             if warming && busy() {
@@ -1014,25 +1096,41 @@ fn plan_native_extraction(
             {
                 return Err(NativePreparationError::Integrity);
             }
-            part.extract(bytes, &digest, &input.library.name)?;
+            lwjgl |= part.extract(bytes, &digest, &input.library.name)?
+                && input
+                    .library
+                    .abs_path
+                    .ends_with(axial_minecraft::launch::maven_to_path(&input.library.name));
             manifest.push(NativeManifestSource {
                 path: input.relative.as_str().to_string(),
                 sha1: digest,
                 size: file.size(),
             });
         }
-        Ok((part.files, manifest))
+        Ok((part.files, manifest, lwjgl))
     });
+    let mut paths = NativePaths::default();
     let mut manifest_sources = Vec::with_capacity(selected.len());
     for part in parts {
-        let (files, manifest) = part?;
+        let (files, manifest, lwjgl) = part?;
+        paths.lwjgl |= lwjgl;
         manifest_sources.extend(manifest);
         for (name, bytes) in files.into_values() {
             payload.insert(name, bytes)?;
         }
     }
-    if payload.files.is_empty() {
+    if payload.files.is_empty() && !selected.is_empty() {
         return Err(NativePreparationError::Archive);
+    }
+    if let Some(input) = dispatch
+        && let Ok((source, manifest)) = payload.dispatch(library, input, archive_bytes)
+    {
+        paths.jna = true;
+        manifest_sources.push(manifest);
+        sources.push(source);
+    }
+    if payload.files.is_empty() {
+        return Ok(None);
     }
     let mut files = payload.files.into_values().collect::<Vec<_>>();
     let manifest_files = files
@@ -1060,7 +1158,11 @@ fn plan_native_extraction(
             .revalidate()
             .map_err(|_| NativePreparationError::Changed)?;
     }
-    Ok(NativeExtraction { sources, files })
+    Ok(Some(NativeExtraction {
+        paths,
+        sources,
+        files,
+    }))
 }
 
 #[derive(Default)]
@@ -1095,12 +1197,79 @@ impl<'a> NativePayload<'a> {
         }
     }
 
+    fn dispatch(
+        &mut self,
+        library: &ManagedLibraryOperation,
+        input: &SelectedNative,
+        compressed: u64,
+    ) -> Result<(NativeSource, NativeManifestSource), NativePreparationError> {
+        let path = input.dispatch.ok_or(NativePreparationError::Archive)?;
+        let file = library
+            .observe_file(&input.relative)
+            .map_err(|_| NativePreparationError::Changed)?
+            .ok_or(NativePreparationError::Missing)?;
+        let size = file.size();
+        if size > MAX_NATIVE_ARCHIVE_BYTES.min(MAX_NATIVE_TOTAL_BYTES.saturating_sub(compressed))
+            || input.expected.size.is_some_and(|expected| size != expected)
+        {
+            return Err(NativePreparationError::Limit);
+        }
+        let bytes = file
+            .read_bounded(size)
+            .map_err(|_| NativePreparationError::Changed)?;
+        let sha1 = hex::encode(Sha1::digest(&bytes));
+        if !input
+            .expected
+            .sha1
+            .as_ref()
+            .is_some_and(|digest| sha1.eq_ignore_ascii_case(digest))
+        {
+            return Err(NativePreparationError::Integrity);
+        }
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|_| NativePreparationError::Archive)?;
+        self.budget.entries(archive.len())?;
+        let entry = archive
+            .by_name(path)
+            .map_err(|_| NativePreparationError::Archive)?;
+        if entry.is_dir()
+            || entry.size() == 0
+            || entry
+                .unix_mode()
+                .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000))
+        {
+            return Err(NativePreparationError::Archive);
+        }
+        let name =
+            PortableRelativePath::new_exact(path).map_err(|_| NativePreparationError::Archive)?;
+        self.add(name.file_name(), entry.size(), entry)?;
+        Ok((
+            NativeSource {
+                file,
+                path: input.library.abs_path.clone(),
+                name: input.library.name.clone(),
+            },
+            NativeManifestSource {
+                path: input.relative.as_str().to_owned(),
+                sha1,
+                size,
+            },
+        ))
+    }
+
     fn extract(
         &mut self,
         bytes: Vec<u8>,
         digest: &str,
         name: &str,
-    ) -> Result<(), NativePreparationError> {
+    ) -> Result<bool, NativePreparationError> {
+        let mut lwjgl = false;
+        let name_is_lwjgl = name.starts_with("org.lwjgl:lwjgl:3.") && name.contains(":natives-");
+        let lwjgl_file = format!(
+            "{}lwjgl{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        );
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|_| NativePreparationError::Archive)?;
         let glfw = digest == axial_minecraft::launch::MACOS_GLFW_SHA1;
@@ -1135,9 +1304,11 @@ impl<'a> NativePayload<'a> {
             if glfw && spelling != "glfw-3.3.9.bin.MACOS/lib-x86_64/libglfw.3.dylib" {
                 continue;
             }
+            lwjgl |=
+                entry.size() > 0 && name_is_lwjgl && relative.file_name().as_str() == lwjgl_file;
             self.add(relative.file_name(), entry.size(), entry)?;
         }
-        Ok(())
+        Ok(lwjgl)
     }
 
     fn add(
@@ -1377,6 +1548,109 @@ mod tests {
             .unwrap()
             .unwrap()
         }
+    }
+
+    #[test]
+    fn dispatch_selects_only_the_matching_platform() {
+        let mut env = axial_minecraft::default_environment();
+        for (os, arch, directory, file) in [
+            ("osx", "arm64", "darwin-aarch64", "libjnidispatch.jnilib"),
+            ("osx", "x86_64", "darwin-x86-64", "libjnidispatch.jnilib"),
+            ("linux", "arm64", "linux-aarch64", "libjnidispatch.so"),
+            ("linux", "x86_64", "linux-x86-64", "libjnidispatch.so"),
+            ("windows", "arm64", "win32-aarch64", "jnidispatch.dll"),
+            ("windows", "x86_64", "win32-x86-64", "jnidispatch.dll"),
+        ] {
+            env.os_name = os.into();
+            env.os_arch = arch.into();
+            assert_eq!(
+                dispatch_entry(&env).unwrap(),
+                format!("com/sun/jna/{directory}/{file}")
+            );
+        }
+        env.os_arch = "unknown".into();
+        assert_eq!(dispatch_entry(&env), None);
+    }
+
+    #[tokio::test]
+    async fn dispatch_is_optional_and_bound_to_the_source_archive() {
+        use std::io::Write;
+        let env = axial_minecraft::default_environment();
+        let Some(entry) = dispatch_entry(&env) else {
+            return;
+        };
+        let fixture = NativeFixture::new();
+        let mut version = fixture.version(1);
+        let mut add = |name: &str, file: &str| {
+            let path = axial_minecraft::launch::maven_to_path(name);
+            let absolute = fixture.root.path().join("libraries").join(&path);
+            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            archive
+                .start_file(file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(b"payload").unwrap();
+            let bytes = archive.finish().unwrap().into_inner();
+            std::fs::create_dir_all(absolute.parent().unwrap()).unwrap();
+            std::fs::write(&absolute, &bytes).unwrap();
+            version.libraries.push(serde_json::from_value(serde_json::json!({
+                "name":name, "downloads":{"artifact":{
+                    "path":path.to_str().unwrap().replace('\\', "/"), "sha1":hex::encode(Sha1::digest(&bytes)),
+                    "size":bytes.len(), "url":"https://invalid.example/input.jar"
+                }}
+            })).unwrap());
+            absolute
+        };
+        let jna = add("net.java.dev.jna:jna:5.16.0", entry);
+        let platform = if env.os_name == "osx" {
+            "macos"
+        } else {
+            &env.os_name
+        };
+        let arch = if env.os_arch == "arm64" { "-arm64" } else { "" };
+        add(
+            &format!("org.lwjgl:lwjgl:3.3.3:natives-{platform}{arch}"),
+            &format!(
+                "{}lwjgl{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_SUFFIX
+            ),
+        );
+        let version = Arc::new(version);
+        let prepare = async || {
+            let inputs = NativeInputs::select(None, &version, &env, &Arc::default());
+            prepare_natives(
+                &fixture.authority,
+                fixture.root.path(),
+                inputs,
+                Some(fixture.retention.clone()),
+                NativeUse::Optimized,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        let first = prepare().await;
+        let path = first.path().to_owned();
+        let direct = first.paths().jna
+            && first.paths().lwjgl
+            && std::fs::read(path.join(entry.rsplit('/').next().unwrap())).unwrap() == b"payload";
+        first.settle().unwrap();
+        let next = prepare().await;
+        let reused = next.path() == path;
+        let changed = std::fs::write(&jna, b"changed").is_ok();
+        let valid = next.revalidate().is_ok();
+        next.settle().unwrap();
+        let stock = fixture.prepare(&version).await;
+        let ordinary = !stock.paths().jna && stock.paths().lwjgl && stock.path() != path;
+        stock.settle().unwrap();
+        if changed {
+            let fallback = prepare().await;
+            let skipped = !fallback.paths().jna;
+            fallback.settle().unwrap();
+            assert!(skipped);
+        }
+        fixture.retention.settle_idle().unwrap();
+        assert!(direct && reused && ordinary && valid != changed);
     }
 
     #[tokio::test]
@@ -1858,6 +2132,7 @@ mod tests {
             .unwrap();
         let path = directory.relative_path().join_under(root.path());
         let prepared = NativeTree {
+            paths: NativePaths::default(),
             directory,
             path: path.clone(),
             sources: vec![NativeSource {

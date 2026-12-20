@@ -117,7 +117,11 @@ fn reopens_only_pinned_outputs_and_preserves_original_command() {
 #[test]
 fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
     with_delivery(|root, op, prepared, stock| {
-        let selection = prepared.admit(op, root, stock).unwrap();
+        let selection = prepared
+            .admit(op, root, stock)
+            .unwrap()
+            .with_properties(vec!["-Djna.nounpack=true".into()]);
+        assert_eq!(select(Some(&selection), stock).1[0], "-Djna.nounpack=true");
         let library = root.join("library.jar");
         fs::rename(&library, root.join("old.jar")).unwrap();
         fs::write(&library, "library.jar").unwrap();

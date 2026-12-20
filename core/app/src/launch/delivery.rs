@@ -131,6 +131,7 @@ pub struct Selection {
     original: String,
     classpath: usize,
     value: String,
+    properties: Vec<String>,
 }
 
 impl Prepared {
@@ -203,6 +204,7 @@ impl Prepared {
                 artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
                 classpath: index,
                 value,
+                properties: Vec::new(),
             })
         })
         .ok()?
@@ -214,6 +216,11 @@ impl Prepared {
 }
 
 impl Selection {
+    pub(super) fn with_properties(mut self, properties: Vec<String>) -> Self {
+        self.properties = properties;
+        self
+    }
+
     fn valid(&self) -> bool {
         self.operation
             .observe_validated(|| {
@@ -241,8 +248,11 @@ pub fn select<'a>(
     } else {
         selection.original.len()
     });
-    if stock.len() + usize::from(add_property) > 16_384
-        || stock.iter().map(String::len).sum::<usize>() + extra > 2 << 20
+    if stock.len() + usize::from(add_property) + selection.properties.len() > 16_384
+        || stock.iter().map(String::len).sum::<usize>()
+            + extra
+            + selection.properties.iter().map(String::len).sum::<usize>()
+            > 2 << 20
     {
         return ("original", Cow::Borrowed(stock));
     }
@@ -251,5 +261,6 @@ pub fn select<'a>(
         Backend::Fabric | Backend::Quilt => args.insert(0, selection.value.clone()),
         _ => args[selection.classpath] = selection.value.clone(),
     }
+    args.splice(0..0, selection.properties.iter().cloned());
     (selection.backend.key(), Cow::Owned(args))
 }
