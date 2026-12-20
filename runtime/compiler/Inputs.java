@@ -8,6 +8,8 @@ import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.*;
 
+import net.fabricmc.tinyremapper.TinyRemapper;
+import net.fabricmc.tinyremapper.TinyUtils;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.ClassNode;
 
@@ -45,15 +47,44 @@ final class Inputs {
         if (request.patches.size() + request.libraries.size() > 512) throw new IOException("ARCHIVE_LIMIT");
         List<String> dependencies = new ArrayList<>(), overlays = new ArrayList<>();
         String client = index(root, request.client, Layer.CLIENT);
-        for (FileSpec patch : request.patches) overlays.add(index(root, patch, Layer.PATCH));
-        for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
         String pg = mapping(root, request.official);
         String secondary = mapping(root, request.mappings);
         names = Names.read(namespace, pg, secondary, classes.keySet());
+        if (namespace.equals("intermediary") && names.needsIntermediary(classes.keySet()))
+            intermediary(root, request.client, secondary);
+        for (FileSpec patch : request.patches) overlays.add(index(root, patch, Layer.PATCH));
+        for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
         digests = new Digests(client, overlays, dependencies, digestOf(request.official), digestOf(request.mappings));
         Definition main = classes.get(names.type("net/minecraft/client/main/Main"));
         if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) != java + 44)
             throw new IOException("JAVA_TARGET");
+    }
+
+    // Derive Knot's definitions from the verified client. The game's writable
+    // remap cache is never a compiler input. Guard still compares live bytes.
+    private void intermediary(Path root, FileSpec client, String tiny) throws IOException {
+        var mapping = TinyUtils.createTinyMappingProvider(new BufferedReader(new StringReader(tiny)),
+            "official", "intermediary");
+        var remap = TinyRemapper.newRemapper().withMappings(mapping).rebuildSourceFilenames(true)
+            .threads(Math.min(2, Runtime.getRuntime().availableProcessors())).build();
+        var output = new TreeMap<String, Definition>();
+        try {
+            remap.readInputs(root.resolve(client.path));
+            remap.apply((key, data) -> {
+                synchronized (output) {
+                    if (data.length > CLASS_LIMIT || output.size() >= classes.size() || output.containsKey(key)
+                            || !new ClassReader(data).getClassName().equals(key))
+                        throw new IllegalArgumentException("INVALID_INTERMEDIARY");
+                    output.put(key, new Definition(client.sha256, digest(data), data));
+                }
+            });
+        } finally {
+            remap.finish();
+        }
+        if (output.size() != classes.size()) throw new IOException("INCOMPLETE_INTERMEDIARY");
+        for (var definition : output.values()) charge(definition.bytes.length);
+        classes.clear();
+        classes.putAll(output);
     }
 
     private static String digestOf(FileSpec file) { return file == null ? null : file.sha256; }

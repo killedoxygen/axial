@@ -53,6 +53,11 @@ final class Names {
         return new Names(pg, next, named);
     }
 
+    boolean needsIntermediary(Set<String> types) {
+        String main = "net/minecraft/client/Minecraft";
+        return types.contains(official.map(main)) && !types.contains(type(main));
+    }
+
     String type(String name) { return canonicalClasses ? name : runtime.map(official.map(name)); }
 
     String descriptor(String desc) {

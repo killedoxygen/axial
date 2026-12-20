@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent
 LAB = ROOT.parent / ".run-logs/m2-compiler"
 PINS = {
     "asm": "6f3828a215c920059a5efa2fb55c233d6c54ec5cadca99ce1b1bdd10077c7ddd",
+    "asm-util": "c5ebbbeaf68126af094b42fa4800f59bc4413abd02d95b9aefad722cd257e207",
+    "asm-analysis": "6260bffc8ec008dd1b713702c7994e2c94d188a3da5bef9e87278a16df6a7522",
     "asm-tree": "0f3555096b720b820bbacab0b515589bee0200bee099bda14c561738ae837ba1",
     "asm-commons": "c2319e014ce7199f2b7f7d56d6bb991863168c3f4b6cd6c9f542a4937ef7ef88",
     "gson": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0",
@@ -59,6 +61,12 @@ def tool(name):
 
 
 def dependencies():
+    for artifact, version, expected in [
+        ("mapping-io", "0.7.1", "1419e8ee795ca3cf86f707a6a2f10e613257e9c1ce91a1101602c07b7cff7a48"),
+        ("tiny-remapper", "0.11.2", "37c15670db5da17e6ffccc3fced1456e17c654d37878d1f85a4eef4bda220536"),
+    ]:
+        url = f"https://maven.fabricmc.net/net/fabricmc/{artifact}/{version}/{artifact}-{version}.jar"
+        yield dependency(artifact, url, expected)
     for artifact, expected in PINS.items():
         group, version = (
             ("com/google/code/gson", "2.13.2")
@@ -67,6 +75,12 @@ def dependencies():
         )
         url = f"https://repo.maven.apache.org/maven2/{group}/{artifact}/{version}/{artifact}-{version}.jar"
         yield dependency(artifact, url, expected)
+
+
+def entry(name):
+    info = ZipInfo(name)
+    info.create_system = 3
+    return info
 
 
 def build(libs, test):
@@ -99,7 +113,7 @@ def build(libs, test):
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
             archive.writestr(
-                ZipInfo("META-INF/MANIFEST.MF"),
+                entry("META-INF/MANIFEST.MF"),
                 b"Manifest-Version: 1.0\r\nMain-Class: axial.Compiler\r\n\r\n",
             )
             for lib in libs:
@@ -110,12 +124,12 @@ def build(libs, test):
                             and not name.startswith("META-INF/")
                             and name != "module-info.class"
                         ):
-                            archive.writestr(ZipInfo(name), dependency.read(name))
+                            archive.writestr(entry(name), dependency.read(name))
             for file in sorted(classes.rglob("*.class")):
                 if file == classes / "com/mojang/text2speech/Narrator.class":
                     continue
                 archive.writestr(
-                    ZipInfo(file.relative_to(classes).as_posix()), file.read_bytes()
+                    entry(file.relative_to(classes).as_posix()), file.read_bytes()
                 )
         if test:
             tests = Path(tmp) / "tests"
@@ -141,14 +155,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["build", "test", "inspect", "compile", "verify"],
+        choices=["bundle", "build", "test", "inspect", "compile", "verify"],
         default="test",
     )
     parser.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     jar = LAB / "compiler.jar"
-    if args.command in ("build", "test"):
-        build(list(dependencies()), args.command == "test")
+    if args.command in ("build", "test", "bundle"):
+        build(list(dependencies()), args.command != "build")
+        if args.command == "bundle":
+            expected = (ROOT / "compiler.sha256").read_text().strip()
+            if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+                raise ValueError("Compiler bundle differs from the release pin")
+            print(jar)
     else:
         sources = [
             ROOT / "build.py",

@@ -31,7 +31,7 @@ jobs:
           package-manager-cache: false
       - run: sudo apt-get -o Acquire::Retries=3 install -y minisign
       - name: Test offline Minecraft compiler
-        run: JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py test
+        run: JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
       - name: Test release rejection and evidence behavior
         run: node --test scripts/release/*.test.mjs acceptance/native/*.test.mjs 2>&1 | tail -n 70
 
@@ -177,6 +177,10 @@ jobs:
       - *node
       - *pnpm
       - *install
+      - name: Stage the verified compiler for desktop and API
+        run: |
+          JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
+          echo "AXIAL_RUNTIME_COMPILER=$PWD/.run-logs/m2-compiler/compiler.jar" >> "$GITHUB_ENV"
       - name: Build and verify the interface embedded by the API
         run: |
           pnpm --dir frontend run build
