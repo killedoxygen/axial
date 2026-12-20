@@ -8,11 +8,11 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 | `apps/api` | Authenticated loopback HTTP API; thin adapters over `core/app`. Also runs headless (`task dev:api`). |
 | `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `composition`, `accounts`, `settings`, ...). Owns SQLite state, OS-keyring credentials, operation recovery and the public wire types. |
 | `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, managed game-file publication. |
-| `runtime` | Optional in-process game integration. The launch planner selects verified profiles. Java adapters bind shared features to specific game classes. |
+| `runtime` | Reserved for the [planned compatibility compiler](RUNTIME.md). Production launches currently use the installed client or loader. |
 | `core/fs` | Capability-scoped filesystem: root/lease admission, staged writes, atomic promotion, observation windows and crash-recoverable file effects. |
 | `core/resource` | Process-wide physical work admission (worker and I/O budgets). |
 | `frontend` | Preact interface. `frontend/src/generated` holds wire types generated from `core/app` (`task contracts:generate`). |
-| `acceptance` | Fixtures and fake providers used by integration tests. |
+| `acceptance` | Integration fixtures, fake providers, and [launcher and game benchmarks](../acceptance/bench/README.md). |
 | `scripts` | Build, release, dependency-policy and asset-provenance tooling. |
 
 ## Key rules
