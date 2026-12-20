@@ -171,6 +171,8 @@ final class Gameplay {
         var unchecked = method("PalettedContainer.getAndSetUnchecked", signature);
         var acquire = method("PalettedContainer.acquire");
         var release = method("PalettedContainer.release");
+        sweep(value);
+        if (hits != 0) throw new AssertionError("contacts in empty section");
         int previous = 1;
         for (int size : new int[]{1, 2, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 601}) {
             for (int i = previous; i < size; i++) {
@@ -221,6 +223,10 @@ final class Gameplay {
         Class<?> view = type("CollisionGetter");
         Method read = method("LevelChunkSection.getBlockState", int.class, int.class, int.class);
         Method fluid = method("LevelChunkSection.getFluidState", int.class, int.class, int.class);
+        Method clear = method("CollisionGetter.noCollision", type("Entity"), box);
+        Method entities = method("CollisionGetter.getEntityCollisions", type("Entity"), box);
+        var occupants = new ArrayList<Object>();
+        Object solid = method("Shapes.block").invoke(null);
         Method getChunk = method("CollisionGetter.getChunkForCollisions", int.class, int.class);
         Method getState = method("BlockGetter.getBlockState", pos), getFluid = method("BlockGetter.getFluidState", pos);
         var x = method("Vec3i.getX");
@@ -228,6 +234,7 @@ final class Gameplay {
         var z = method("Vec3i.getZ");
         Object level = Proxy.newProxyInstance(view.getClassLoader(), new Class<?>[]{view}, (proxy, call, args) -> {
             if (call.isDefault()) return InvocationHandler.invokeDefault(proxy, call, args);
+            if (call.equals(entities)) return occupants;
             if (call.equals(getChunk)) return proxy;
             if (call.equals(getState) || call.equals(getFluid))
                 return (call.equals(getState) ? read : fluid).invoke(section, (int) x.invoke(args[0]) & 15, (int) y.invoke(args[0]) & 15, (int) z.invoke(args[0]) & 15);
@@ -244,7 +251,14 @@ final class Gameplay {
         for (int i = 0; i < 80; i++) {
             double u = (i * 13 & 15) - 0.3, v = i * 7 & 15, w = i * 5 & 15;
             Object bounds = cube.newInstance(u, v, w, u + 0.6, v + 1.8, w + 0.6);
+            boolean free = (boolean) clear.invoke(level, null, bounds);
+            out.writeBoolean(free);
+            occupants.add(solid);
+            if ((boolean) clear.invoke(level, null, bounds)) throw new AssertionError("ignored entity collision");
+            occupants.clear();
             var iterator = (Iterator<?>) collisions.newInstance(level, null, bounds, i % 3 == 0, collect);
+            if (i % 3 != 0 && iterator.hasNext() == free)
+                throw new AssertionError("inconsistent block contact");
             while (iterator.hasNext()) {
                 registry.bounds(out, iterator.next());
                 hits++;

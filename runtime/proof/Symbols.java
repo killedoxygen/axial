@@ -86,7 +86,10 @@ public final class Symbols {
         member(view, "getChunkForCollisions", "(II)" + ref(getter));
         member(getter, "getBlockState", "(" + pos + ")" + ref(state));
         type(level + "BlockCollisions");
-        type("world/entity/Entity");
+        String contact = "(" + ref(type("world/entity/Entity")) + box + ")";
+        member(view, "noCollision", contact + "Z");
+        member(view, "getEntityCollisions", contact + "Ljava/util/List;");
+        member(query, "block", "()" + ref(shape));
         String section = type(chunk + "LevelChunkSection");
         member(section, "getBlockState", "(III)" + ref(state));
         String fluid = ref(type(level + "material/FluidState"));
