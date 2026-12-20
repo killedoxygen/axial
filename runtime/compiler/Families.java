@@ -65,7 +65,9 @@ final class Families {
         new Family("parent_chains", List.of(), Models::parents),
         new Family("culled_faces", List.of(), Models::faces),
         new Family("palette_storage", List.of(), Families::palettes),
-        new Family("collision_queries", List.of(), Families::collisions)
+        new Family("collision_queries", List.of(), Families::collisions),
+        new Family("voxel_motion", List.of(), Families::motion),
+        new Family("block_traversal", List.of(), Families::traversal)
     );
 
     static String ref(String name) { return "L" + name + ";"; }
@@ -185,6 +187,9 @@ final class Families {
         c.implementation(container, readOnly, "get", PUBLIC, "(III)" + OBJECT);
         c.method(container, "set", PUBLIC, "(III" + OBJECT + ")V");
         c.method(container, "getAndSet", PUBLIC, "(III" + OBJECT + ")" + OBJECT);
+        c.method(container, "getAndSetUnchecked", PUBLIC, "(III" + OBJECT + ")" + OBJECT);
+        c.method(container, "copy", PUBLIC, "()" + ref(container));
+        c.implementation(container, readOnly, "recreate", PUBLIC, "()" + ref(container));
         c.method(container, "read", PUBLIC, "(" + buffer + ")V");
         c.implementation(container, readOnly, "write", PUBLIC, "(" + buffer + ")V");
         String params = (separate ? "" : id) + ref(layout);
@@ -207,24 +212,74 @@ final class Families {
             c.implementation(UTIL + kind, storage, "set", PUBLIC, "(II)V");
             c.implementation(UTIL + kind, storage, "unpack", PUBLIC, "([I)V");
         }
+        new Methods(c, container)
+            .type("Strategy", layout)
+            .type("Data", container + "$Data")
+            .type("CountConsumer", container + "$CountConsumer")
+            .type("Packed", readOnly + "$PackedData")
+            .type("IdMap", MC + "core/IdMap")
+            .types(UTIL, "BitStorage", "SimpleBitStorage", "ZeroBitStorage")
+            .types(CHUNK, "Palette", "PaletteResize", "SingleValuePalette", "LinearPalette", "HashMapPalette", "Configuration")
+            .declared("SimpleBitStorage", "getRaw", storage)
+            .declared("HashMapPalette", "idFor", palette)
+            .declared("HashMapPalette", "getSize", palette)
+            .declared("Storage", "onResize", CHUNK + "PaletteResize")
+            .declared("Storage", "maybeHas", readOnly)
+            .declared("Storage", "getAll", readOnly)
+            .declared("Storage", "count", readOnly)
+            .declared("Storage", "pack", readOnly)
+            .bind("Storage", separate ? "strategy" : "registry");
         return separate ? "standalone_strategy" : "registry_strategy";
     }
 
-    private static String collisions(Contracts c) {
-        String voxel = SHAPES + "VoxelShape", shapes = SHAPES + "Shapes", query = LEVEL + "BlockCollisions";
-        String box = ref(MC + "world/phys/AABB"), axis = ref(MC + "core/Direction$Axis");
-        c.owner(query);
-        c.owner(shapes, PUBLIC | ACC_FINAL);
-        c.hierarchy(shapes, "java/lang/Object");
-        c.hierarchy(query, "com/google/common/collect/AbstractIterator");
-        c.method(query, "computeNext", ACC_PROTECTED, "()" + OBJECT);
-        c.method(LEVEL + "CollisionGetter", "getBlockCollisions", PUBLIC,
-            "(" + ref(MC + "world/entity/Entity") + box + ")Ljava/lang/Iterable;");
-        c.method(shapes, "joinUnoptimized", PUBLIC | STATIC,
-            "(" + ref(voxel) + ref(voxel) + ref(SHAPES + "BooleanOp") + ")" + ref(voxel));
-        c.method(shapes, "collide", PUBLIC | STATIC, "(" + axis + box + "Ljava/lang/Iterable;D)D");
-        c.method(voxel, "collide", PUBLIC, "(" + axis + box + "D)D");
+    private static Methods shapes(Contracts c, String owner) {
+        return new Methods(c, owner)
+            .types(SHAPES, "VoxelShape", "CubeVoxelShape", "ArrayVoxelShape", "SliceShape", "DiscreteVoxelShape",
+                "BitSetDiscreteVoxelShape", "BooleanOp", "CollisionContext")
+            .types(MC + "core/", "Direction", "AxisCycle")
+            .type("Axis", MC + "core/Direction$Axis")
+            .type("AxisDirection", MC + "core/Direction$AxisDirection")
+            .type("AABB", MC + "world/phys/AABB");
+    }
+
+    private static String motion(Contracts c) {
+        String voxel = SHAPES + "VoxelShape";
+        c.owner(voxel, PUBLIC | ACC_ABSTRACT);
         c.method(voxel, "toAabbs", PUBLIC, "()Ljava/util/List;");
-        return "voxel_iterator";
+        shapes(c, voxel).bind("VoxelShape", "");
+        return "axis_sweep";
+    }
+
+    private static String collisions(Contracts c) {
+        String owner = SHAPES + "Shapes", shape = ref(SHAPES + "VoxelShape");
+        var type = c.owner(owner, PUBLIC | ACC_FINAL);
+        c.hierarchy(owner, "java/lang/Object");
+        var face = c.names.symbol(owner, "blockOccludes", "(" + shape + shape + ref(MC + "core/Direction") + ")Z");
+        boolean standard = type.methods.stream().anyMatch(m -> m.name.equals(face.name()) && m.desc.equals(face.descriptor()));
+        shapes(c, owner).declared("BitSetDiscreteVoxelShape", "fill", SHAPES + "DiscreteVoxelShape")
+            .bind("Queries", standard ? "standard" : "alternate");
+        return "aligned_grid";
+    }
+
+    private static String traversal(Contracts c) {
+        String owner = LEVEL + "BlockCollisions", base = LEVEL + "block/state/BlockBehaviour$BlockStateBase";
+        c.owner(owner);
+        c.hierarchy(owner, "com/google/common/collect/AbstractIterator");
+        var next = c.method(owner, "computeNext", ACC_PROTECTED, "()" + OBJECT);
+        boolean context = Contracts.calls(c.body(owner, next)).stream()
+            .anyMatch(call -> call.owner().equals(c.names.type(SHAPES + "CollisionContext")));
+        shapes(c, owner)
+            .type("Queries", SHAPES + "Shapes")
+            .types(LEVEL, "BlockGetter", "CollisionGetter")
+            .types(LEVEL + "block/", "Blocks", "Block")
+            .type("BlockState", LEVEL + "block/state/BlockState")
+            .types(MC + "core/", "Vec3i", "BlockPos", "Cursor3D")
+            .type("MutableBlockPos", MC + "core/BlockPos$MutableBlockPos")
+            .declared("BlockState", "isSuffocating", base)
+            .declared("BlockState", "hasLargeCollisionShape", base)
+            .declared("BlockState", "getCollisionShape", base)
+            .declared("BlockState", "is", context ? MC + "core/TypedInstance" : base)
+            .bind("Traversal", context ? "context" : "state");
+        return context ? "context_collision" : "state_collision";
     }
 }

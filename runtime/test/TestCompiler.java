@@ -199,7 +199,55 @@ public final class TestCompiler {
         System.out.println("Compiler checks passed: " + checks);
     }
 
+    private static void visibility() {
+        var caller = new org.objectweb.asm.tree.ClassNode();
+        var source = new org.objectweb.asm.tree.ClassNode();
+        caller.name = "level/Traversal";
+        source.name = "shapes/Voxel";
+        Methods.accessible(caller, source, ACC_PUBLIC, "min");
+        for (int flags : new int[]{ACC_PRIVATE, ACC_PROTECTED, 0}) {
+            try {
+                Methods.accessible(caller, source, flags, "shape");
+                throw new AssertionError("inaccessible shape");
+            } catch (Refused refusal) {
+                assert refusal.reason.code() == Reason.ACCESS;
+            }
+        }
+        caller.name = "shapes/Queries";
+        Methods.accessible(caller, source, ACC_PROTECTED, "shape");
+        source.nestHostClass = caller.name;
+        caller.nestMembers = List.of(source.name);
+        Methods.accessible(caller, source, ACC_PRIVATE, "data");
+    }
+
+    private static void packing() {
+        var random = new Random(91262);
+        for (int size : new int[]{1, 63, 64, 65, 4096}) {
+            for (int bits = 1; bits <= 8; bits++) {
+                int lanes = 64 / bits;
+                long[] input = new long[(size + lanes - 1) / lanes];
+                int[] cells = new int[size];
+                for (int i = 0; i < size; i++) {
+                    cells[i] = random.nextInt(1 << bits);
+                    input[i / lanes] |= (long) cells[i] << (bits * (i % lanes));
+                }
+                for (int width = 1; width <= 12; width++) {
+                    int[] translation = new int[1 << bits];
+                    int bound = 1 << width;
+                    Arrays.setAll(translation, i -> random.nextInt(bound) + 1);
+                    int perWord = 64 / width;
+                    long[] expected = new long[(size + perWord - 1) / perWord];
+                    for (int i = 0; i < size; i++)
+                        expected[i / perWord] |= (long) (translation[cells[i]] - 1) << (width * (i % perWord));
+                    assert Arrays.equals(expected, axial.runtime.Packing.encode(input, size, bits, translation, width));
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
+        visibility();
+        packing();
         axial.link.TestMembers.run();
         axial.runtime.TestPreparation.verify();
         new TestCompiler(Path.of(args[0])).test();
