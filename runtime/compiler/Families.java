@@ -38,7 +38,12 @@ final class Families {
 
     static final List<Family> ALL = List.of(
         new Family("entry_bootstrap", List.of(), Families::entry),
+        new Family("wall_geometry", List.of("entry_bootstrap"), Geometry::walls),
+        new Family("center_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$2")),
+        new Family("rigid_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$3")),
         new Family("initial_reload", List.of(), InitialReload::resolve),
+        new Family("splash_exit", List.of(), Presentation::splash),
+        new Family("initial_title", List.of("splash_exit"), Presentation::title),
         new Family("state_construction", List.of(), StateLink::resolve, StateLink::emit),
         new Family("resources_and_models", List.of(), Families::resources),
         new Family("preparation_cache", List.of(), Recipes::reload),
@@ -47,6 +52,7 @@ final class Families {
         new Family("archive_index", List.of(), Resources::archives),
         new Family("texture_io", List.of(), Resources::textures),
         new Family("cutout_coverage", List.of(), Resources::cutout),
+        new Family("shader_stages", List.of("preparation_cache"), Resources::stages),
         new Family("glyph_warmup", List.of(), Resources::fonts),
         new Family("unihex", List.of(), Resources::glyphs),
         new Family("model_recipes", List.of("resource_readers", "pack_paths", "preparation_cache"), Recipes::models),
@@ -65,8 +71,41 @@ final class Families {
         String main = CLIENT + "main/Main", boot = MC + "server/Bootstrap";
         c.hierarchy(main, "java/lang/Object");
         var entry = c.method(main, "main", PUBLIC | STATIC, "([Ljava/lang/String;)V");
-        c.calls(main, entry, boot, c.method(boot, "bootStrap", PUBLIC | STATIC, "()V"));
+        var bootstrap = c.method(boot, "bootStrap", PUBLIC | STATIC, "()V");
+        c.calls(main, entry, boot, bootstrap);
+        var owner = c.replace(main);
+        var body = Resources.method(owner, entry);
+        int calls = 0;
+        for (var method : owner.methods) {
+            if (method != body && (method.access & ACC_SYNTHETIC) == 0) continue;
+            for (var node : method.instructions.toArray()) {
+                if (node instanceof MethodInsnNode call && call.owner.equals(c.names.type(boot))
+                        && call.name.equals(bootstrap.name()) && call.desc.equals(bootstrap.descriptor())
+                        && call.getOpcode() == INVOKESTATIC) {
+                    Geometry.wrap(method.instructions, call, "bootstrap", "");
+                    calls++;
+                }
+            }
+        }
+        Resources.expect(calls == 1, main);
+        var code = body.instructions;
+        var report = "net/minecraft/CrashReport";
+        var preload = c.names.symbol(report, "preload", "()V");
+        for (var node : code.toArray()) {
+            if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC
+                    || !call.owner.equals(c.names.type(report)) || !call.name.equals(preload.name())
+                    || !call.desc.equals("()V")) continue;
+            c.method(report, "preload", PUBLIC | STATIC, "()V");
+            var warm = List.of(LEVEL + "block/Blocks", MC + "world/item/Items", LEVEL + "block/Block",
+                LEVEL + "block/state/StateDefinition", MC + "world/entity/EntityType").stream()
+                    .map(c.names::type).filter(n -> c.inputs.definition(n) != null)
+                    .map(n -> n.replace('/', '.')).toList();
+            code.insertBefore(call, new LdcInsnNode(new Handle(H_INVOKESTATIC, call.owner, call.name, call.desc, false)));
+            code.insertBefore(call, new LdcInsnNode(String.join(",", warm)));
+            code.set(call, Resources.helper("Startup", "preload", "(" + Resources.HANDLE + "Ljava/lang/String;)V"));
+        }
         String nativeBoot = "com/mojang/blaze3d/platform/NativeLibrariesBootstrap";
+        if (c.inputs.definition(nativeBoot) == null) return "registry";
         var load = c.method(nativeBoot, "loadLibraries", PUBLIC | STATIC, "()V");
         c.calls(main, entry, nativeBoot, load);
         String types = UTIL + "datafix/DataFixTypes";
@@ -74,7 +113,6 @@ final class Families {
         c.reads(main, entry, types, field);
         String fixers = UTIL + "datafix/DataFixers";
         c.calls(main, entry, fixers, c.method(fixers, "optimize", PUBLIC | STATIC, "(Ljava/util/Set;)" + FUTURE));
-        var code = Resources.method(c.replace(main), entry).instructions;
         int stage = 0;
         for (var node : code.toArray()) {
             if (node instanceof MethodInsnNode call && call.owner.equals(nativeBoot)

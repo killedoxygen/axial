@@ -28,7 +28,15 @@ public final class Preparation {
         }
     }
 
+    private Shaders shaders;
+
+    synchronized Shaders shaders(Object compiler, Object source, Object device) {
+        if (shaders == null) shaders = new Shaders(compiler, source, device);
+        return shaders;
+    }
+
     private void report() {
+        if (PROFILE && shaders != null) System.err.println("Axial shader hits=" + shaders.hits());
         if (PROFILE) for (Kind kind : Kind.values()) {
             int[] row = samples[kind.ordinal()];
             System.err.println("Axial preparation " + kind + " hits=" + row[0] + " misses=" + row[1]);

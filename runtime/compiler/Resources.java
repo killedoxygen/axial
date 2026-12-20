@@ -28,6 +28,35 @@ final class Resources {
         return new MethodInsnNode(INVOKESTATIC, "axial/runtime/" + owner, name, desc, false);
     }
 
+    static String stages(Contracts c) {
+        String pipeline = "com/mojang/blaze3d/pipeline/";
+        String compiler = pipeline + "GlslCompiler", memory = "org/lwjgl/system/MemoryUtil";
+        String renderer = "net/minecraft/client/renderer/";
+        String buffer = "Ljava/nio/ByteBuffer;", object = "Ljava/lang/Object;", string = "Ljava/lang/String;";
+        var builder = c.replace(pipeline + "PipelineBuilder");
+        c.type(renderer + "ShaderManager$Configs");
+        var allocate = c.method(memory, "memCalloc", ACC_PUBLIC | ACC_STATIC, "(I)" + buffer);
+        var compile = c.method(compiler, "compileToSpv", ACC_PUBLIC, "(" + string.repeat(2)
+            + "Lcom/mojang/renderpearl/api/pipeline/ShaderType;L" + renderer + "ShaderDefines;L"
+            + pipeline + "ShaderSource;Lcom/mojang/renderpearl/api/device/DeviceInfo;)" + buffer);
+        int stages = 0;
+        for (var method : builder.methods) {
+            var code = method.instructions;
+            for (var node : code.toArray()) {
+                if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKEVIRTUAL
+                        || !call.owner.equals(compiler) || !call.name.equals(compile.name())
+                        || !call.desc.equals(compile.descriptor())) continue;
+                code.insertBefore(call, new LdcInsnNode(new Handle(H_INVOKEVIRTUAL, compiler, call.name, call.desc, false)));
+                code.insertBefore(call, new LdcInsnNode(new Handle(H_INVOKESTATIC, memory, allocate.name(), allocate.descriptor(), false)));
+                code.set(call, helper("Shaders", "compile", "(" + object + string.repeat(2) + object.repeat(4)
+                    + HANDLE.repeat(2) + ")" + buffer));
+                stages++;
+            }
+        }
+        expect(stages == 1, compiler);
+        return "pristine_spirv";
+    }
+
     static String reader(Contracts c) {
         String owner = PACK + "resources/Resource";
         var type = c.replace(owner);

@@ -9,6 +9,24 @@ import java.util.concurrent.FutureTask;
 public final class Startup {
     private static final ThreadLocal<Throwable> failure = new ThreadLocal<>();
 
+    // Loading definitions is side-effect free only under the stock application
+    // loader. Leave the report, memory reserve and all initializers on their owner.
+    public static void preload(MethodHandle original, String names) throws Throwable {
+        ClassLoader loader = Startup.class.getClassLoader();
+        if (loader != ClassLoader.getSystemClassLoader() || Runtime.getRuntime().availableProcessors() < 2) {
+            original.invokeExact();
+            return;
+        }
+        overlap(original, () -> {
+            for (String name : names.split(",")) {
+                try { Class.forName(name, false, loader); }
+                catch (ClassNotFoundException | LinkageError | SecurityException unavailable) { break; }
+            }
+            return null;
+        });
+        failure.remove();
+    }
+
     public static void load(MethodHandle original) throws Throwable {
         if (Runtime.getRuntime().availableProcessors() < 2) {
             original.invokeExact();
@@ -25,7 +43,7 @@ public final class Startup {
         FutureTask<Void> job = new FutureTask<>(prepare);
         Thread worker;
         try {
-            worker = new Thread(job, "Prepare data fixers");
+            worker = new Thread(job, "Prepare startup classes");
             worker.start();
         } catch (SecurityException | OutOfMemoryError unavailable) {
             original.invokeExact();

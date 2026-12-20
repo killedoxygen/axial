@@ -2,6 +2,7 @@ package axial.runtime;
 
 import java.io.*;
 import java.lang.invoke.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -120,6 +121,55 @@ public final class TestPreparation {
         }
     }
 
+    private static CallSite support;
+    private static MethodHandle comparison;
+
+    private static void abortBootstrap() throws Throwable {
+        support = Geometry.support(MethodHandles.lookup(), "support", comparison.type(), comparison);
+        var test = support.dynamicInvoker();
+        Object face = new Object(), mask = new Object(), op = new Object();
+        assert (boolean) test.invokeExact(face, mask, op);
+        assert (boolean) test.invokeExact(face, mask, op);
+        assert !(boolean) test.invokeExact(face, new Object(), op);
+        throw new EOFException();
+    }
+
+    private static void geometry() throws Throwable {
+        var once = new AtomicBoolean(true);
+        var change = MethodHandles.lookup().findVirtual(AtomicBoolean.class, "getAndSet",
+            MethodType.methodType(boolean.class, boolean.class)).bindTo(once);
+        comparison = MethodHandles.dropArguments(MethodHandles.insertArguments(change, 0, false),
+            0, Object.class, Object.class, Object.class);
+        try {
+            Geometry.bootstrap(MethodHandles.lookup().findStatic(TestPreparation.class, "abortBootstrap",
+                MethodType.methodType(void.class)));
+            throw new AssertionError();
+        } catch (EOFException expected) {
+            assert !once.get() && support.getTarget() == comparison;
+        }
+    }
+
+    private static void shaders() throws Throwable {
+        var compiler = new Object();
+        var device = new Object();
+        var source = new net.minecraft.client.renderer.ShaderManager.Configs();
+        var allocate = MethodHandles.lookup().findStatic(ByteBuffer.class, "allocate",
+            MethodType.methodType(ByteBuffer.class, int.class));
+        var pristine = ByteBuffer.wrap(new byte[]{1, 2, 3});
+        var original = MethodHandles.dropArguments(MethodHandles.constant(ByteBuffer.class, pristine),
+            0, Collections.nCopies(7, Object.class));
+        Preparation.active = new Preparation();
+        var first = Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate);
+        first.put(0, (byte) 4);
+        var second = Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate);
+        assert first != second && second.get(0) == 1;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", source, new Object(), original, allocate) == first;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", new Object(), device, original, allocate) == first;
+        assert Shaders.compile(compiler, "id", "other", 1, "options", source, device, original, allocate) == first;
+        Preparation.active = null;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate) == first;
+    }
+
     public static void verify() throws Throwable {
         exchange();
         glyphs();
@@ -127,6 +177,14 @@ public final class TestPreparation {
         readers();
         providers();
         overlap();
+        geometry();
+        shaders();
+        assert !Presentation.complete(true);
+        assert Presentation.title(2000f) == 2000f;
+        assert Presentation.complete(false);
+        assert Presentation.title(2000f) == 200f;
+        assert !Presentation.complete(false);
+        assert Presentation.exit(false) == 1000f;
         System.out.println("Preparation checks passed");
     }
 }
