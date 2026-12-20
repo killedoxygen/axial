@@ -1,4 +1,4 @@
-"""Read the two pinned Apple Silicon materializations in an isolated Axial test library."""
+"""Read the pinned Apple Silicon materializations in an isolated Axial test library."""
 
 import hashlib
 import json
@@ -12,6 +12,14 @@ PROFILE = Path.cwd() / ".run-logs/rc-matrix/test-games"
 ASSETS = PROFILE / "assets"
 LIBS = PROFILE / "libraries"
 FIXTURES = {
+    "forge": (
+        "47.4.28",
+        "33c2edd8cc305817c06f1dec2dc1afc03197286c730df39ad2e4ec2975f64862",
+    ),
+    "quilt": (
+        "0.30.2",
+        "0da8677dc5c8930eb2b51b4faf41f63e2de67d91424c27674c97a50eedc26f2b",
+    ),
     "fabric": (
         "0.20.1",
         "8226338d9dc3d5d516bf471856c38f12fb637a07445a86fe47aadca7b7ea4ae9",

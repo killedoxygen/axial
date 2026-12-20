@@ -1,0 +1,168 @@
+"""Reproduce the state proof locally with caller-provided verified archives and JVM."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+from zipfile import ZipFile
+
+from build import LAB, ROOT, dependencies, tool
+
+
+def prepare(request, output):
+    output.mkdir()
+    cp = os.pathsep.join([str(LAB / "compiler.jar"), *dependencies()])
+    probe = output / "probe"
+    for src, release in (("Symbols", 21), ("Registry", 17)):
+        subprocess.run(
+            [
+                tool("javac"),
+                "-proc:none",
+                "--release",
+                str(release),
+                "-cp",
+                cp,
+                "-d",
+                probe,
+                ROOT / "proof" / (src + ".java"),
+            ],
+            check=True,
+        )
+
+    def compiler(*args):
+        subprocess.run(
+            [tool("java"), "-Xmx1536m", "-cp", cp, "axial.Compiler", *args], check=True
+        )
+
+    first, second = output / "first", output / "second"
+    for dest in (first, second):
+        compiler("compile", request, dest)
+    compiler("verify", request, first)
+    a, b = (path / "manifest.json" for path in (first, second))
+    if a.read_bytes() != b.read_bytes():
+        raise ValueError("Non-deterministic manifest")
+    manifest = json.loads(a.read_bytes())
+    if not manifest["emitted"]:
+        raise ValueError("State construction refused")
+    for owner, entry in manifest["emitted"].items():
+        name = "classes/" + owner + ".class"
+        data = (first / name).read_bytes()
+        if (
+            data != (second / name).read_bytes()
+            or hashlib.sha256(data).hexdigest() != entry["sha256"]
+        ):
+            raise ValueError("Non-deterministic class")
+        if (
+            int.from_bytes(data[6:8], "big") != 44 + manifest["javaTarget"]
+            or b"schema/" in data
+        ):
+            raise ValueError("Bad class version or unresolved symbol")
+    with (output / "names.properties").open("xb") as file:
+        subprocess.run(
+            [
+                tool("java"),
+                "-Xmx1536m",
+                "-cp",
+                os.pathsep.join([str(probe), cp]),
+                "axial.Symbols",
+                request,
+            ],
+            stdout=file,
+            check=True,
+        )
+
+
+def fixture(source, target, classes):
+    """Assemble a disposable test fixture. Never write into or mix packages with the original."""
+    replaced = set()
+    with ZipFile(source) as jar, ZipFile(target, "x") as trial:
+        for item in jar.infolist():
+            name = item.filename
+            if name.upper().startswith("META-INF/") and name.upper().endswith(
+                (".RSA", ".DSA", ".EC", ".SF")
+            ):
+                continue
+            if name in classes:
+                trial.writestr(item, classes[name])
+                replaced.add(name)
+            else:
+                trial.writestr(item, jar.read(item))
+    if replaced != classes.keys():
+        raise ValueError("Class missing from fixture")
+
+
+def compare(output, launch):
+    results = []
+    for arm in ("stock", "linked"):
+        work = output / arm
+        work.mkdir()
+        (work / "names.properties").write_bytes(
+            (output / "names.properties").read_bytes()
+        )
+        launch(work, arm == "linked")
+        results.append((work / "registry.txt").read_bytes())
+        print(arm, results[-1].decode().strip(), flush=True)
+    if results[0] != results[1]:
+        raise ValueError("Registry mismatch")
+
+
+def offline(request, output, java):
+    config = json.loads(request.read_bytes())
+    if config["patches"]:
+        raise ValueError(
+            "Patched clients require their loader's registry initialization"
+        )
+    original = request.parent / config["client"]["path"]
+    probe = output / "probe"
+    root = output / "first/classes"
+    trial = output / "trial.jar"
+    fixture(
+        original,
+        trial,
+        {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*.class")},
+    )
+    libs = [request.parent / spec["path"] for spec in config["libraries"]]
+
+    def launch(work, linked):
+        cp = os.pathsep.join(map(str, [probe, trial if linked else original, *libs]))
+        with (work / "probe.log").open("xb") as log:
+            subprocess.run(
+                [
+                    java,
+                    "-Xverify:all",
+                    "-Xmx1536m",
+                    "-XX:ActiveProcessorCount=2",
+                    f"-Dtarget={config['java']}",
+                    f"-Dlinked={str(linked).lower()}",
+                    "-cp",
+                    cp,
+                    "proof.Registry",
+                ],
+                cwd=work,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+                timeout=120,
+            )
+
+    try:
+        compare(output, launch)
+    finally:
+        trial.unlink()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("request", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--java",
+        type=Path,
+        help="run standalone registry comparison with this target JVM",
+    )
+    args = parser.parse_args()
+    prepare(args.request.resolve(), args.output.resolve())
+    if args.java:
+        offline(args.request.resolve(), args.output.resolve(), args.java.resolve())

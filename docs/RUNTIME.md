@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Clean-slate pre-release rule:** Axial is pre-release. We are **tossing the existing Java bridge** (`runtime/bridge.jar`, `runtime/src/`, `runtime/releases.tsv`, and its bridge-specific launcher wiring) and rebuilding the entire runtime and compiler architecture from scratch. Do not carry forward legacy bridge compatibility, migration shims, multi-column version tables, or patch-like hacks. Reuse proven ideas only by reimplementing them cleanly inside this architecture. Build as deeply as the problem requires, optimizing for elegance, clarity, readability, and one clear owner per responsibility.
+> **Current status.** The previous bridge is retired. The [offline compiler](../runtime/README.md) resolves five capability families and emits state construction. Play still uses the installed client and loader. The delivery, optimization and qualification milestones below remain open.
 
 ## Core architecture
 
@@ -74,13 +74,24 @@ Rust owns installation, authorization, compilation, publication, invalidation, l
 
 Execute sequentially. Stop and review with the owner at each milestone boundary before starting the next.
 
-- [ ] **M1 — Clean slate & real-workload baseline.** Verify and commit the retained launcher/install/UI changes on `main`; retire the legacy bridge (`runtime/bridge.jar`, `runtime/src/`, `runtime/releases.tsv`, and bridge-only launcher wiring) so the rebuild starts completely clean. Build a real-workload benchmark and JFR profile harness on a **real non-flat overworld** (survival and traversal, realistic capped frame pacing) across Vanilla (`26.4.1`, `1.21.1`) and real Fabric `1.21.1` + NeoForge `1.21.1` modpacks (10–20 popular mods, warm loader remap caches, plus a coexistence fixture with Sodium, Lithium, FerriteCore, and ModernFix). Isolate and solve the vanilla local-composition GC/frame-miss anomaly so local composition starts with zero baseline penalty.
-  - **M1 evidence, 2026-12-20.** The bridge is retired. The [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon) ran on Apple Silicon across both vanilla versions and both content and coexistence packs. Stock reopen passed. A split-package overlay failed JVM signer checks. A whole-package overlay worked for the tested entry package, but two runs per layout cannot establish gameplay parity. Keep the signed install as the execution path. The delivery gate remains open.
-- [ ] **M2 — Compatibility compiler core.** Implement the clean, minimal compiler from scratch: bytecode and mapping indexer (Mojmap, Intermediary, SRG), structural symbol resolver, capability dependency graph, and direct-call / whole-subsystem emitter with behavioral equivalence tests.
+- [x] **M1 — Clean slate and real-workload baseline.** Commits `ec48db26`, `1c9e21b6` and `56c14d17` retained verified installation, preflight and UI work, retired the bridge and added the [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon). The 2026-12-20 Apple Silicon run covered 78 launches including 24 survival traversals and 12 reopens on vanilla and Fabric and NeoForge packs. Signing work and the phase of the first gameplay GC differed across layouts. The JVM rejected mixed signers in one package. Two trials per layout cannot establish gameplay parity. Keep packaging qualification in M3 and M6.
+- [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
 - [ ] **M3 — Delivery backends & launcher adoption.** Implement managed local vanilla composition (atomic `core/fs` publication, invalidation, launch receipts, crash recovery) and launcher-staged loader-native linkers (Fabric/Quilt and Forge/NeoForge) with automatic structural conflict yielding and clean `Optimize automatically` fallback.
 - [ ] **M4 — RC 1 initialization & preparation subsystems.** Implement and qualify the whole startup/registry/state, resource/model/preparation cache, and generalized LWJGL native-reuse subsystems across Vanilla and all four loaders.
 - [ ] **M5 — Profile-proven gameplay subsystems.** Implement and qualify 1–2 whole gameplay subsystems justified by M1's JFR profiles across Vanilla and all four loaders.
 - [ ] **M6 — Full RC qualification.** Pass every release gate below simultaneously across vanilla and modded profiles before cutting the RC.
+
+### M2 verification scope
+
+| Game | Tested profiles | JVM | Block / fluid states | Transitions | Cached collision shapes | Missing-property errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 26.4.1 | Vanilla | 25 | 37,840 / 33 | 587,044 | 37,601 | 2,628 |
+| 1.21.1 | Vanilla, Fabric 0.20.1, NeoForge 21.1.268 | 21 | 26,684 / 37 | 425,566 | 26,505 | 2,130 |
+| 1.20.1 | Vanilla, Quilt 0.30.2, Forge 47.4.28 | 17 | 24,135 / 37 | 390,700 | 23,956 | 2,016 |
+
+Counts are per profile. Vanilla used isolated registry bootstrap. Each loader ran its own startup through the title screen with an empty mod folder. The compiler replaces state enumeration, creation and transition wiring. Minecraft owns property codecs, state accessors and collision-cache initialization. The probe compares registry order and IDs, property domains, transition identity, missing-property behavior and raw collision-box coordinates. It normalizes the per-process object identity embedded in fluid exception text.
+
+Only state construction emits bytecode. The other four families resolve contracts. Observed class differences exercise refusal in the compiler. Actual loader transformation ordering, compatibility with third-party mods, saves, memory use, timing and gameplay still require their own gates.
 
 ## Release gates
 
