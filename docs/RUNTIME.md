@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Current status.** The [offline compiler](../runtime/README.md) emits independent state, initialization, resource and preparation capabilities. Explicit qualification builds can select local vanilla composition or loader-native linking. Normal Play uses the installed client and loader until the performance and compatibility gates pass.
+> **RC 1 is on hold.** The API and desktop share [automatic enrollment](../core/app/src/launch/delivery/enrollment.rs) when built with the [pinned compiler](../runtime/README.md#build-and-test). Default builds omit it. The [M6 measurements](#m6-launcher-qualification) show faster launch and lower sampled allocation alongside worse frame pacing and higher constrained memory use.
 
 ## Core architecture
 
@@ -76,10 +76,11 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 
 - [x] **M1 — Clean slate and real-workload baseline.** Commits `ec48db26`, `1c9e21b6` and `56c14d17` retained verified installation, preflight and UI work, retired the bridge and added the [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon). The 2026-12-20 Apple Silicon run covered 78 launches including 24 survival traversals and 12 reopens on vanilla and Fabric and NeoForge packs. Signing work and the phase of the first gameplay GC differed across layouts. The JVM rejected mixed signers in one package. Two trials per layout cannot establish gameplay parity. Keep packaging qualification in M3 and M6.
 - [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
-- [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). Automatic production enrollment remains disabled.
+- [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). M6 adds automatic enrollment to bundled builds.
 - [ ] **M4 — RC 1 initialization and preparation.** [The qualification build](#m4-verification-scope) reaches Options sooner on vanilla and four packs. The three-second target, consistent modpack workload savings and gameplay parity remain open.
 - [ ] **M5 — Profile-proven gameplay subsystems.** [The qualification build](#m5-verification-scope) cuts palette allocation, but frame and server tick regressions remain.
-- [ ] **M6 — Full RC qualification.** Pass every release gate below simultaneously across vanilla and modded profiles before cutting the RC.
+- [x] **M6 — Launcher integration.** Verified compiler packaging, background preparation, native reuse, fallback, loader coexistence and stock save reopens on Apple Silicon.
+- [ ] **M6 — RC qualification.** The [launcher matrix](#m6-launcher-qualification) failed the gameplay gate. Keep release and legacy expansion paused.
 
 ### M2 verification scope
 
@@ -116,7 +117,7 @@ The live checks cover world entry, save and normal exit. The 1.21.1 and 26.4.1 p
 
 ### M4 verification scope
 
-**M4 remains open.** Ordinary Play uses the installed client. This qualification uses the Rust delivery driver, isolated game directories and a local compiler artifact. It excludes desktop account and intent admission.
+**M4 qualification.** These measurements used the Rust delivery driver, isolated game directories and a local compiler artifact. They excluded desktop account and intent admission.
 
 - The [delivery owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned receipt with a revision witness for every input and the compiled artifact. Unknown or changed evidence requires hashing. Admission and final selection still check the exact files. Local vanilla artifacts store class entries uncompressed. The signed installation stays intact.
 - The [loader guard](../runtime/link/Guard.java) checks required members against [pending and applied Mixins](../runtime/link/Conflicts.java) and access changes. [Live method comparison](../runtime/link/Members.java) still rejects changed bodies and same-owner helpers. Unknown selectors and opaque plugins cause refusal. Fabric 13 linked 15 capabilities and NeoForge 12 linked 21. Their expanded packs linked 10 and 9 respectively. A Fabric bootstrap redirect still prevents bootstrap and dependent wall changes.
@@ -150,7 +151,7 @@ All 21 pairs ran 62-second non-flat survival traversals. All seven optimized sav
 
 ## M5 verification scope
 
-**M5 remains open. Ordinary Play still uses the installed client.** The [compiler](../runtime/compiler/Methods.java) binds complete methods after checking signatures, invocation kind, destination access and ownership. Only [packing and uniform enumeration](../runtime/template/Storage.java) remain in gameplay qualification. The game owns palette reads, mutations, growth, copying, collision queries, iteration and motion. The compact writer keeps one-based identity IDs in primitive arrays and retains the generic path for foreign storage.
+**M5 qualification.** The [compiler](../runtime/compiler/Methods.java) binds complete methods after checking signatures, invocation kind, destination access and ownership. Only [packing and uniform enumeration](../runtime/template/Storage.java) remain in gameplay qualification. The game owns palette reads, mutations, growth, copying, collision queries, iteration and motion. The compact writer keeps one-based identity IDs in primitive arrays and retains the generic path for foreign storage.
 
 M5 originally specialized live access and three collision systems. Its Fabric 13 tick p99 increased in every pair. M5b removed those replacements. In a separate two-pair comparison, a direct full-block contact test changed weighted vanilla collision allocations from 629 to 626 MiB while process CPU and tick p99 increased in both pairs. Both real modpacks declined that test because of entity mixins. The prototype was discarded before qualification.
 
@@ -175,6 +176,28 @@ Separate gameplay recordings showed 59–82% lower sampled palette allocation an
 Stock and M5b have the same 25-byte indexed read on every target. Fabric 13 and NeoForge 12 still recorded 121 and 101 additional worker samples attributed to palette methods. Of those increases, 121 and 98 occurred on stacks containing `BiomeManager`. Total samples through that caller fell on both packs. Sampling alone cannot establish extra CPU time or a JIT cause. In four interleaved NeoForge rounds, median paired reload completion was 15.5 and 21 ms later than M4c on the 12- and 16-mod packs. The earlier cross-session differences of 121 and 130 ms did not reproduce as a consistent penalty.
 
 **Gameplay does not pass.** Fabric 13 and NeoForge 16 tick p99 rose in all three pairs. A separate comparison against M4c improved Fabric 13 tick p99 twice and worsened it once, leaving the cause unresolved. NeoForge 12 had an early 52.4 ms frame. The expanded packs showed regressions even though they retained their own storage. Keep automatic selection off. The local reports at `.run-logs/m5-gameplay/report.md` and `.run-logs/m5b-gameplay/report.md` retain the individual observations, comparisons and limitations.
+
+## M6 launcher qualification
+
+On 2026-12-20 the local API handled installation and launch through the shared production coordinator. An isolated release build added the same observer to both arms after selection. The caller set the instance preference and used normal launch intents, including a version-bound Quick Play destination for traversal. This covers the launcher from the API request onward. Desktop rendering and account sign-in time are outside the measurement.
+
+**Delivery passed on the test host.** A cold request used the installed game. The background owner waited for idle time, verified the inputs and published the artifact and receipt. Median warm lookup took 5–10 ms. The full pre-JVM interval remained above 100 ms. Stock selection excluded all staged game code, additional native properties and the preparation exchange. Replacing the composed 1.21.1 JAR caused original selection and refused publication over the conflicting bytes. With the file moved aside, the next cold run reproduced the artifact in 2.162 s and the following Play selected it. Runtime choice and fallback reason are recorded in the existing launch report.
+
+**Correctness passed for the seven tested targets.** Vanilla 1.20.1, 1.21.1 and 26.4.1, Quilt 0.30.2 and Forge 47.4.28 on 1.20.1, and Fabric 0.20.1 and NeoForge 21.1.268 on 1.21.1 matched stock under full JVM verification. Checks covered registry transitions, wall and support geometry, occlusion, palette storage, saved sections, network and NBT, resource overrides, model output and forced reload rollback. All seven gameplay profiles reopened and saved in stock. Installed clients, metadata and per-trial mod JAR identities, bytes and timestamps were unchanged. The expanded packs yielded palette storage to an access widener or access transformer. Platform naming tests cover x86-64 and ARM64 on macOS, Windows and Linux. Live native dispatch was tested only on Apple Silicon.
+
+Elapsed times below start at the launch request, in seconds. Each row compares stock → bundled over three interleaved pairs per endpoint. Gameplay used three pairs of 62-second non-flat survival traversals at a 60 FPS cap. Tick p99 and peak RSS are medians, gaps are totals. The ×2 JVM had two visible processors and a 1.5 GiB heap on the same host. Traversal distance varied, particularly on 26.4.1. All runs are retained in the comparison.
+
+| Profile | Reload | Options | World | Tick p99 ms | Gaps >33.33 ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.21.1 | 3.790 → 2.679 | 5.892 → 2.947 | 6.221 → 4.579 | 18.11 → 15.00 | 9 → 5 | 1593 → 1588 |
+| 26.4.1 | 4.721 → 3.329 | 6.947 → 3.906 | 8.231 → 6.050 | 15.73 → 15.58 | 0 → 1 | 1542 → 1425 |
+| 26.4.1 ×2 | 5.354 → 3.682 | 7.558 → 4.239 | 8.913 → 6.492 | 13.44 → 13.44 | 0 → 5 | 1356 → 1542 |
+| Fabric 13 | 5.024 → 4.569 | 7.114 → 4.841 | 7.606 → 6.725 | 16.50 → 17.68 | 11 → 8 | 1764 → 1743 |
+| NeoForge 12 | 5.803 → 5.076 | 7.884 → 5.352 | 8.295 → 7.591 | 17.78 → 18.87 | 7 → 10 | 1866 → 1761 |
+| Fabric 17 | 4.901 → 4.893 | 7.009 → 5.176 | 7.557 → 7.132 | 15.64 → 15.11 | 1 → 0 | 1510 → 1480 |
+| NeoForge 16 | 6.131 → 6.074 | 8.206 → 6.373 | 8.714 → 8.715 | 17.62 → 17.35 | 1 → 4 | 1604 → 1568 |
+
+**Gameplay failed.** Gaps above 33.33 ms rose from 29 to 33. The only gap above 50 ms occurred with the constrained candidate. Two selected runs entered the world with 885–887 MiB of heap capacity, against 512–553 MiB on stock. The five constrained gaps had no logged GC pause ending in their intervals within 2 ms. The cause remains unresolved. Separate JFR pairs showed lower sampled palette allocation in all five profiles using the replacement. That result cannot establish frame or tick parity. Expanded packs gained most of their visible time after reload. Only vanilla 1.21.1 reached a sub-three-second median from request to Options. The individual times were 3.013, 2.944 and 2.947 seconds. All three reached Options within three seconds of the JVM spawn boundary.
 
 ## Release gates
 

@@ -1,6 +1,6 @@
 # Offline compatibility compiler
 
-The compiler resolves each initialization capability independently and emits the implementations supported by the verified inputs. [Delivery](#delivery) is available for explicit qualification. Normal Play continues to use the installed game. See the [runtime decision](../docs/RUNTIME.md).
+The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. The [launcher trials](../docs/RUNTIME.md#m6-launcher-qualification) passed equivalence and recovery on seven targets. Gameplay regressions keep the bundle out of default builds.
 
 ## Build and test
 
@@ -11,7 +11,17 @@ python3 -B runtime/build.py test
 python3 -B runtime/build.py build
 ```
 
-The first build fetches ASM 9.9.1 and Gson 2.13.2 from Maven Central and the compile-only ModLauncher and Mixin APIs from Forge Maven. [build.py](build.py) checks SHA-256 before use. The self-contained `.run-logs/m2-compiler/compiler.jar` packages the compiler, templates, loader adapters, ASM and Gson. It contains no game classes. The test command uses generated archives and full JVM verification. It needs no game installation. Use the same build JDK for byte-for-byte reproduction.
+[build.py](build.py) checks downloaded dependencies against SHA-256 pins. The compiler JAR includes the templates, loader adapters, ASM, Gson, TinyRemapper and Mapping IO. ModLauncher and Mixin APIs are compile-only. No game classes ship in the bundle. The tests use generated archives with JVM verification.
+
+To build the API and desktop with the qualification bundle, select JDK 21 in `JAVA_HOME` and run
+
+```sh
+python3 -B runtime/build.py bundle
+export AXIAL_RUNTIME_COMPILER="$PWD/.run-logs/m2-compiler/compiler.jar"
+node scripts/cargo-target.mjs run -- cargo build --locked -p axial-api -p axial-desktop
+```
+
+Both the bundle task and [Rust build](../core/app/build.rs) check [the pinned digest](compiler.sha256). A supplied missing or mismatched file fails the build. Leave the variable unset to build without the compiler. This setting applies at build time only.
 
 ## Compile local inputs
 
@@ -40,7 +50,7 @@ Supply the full required library set. For split clients, give the base as `clien
 | --- | --- | --- |
 | `named` | Mojang names | None |
 | `official` | Obfuscated | `official` ProGuard |
-| `intermediary` | Remapped client | `official` and `mappings` Tiny v1/v2, official to intermediary |
+| `intermediary` | Signed client remapped in memory during delivery | `official` and `mappings` Tiny v1/v2, official to intermediary |
 | `srg` | Remapped base plus patches | `official` and `mappings` SRG, TSRG or TSRG2 |
 
 `inspect` writes JSON to stdout without emitting classes. `compile` creates a new directory, writes `classes/<internal-name>.class` for each output, then writes `manifest.json` last. `verify` independently regenerates the entire result and checks file membership and bytes. Use the same compiler binary and dependencies for both steps. Invalid inputs and failed verification exit nonzero. A valid compilation can contain refusals and zero classes.
@@ -51,12 +61,18 @@ The three commands above accept an optional final JSON file of observed differen
 
 ## Delivery
 
+When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation, compiler, Java major, ordered library inputs and observed mod set. An unsupported client, custom runtime or extra JVM arguments bypasses enrollment. Unreadable or ambiguous mod directories also use the original path.
+
+A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then acquires missing official mappings, rechecks the inventory and managed Java, and runs the compiler. New game activity cancels compilation. Shutdown joins the compiler and pipe worker. The metadata store retains up to 128 receipt pins. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved.
+
+The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties or a preparation listener when supported. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
+
 The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
 
 - Use the installed base version's client and mapping SHA-1 and size. [Mapping acquisition](../core/minecraft/src/download/transfer.rs) shares the authenticated loader-processor download contract. Intermediary JARs and MCP config ZIPs can be supplied intact as `mappings`. The archive digest covers the entire input.
 - [Vanilla](compiler/Delivery.java) verifies each signed class and requires a consistent signer set. The separate local JAR stores classes uncompressed for quicker loading and compresses resources. It preserves the direct game entry point, checks emitted bytes and class counts, and removes signature material only in the derivative.
 - [Knot](link/Knot.java) loads a Mixin plugin through `fabric.addMods` or `loader.addMods`. [ModLauncher](link/LaunchPlugin.java) discovers a launch plugin on the classpath. Neither adapter writes to the user's mods directory.
-- [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt binds input digests and the verified output to their filesystem revision witnesses. Reopening requires an independently retained receipt digest and fresh guarded observations. Missing or changed witnesses require full byte verification. A change after preparation disqualifies that selection at admission or the final check before spawn.
+- [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt binds input digests and the verified output to their filesystem revision witnesses. Reopening requires an independently retained receipt digest and fresh guarded observations. Missing or changed witnesses reject the fast path. Full byte verification runs during background preparation. A change after preparation disqualifies that selection at admission or the final check before spawn.
 
 ### Loader decisions
 
@@ -65,6 +81,8 @@ The compiler resolves prerequisites before delivery. The [guard](link/Guard.java
 The [member check](link/Members.java) compares each changed method and its same-owner helpers against the compiler input before making any change. Widened visibility, removed final flags and unrelated injected code survive. Incompatible layouts, changed bodies in that dependency set or a collision with a generated member decline the replacement.
 
 For dependencies the [conflict check](link/Conflicts.java) compares the compiler's required members with pending and applied Mixin targets in the loader namespace. Unknown selectors, opaque plugins and unreadable targets cause that capability to yield. Enable `-Daxial.diagnostics=true` to see the decision for each encountered owner.
+
+### Isolated delivery driver
 
 Build the [isolated driver](../core/app/examples/delivery.rs) with `node scripts/cargo-target.mjs run -- cargo build --locked -p axial-app --features test-support --example delivery`. A fixture specifies a canonical disposable library root, Java executable, verified base version, loader key and build inputs. The build supplies the backend, pinned compiler, signed client, compiler request and any `loader_libraries` FML loads outside the classpath. All archive paths are absolute and inside that library. The classpath must contain the ordered request libraries followed by the signed client.
 
