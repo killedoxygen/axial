@@ -313,6 +313,7 @@ pub(super) struct EntryState {
     pub(super) logs: LogCollector,
     report: Option<LaunchProofRecord>,
     milestones: Vec<super::reports::LaunchProofStage>,
+    runtime: Option<&'static str>,
     pub(super) process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
     observation: Option<ObservedSettlement>,
@@ -580,6 +581,16 @@ impl SessionEntry {
                 report.scenario = self.scenario.clone();
                 report.resource_budget = self.resource_budget.clone();
                 report.stages = self.stages.clone();
+                if let Some(stage) = report
+                    .stages
+                    .iter_mut()
+                    .find(|s| s.stage == "runtime_selection")
+                {
+                    stage.result = state.runtime.map(str::to_owned);
+                    if state.runtime != Some("original") {
+                        stage.fallback_reason = None;
+                    }
+                }
                 report.stages.extend_from_slice(&state.milestones);
                 if let Some(budget) = &report.resource_budget {
                     report.device = super::reports::LaunchProofDevice::from_budget(budget);
@@ -626,6 +637,14 @@ impl SessionEntry {
             self.changes
                 .send_modify(|revision| *revision = revision.saturating_add(1));
         }
+    }
+
+    pub(super) fn runtime_selected(&self, backend: &str) {
+        self.lock().runtime = Some(match backend {
+            "original" => "original",
+            "vanilla" => "composed",
+            _ => "linked",
+        });
     }
 
     pub(super) fn process_started(&self, at: tokio::time::Instant, failed: bool) {
@@ -760,6 +779,7 @@ impl SessionManager {
                 logs: LogCollector::for_version(secrets, prepared.version_id()),
                 report: None,
                 milestones: Vec::new(),
+                runtime: None,
                 process_started: None,
                 boot_duration_ms: None,
                 observation: None,
@@ -1065,6 +1085,7 @@ fn entry_for_instance(
             logs: LogCollector::new(vec!["session-secret".into()]),
             report: None,
             milestones: Vec::new(),
+            runtime: None,
             process_started: None,
             boot_duration_ms: None,
             observation: None,

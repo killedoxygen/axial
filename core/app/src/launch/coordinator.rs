@@ -75,7 +75,7 @@ pub struct LaunchCoordinator {
     sessions: SessionManager,
     tasks: TaskOwner,
     intents: LaunchIntents,
-    delivery: Option<Arc<super::delivery::Prepared>>,
+    compiler: Arc<tokio::sync::Semaphore>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
     #[cfg(test)]
     pub(crate) fresh_install_checks: Arc<std::sync::atomic::AtomicUsize>,
@@ -108,19 +108,13 @@ impl LaunchCoordinator {
             sessions,
             tasks,
             intents: LaunchIntents::new(4096),
-            delivery: None,
+            compiler: Arc::new(tokio::sync::Semaphore::new(1)),
             telemetry: None,
             #[cfg(test)]
             fresh_install_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             installed_scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn with_prepared_runtime(mut self, prepared: super::delivery::Prepared) -> Self {
-        self.delivery = Some(Arc::new(prepared));
-        self
     }
 
     pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {
@@ -491,6 +485,28 @@ impl LaunchCoordinator {
             let version = installed.version();
             let required = version.java_for(&instance.minecraft_version);
             let environment = super::plan::environment(options.resolution.is_some());
+            let offer = stages
+                .time("runtime_selection", "Runtime selection", async {
+                    let offer = if effective.auto_optimize
+                        && effective.java_path.is_empty()
+                        && options.extra_jvm_args.is_empty()
+                    {
+                        super::delivery::enrollment::Offer::lookup(
+                            self.intents.storage.as_ref(),
+                            &instance,
+                            admitted.game_directory(),
+                            &installed,
+                            &library_dir,
+                            &environment,
+                            &library_operation,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
+                    Ok::<_, LaunchError>(offer.unwrap_or_default())
+                })
+                .await?;
             let (composition, runtime, files, natives) = tokio::join!(
                 stages.time("composition", "Managed files", async {
                     self.compositions
@@ -562,10 +578,7 @@ impl LaunchCoordinator {
                             &library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            if effective.auto_optimize
-                                && self.delivery.is_some()
-                                && options.extra_jvm_args.is_empty()
-                            {
+                            if offer.ready.is_some() {
                                 crate::install::vanilla::NativeUse::Optimized
                             } else {
                                 crate::install::vanilla::NativeUse::Launch
@@ -593,32 +606,41 @@ impl LaunchCoordinator {
                 game_libraries,
                 game_assets,
                 natives?,
+                offer,
             ))
         };
         let (account, installation) = tokio::join!(account, Box::pin(installation));
         let (
             composition,
-            installed,
+            mut installed,
             installed_versions,
             runtime,
             game_libraries,
             game_assets,
             prepared_natives,
+            offer,
         ) = installation?;
         let (selection, auth, secrets, credential_expires_at) = account?;
         let (runtime, launcher_args) = runtime;
-        options.delivery = self
-            .delivery
-            .as_ref()
-            .filter(|delivery| {
-                delivery.matches(
-                    effective.auto_optimize,
+        let fallback = if !effective.auto_optimize {
+            "disabled"
+        } else if let Some(managed) = runtime.managed.as_ref() {
+            if let Some(ready) = &offer.ready
+                && ready.matches(
+                    true,
                     &instance.loader_key,
                     &instance.minecraft_version,
                     runtime.probe.info().major,
                 )
-            })
-            .cloned();
+            {
+                options.delivery = offer.ready;
+                "changed"
+            } else {
+                offer.schedule(&self.tasks, &self.compiler, &mut installed, managed)
+            }
+        } else {
+            "custom_java"
+        };
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(
@@ -674,6 +696,11 @@ impl LaunchCoordinator {
         scenario.performance_mode = effective.performance_mode.as_str().into();
         scenario.version_id = Some(instance.version_id.clone());
         scenario.requested_memory_mb = Some(max_memory_mb);
+        let mut stages = stages.take();
+        if let Some(stage) = stages.iter_mut().find(|s| s.stage == "runtime_selection") {
+            stage.result = None;
+            stage.fallback_reason = Some(fallback.into());
+        }
         PreparedSession::new(
             instance.id,
             instance.version_id,
@@ -690,7 +717,7 @@ impl LaunchCoordinator {
             resource_budget,
             credential_expires_at,
             telemetry,
-            stages.take(),
+            stages,
             activity,
         )
     }

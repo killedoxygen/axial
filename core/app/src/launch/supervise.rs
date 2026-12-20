@@ -105,6 +105,7 @@ pub(super) async fn run(
     // The exact proof, command and spawn run with no await between them; the
     // admission is released as soon as the process exists.
     let mut exchange = None;
+    let mut selected = "original";
     let start = admission.run_inline(|workers| {
         if *stop.borrow() || cancellation.is_cancelled() {
             return Start::Stopped;
@@ -115,6 +116,7 @@ pub(super) async fn run(
         let validated = prepared.validated_command();
         let (backend, args) =
             super::delivery::select(validated.delivery.as_ref(), validated.args());
+        selected = backend;
         tracing::info!(runtime = backend, "Selected launch runtime");
         if backend != "original" {
             exchange = validated.delivery.as_ref().and_then(|selection| {
@@ -174,6 +176,7 @@ pub(super) async fn run(
             (process, output, true)
         }
     };
+    entry.runtime_selected(selected);
     prepared.mark_running();
     let process = supervise(
         process,

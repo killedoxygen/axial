@@ -1,5 +1,9 @@
-//! Blocking preparation, kept out of the automatic Play path until qualification.
+//! Verify one immutable delivery. Play may reopen a pin but never runs the compiler.
 use super::*;
+use std::time::{Duration, Instant};
+
+#[path = "enrollment.rs"]
+pub(crate) mod enrollment;
 use axial_minecraft::VersionJson;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,7 +24,8 @@ struct Request {
 }
 
 /// Preparation inputs from the installation and the checksum-pinned compiler
-/// distribution. Only the isolated qualification driver can construct these.
+/// distribution. No command line is deserialized from a saved receipt.
+#[derive(Clone)]
 #[cfg_attr(
     feature = "test-support",
     derive(Deserialize),
@@ -91,7 +96,7 @@ impl Build {
         files
     }
 
-    fn run(&self, java: &Path) -> io::Result<Vec<u8>> {
+    fn run(&self, java: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
         let mut request = self.request.clone();
         request.libraries.extend_from_slice(&self.loader_libraries);
         let request = serde_json::to_vec(&request)?;
@@ -115,34 +120,34 @@ impl Build {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut frame = Vec::new();
+        let mut input = child.stdin.take().expect("piped compiler input");
+        let output = child.stdout.take().expect("piped compiler output");
         let limit = MAX_JAR + MAX_RECORD + 41;
-        let result = (|| {
-            child
-                .stdin
-                .take()
-                .ok_or_else(refused)?
-                .write_all(&request)?;
-            child
-                .stdout
-                .take()
-                .ok_or_else(refused)?
-                .take(limit)
-                .read_to_end(&mut frame)?;
-            if frame.len() as u64 >= limit {
-                return Err(refused());
+        let deadline = Instant::now() + Duration::from_secs(90);
+        std::thread::scope(|scope| {
+            let transfer = std::thread::Builder::new().spawn_scoped(scope, move || {
+                input.write_all(&request)?;
+                drop(input);
+                let mut frame = Vec::new();
+                output.take(limit).read_to_end(&mut frame)?;
+                if frame.len() as u64 >= limit {
+                    return Err(refused());
+                }
+                Ok(frame)
+            });
+            while transfer.is_ok() && !cancelled() && Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => {
+                        return transfer?.join().map_err(|_| refused())?;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                    _ => break,
+                }
             }
-            Ok(())
-        })();
-        if result.is_err() {
             let _ = child.kill();
-        }
-        let status = child.wait()?;
-        result?;
-        if !status.success() {
-            return Err(refused());
-        }
-        Ok(frame)
+            child.wait()?;
+            Err(refused())
+        })
     }
 
     fn verify<'a>(&self, frame: &'a [u8]) -> io::Result<(Value, &'a [u8])> {
@@ -252,14 +257,13 @@ impl Build {
         let saved: Receipt = serde_json::from_slice(&bytes)?;
         if saved.backend != self.backend
             || saved.version != base.id
-            || saved.signed != self.signed.sha256
+            || (!self.signed.sha256.is_empty() && saved.signed != self.signed.sha256)
             || saved.classpath_libraries != self.request.libraries.len()
             || saved.artifact.len() != 64
             || !saved.artifact.bytes().all(|c| c.is_ascii_hexdigit())
         {
             return Err(refused());
         }
-        self.verify_manifest(&saved.manifest)?;
         Ok((saved, file.revision_observation()))
     }
 
@@ -301,7 +305,7 @@ impl Build {
                     None
                 };
                 let revision = file.revision_observation();
-                let proof = Evidence {
+                let mut proof = Evidence {
                     revision: witness(&revision),
                     sha256: input.sha256.clone(),
                     official: entry.map(|e| e.sha1.clone()),
@@ -311,7 +315,11 @@ impl Build {
                 }
                 let prior = known.get(index);
                 if proof.revision.is_none() || prior != Some(&proof) {
-                    if hex::encode(file.sha256_bounded(file.size())?) != input.sha256 {
+                    if !known.is_empty() {
+                        return Err(refused());
+                    }
+                    proof.sha256 = hex::encode(file.sha256_bounded(file.size())?);
+                    if !input.sha256.is_empty() && proof.sha256 != input.sha256 {
                         return Err(refused());
                     }
                     if let Some(e) = entry
@@ -328,6 +336,37 @@ impl Build {
         Ok((inputs.into(), proofs))
     }
 
+    // The launcher supplies all paths independently of the receipt. Only the
+    // sorted digests come from the trusted pin, or from the cold inventory pass.
+    fn bind(&self, proofs: &[Evidence]) -> io::Result<Self> {
+        let mut build = self.clone();
+        let q = &mut build.request;
+        let signed = q.client == build.signed;
+        let mut inputs = vec![&mut build.compiler, &mut build.signed];
+        if !signed {
+            inputs.push(&mut q.client);
+        }
+        inputs.extend(&mut q.libraries);
+        inputs.extend(&mut build.loader_libraries);
+        inputs.extend(&mut q.patches);
+        inputs.extend(&mut q.official);
+        inputs.extend(&mut q.mappings);
+        inputs.sort_by(|a, b| a.path.cmp(&b.path));
+        if inputs.len() != proofs.len() {
+            return Err(refused());
+        }
+        for (file, proof) in inputs.into_iter().zip(proofs) {
+            if !file.sha256.is_empty() && proof.sha256 != file.sha256 {
+                return Err(refused());
+            }
+            file.sha256.clone_from(&proof.sha256);
+        }
+        if signed {
+            q.client = build.signed.clone();
+        }
+        Ok(build)
+    }
+
     pub fn prepare(
         &self,
         op: &ManagedLibraryOperation,
@@ -335,6 +374,18 @@ impl Build {
         java: &Path,
         base: &VersionJson,
         trusted: Option<[u8; 32]>,
+    ) -> io::Result<Prepared> {
+        self.prepare_until(op, root, java, base, trusted, &|| false)
+    }
+
+    fn prepare_until(
+        &self,
+        op: &ManagedLibraryOperation,
+        root: &Path,
+        java: &Path,
+        base: &VersionJson,
+        trusted: Option<[u8; 32]>,
+        cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Prepared> {
         op.validate_read_projection(root)?;
         let q = &self.request;
@@ -349,14 +400,20 @@ impl Build {
         {
             return Err(refused());
         }
-        let saved = trusted.and_then(|pin| {
-            op.observe_validated(|| self.receipt(op, root, base, pin))
-                .ok()?
-                .ok()
-                .map(|(r, file)| (pin, r, file))
-        });
+        let saved = trusted
+            .map(|pin| {
+                let (record, file) =
+                    op.observe_validated(|| self.receipt(op, root, base, pin))??;
+                Ok::<_, io::Error>((pin, record, file))
+            })
+            .transpose()?;
         let (pin, record_revision, artifact_revision, artifact, manifest, inputs) =
             if let Some((pin, saved, record)) = saved {
+                let build = self.bind(&saved.inputs)?;
+                if build.signed.sha256 != saved.signed {
+                    return Err(refused());
+                }
+                build.verify_manifest(&saved.manifest)?;
                 let artifact = output(root, saved.artifact, "jar");
                 let path = artifact.relative(root)?;
                 let file = op
@@ -366,26 +423,31 @@ impl Build {
                 if file.size() > MAX_JAR {
                     return Err(refused());
                 }
-                if (saved.revision.is_none() || witness(&revision) != saved.revision)
-                    && hex::encode(file.sha256_bounded(MAX_JAR)?) != artifact.sha256
-                {
+                if saved.revision.is_none() || witness(&revision) != saved.revision {
                     return Err(refused());
                 }
                 // Finish reuse with the same guarded opens as cold verification.
                 // Only a compiler run and publication need further input passes.
-                let (inputs, _) = self.verify_inputs(op, root, base, &saved.inputs)?;
+                let (inputs, _) = build.verify_inputs(op, root, base, &saved.inputs)?;
                 (pin, record, revision, artifact, saved.manifest, inputs)
             } else {
                 let (inputs, proofs) = self.verify_inputs(op, root, base, &[])?;
-                let frame = self.run(java)?;
-                let (manifest, jar) = self.verify(&frame)?;
+                let build = self.bind(&proofs)?;
+                if cancelled() {
+                    return Err(refused());
+                }
+                let frame = build.run(java, cancelled)?;
+                let (manifest, jar) = build.verify(&frame)?;
+                if cancelled() {
+                    return Err(refused());
+                }
                 let artifact = output(root, sha(jar), "jar");
                 unchanged(op, &inputs)?;
                 let (pin, record, revision) = op.publish_compiled(jar, |revision| {
                     Ok(serde_json::to_vec(&Receipt {
                         version: base.id.clone(),
                         backend: self.backend,
-                        signed: self.signed.sha256.clone(),
+                        signed: build.signed.sha256.clone(),
                         classpath_libraries: q.libraries.len(),
                         artifact: artifact.sha256.clone(),
                         manifest: manifest.clone(),
@@ -409,6 +471,7 @@ impl Build {
             .map(|f| java_path_argument(&f.path).map_err(|_| refused()))
             .collect::<io::Result<_>>()?;
         Ok(Prepared {
+            mods: None,
             version: base.id.clone(),
             backend: self.backend,
             java: q.java,

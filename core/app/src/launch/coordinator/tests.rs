@@ -1150,6 +1150,18 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
     use std::time::Duration;
 
     let (root, coordinator, id) = preflight_fixture().await;
+    let registry = coordinator.instances.registry();
+    let revision = registry.get_live(&id).unwrap().revision;
+    registry
+        .update(
+            &id,
+            revision,
+            crate::instances::model::InstancePatch {
+                auto_optimize: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let native_retention = Mutex::new(None);
     let mut library_retention = None;
     let mut admitted_retention = None;
@@ -1182,6 +1194,29 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
             )
             .await
             .unwrap();
+        let selection = prepared
+            .stages()
+            .iter()
+            .find(|stage| stage.stage == "runtime_selection")
+            .unwrap();
+        assert_eq!(selection.fallback_reason.as_deref(), Some("disabled"));
+        let command = prepared.validated_command();
+        assert!(command.delivery.is_none());
+        let (backend, args) =
+            super::super::delivery::select(command.delivery.as_ref(), command.args());
+        assert_eq!(backend, "original");
+        assert_eq!(args.as_ref(), command.args());
+        assert!(!args.iter().any(|arg| {
+            [
+                "-Dfabric.addMods=",
+                "-Dloader.addMods=",
+                "-Djna.nounpack=",
+                "-Dorg.lwjgl.librarypath=",
+                "-javaagent:",
+            ]
+            .iter()
+            .any(|key| arg.starts_with(key))
+        }));
         // The Automatic heap in the actual command is the one recorded and
         // reserved for this session.
         let xmx = prepared

@@ -60,6 +60,12 @@ fn record(build: &Build, manifest: &Value) -> Vec<u8> {
 }
 
 fn with_delivery(test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &[String])) {
+    with_published_delivery(|root, op, prepared, stock, _, _| test(root, op, prepared, stock))
+}
+
+pub(super) fn with_published_delivery(
+    test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &[String], &Build, &VersionJson),
+) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (build, base, stock, manifest) = fixture(&root);
@@ -87,7 +93,7 @@ fn with_delivery(test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &
         .prepare(&op, &root, &missing_java, &base, pin)
         .unwrap();
     assert_eq!(prepared.receipt(), hex::encode(pin.unwrap()));
-    test(&root, &op, &prepared, &stock);
+    test(&root, &op, &prepared, &stock, &build, &base);
 }
 
 #[test]
@@ -221,8 +227,20 @@ fn interruption_before_receipt_is_recoverable_without_trusting_an_orphan() {
     assert!(
         build
             .prepare(&op, &root, &root.join("missing"), &base, pin)
-            .is_ok()
+            .is_err()
     );
+    let (_, proofs) = build.verify_inputs(&op, &root, &base, &[]).unwrap();
+    let (pin, _, _) = op
+        .publish_compiled(JAR, |revision| {
+            let mut receipt: Receipt = serde_json::from_slice(&bytes)?;
+            receipt.inputs = proofs;
+            receipt.revision = witness(revision);
+            Ok(serde_json::to_vec(&receipt)?)
+        })
+        .unwrap();
+    build
+        .prepare(&op, &root, &root.join("missing"), &base, Some(pin))
+        .unwrap();
 }
 
 #[test]
@@ -270,4 +288,78 @@ fn validates_each_active_owner_and_its_prerequisites() {
     build.verify_manifest(&manifest).unwrap();
     manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("dependent");
     assert!(build.verify_manifest(&manifest).is_err());
+}
+
+#[test]
+fn replacing_a_mod_before_spawn_discards_the_whole_selection() {
+    use crate::{
+        files::ScopedDirectory,
+        library::{LibraryLifecycle, LibraryOpenOutcome},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let game = dir.path().canonicalize().unwrap();
+    let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(&game) else {
+        panic!("test root unavailable")
+    };
+    let pin = library.admit().unwrap();
+    let scope = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
+    let mods = game.join("mods");
+    fs::create_dir(&mods).unwrap();
+    let path = mods.join("content.jar");
+    fs::write(&path, "original").unwrap();
+    with_delivery(|root, op, prepared, stock| {
+        let mut selection = prepared.admit(op, root, stock).unwrap();
+        selection.mods = Some(ModSet::observe(&scope).unwrap());
+        assert_eq!(select(Some(&selection), stock).0, "vanilla");
+        fs::rename(&path, game.join("removed.jar")).unwrap();
+        fs::write(&path, "original").unwrap();
+        assert_eq!(
+            select(Some(&selection), stock),
+            ("original", Cow::Borrowed(stock))
+        );
+    });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_waits_for_the_compiler_and_its_pipes() {
+    use crate::tasks::TaskOwner;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (build, _, _, _) = fixture(&root);
+    let java = root.join("test-compiler");
+    fs::write(
+        &java,
+        "#!/bin/sh\necho $$ > \"$0.pid\"\nexec /bin/sleep 120\n",
+    )
+    .unwrap();
+    fs::set_permissions(&java, fs::Permissions::from_mode(0o700)).unwrap();
+    let tasks = TaskOwner::new(1).unwrap();
+    let job = tasks
+        .try_spawn((), move |cancel| async move {
+            tokio::task::spawn_blocking(move || build.run(&java, &|| cancel.is_cancelled()))
+                .await
+                .unwrap()
+        })
+        .unwrap();
+    let pid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fs::read_to_string(root.join("test-compiler.pid"))
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .filter(|p| *p > 1)
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tasks.shutdown(Duration::from_secs(5)).await.unwrap();
+    let result = job.join().await.unwrap();
+    assert!(result.is_err());
+    let pid = pid.unwrap();
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
 }

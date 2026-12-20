@@ -18,6 +18,8 @@ use std::{
 mod compiler;
 pub mod preparation;
 pub use compiler::Build;
+pub(crate) use compiler::enrollment;
+use enrollment::ModSet;
 
 const MAX_JAR: u64 = 96 << 20;
 const MAX_RECORD: u64 = 4 << 20;
@@ -109,6 +111,7 @@ fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()>
 /// No generation lease is held between preparation and Play. Admission reacquires
 /// each exact input from the selected library, including the compiler and maps.
 pub struct Prepared {
+    mods: Option<ModSet>,
     version: String,
     backend: Backend,
     java: u32,
@@ -122,6 +125,7 @@ pub struct Prepared {
 }
 
 pub struct Selection {
+    mods: Option<ModSet>,
     backend: Backend,
     operation: ManagedLibraryOperation,
     inputs: Revisions,
@@ -186,6 +190,7 @@ impl Prepared {
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
+                mods: self.mods.clone(),
                 backend: self.backend,
                 operation: op.clone(),
                 inputs: self.inputs.clone(),
@@ -222,13 +227,15 @@ impl Selection {
     }
 
     fn valid(&self) -> bool {
-        self.operation
-            .observe_validated(|| {
-                unchanged(&self.operation, &self.inputs).is_ok()
-                    && self.record.revalidate().is_ok()
-                    && self.artifact.revalidate().is_ok()
-            })
-            .unwrap_or(false)
+        self.mods.as_ref().is_none_or(ModSet::valid)
+            && self
+                .operation
+                .observe_validated(|| {
+                    unchanged(&self.operation, &self.inputs).is_ok()
+                        && self.record.revalidate().is_ok()
+                        && self.artifact.revalidate().is_ok()
+                })
+                .unwrap_or(false)
     }
 }
 

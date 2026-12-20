@@ -46,6 +46,7 @@ pub const SCHEMA: &[Migration] = &[
     crate::skins::store::MIGRATION,
     crate::launch::coordinator::INTENT_MIGRATION,
     crate::launch::reports::REPORT_MIGRATION,
+    crate::launch::delivery::enrollment::MIGRATION,
 ];
 
 #[derive(Debug, thiserror::Error)]

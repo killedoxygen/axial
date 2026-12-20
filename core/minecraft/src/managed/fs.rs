@@ -5188,48 +5188,70 @@ impl ManagedLibraryOperation {
         axial_fs::FileRevisionObservation,
         axial_fs::FileRevisionObservation,
     )> {
+        let (_, artifact) = self.publish_compiler_input(jar)?;
+        let revision = artifact.revision_observation();
+        let data = receipt(&revision)?;
+        artifact.revalidate()?;
+        let (pin, record) =
+            self.publish_content(&hex::encode(Sha256::digest(&data)), "json", &data, 4 << 20)?;
+        artifact.revalidate()?;
+        record.revalidate()?;
+        Ok((pin, record.revision_observation(), revision))
+    }
+
+    /// Content-addressed compiler inputs share the create-only publication
+    /// and exact readback contract with executable outputs.
+    pub fn publish_compiler_input(
+        &self,
+        bytes: &[u8],
+    ) -> io::Result<([u8; 32], ManagedLibraryFile)> {
+        self.publish_content(&hex::encode(Sha256::digest(bytes)), "jar", bytes, 96 << 20)
+    }
+
+    pub fn publish_client_mappings(&self, bytes: &[u8]) -> io::Result<ManagedLibraryFile> {
+        self.publish_content(&hex::encode(Sha1::digest(bytes)), "txt", bytes, 64 << 20)
+            .map(|(_, file)| file)
+    }
+
+    fn publish_content(
+        &self,
+        stem: &str,
+        extension: &str,
+        bytes: &[u8],
+        limit: usize,
+    ) -> io::Result<([u8; 32], ManagedLibraryFile)> {
         let directory = self
             .managed_directory()
             .and_then(|root| root.open_or_create_child("compiled"))
             .map_err(loader_io)?;
-        let publish = |extension: &str, bytes: &[u8], limit| {
-            if bytes.is_empty() || bytes.len() > limit {
-                return Err(io::Error::other("invalid compilation size"));
+
+        if bytes.is_empty() || bytes.len() > limit {
+            return Err(io::Error::other("invalid compilation size"));
+        }
+        let expected: [u8; 32] = Sha256::digest(bytes).into();
+        let name = format!("{stem}.{extension}");
+        let guard = if let Some(guard) = directory.inspect_regular_file(&name).map_err(loader_io)? {
+            let digest = directory
+                .sha256_guarded_file_bytes(&name, &guard, bytes.len() as u64)
+                .map_err(loader_io)?;
+            if guard.size != bytes.len() as u64 || digest != expected {
+                return Err(io::Error::other("compiled content changed"));
             }
-            let expected: [u8; 32] = Sha256::digest(bytes).into();
-            let name = format!("{}.{extension}", hex::encode(expected));
-            let guard =
-                if let Some(guard) = directory.inspect_regular_file(&name).map_err(loader_io)? {
-                    let digest = directory
-                        .sha256_guarded_file_bytes(&name, &guard, bytes.len() as u64)
-                        .map_err(loader_io)?;
-                    if guard.size != bytes.len() as u64 || digest != expected {
-                        return Err(io::Error::other("compiled content changed"));
-                    }
-                    guard
-                } else {
-                    directory
-                        .write_new_exact_guarded(&name, bytes)
-                        .map_err(loader_io)?
-                };
-            Ok((
-                expected,
-                ManagedLibraryFile {
-                    operation: self.clone(),
-                    directory: directory.clone(),
-                    name,
-                    guard,
-                },
-            ))
+            guard
+        } else {
+            directory
+                .write_new_exact_guarded(&name, bytes)
+                .map_err(loader_io)?
         };
-        let (_, artifact) = publish("jar", jar, 96 << 20)?;
-        let revision = artifact.revision_observation();
-        let data = receipt(&revision)?;
-        artifact.revalidate()?;
-        let (pin, record) = publish("json", &data, 4 << 20)?;
-        artifact.revalidate()?;
-        record.revalidate()?;
-        Ok((pin, record.revision_observation(), revision))
+        Ok((
+            expected,
+            ManagedLibraryFile {
+                operation: self.clone(),
+                directory: directory.clone(),
+                name,
+                guard,
+            },
+        ))
     }
 
     /// Capture a regular file from this admitted generation without accepting an absolute path.

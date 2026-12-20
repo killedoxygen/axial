@@ -1317,6 +1317,13 @@ impl std::fmt::Debug for InstalledVersionReceipt {
 }
 
 impl InstalledVersionReceipt {
+    pub(crate) fn library_paths(&self) -> impl Iterator<Item = &str> {
+        self.exact
+            .range("libraries/".to_owned()..)
+            .map(|(path, _)| path.as_str())
+            .take_while(|path| path.starts_with("libraries/"))
+    }
+
     pub(crate) fn retain_inventory(
         &mut self,
     ) -> Result<Arc<InventoryEvidence>, super::queue::InstallError> {
