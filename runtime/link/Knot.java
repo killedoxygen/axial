@@ -1,0 +1,52 @@
+package axial.link;
+
+import java.io.*;
+import java.nio.file.Path;
+import java.util.*;
+import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.extensibility.*;
+
+public final class Knot implements IMixinConfigPlugin {
+    private Guard guard;
+
+    public void onLoad(String name) {
+        try { guard = new Guard(); }
+        catch (IOException | RuntimeException unavailable) { guard = null; }
+    }
+
+    public String getRefMapperConfig() { return null; }
+    public List<String> getMixins() { return List.of(); }
+    public boolean shouldApplyMixin(String target, String mixin) {
+        return guard != null && target.replace('.', '/').equals(guard.owner);
+    }
+
+    public void acceptTargets(Set<String> own, Set<String> others) {
+        if (guard != null) guard.targets(others, "mixin");
+    }
+
+    public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+        try {
+            if (guard.backend.equals("fabric")) {
+                var api = Class.forName("net.fabricmc.loader.impl.FabricLoaderImpl");
+                Object tweaker = api.getMethod("getClassTweaker").invoke(api.getField("INSTANCE").get(null));
+                var type = Class.forName("net.fabricmc.loader.impl.lib.classtweaker.api.ClassTweaker");
+                for (Object target : (Set<?>) type.getMethod("getTargets").invoke(tweaker))
+                    guard.targets(List.of((String) target), "access-widener");
+            } else {
+                var api = Class.forName("org.quiltmc.loader.api.QuiltLoader");
+                var mod = Class.forName("org.quiltmc.loader.api.ModContainer");
+                var meta = Class.forName("org.quiltmc.loader.api.ModMetadataToBeMovedToPlugins");
+                for (Object file : (Collection<?>) api.getMethod("getAllMods").invoke(null)) {
+                    Object metadata = mod.getMethod("metadata").invoke(file);
+                    for (Object resource : (Collection<?>) meta.getMethod("accessWideners").invoke(metadata))
+                        guard.access((Path) mod.getMethod("getPath", String.class).invoke(file, resource), true);
+                }
+            }
+        } catch (Exception | LinkageError failure) {
+            guard.reject("unverified-access");
+        }
+        guard.apply(node);
+    }
+
+    public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
+}

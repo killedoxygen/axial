@@ -1,6 +1,7 @@
 mod assets;
 pub mod coordinator;
 pub mod crash;
+pub mod delivery;
 pub(crate) mod jvm;
 mod libraries;
 pub mod logs;

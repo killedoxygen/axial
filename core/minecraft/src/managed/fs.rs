@@ -5177,6 +5177,33 @@ impl ManagedLibraryOperation {
         Ok(receipt)
     }
 
+    /// Publish immutable compiler outputs, committing the receipt last. An
+    /// interrupted attempt can only supply an identical blob to a later build.
+    pub fn publish_compiled(&self, jar: &[u8], receipt: &[u8]) -> io::Result<()> {
+        if jar.is_empty() || jar.len() > 96 << 20 || receipt.is_empty() || receipt.len() > 4 << 20 {
+            return Err(io::Error::other("invalid compilation size"));
+        }
+        let directory = self
+            .managed_directory()
+            .and_then(|root| root.open_or_create_child("compiled"))
+            .map_err(loader_io)?;
+        for (extension, bytes) in [("jar", jar), ("json", receipt)] {
+            let expected: [u8; 32] = Sha256::digest(bytes).into();
+            let name = format!("{}.{extension}", hex::encode(expected));
+            if let Some(guard) = directory.inspect_regular_file(&name).map_err(loader_io)? {
+                let digest = directory
+                    .sha256_guarded_file_bytes(&name, &guard, bytes.len() as u64)
+                    .map_err(loader_io)?;
+                if guard.size != bytes.len() as u64 || digest != expected {
+                    return Err(io::Error::other("compiled content changed"));
+                }
+            } else {
+                directory.write_new_exact(&name, bytes).map_err(loader_io)?;
+            }
+        }
+        self.revalidate()
+    }
+
     /// Capture a regular file from this admitted generation without accepting an absolute path.
     pub fn observe_file(
         &self,
@@ -6111,6 +6138,16 @@ impl ManagedLibraryFile {
             .map_err(loader_io)?;
         self.revalidate()?;
         Ok(bytes)
+    }
+
+    pub fn sha256_bounded(&self, max_size: u64) -> io::Result<[u8; 32]> {
+        self.operation.revalidate()?;
+        let digest = self
+            .directory
+            .sha256_guarded_file_bytes(&self.name, &self.guard, max_size)
+            .map_err(loader_io)?;
+        self.operation.revalidate()?;
+        Ok(digest)
     }
 
     pub fn sha1_bounded(&self, max_size: u64) -> io::Result<[u8; 20]> {

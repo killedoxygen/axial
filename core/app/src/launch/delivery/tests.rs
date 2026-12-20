@@ -1,0 +1,198 @@
+use super::*;
+use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
+use sha1::Sha1;
+use std::fs;
+
+const JAR: &[u8] = b"PK\x03\x04immutable artifact";
+
+fn fixture(root: &Path) -> (Build, VersionJson, Vec<String>, Value) {
+    let file = |name: &str| {
+        let path = root.join(name);
+        fs::write(&path, name).unwrap();
+        Input {
+            path,
+            sha256: sha(name.as_bytes()),
+        }
+    };
+    let compiler = file("compiler.jar");
+    let signed = file("signed.jar");
+    let library = file("library.jar");
+    let cp =
+        std::env::join_paths([&library.path, &signed.path].map(|p| java_path_argument(p).unwrap()))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    let base = serde_json::from_value(json!({
+        "id":"1.21.1", "type":"release", "javaVersion":{"majorVersion":21},
+        "downloads":{"client":{"size":10, "sha1":hex::encode(Sha1::digest(b"signed.jar"))}}
+    }))
+    .unwrap();
+    let manifest = json!({
+        "format":1, "compilerDigest":compiler.sha256, "namespace":"named", "javaTarget":21,
+        "inputs":{"client": signed.sha256, "patches":[], "libraries":[library.sha256],"official":null,"mappings":null},
+        "emitted":{"test/State":{"owner":"state_construction"}}
+    });
+    let build = Build {
+        backend: Backend::Vanilla,
+        compiler,
+        signed: signed.clone(),
+        loader_libraries: vec![],
+        request: Request {
+            java: 21,
+            namespace: "named".into(),
+            client: signed,
+            libraries: vec![library],
+            patches: vec![],
+            mappings: None,
+            official: None,
+        },
+    };
+    (build, base, vec!["-cp".into(), cp, "Main".into()], manifest)
+}
+
+fn record(build: &Build, manifest: &Value) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({"backend": "vanilla","version":"1.21.1","signed":build.signed.sha256,
+        "classpathLibraries":1,"artifact":sha(JAR),"manifest":manifest}),
+    )
+    .unwrap()
+}
+
+fn with_delivery(test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &[String])) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (build, base, stock, manifest) = fixture(&root);
+    let bytes = record(&build, &manifest);
+    let pin = Some(Sha256::digest(&bytes).into());
+    let missing_java = root.join("no-java");
+    {
+        let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+        op.publish_compiled(JAR, &bytes).unwrap();
+        op.publish_compiled(JAR, &bytes).unwrap();
+    }
+    let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+    assert!(
+        build
+            .prepare(&op, &root, &missing_java, &base, None)
+            .is_err()
+    );
+    let prepared = build
+        .prepare(&op, &root, &missing_java, &base, pin)
+        .unwrap();
+    assert_eq!(prepared.receipt(), sha(&bytes));
+    test(&root, &op, &prepared, &stock);
+}
+
+#[test]
+fn reopens_only_pinned_outputs_and_preserves_original_command() {
+    with_delivery(|root, op, prepared, stock| {
+        assert!(prepared.matches(true, "vanilla", "1.21.1", 21));
+        assert!(!prepared.matches(false, "vanilla", "1.21.1", 21));
+        assert!(!prepared.matches(true, "vanilla", "future", 21));
+        assert!(!prepared.matches(true, "fabric", "1.21.1", 21));
+        assert!(!prepared.matches(true, "vanilla", "1.21.1", 25));
+        assert!(matches!(
+            select(None, stock),
+            ("original", Cow::Borrowed(_))
+        ));
+        let selection = prepared.admit(op, root, stock).unwrap();
+        let (backend, args) = select(Some(&selection), stock);
+        assert_eq!(backend, "vanilla");
+        assert!(args[1].ends_with(&java_path_argument(&prepared.artifact.path).unwrap()));
+        assert!(stock[1].ends_with("signed.jar"));
+        let mut conflict = stock.to_vec();
+        conflict.insert(0, "-Dfabric.addMods=custom.jar".into());
+        assert!(prepared.admit(op, root, &conflict).is_none());
+        assert_eq!(select(Some(&selection), &conflict).1.as_ref(), conflict);
+    });
+}
+
+#[test]
+fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
+    with_delivery(|root, op, prepared, stock| {
+        let selection = prepared.admit(op, root, stock).unwrap();
+        let library = root.join("library.jar");
+        fs::rename(&library, root.join("old.jar")).unwrap();
+        fs::write(&library, "library.jar").unwrap();
+        assert_eq!(select(Some(&selection), stock).1.as_ref(), stock);
+        assert!(prepared.admit(op, root, stock).is_none());
+    });
+}
+
+#[test]
+fn missing_or_changed_artifact_at_spawn_yields_to_the_original() {
+    for remove in [false, true] {
+        with_delivery(|root, op, prepared, stock| {
+            let selection = prepared.admit(op, root, stock).unwrap();
+            let path = &prepared.artifact.path;
+            let changed = if remove {
+                fs::remove_file(path)
+            } else {
+                fs::write(path, vec![0; JAR.len()])
+            };
+            if changed.is_err() && cfg!(windows) {
+                assert!(selection.valid());
+                drop(selection);
+                fs::remove_file(path).unwrap();
+            } else {
+                changed.unwrap();
+                assert_eq!(select(Some(&selection), stock).1.as_ref(), stock);
+            }
+            assert!(prepared.admit(op, root, stock).is_none());
+        });
+    }
+}
+
+#[test]
+fn interruption_before_receipt_is_recoverable_without_trusting_an_orphan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (build, base, _, manifest) = fixture(&root);
+    let bytes = record(&build, &manifest);
+    let path = root.join("compiled").join(format!("{}.json", sha(&bytes)));
+    fs::create_dir_all(&path).unwrap();
+    {
+        let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+        assert!(op.publish_compiled(JAR, &bytes).is_err());
+        assert_eq!(
+            fs::read(path.with_file_name(format!("{}.jar", sha(JAR)))).unwrap(),
+            JAR
+        );
+    }
+    fs::remove_dir(&path).unwrap();
+    let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+    let pin = Some(Sha256::digest(&bytes).into());
+    assert!(
+        build
+            .prepare(&op, &root, &root.join("missing"), &base, pin)
+            .is_err()
+    );
+    op.publish_compiled(JAR, &bytes).unwrap();
+    assert!(
+        build
+            .prepare(&op, &root, &root.join("missing"), &base, pin)
+            .is_ok()
+    );
+}
+
+#[test]
+fn manifest_is_bound_to_the_compiler_and_every_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (build, _, _, manifest) = fixture(&dir.path().canonicalize().unwrap());
+    build.verify_manifest(&manifest).unwrap();
+    for field in [
+        "/compilerDigest",
+        "/javaTarget",
+        "/namespace",
+        "/inputs/client",
+        "/inputs/patches",
+        "/inputs/libraries",
+        "/inputs/official",
+        "/inputs/mappings",
+        "/emitted/test~1State/owner",
+    ] {
+        let mut changed = manifest.clone();
+        *changed.pointer_mut(field).unwrap() = json!("different");
+        assert!(build.verify_manifest(&changed).is_err(), "{field}");
+    }
+}

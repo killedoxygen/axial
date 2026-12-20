@@ -15,6 +15,12 @@ use tokio::sync::mpsc;
 
 const MAX_PROCESSOR_MAPPINGS_BYTES: u64 = 64 << 20;
 
+/// Installation-only acquisition for the offline compiler. Use the same
+/// authenticated version entry and transfer contract as loader processors.
+pub async fn acquire_client_mappings(base: &crate::VersionJson) -> Result<Bytes, DownloadError> {
+    Ok(acquire_processor_mappings(base).await?.bytes)
+}
+
 pub(crate) async fn acquire_processor_mappings(
     base: &crate::launch::VersionJson,
 ) -> Result<AuthenticatedSelectedArtifactSource, DownloadError> {

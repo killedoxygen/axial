@@ -115,7 +115,7 @@ final class Names {
     private static void tiny(Edge edge, String text) {
         var lines = text.lines().iterator();
         var header = Arrays.asList(lines.next().split("\t"));
-        boolean v1 = header.getFirst().equals("v1");
+        boolean v1 = header.get(0).equals("v1");
         int first = v1 ? 1 : 3;
         int offset = header.indexOf("intermediary") - first;
         if ((!v1 && !header.subList(0, 3).equals(List.of("tiny", "2", "0")))

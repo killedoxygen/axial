@@ -149,7 +149,10 @@ public final class Registry {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
             while (owner.isAlive() && System.nanoTime() < deadline) {
                 var ready = new FutureTask<>(() -> {
-                    if (overlay.invoke(client) != null || !title.isInstance(screen.get(client))) return false;
+                    if (overlay.invoke(client) != null) return false;
+                    if (Boolean.getBoolean("world")) {
+                        if (screen.get(client) != null || field("Minecraft.player").get(client) == null) return false;
+                    } else if (!title.isInstance(screen.get(client))) return false;
                     new Registry().record();
                     return true;
                 });

@@ -8,20 +8,20 @@ import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
-from build import LAB, ROOT, dependencies, tool
+from build import LAB, ROOT, tool
 
 
 def prepare(request, output):
     output.mkdir()
-    cp = os.pathsep.join([str(LAB / "compiler.jar"), *dependencies()])
+    cp = str(LAB / "compiler.jar")
     probe = output / "probe"
-    for src, release in (("Symbols", 21), ("Registry", 17)):
+    for src in ("Symbols", "Registry"):
         subprocess.run(
             [
                 tool("javac"),
                 "-proc:none",
                 "--release",
-                str(release),
+                "17",
                 "-cp",
                 cp,
                 "-d",

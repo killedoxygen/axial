@@ -75,6 +75,7 @@ pub struct LaunchCoordinator {
     sessions: SessionManager,
     tasks: TaskOwner,
     intents: LaunchIntents,
+    delivery: Option<Arc<super::delivery::Prepared>>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
     #[cfg(test)]
     pub(crate) fresh_install_checks: Arc<std::sync::atomic::AtomicUsize>,
@@ -107,12 +108,19 @@ impl LaunchCoordinator {
             sessions,
             tasks,
             intents: LaunchIntents::new(4096),
+            delivery: None,
             telemetry: None,
             #[cfg(test)]
             fresh_install_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             installed_scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_prepared_runtime(mut self, prepared: super::delivery::Prepared) -> Self {
+        self.delivery = Some(Arc::new(prepared));
+        self
     }
 
     pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {
@@ -592,6 +600,18 @@ impl LaunchCoordinator {
         ) = installation?;
         let (selection, auth, secrets, credential_expires_at) = account?;
         let (runtime, launcher_args) = runtime;
+        options.delivery = self
+            .delivery
+            .as_ref()
+            .filter(|delivery| {
+                delivery.matches(
+                    effective.auto_optimize,
+                    &instance.loader_key,
+                    &instance.minecraft_version,
+                    runtime.probe.info().major,
+                )
+            })
+            .cloned();
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(

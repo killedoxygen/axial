@@ -102,7 +102,7 @@ final class Contracts {
         }
         if (matches.isEmpty()) throw new Refused(foundName ? Reason.DESCRIPTOR : Reason.MISSING_MEMBER, label);
         if (matches.size() != 1) throw new Refused(Reason.AMBIGUOUS_MEMBER, label);
-        Member member = matches.getFirst();
+        Member member = matches.get(0);
         int mask = method ? ACCESS | ACC_NATIVE | ACC_SYNCHRONIZED : ACCESS | ACC_FINAL | ACC_VOLATILE;
         if ((member.access & mask) != access) throw new Refused(Reason.ACCESS, label);
         contracts.get(type.name).members.put(label + member.descriptor, member);

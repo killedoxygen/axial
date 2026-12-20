@@ -85,7 +85,28 @@ final class Inputs {
 
     private String mapping(Path root, FileSpec item) throws IOException {
         if (item == null) return null;
-        return new String(read(root, item, 48 * MIB), StandardCharsets.UTF_8);
+        byte[] source = read(root, item, 48 * MIB);
+        if (source.length < 2 || source[0] != 'P' || source[1] != 'K')
+            return new String(source, StandardCharsets.UTF_8);
+        String member = namespace.equals("srg") ? "config/joined.tsrg" : "mappings/mappings.tiny";
+        String result = null;
+        int count = entryCount(source);
+        if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(source))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (--count < 0) throw new IOException("INVALID_ARCHIVE");
+                int limit = (int) Math.min(remaining, 48 * MIB + 1);
+                byte[] data = zip.readNBytes(limit);
+                if (data.length == limit) throw new IOException("INPUT_LIMIT");
+                charge(data.length);
+                if (member.equals(entry.getName())) {
+                    if (result != null) throw new IOException("DUPLICATE_MAPPING");
+                    result = new String(data, StandardCharsets.UTF_8);
+                }
+            }
+        }
+        if (count != 0 || result == null) throw new IOException("INVALID_MAPPING_ARCHIVE");
+        return result;
     }
 
     private enum Layer { CLIENT, PATCH, LIBRARY }

@@ -45,6 +45,7 @@ public final class Symbols {
         type("client/gui/screens/TitleScreen");
         member(client, "getOverlay", "()Lnet/minecraft/client/gui/screens/Overlay;");
         member(client, "screen", "Lnet/minecraft/client/gui/screens/Screen;");
+        member(client, "player", "Lnet/minecraft/client/player/LocalPlayer;");
         member(client, "getInstance", "()" + ref(client));
         member(client, "run", "()V");
         member(client, "stop", "()V");

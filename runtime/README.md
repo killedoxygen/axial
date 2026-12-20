@@ -1,17 +1,17 @@
 # Offline compatibility compiler
 
-The compiler resolves five subsystem contracts. It emits one replacement today, the complete state-definition constructor and the helpers that enumerate states and connect transitions. Other resolved contracts describe boundaries for future work. The launcher still runs the installed game or loader directly. See the [runtime decision](../docs/RUNTIME.md).
+The compiler resolves five subsystem contracts. It emits the state-definition constructor and the helpers that enumerate states and connect transitions. The other four contracts describe boundaries for future work. [Delivery](#delivery) is available for explicit qualification. Normal Play continues to use the installed game. See the [runtime decision](../docs/RUNTIME.md).
 
 ## Build and test
 
-Use Python 3.10+ and a JDK 21 or newer. Set `JAVA_HOME` to the compiler JDK if necessary. Run from the repository root.
+Use Python 3.10+ and a JDK 17 or newer. Set `JAVA_HOME` to the compiler JDK if necessary. Run from the repository root.
 
 ```sh
 python3 -B runtime/build.py test
 python3 -B runtime/build.py build
 ```
 
-Both commands build the same compiler jar. The test command also runs generated archive, mapping, dependency and refusal cases with full JVM verification. It needs no game installation. The first build fetches ASM 9.9.1 (core, tree, commons) and Gson 2.13.2 from Maven Central. [build.py](build.py) checks their SHA-256 digests on every invocation. Build output goes to `.run-logs/m2-compiler/`. Only Axial classes and templates enter the compiler jar.
+The first build fetches ASM 9.9.1 and Gson 2.13.2 from Maven Central and the compile-only ModLauncher and Mixin APIs from Forge Maven. [build.py](build.py) checks SHA-256 before use. The self-contained `.run-logs/m2-compiler/compiler.jar` packages the compiler, templates, loader adapters, ASM and Gson. It contains no game classes. The test command uses generated archives and full JVM verification. It needs no game installation. Use the same build JDK for byte-for-byte reproduction.
 
 ## Compile local inputs
 
@@ -47,7 +47,20 @@ Supply the full required library set. For split clients, give the base as `clien
 
 The manifest binds target Java, namespace, ordered input digests and compiler identity. Each capability records its prerequisites, adapter, owned and supporting classes, exact class digests, member bindings, checked relationships and any typed refusal. Only `emitted` identifies generated classes. `packageMembers` lists the other classes to account for when planning complete packages. Never mix signed and unsigned classes in one package.
 
-All commands accept an optional final JSON file of observed differences from the verified base. Keys are physical internal class names and values are new digests or null for missing classes. A changed owner or helper refuses the affected capability and its dependents. This is a compiler test input. A loader must still establish the final class definitions and transformation order before using any output.
+The three commands above accept an optional final JSON file of observed differences from the verified base. Keys are physical internal class names and values are new digests or null for missing classes. A changed owner or helper refuses the affected capability and its dependents. This is a compiler test input.
+
+## Delivery
+
+The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
+
+- Use the installed base version's client and mapping SHA-1 and size. [Mapping acquisition](../core/minecraft/src/download/transfer.rs) shares the authenticated loader-processor download contract. Intermediary JARs and MCP config ZIPs can be supplied intact as `mappings`. The archive digest covers the entire input.
+- [Vanilla](compiler/Delivery.java) reads each signed class with signature verification enabled, requires a consistent signer set and builds a separate DEFLATED JAR. It preserves the direct game entry point, checks emitted class bytes and class counts, and removes signature material only in the derivative.
+- [Knot](link/Knot.java) uses a Mixin plugin delivered via `fabric.addMods` or `loader.addMods`. [ModLauncher](link/LaunchPlugin.java) discovers a launch plugin on the classpath. Neither adapter installs a file in the user's mods directory. The [guard](link/Guard.java) checks the active owner and the full dependency contract before replacing methods. Unknown access rules, opaque services, conflicts and changed bytes can all decline the replacement. Pending ModLauncher Mixin inspection depends on readable Mixin metadata. There are no module-opening flags for it. With `-Daxial.diagnostics=true`, the adapter reports `state_construction linked` or `state_construction yielded:<reason>`.
+- [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The content-addressed receipt is written last. Reopening requires an independently retained receipt digest and fresh verification of the full input set. A loose JAR or a cache directory listing cannot authorize execution.
+
+Build the [isolated driver](../core/app/examples/delivery.rs) with `node scripts/cargo-target.mjs run -- cargo build --locked -p axial-app --features test-support --example delivery`. A fixture specifies a canonical disposable library root, Java executable, verified base version, loader key and build inputs. The build supplies the backend, pinned compiler, signed client, compiler request and any `loader_libraries` FML loads outside the classpath. All archive paths are absolute and inside that library. The classpath must contain the ordered request libraries followed by the signed client.
+
+Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to compile, publish and check selection. Retain the printed receipt SHA-256 outside the library and supply its 32 bytes as the fixture's optional `receipt` array to exercise reopening. Modes `on` and `off` take the complete **offline fixture** JVM arguments. The driver appends the `TEST_DRIVER` observer after checking the selection. Never use a player profile or real credentials. This exercises the launcher's delivery code independently of desktop account and intent admission.
 
 ## Implementation
 
@@ -69,4 +82,4 @@ Each proof compares two independent compiles, regenerates the result with `verif
 
 The [probe](proof/Registry.java) checks that the intended constructor ran. It compares a length-delimited transcript covering registry IDs and keys, every state and property in order, cycle and all forward and reverse transitions, missing-property errors and fallback, and cached collision boxes using raw coordinate bits. It replaces only the exact JVM identity suffix of an owner in exception text with a stable class reference. Results are comparable within a target. Different namespaces can legitimately produce different exception text.
 
-The tests establish state construction equivalence on those fixtures. Timing, production delivery, real mod coexistence and sustained gameplay have separate gates.
+The registry tests establish state construction equivalence on those fixtures. See the [delivery matrix](../docs/RUNTIME.md#m3-verification-scope) for live coverage. Sustained gameplay and launch performance have separate gates.

@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Current status.** The previous bridge is retired. The [offline compiler](../runtime/README.md) resolves five capability families and emits state construction. Play still uses the installed client and loader. The delivery, optimization and qualification milestones below remain open.
+> **Current status.** The [offline compiler](../runtime/README.md) resolves five capability families and emits state construction. Explicit qualification builds can select local vanilla composition or loader-native linking. Normal Play uses the installed client and loader until the performance and compatibility gates pass.
 
 ## Core architecture
 
@@ -76,7 +76,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 
 - [x] **M1 — Clean slate and real-workload baseline.** Commits `ec48db26`, `1c9e21b6` and `56c14d17` retained verified installation, preflight and UI work, retired the bridge and added the [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon). The 2026-12-20 Apple Silicon run covered 78 launches including 24 survival traversals and 12 reopens on vanilla and Fabric and NeoForge packs. Signing work and the phase of the first gameplay GC differed across layouts. The JVM rejected mixed signers in one package. Two trials per layout cannot establish gameplay parity. Keep packaging qualification in M3 and M6.
 - [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
-- [ ] **M3 — Delivery backends & launcher adoption.** Implement managed local vanilla composition (atomic `core/fs` publication, invalidation, launch receipts, crash recovery) and launcher-staged loader-native linkers (Fabric/Quilt and Forge/NeoForge) with automatic structural conflict yielding and clean `Optimize automatically` fallback.
+- [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). Automatic production enrollment remains disabled.
 - [ ] **M4 — RC 1 initialization & preparation subsystems.** Implement and qualify the whole startup/registry/state, resource/model/preparation cache, and generalized LWJGL native-reuse subsystems across Vanilla and all four loaders.
 - [ ] **M5 — Profile-proven gameplay subsystems.** Implement and qualify 1–2 whole gameplay subsystems justified by M1's JFR profiles across Vanilla and all four loaders.
 - [ ] **M6 — Full RC qualification.** Pass every release gate below simultaneously across vanilla and modded profiles before cutting the RC.
@@ -91,7 +91,28 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 
 Counts are per profile. Vanilla used isolated registry bootstrap. Each loader ran its own startup through the title screen with an empty mod folder. The compiler replaces state enumeration, creation and transition wiring. Minecraft owns property codecs, state accessors and collision-cache initialization. The probe compares registry order and IDs, property domains, transition identity, missing-property behavior and raw collision-box coordinates. It normalizes the per-process object identity embedded in fluid exception text.
 
-Only state construction emits bytecode. The other four families resolve contracts. Observed class differences exercise refusal in the compiler. Actual loader transformation ordering, compatibility with third-party mods, saves, memory use, timing and gameplay still require their own gates.
+Only state construction emits bytecode. The other four families resolve contracts. The M2 refusal cases used observed class differences as compiler inputs.
+
+### M3 verification scope
+
+The [delivery owner](../core/app/src/launch/delivery.rs) prepares immutable artifacts through the managed library. The [qualification driver](../core/app/examples/delivery.rs) uses that same command selection and pre-spawn digest check on isolated fixture arguments. The ordinary launcher retains account, installation, Java and process admission. Only a build with `test-support` can supply a compiled receipt to the launch coordinator. Normal builds retain the original command regardless of the optimization preference.
+
+The 2026-12-20 Apple Silicon checks used the M2 profiles. Two preparations per target produced the same artifact and receipt digests. The compiler ran on managed Java 17, 21 and 25. The signed installation remained unchanged.
+
+| Profile | Observed selection |
+| --- | --- |
+| Vanilla 26.4.1 and 1.21.1 | Composed client, followed by original-client save reopen |
+| Vanilla 1.20.1 | Composition and selection only |
+| Fabric, Quilt, Forge and NeoForge with empty mod folders | Linked |
+| Fabric with 13 content mods | Yielded to a Mixin |
+| Fabric with 17 mods | Yielded to a Mixin |
+| NeoForge with 12 content mods | Linked |
+| NeoForge with 16 mods | Yielded to an access transformer |
+| Fabric with optimization off | Original loader and unchanged command |
+
+Both expanded packs added Sodium, Lithium, FerriteCore and ModernFix. A yield records the first observed conflict in the coupled state contract. It does not identify a responsible mod. The loader adapters depend on access to loader and Mixin metadata. Unreadable metadata declines the capability. No mod names enter that decision.
+
+The live checks cover world entry, save and normal exit. The 1.21.1 and 26.4.1 profiles used disposable survival saves. Quilt and Forge used existing 1.20.1 test worlds with a registry transcript comparison. These checks cover one host and the listed loader builds. Desktop Play timing, unknown transformer pipelines, sustained gameplay, GC behaviour and performance across devices remain open.
 
 ## Release gates
 

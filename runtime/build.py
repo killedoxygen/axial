@@ -19,6 +19,39 @@ PINS = {
 }
 
 
+APIS = {
+    "modlauncher": (
+        "cpw/mods/modlauncher/10.0.9/modlauncher-10.0.9.jar",
+        "a9b3dcde1434d02702a251ef1d0671dbc90250b349778e1c27151d86c2a4aa81",
+    ),
+    "mixin": (
+        "org/spongepowered/mixin/0.8.5/mixin-0.8.5.jar",
+        "ca15a907e4d1f6b38cefed51d7df96a83347dcfb0bc8ced53111519e991d887d",
+    ),
+}
+
+
+def dependency(name, url, expected):
+    folder = LAB / "asm"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + ".jar")
+    if not path.exists():
+        with urllib.request.urlopen(url, timeout=30) as source:
+            data = source.read(2 << 20)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unverified download: {name}")
+        with path.open("xb") as target:
+            target.write(data)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Unexpected dependency: {name}")
+    return str(path)
+
+
+def loader_apis():
+    for name, (artifact, expected) in APIS.items():
+        yield dependency(name, "https://maven.minecraftforge.net/" + artifact, expected)
+
+
 def tool(name):
     if home := os.getenv("JAVA_HOME"):
         return str(Path(home) / "bin" / name)
@@ -26,26 +59,14 @@ def tool(name):
 
 
 def dependencies():
-    folder = LAB / "asm"
-    folder.mkdir(parents=True, exist_ok=True)
     for artifact, expected in PINS.items():
-        path = folder / (artifact + ".jar")
-        if not path.exists():
-            group, version = (
-                ("com/google/code/gson", "2.13.2")
-                if artifact == "gson"
-                else ("org/ow2/asm", "9.9.1")
-            )
-            url = f"https://repo.maven.apache.org/maven2/{group}/{artifact}/{version}/{artifact}-{version}.jar"
-            with urllib.request.urlopen(url, timeout=30) as source:
-                data = source.read(1 << 20)
-            if hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError(f"Unverified download: {artifact}")
-            with path.open("xb") as target:
-                target.write(data)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise ValueError(f"Unexpected dependency: {artifact}")
-        yield str(path)
+        group, version = (
+            ("com/google/code/gson", "2.13.2")
+            if artifact == "gson"
+            else ("org/ow2/asm", "9.9.1")
+        )
+        url = f"https://repo.maven.apache.org/maven2/{group}/{artifact}/{version}/{artifact}-{version}.jar"
+        yield dependency(artifact, url, expected)
 
 
 def build(libs, test):
@@ -71,18 +92,32 @@ def build(libs, test):
                 check=True,
             )
 
-        compile_sources("compiler", 21, classes, libs)
+        compile_sources("compiler", 17, classes, libs)
+        compile_sources("link", 17, classes / "adapters", [*libs, *loader_apis()])
         compile_sources("template", 17, classes / "templates", [tmp])
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
+            archive.writestr(
+                ZipInfo("META-INF/MANIFEST.MF"),
+                b"Manifest-Version: 1.0\r\nMain-Class: axial.Compiler\r\n\r\n",
+            )
+            for lib in libs:
+                with ZipFile(lib) as dependency:
+                    for name in sorted(dependency.namelist()):
+                        if (
+                            name.endswith(".class")
+                            and not name.startswith("META-INF/")
+                            and name != "module-info.class"
+                        ):
+                            archive.writestr(ZipInfo(name), dependency.read(name))
             for file in sorted(classes.rglob("*.class")):
                 archive.writestr(
                     ZipInfo(file.relative_to(classes).as_posix()), file.read_bytes()
                 )
         if test:
             tests = Path(tmp) / "tests"
-            cp = [str(jar), *libs]
-            compile_sources("test", 21, tests, cp)
+            cp = [str(jar)]
+            compile_sources("test", 17, tests, cp)
             subprocess.run(
                 [
                     tool("java"),
@@ -108,27 +143,26 @@ if __name__ == "__main__":
     )
     parser.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    libs = list(dependencies())
     jar = LAB / "compiler.jar"
     if args.command in ("build", "test"):
-        build(libs, args.command == "test")
+        build(list(dependencies()), args.command == "test")
     else:
         sources = [
             ROOT / "build.py",
             *ROOT.glob("compiler/*.java"),
             *ROOT.glob("template/*.java"),
+            *ROOT.glob("link/*.java"),
         ]
         if not jar.exists() or any(
             p.stat().st_mtime_ns > jar.stat().st_mtime_ns for p in sources
         ):
-            build(libs, False)
+            build(list(dependencies()), False)
         result = subprocess.run(
             [
                 tool("java"),
                 "-Xmx1536m",
-                "-cp",
-                os.pathsep.join([str(jar), *libs]),
-                "axial.Compiler",
+                "-jar",
+                str(jar),
                 args.command,
                 *args.options,
             ],

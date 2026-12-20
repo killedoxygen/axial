@@ -162,6 +162,13 @@ pub(crate) fn build(
         args.push("-Dfml.core.libraries.mirror=https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/%s".into());
     }
     args.extend(settings.extra_jvm_args.iter().cloned());
+    let delivery = settings
+        .delivery
+        .as_ref()
+        .filter(|_| request.managed_launch.is_some() && settings.extra_jvm_args.is_empty())
+        .and_then(|prepared| {
+            prepared.admit(&request.library_operation, &request.library_dir, &args)
+        });
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
         || !version
@@ -185,6 +192,7 @@ pub(crate) fn build(
         return Err(LaunchPlanError::InvalidCommand);
     }
     let command = ValidatedLaunchCommand {
+        delivery,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,

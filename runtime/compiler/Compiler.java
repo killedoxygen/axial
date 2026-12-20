@@ -86,16 +86,20 @@ public final class Compiler {
     private static String packageOf(String name) { return name.substring(0, name.lastIndexOf('/') + 1); }
 
     private static String compilerDigest() throws Exception {
-        var identity = new StringBuilder();
-        for (Class<?> type : List.of(Compiler.class, org.objectweb.asm.ClassReader.class,
-                org.objectweb.asm.tree.ClassNode.class, org.objectweb.asm.commons.Remapper.class, Gson.class)) {
-            var jar = Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI());
-            identity.append(Inputs.digest(Files.readAllBytes(jar)));
-        }
-        return Inputs.digest(identity.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        var jar = Path.of(Compiler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        return Inputs.digest(Files.readAllBytes(jar));
     }
 
     private static void process(String[] args) throws Exception {
+        if (args.length == 2 && args[0].equals("deliver")) {
+            byte[] data = System.in.readNBytes((1 << 20) + 1);
+            if (data.length > 1 << 20) throw new IOException("DOCUMENT_LIMIT");
+            var spec = JSON.fromJson(new String(data, java.nio.charset.StandardCharsets.UTF_8), Inputs.Request.class);
+            var inputs = new Inputs(Path.of(""), spec);
+            var result = run(inputs, Families.ALL, true, Map.of());
+            Delivery.send(args[1], spec, result, (JSON.toJson(result.manifest) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return;
+        }
         if (args.length < 2 || !Set.of("inspect", "compile", "verify").contains(args[0]))
             throw new IllegalArgumentException("USAGE");
         boolean inspect = args[0].equals("inspect"), verify = args[0].equals("verify");

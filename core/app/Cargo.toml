@@ -7,6 +7,10 @@ license.workspace = true
 [features]
 test-support = ["axial-minecraft/test-support"]
 
+[[example]]
+name = "delivery"
+required-features = ["test-support"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

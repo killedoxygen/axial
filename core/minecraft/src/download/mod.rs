@@ -16,6 +16,7 @@ pub use space::{WriteBudget, has_install_space, is_storage_full};
 #[cfg(feature = "test-support")]
 mod test_support;
 mod transfer;
+pub use transfer::acquire_client_mappings;
 mod transient_transfer;
 
 pub(crate) use crate::asset_index::parse_asset_index;

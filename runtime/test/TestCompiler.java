@@ -102,6 +102,15 @@ public final class TestCompiler {
         }
     }
 
+    private Inputs.FileSpec mappingArchive(String member, String mapping) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry(member));
+            zip.write(mapping.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        return file(bytes.toByteArray());
+    }
+
     private void mappings() throws Exception {
         String pg = "demo.Owner -> a:\n    demo.Item[] items -> f\n    1:3:demo.Item get(demo.Item[],int) -> g\n"
              + "demo.Item -> b:\n";
@@ -115,6 +124,13 @@ public final class TestCompiler {
             var names = Names.read(text.contains("intermediary") ? "intermediary" : "srg", pg, text, Set.of());
             check(names.symbol("demo/Owner", "get", desc).equals(new Names.Symbol("A", "G", "([LB;I)LB;")));
             check(names.symbol("demo/Owner", "items", "[Ldemo/Item;").equals(new Names.Symbol("A", "F", "[LB;")));
+            boolean tiny = text.contains("intermediary");
+            var packed = mappingArchive(tiny ? "mappings/mappings.tiny" : "config/joined.tsrg", text);
+            var request = new Inputs.Request(21, tiny ? "intermediary" : "srg", jar("", MAIN),
+                List.of(), List.of(), file(pg.getBytes(java.nio.charset.StandardCharsets.UTF_8)), packed);
+            var index = new Inputs(folder, request);
+            check(index.digests.mappings().equals(packed.sha256()));
+            check(names.symbol("demo/Owner", "get", desc).equals(index.names.symbol("demo/Owner", "get", desc)));
         }
         check(Names.read("official", pg, null, Set.of()).symbol("demo/Owner", "get", desc)
             .equals(new Names.Symbol("a", "g", "([Lb;I)Lb;")));

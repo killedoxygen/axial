@@ -53,6 +53,7 @@ impl fmt::Debug for LaunchAuthContext {
 /// changes a saved or explicit override to make a launch succeed.
 #[derive(Clone)]
 pub(crate) struct LaunchOptions {
+    pub delivery: Option<Arc<super::delivery::Prepared>>,
     pub min_memory_mb: Option<i32>,
     pub max_memory_mb: Option<i32>,
     pub resolution: Option<(u32, u32)>,
@@ -70,6 +71,7 @@ pub(crate) struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
+            delivery: None,
             min_memory_mb: None,
             max_memory_mb: None,
             resolution: None,
@@ -107,6 +109,7 @@ pub(crate) struct LaunchPlanRequest {
 /// There is no public constructor, deserializer, or raw command export. The
 /// session retains this object through process and output settlement.
 pub(crate) struct ValidatedLaunchCommand {
+    pub(super) delivery: Option<super::delivery::Selection>,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,

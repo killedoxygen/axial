@@ -111,9 +111,12 @@ pub(super) async fn run(
             return Start::Refused(error);
         }
         let validated = prepared.validated_command();
+        let (backend, args) =
+            super::delivery::select(validated.delivery.as_ref(), validated.args());
+        tracing::info!(runtime = backend, "Selected launch runtime");
         let mut command = Command::new(validated.program());
         command
-            .args(validated.args())
+            .args(args.iter())
             .envs(validated.env())
             .current_dir(validated.cwd());
         for key in [
