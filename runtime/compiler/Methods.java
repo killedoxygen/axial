@@ -76,8 +76,6 @@ final class Methods extends Remapper {
         }
         if (name.equals("getClass") && descriptor.equals("()Ljava/lang/Class;")
                 && (opcode == INVOKEVIRTUAL || opcode == INVOKEINTERFACE)) return name;
-        if (name.equals("endOfData") && descriptor.equals("()Ljava/lang/Object;") && opcode == INVOKEVIRTUAL
-                && target.superName.equals("com/google/common/collect/AbstractIterator")) return name;
         boolean method = descriptor.startsWith("(");
         String declaration = declarations.getOrDefault(type + "." + name, logical.map(type));
         String desc = method ? logical.mapMethodDesc(descriptor) : logical.mapDesc(descriptor);

@@ -1,5 +1,6 @@
 package axial;
 
+import axial.runtime.Packing;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -221,6 +222,16 @@ public final class TestCompiler {
     }
 
     private static void packing() {
+        for (int size : new int[]{16, 256}) {
+            short[] index = size > 16 ? new short[2 * size] : null;
+            var entries = new ArrayList<Object>();
+            for (int i = 1; i <= size; i++)
+                assert Packing.intern(entries, index, new String("equal")) == i;
+            for (int i = size; i > 0; i--)
+                assert Packing.intern(entries, index, entries.get(i - 1)) == i;
+            assert entries.size() == size;
+        }
+
         var random = new Random(91262);
         for (int size : new int[]{1, 63, 64, 65, 4096}) {
             for (int bits = 1; bits <= 8; bits++) {
@@ -232,14 +243,15 @@ public final class TestCompiler {
                     input[i / lanes] |= (long) cells[i] << (bits * (i % lanes));
                 }
                 for (int width = 1; width <= 12; width++) {
-                    int[] translation = new int[1 << bits];
+                    short[] translation = new short[1 << bits];
                     int bound = 1 << width;
-                    Arrays.setAll(translation, i -> random.nextInt(bound) + 1);
+                    for (int i = 0; i < translation.length; i++)
+                        translation[i] = (short) (random.nextInt(bound) + 1);
                     int perWord = 64 / width;
                     long[] expected = new long[(size + perWord - 1) / perWord];
                     for (int i = 0; i < size; i++)
                         expected[i / perWord] |= (long) (translation[cells[i]] - 1) << (width * (i % perWord));
-                    assert Arrays.equals(expected, axial.runtime.Packing.encode(input, size, bits, translation, width));
+                    assert Arrays.equals(expected, Packing.encode(input, size, bits, translation, width));
                 }
             }
         }

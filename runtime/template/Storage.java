@@ -2,52 +2,20 @@ package schema.play;
 
 import axial.runtime.Packing;
 import java.util.*;
-import java.util.function.*;
+import java.util.function.Consumer;
 import java.util.stream.LongStream;
 
-/** Storage is published as one immutable binding. Palette growth can replace it during idFor. */
-abstract class Storage implements PaletteResize {
+/** Compact section serialization and uniform enumeration. Minecraft owns all live access. */
+abstract class Storage {
     private volatile Data data;
     private Strategy strategy;
     private PaletteResize dummyPaletteResize;
 
     public native void acquire();
     public native void release();
-    private native Data createOrReuseData(Data previous, int bits);
-    private native int axial$id(Palette palette, Object value);
-    private native int axial$last(Palette palette, Object value);
     private native int axial$size(Strategy layout);
     private native int axial$width(Strategy layout, IdMap map, int size);
     private native Packed axial$result(List<Object> entries, Optional<LongStream> words, int width);
-
-    protected Object get(int index) {
-        Data current = data;
-        BitStorage bits = current.storage;
-        if (bits.getClass() == ZeroBitStorage.class && index >= 0 && index < bits.getSize())
-            return current.palette.valueFor(0);
-        return current.palette.valueFor(bits.get(index));
-    }
-
-    private void set(int index, Object value) {
-        int id = axial$id(data.palette, value);
-        data.storage.set(index, id);
-    }
-
-    private Object getAndSet(int index, Object value) {
-        int id = axial$id(data.palette, value);
-        int previous = data.storage.getAndSet(index, id);
-        return data.palette.valueFor(previous);
-    }
-
-    public int onResize(int bits, Object value) {
-        Data previous = data;
-        Data next = createOrReuseData(previous, bits);
-        next.copyFrom(previous.palette, previous.storage);
-        data = next;
-        return axial$last(next.palette, value);
-    }
-
-    public boolean maybeHas(Predicate<Object> test) { return data.palette.maybeHas(test); }
 
     private native void axial$original$getAll(Consumer<Object> consumer);
     public void getAll(Consumer<Object> consumer) {
@@ -92,8 +60,8 @@ abstract class Storage implements PaletteResize {
             }
             // Discover the compact palette before choosing the serialization width.
             // Zero means unseen. IDs in the translation are therefore one-based.
-            int[] ids = new int[1 << bits];
-            var indices = bits > 4 ? new IdentityHashMap<Object, Integer>() : null;
+            short[] ids = new short[1 << bits];
+            short[] index = bits > 4 ? new short[2 * ids.length] : null;
             long[] words = storage.getRaw();
             int remaining = count;
             for (long word : words) {
@@ -101,16 +69,7 @@ abstract class Storage implements PaletteResize {
                     int local = (int) word & (ids.length - 1);
                     word >>>= bits;
                     if (ids[local] != 0) continue;
-                    Object value = current.palette.valueFor(local);
-                    int id = 0;
-                    if (indices == null) {
-                        while (id < entries.size() && entries.get(id) != value) id++;
-                    } else {
-                        Integer known = indices.putIfAbsent(value, entries.size());
-                        id = known == null ? entries.size() : known;
-                    }
-                    if (id == entries.size()) entries.add(value);
-                    ids[local] = id + 1;
+                    ids[local] = Packing.intern(entries, index, current.palette.valueFor(local));
                 }
             }
             int width = axial$width(layout, map, entries.size());
@@ -159,8 +118,6 @@ abstract class Storage implements PaletteResize {
     public Packed registry$pack(IdMap map, Strategy layout) {
         return axial$pack(layout, map);
     }
-    private int registry$axial$id(Palette palette, Object value) { return palette.idFor(value); }
-    private int registry$axial$last(Palette palette, Object value) { return palette.idFor(value); }
     private int registry$axial$size(Strategy layout) { return layout.size(); }
     private int registry$axial$width(Strategy layout, IdMap map, int size) {
         return layout.calculateBitsForSerialization(map, size);
@@ -172,10 +129,6 @@ abstract class Storage implements PaletteResize {
     public Packed strategy$pack(Strategy layout) {
         return axial$pack(layout, null);
     }
-    private int strategy$axial$id(Palette palette, Object value) { return palette.idFor(value, this); }
-    private int strategy$axial$last(Palette palette, Object value) {
-        return palette.idFor(value, PaletteResize.noResizeExpected());
-    }
     private int strategy$axial$size(Strategy layout) { return layout.entryCount(); }
     private int strategy$axial$width(Strategy layout, IdMap map, int size) {
         return layout.getConfigurationForPaletteSize(size).bitsInStorage();
@@ -185,21 +138,13 @@ abstract class Storage implements PaletteResize {
     }
 }
 
-interface PaletteResize {
-    static PaletteResize noResizeExpected() { throw new UnsupportedOperationException(); }
-}
+interface PaletteResize {}
 interface Palette {
     Object valueFor(int index);
-    int idFor(Object value);
-    int idFor(Object value, PaletteResize resize);
-    boolean maybeHas(Predicate<Object> test);
     int getSize();
 }
 interface CountConsumer { void accept(Object value, int count); }
 interface BitStorage {
-    int get(int index);
-    void set(int index, int id);
-    int getAndSet(int index, int id);
     int getSize();
     int getBits();
     long[] getRaw();
@@ -218,15 +163,12 @@ class HashMapPalette implements Palette {
     HashMapPalette(IdMap map, int width, PaletteResize resize) {}
     public native Object valueFor(int index);
     public native int idFor(Object value);
-    public native int idFor(Object value, PaletteResize resize);
-    public native boolean maybeHas(Predicate<Object> test);
     public native int getSize();
     native List<Object> getEntries();
 }
 class Data {
     Palette palette;
     BitStorage storage;
-    native void copyFrom(Palette old, BitStorage words);
 }
 class Strategy {
     native int entryCount();
