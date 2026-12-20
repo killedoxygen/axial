@@ -12,10 +12,28 @@ final class Recipes {
     private static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
 
     static String reload(Contracts c) {
-        String owner = BASE + "ReloadableResourceManager", result = BASE + "ReloadInstance";
+        String manager = BASE + "ReloadableResourceManager", result = BASE + "ReloadInstance";
+        boolean split = (c.type(manager).access & ACC_INTERFACE) != 0;
+        String owner = split ? BASE + "SimpleReloadableResourceManager" : manager;
         var type = c.replace(owner);
-        var create = c.method(owner, "createReload", ACC_PUBLIC, "("
-            + "Ljava/util/concurrent/Executor;".repeat(2) + FUTURE + "Ljava/util/List;)L" + result + ";");
+        String args = "(" + "Ljava/util/concurrent/Executor;".repeat(2) + FUTURE;
+        String returnType = ")L" + result + ";";
+        String descriptor = args + "Ljava/util/List;" + returnType;
+        if (split) expect(type.interfaces.contains(c.names.type(manager)), manager);
+        Contracts.Member create;
+        if (split && c.declares(manager, "createQueuedReload", args + returnType)) {
+            String client = "net/minecraft/client/Minecraft";
+            var init = c.method(client, "init", ACC_PRIVATE, "()V");
+            c.calls(client, c.method(client, "run", ACC_PUBLIC, "()V"), client, init);
+            var queued = c.method(manager, "createQueuedReload", ACC_PUBLIC | ACC_ABSTRACT, args + returnType);
+            c.calls(client, init, manager, queued);
+            create = c.implementation(owner, manager, "createQueuedReload", ACC_PUBLIC, args + returnType);
+        } else if (split) {
+            String factory = c.declares(manager, "createFullReload", descriptor) ? "createFullReload" : "createReload";
+            create = c.implementation(owner, manager, factory, ACC_PUBLIC, descriptor);
+        } else {
+            create = c.method(owner, "createReload", ACC_PUBLIC, descriptor);
+        }
         var done = c.method(result, "done", ACC_PUBLIC | ACC_ABSTRACT, "()" + FUTURE);
         var code = method(type, create).instructions;
         code.insert(helper("Preparation", "start", "()V"));

@@ -6,6 +6,8 @@ The compiler resolves each capability independently against verified inputs. Des
 
 Use Python 3.10+ and a JDK 17 or newer. Set `JAVA_HOME` to the compiler JDK if necessary. Run from the repository root.
 
+The compiler runs on Java 17 or later. The request's `java` field identifies the **game** VM (8 through 25). It controls multi-release library selection and the maximum classfile version for every resolved contract. Emitted owners retain their original major and minor versions. Helpers and the Knot adapter target Java 8. The ModLauncher module adapter requires Java 17.
+
 ```sh
 python3 -B runtime/build.py test
 python3 -B runtime/build.py build
@@ -67,6 +69,8 @@ When **Optimize automatically** is off, Play uses the original command. When ena
 
 A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then acquires missing official mappings, rechecks the inventory and managed Java, and runs the compiler. New game activity cancels compilation. Shutdown joins the compiler and pipe worker. The metadata store retains up to 128 receipt pins. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved.
 
+Preparation uses the game's verified VM when it can run the compiler. For an older game, runtime discovery checks already installed managed VMs for a verified compiler host. If none qualifies, preparation stops. It never installs Java for this purpose or changes the executable used to play.
+
 The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties or a preparation listener when supported. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
 
 The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
@@ -96,7 +100,7 @@ Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to comp
 
 - [Inputs](compiler/Inputs.java) indexes byte snapshots. [Names](compiler/Names.java) translates a logical owner, member and complete descriptor together.
 - [Contracts](compiler/Contracts.java) checks actual class structure and bytecode references. [Families](compiler/Families.java) declares the boundaries. [Compiler](compiler/Compiler.java) resolves dependencies, enforces one owner and produces the manifest.
-- [StateSpace](template/StateSpace.java) enumerates a Cartesian product in canonical order. [Indexed](template/Indexed.java) shares transition rows. [Tables](template/Tables.java) adapts identity and immutable value maps to the game's table API.
+- [StateSpace](template/StateSpace.java) enumerates a Cartesian product in canonical order. [Indexed](template/Indexed.java) shares transition rows. [Tables](template/Tables.java) adapts identity and immutable value maps to the game's table API. [Lookup](template/Lookup.java) delegates neighbour wiring to Minecraft for map storage and for layouts without the grid APIs. The constructor without a codec binds directly to the two-argument factory.
 - [StateLink](compiler/StateLink.java) binds [compile-only signatures](template/Api.java) to direct calls and replaces the whole constructor. It removes private helpers reachable only through the retired constructor. Minecraft retains its codecs, state accessors and shape caches. The table adapter resolves the verified private neighbor field in the declaring module. A missing handle or a custom population method selects the original wiring path.
 - [Geometry](support/Geometry.java) reuses wall factories and pure support comparisons during registry bootstrap. The comparison sites revert to their original targets when bootstrap exits. The [state cache constructor](compiler/Geometry.java) reads one private array of support types and short-circuits the original bounds predicate without a stream. Each state keeps its own collision and support data.
 - [Startup](support/Startup.java) overlaps class definition with crash-report preparation under the system loader. Where an explicit native bootstrap exists, it joins data-fixer initialization after loading and preserves native error precedence. [Initial reload](compiler/InitialReload.java) starts pack preparation ahead of speech initialization only with narration off.

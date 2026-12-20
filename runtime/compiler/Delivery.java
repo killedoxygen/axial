@@ -105,6 +105,7 @@ final class Delivery {
     private static byte[] companion(String backend, Compiler.Result result,
                                     byte[] manifest) throws IOException {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
+        if (!knot && result.manifest().javaTarget() < 17) throw new IOException("JAVA_TARGET");
         var plans = result.manifest().capabilities().stream()
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
@@ -165,10 +166,10 @@ final class Delivery {
                 """.getBytes(StandardCharsets.UTF_8));
             content.put("axial.mixins.json", """
                 {"required":false,"minVersion":"0.8","package":"axial.boundary","plugin":"axial.link.Knot",
-                 "compatibilityLevel":"JAVA_17","priority":1,"mixins":["Bindings"]}
+                 "compatibilityLevel":"JAVA_8","priority":1,"mixins":["Bindings"]}
                 """.getBytes(StandardCharsets.UTF_8));
             var writer = new ClassWriter(0);
-            writer.visit(V17, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/Bindings", null, "java/lang/Object", null);
+            writer.visit(V1_8, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/Bindings", null, "java/lang/Object", null);
             var mixin = writer.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false);
             var targets = mixin.visitArray("value");
             for (var plan : plans)

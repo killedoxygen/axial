@@ -87,11 +87,12 @@ def build(libs, test):
     with tempfile.TemporaryDirectory(dir=LAB) as tmp:
         classes = Path(tmp) / "classes"
 
-        def compile_sources(folder, release, output, cp):
+        def compile_sources(folder, release, output, cp, files=None):
             subprocess.run(
                 [
                     tool("javac"),
                     "-proc:none",
+                    "-Xlint:-options",
                     "-g:none",
                     "-encoding",
                     "UTF-8",
@@ -101,14 +102,19 @@ def build(libs, test):
                     os.pathsep.join(cp),
                     "-d",
                     str(output),
-                    *sorted((ROOT / folder).glob("*.java"), key=lambda p: p.name),
+                    *sorted(files or (ROOT / folder).glob("*.java"), key=lambda p: p.name),
                 ],
                 check=True,
             )
 
-        compile_sources("support", 17, classes, libs)
+        compile_sources("support", 8, classes, libs)
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
-        compile_sources("link", 17, classes / "adapters", [*libs, *loader_apis()])
+        adapters = classes / "adapters"
+        plugin = ROOT / "link/LaunchPlugin.java"
+        shared = [p for p in plugin.parent.glob("*.java") if p != plugin]
+        api = [*libs, *loader_apis()]
+        compile_sources("link", 8, adapters, api, shared)
+        compile_sources("link", 17, adapters, [*api, str(adapters)], [plugin])
         compile_sources("template", 17, classes / "templates", [str(classes)])
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:

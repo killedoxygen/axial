@@ -19,7 +19,9 @@ final class Tables {
             codec = Bindings.appendPropertyCodec(codec, initial, entry.getKey(), entry.getValue());
         states = StateSpace.axial$build(owner, factory, sorted, codec);
     }
+}
 
+final class GridNeighbours {
     static void axial$connect(List<State> states, Property[] keys,
                                int[] stride, Comparable<?>[][] domains) {
         if (states.isEmpty()) return;

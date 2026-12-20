@@ -27,6 +27,8 @@ final class StateLink {
     private static final String CODEC = DFU + "MapCodec";
     private static final String OBJECT = "Ljava/lang/Object;", MAP = "Ljava/util/Map;";
     private static final String VALUE = "Ljava/lang/Comparable;";
+    private static final String ABSTRACT_STATE = BASE + "AbstractStateHolder";
+    private static final String SIMPLE = "(" + OBJECT + ref(FACTORY) + MAP + ")V";
     private static final String CTOR = "(Ljava/util/function/Function;" + OBJECT + ref(FACTORY) + MAP + ")V";
     private static final int FINAL = ACC_PRIVATE | ACC_FINAL, PUBLIC = ACC_PUBLIC, STATIC = ACC_STATIC;
 
@@ -36,10 +38,9 @@ final class StateLink {
         c.hierarchy(FACTORY, "java/lang/Object");
         c.hierarchy(HOLDER, "java/lang/Object");
         c.hierarchy(PROPERTY, "java/lang/Object");
-        if (owner.version != c.inputs.java + 44) throw new Refused(Reason.JAVA_TARGET, DEFINITION);
         if ((c.type(FACTORY).access & ACC_INTERFACE) == 0 || owner.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
             throw new Refused(Reason.OWNERSHIP_CONFLICT, DEFINITION);
-        var ctor = c.method(DEFINITION, "<init>", ACC_PROTECTED, CTOR);
+        var ctor = c.method(DEFINITION, "<init>", ACC_PROTECTED, CTOR, SIMPLE);
         c.writes(DEFINITION, ctor, c.field(DEFINITION, "owner", FINAL, OBJECT));
         c.writes(DEFINITION, ctor, c.field(DEFINITION, "propertiesByName", FINAL, ref(SORTED)));
         var states = c.field(DEFINITION, "states", FINAL, ref(FROZEN));
@@ -49,6 +50,20 @@ final class StateLink {
         var sort = c.method(SORTED, "copyOf", PUBLIC | STATIC, "(" + MAP + ")" + ref(SORTED));
         c.calls(DEFINITION, ctor, SORTED, sort);
         c.method(FROZEN, "copyOf", PUBLIC | STATIC, "(Ljava/util/Collection;)" + ref(FROZEN));
+        if (ctor.descriptor().equals(c.names.descriptor(SIMPLE))) {
+            if ((c.type(PROPERTY).access & ACC_INTERFACE) == 0
+                    || owner.fields.stream().filter(f -> (f.access & STATIC) == 0).count() != 3)
+                throw new Refused(Reason.HIERARCHY, DEFINITION);
+            c.hierarchy(ABSTRACT_STATE, "java/lang/Object", HOLDER);
+            var create = c.method(FACTORY, "create", PUBLIC | ACC_ABSTRACT,
+                "(" + OBJECT + ref(IMMUTABLE) + ")" + ref(ABSTRACT_STATE));
+            c.calls(DEFINITION, ctor, FACTORY, create);
+            c.method(PROPERTY, "getPossibleValues", PUBLIC | ACC_ABSTRACT, "()Ljava/util/Collection;");
+            var populate = neighbours(c, ABSTRACT_STATE, false, ref(TABLE));
+            c.calls(DEFINITION, ctor, ABSTRACT_STATE, populate);
+            builder(c, false);
+            return "plain";
+        }
         c.type(CODEC);
         c.method(DEFINITION, "appendPropertyCodec", ACC_PRIVATE | STATIC,
             "(" + ref(CODEC) + "Ljava/util/function/Supplier;Ljava/lang/String;" + ref(PROPERTY) + ")" + ref(CODEC));
@@ -62,8 +77,11 @@ final class StateLink {
         boolean identity = factory.descriptor().contains(ref(IDENTITY));
         if (owner.fields.stream().filter(f -> (f.access & STATIC) == 0).count() != (indexed ? 4 : 3))
             throw new Refused(Reason.OWNERSHIP_CONFLICT, DEFINITION);
-        c.method(PROPERTY, "getPossibleValues", PUBLIC | ACC_ABSTRACT,
-            indexed ? "()Ljava/util/List;" : "()Ljava/util/Collection;");
+        var domain = c.method(PROPERTY, "getPossibleValues", PUBLIC | ACC_ABSTRACT,
+            "()Ljava/util/List;", "()Ljava/util/Collection;");
+        boolean list = domain.descriptor().equals("()Ljava/util/List;");
+        if (indexed && !list || list && !indexed && !identity)
+            throw new Refused(Reason.DESCRIPTOR, PROPERTY);
         c.method(HOLDER, "getValue", PUBLIC, "(" + key + ")" + VALUE);
         c.method(HOLDER, "setValue", PUBLIC, "(" + key + VALUE + ")" + OBJECT);
         if (indexed) {
@@ -77,38 +95,59 @@ final class StateLink {
             c.writes(HOLDER, initialize, neighbors);
             c.method(PROPERTY, "getInternalIndex", PUBLIC | ACC_ABSTRACT, "(" + VALUE + ")I");
         } else {
-            c.field(HOLDER, "values", FINAL, ref(identity ? IDENTITY : IMMUTABLE));
-            var neighbors = c.field(HOLDER, "neighbours", ACC_PRIVATE, "Lcom/google/common/collect/Table;");
-            c.method(HOLDER, "getValues", PUBLIC, "()" + (identity ? MAP : ref(IMMUTABLE)));
-            var populate = c.method(HOLDER, "populateNeighbours", PUBLIC, "(" + MAP + ")V");
-            c.writes(HOLDER, populate, neighbors);
+            neighbours(c, HOLDER, identity, list ? MAP : ref(TABLE));
             c.type(DFU + "MapDecoder");
             c.type(DFU + "MapEncoder");
+            boolean grid = !list && owner.version >= V9 && (identity || c.type(IMMUTABLE).methods.stream()
+                .anyMatch(m -> m.name.equals("builderWithExpectedSize")));
             if (identity) c.method(IDENTITY, "<init>", PUBLIC, "(I)V");
-            else {
-                c.method(IMMUTABLE, "builderWithExpectedSize", PUBLIC | STATIC, "(I)" + ref(BUILDER));
-                c.method(BUILDER, "put", PUBLIC, "(" + OBJECT + OBJECT + ")" + ref(BUILDER));
-                c.method(BUILDER, "build", PUBLIC, "()" + ref(IMMUTABLE));
+            else builder(c, grid);
+            c.method(DFU + "Encoder", "empty", PUBLIC | STATIC, "()" + ref(DFU + "MapEncoder"));
+            c.method(DFU + "Decoder", "unit", PUBLIC | STATIC, "(Ljava/util/function/Supplier;)" + ref(DFU + "MapDecoder"));
+            c.method(CODEC, "of", PUBLIC | STATIC, "(" + ref(DFU + "MapEncoder") + ref(DFU + "MapDecoder") + ")" + ref(CODEC));
+            if (list) return "identity_map";
+            if (!grid) {
+                if (identity) throw new Refused(Reason.JAVA_TARGET, DEFINITION);
+                return "immutable_map";
             }
             c.method(GRID, "create", PUBLIC | STATIC, "(Ljava/lang/Iterable;Ljava/lang/Iterable;)" + ref(GRID));
             c.method(GRID, "create", PUBLIC | STATIC, "(" + ref(TABLE) + ")" + ref(GRID));
             c.method(GRID, "set", PUBLIC, "(II" + OBJECT + ")" + OBJECT);
             c.method(TABLE, "get", PUBLIC | ACC_ABSTRACT, "(" + OBJECT + OBJECT + ")" + OBJECT);
-            c.method(DFU + "Encoder", "empty", PUBLIC | STATIC, "()" + ref(DFU + "MapEncoder"));
-            c.method(DFU + "Decoder", "unit", PUBLIC | STATIC, "(Ljava/util/function/Supplier;)" + ref(DFU + "MapDecoder"));
-            c.method(CODEC, "of", PUBLIC | STATIC, "(" + ref(DFU + "MapEncoder") + ref(DFU + "MapDecoder") + ")" + ref(CODEC));
         }
         return indexed ? "indexed" : identity ? "identity_table" : "value_table";
     }
 
+    private static Member neighbours(Contracts c, String owner, boolean identity, String storage) {
+        c.field(owner, "values", FINAL, ref(identity ? IDENTITY : IMMUTABLE));
+        var field = c.field(owner, "neighbours", ACC_PRIVATE, storage);
+        c.method(owner, "getValues", PUBLIC, "()" + (identity ? MAP : ref(IMMUTABLE)));
+        var populate = c.method(owner, "populateNeighbours", PUBLIC, "(" + MAP + ")V");
+        c.writes(owner, populate, field);
+        return populate;
+    }
+
+    private static void builder(Contracts c, boolean sized) {
+        c.method(IMMUTABLE, sized ? "builderWithExpectedSize" : "builder", PUBLIC | STATIC,
+            (sized ? "(I)" : "()") + ref(BUILDER));
+        c.method(BUILDER, "put", PUBLIC, "(" + OBJECT + OBJECT + ")" + ref(BUILDER));
+        c.method(BUILDER, "build", PUBLIC, "()" + ref(IMMUTABLE));
+    }
+
     static Map<String, byte[]> emit(Inputs inputs, String adapter) throws IOException {
-        boolean indexed = adapter.equals("indexed");
         ClassNode output = inputs.definition(inputs.names.type(DEFINITION)).parse();
         var bindings = new TemplateNames(inputs.names, adapter);
-        List<MethodNode> methods = bindings.methods(indexed ? List.of("Indexed", "StateSpace")
-            : List.of("Tables", "StateSpace", adapter.equals("identity_table") ? "ByIdentity" : "ByValue"));
+        List<MethodNode> methods = bindings.methods(switch (adapter) {
+            case "indexed" -> List.of("Indexed", "StateSpace");
+            case "plain" -> List.of("Plain", "StateSpace", "Lookup", "ImmutableValues");
+            case "immutable_map" -> List.of("Tables", "StateSpace", "Lookup", "ImmutableValues", "ByMap");
+            case "identity_map" -> List.of("Tables", "StateSpace", "Lookup", "ByIdentity");
+            default -> List.of("Tables", "GridNeighbours", "StateSpace",
+                adapter.equals("identity_table") ? "ByIdentity" : "ByValue");
+        });
+        String descriptor = inputs.names.descriptor(adapter.equals("plain") ? SIMPLE : CTOR);
         MethodNode ctor = output.methods.stream().filter(m -> m.name.equals("<init>") &&
-            m.desc.equals(inputs.names.descriptor(CTOR))).findFirst().orElseThrow();
+            m.desc.equals(descriptor)).findFirst().orElseThrow();
         retire(output, ctor, new ArrayList<>(methods));
         for (MethodNode method : methods) {
             if (method.name.equals("<init>")) {
@@ -149,21 +188,23 @@ final class StateLink {
 
     private static final class TemplateNames extends Remapper {
         final Names names;
+        final boolean plain;
         final Remapper logical;
 
         TemplateNames(Names names, String adapter) {
             super(ASM9);
             this.names = names;
+            plain = adapter.equals("plain");
             logical = new Remapper(ASM9) {
                 @Override public String map(String type) {
                     if (!type.startsWith("schema/")) return type;
                     return switch (type.substring(7)) {
-                        case "Bindings", "Indexed", "Tables", "ByIdentity", "ByValue", "StateSpace" -> DEFINITION;
+                        case "Plain", "Lookup", "ImmutableValues", "ByMap", "GridNeighbours", "Bindings", "Indexed", "Tables", "ByIdentity", "ByValue", "StateSpace" -> DEFINITION;
                         case "Factory" -> FACTORY;
                         case "Property" -> PROPERTY;
-                        case "Values" -> adapter.equals("identity_table") ? "java/util/Map" : IMMUTABLE;
-                        case "Domain" -> adapter.equals("indexed") ? "java/util/List" : "java/util/Collection";
-                        case "State" -> HOLDER;
+                        case "Values" -> adapter.startsWith("identity_") ? "java/util/Map" : IMMUTABLE;
+                        case "Domain" -> adapter.equals("indexed") || adapter.equals("identity_map") ? "java/util/List" : "java/util/Collection";
+                        case "State" -> plain ? ABSTRACT_STATE : HOLDER;
                         case "Sorted" -> SORTED;
                         case "Frozen" -> FROZEN;
                         case "Immutable" -> IMMUTABLE;
@@ -171,7 +212,7 @@ final class StateLink {
                         case "Grid" -> GRID;
                         case "Table" -> TABLE;
                         case "Identity" -> IDENTITY;
-                        case "Codec" -> CODEC;
+                        case "Codec" -> plain ? "java/lang/Object" : CODEC;
                         case "Encoder", "Decoder", "MapEncoder", "MapDecoder" -> DFU + type.substring(7);
                         default -> throw new IllegalStateException("UNBOUND_TYPE");
                     };
@@ -201,8 +242,15 @@ final class StateLink {
                     ClassNode target = new ClassNode();
                     new ClassReader(stream).accept(new ClassRemapper(target, this), ClassReader.SKIP_DEBUG);
                     for (var method : target.methods)
-                        if ((method.access & ACC_STATIC) != 0 || method.desc.equals(names.descriptor(CTOR)))
+                        if ((method.access & ACC_STATIC) != 0 || method.desc.equals(names.descriptor(plain ? SIMPLE : CTOR))) {
+                            if (plain) for (var node : method.instructions) {
+                                if (node instanceof MethodInsnNode call && call.owner.equals(names.type(PROPERTY))) {
+                                    call.setOpcode(INVOKEINTERFACE);
+                                    call.itf = true;
+                                }
+                            }
                             methods.add(method);
+                        }
                 }
             }
             return methods;

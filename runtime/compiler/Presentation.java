@@ -22,8 +22,12 @@ final class Presentation {
             // The early-display subclass owns the initial screen only.
             expect(type.fields.stream().anyMatch(f -> f.desc.endsWith("/earlydisplay/DisplayWindow;")), owner);
         }
-        var done = c.method(RELOAD, "isDone", ACC_PUBLIC, "()Z");
-        var check = c.method(RELOAD, "checkExceptions", ACC_PUBLIC, "()V");
+        int flags = ACC_PUBLIC;
+        var query = c.names.symbol(RELOAD, "isDone", "()Z");
+        if (c.type(RELOAD).methods.stream().anyMatch(m -> m.name.equals(query.name())
+                && m.desc.equals(query.descriptor()) && (m.access & ACC_ABSTRACT) != 0)) flags |= ACC_ABSTRACT;
+        var done = c.method(RELOAD, "isDone", flags, "()Z");
+        var check = c.method(RELOAD, "checkExceptions", flags, "()V");
         expect(type.fields.stream().noneMatch(f -> f.name.equals(flag)), owner);
         type.fields.add(new FieldNode(ACC_PRIVATE | ACC_SYNTHETIC, flag, "Z", null, null));
         int timers = 0, successes = 0;
@@ -44,9 +48,7 @@ final class Presentation {
                             && call.getNext().getOpcode() == IFEQ) stage = 1;
                     if (stage == 1 && call.name.equals(check.name()) && call.desc.equals(check.descriptor())) stage = 2;
                 }
-                if (stage != 2 || !call.owner.equals("java/util/function/Consumer") || !call.name.equals("accept")
-                        || !(call.getPrevious() instanceof MethodInsnNode empty) || !empty.owner.equals("java/util/Optional")
-                        || !empty.name.equals("empty") || !jumpsToExit(call)) continue;
+                if (stage != 2 || !completion(c, owner, call)) continue;
                 var armed = new InsnList();
                 armed.add(new VarInsnNode(ALOAD, 0));
                 if (fade == null) armed.add(new InsnNode(ICONST_0));
@@ -64,7 +66,15 @@ final class Presentation {
         return "successful_first_exit";
     }
 
-    private static boolean jumpsToExit(AbstractInsnNode call) {
+    private static boolean completion(Contracts c, String owner, MethodInsnNode call) {
+        if (call.owner.equals("java/lang/Runnable") && call.name.equals("run") && call.desc.equals("()V")) {
+            var callback = c.field(owner, "onFinish", ACC_PRIVATE | ACC_FINAL, "Ljava/lang/Runnable;");
+            return call.getPrevious() instanceof FieldInsnNode field && field.getOpcode() == GETFIELD
+                && field.owner.equals(c.names.type(owner)) && field.name.equals(callback.name());
+        }
+        if (!call.owner.equals("java/util/function/Consumer") || !call.name.equals("accept")
+                || !(call.getPrevious() instanceof MethodInsnNode empty) || !empty.owner.equals("java/util/Optional")
+                || !empty.name.equals("empty")) return false;
         var next = call.getNext();
         while (next instanceof LabelNode) next = next.getNext();
         return next != null && next.getOpcode() == GOTO;

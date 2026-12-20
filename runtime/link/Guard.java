@@ -30,7 +30,7 @@ final class Guard {
             for (int i = count(in, 256); i > 0; i--) {
                 String name = in.readUTF();
                 if (required.put(name, in.readUTF()) != null) throw new IOException();
-                var keys = new HashSet<String>();
+                Set<String> keys = new HashSet<>();
                 for (int j = count(in, 512); j > 0; j--) keys.add(in.readUTF() + in.readUTF());
                 members.put(name, keys);
             }
@@ -61,7 +61,7 @@ final class Guard {
     }
 
     private static Map<String, String> entries(DataInputStream in) throws IOException {
-        var entries = new TreeMap<String, String>();
+        Map<String, String> entries = new TreeMap<>();
         for (int i = count(in, 256); i > 0; i--)
             if (entries.put(in.readUTF(), in.readUTF()) != null) throw new IOException();
         return entries;
@@ -80,10 +80,10 @@ final class Guard {
     }
 
     Guard(InputStream contract) throws IOException {
-        try (var in = new DataInputStream(contract)) {
+        try (DataInputStream in = new DataInputStream(contract)) {
             backend = in.readUTF();
             for (int i = count(in, 512); i > 0; i--) libraries.add(in.readUTF());
-            var groups = new HashMap<String, Group>();
+            Map<String, Group> groups = new HashMap<>();
             for (int i = count(in, 64); i > 0; i--) {
                 Group group = new Group(in, groups);
                 if (groups.put(group.id, group) != null) throw new IOException();
@@ -120,18 +120,18 @@ final class Guard {
     private void access(String name, String selector, String reason) {
         for (Group group : owners.values()) {
             if (group.outputs.containsKey(name) || !group.required.containsKey(name) || group.publicApi.contains(name)) continue;
-            var members = group.members.get(name);
+            Set<String> members = group.members.get(name);
             if (members.isEmpty() || selector.isEmpty() || selector.contains("*")
                     || members.stream().anyMatch(key -> key.startsWith(selector))) group.reject(reason + ":" + name);
         }
     }
 
     synchronized void access(Path path, boolean widener) throws IOException {
-        try (var in = Files.newInputStream(path)) {
-            byte[] data = in.readNBytes(accessBudget + 1);
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] data = read(in, accessBudget + 1);
             if ((accessBudget -= data.length) < 0) throw new IOException();
             for (String line : new String(data, java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {
-                var words = line.split("#", 2)[0].strip().split("\\s+");
+                String[] words = line.split("#", 2)[0].replaceAll("^\\p{javaWhitespace}+|\\p{javaWhitespace}+$", "").split("\\s+");
                 int index = widener ? 2 : 1;
                 if (words.length <= index) continue;
                 // Only use fully named targets. SRG remapping remains loader-owned.
@@ -146,14 +146,14 @@ final class Guard {
     }
 
     boolean compiledLibrary(Path path) throws Exception {
-        try (var in = Files.newInputStream(path)) {
+        try (InputStream in = Files.newInputStream(path)) {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[16384];
             for (int n; (n = in.read(buffer)) != -1;) {
                 if ((libraryBudget -= n) < 0) return false;
                 hash.update(buffer, 0, n);
             }
-            return libraries.contains(HexFormat.of().formatHex(hash.digest()));
+            return libraries.contains(hex(hash.digest()));
         }
     }
 
@@ -198,10 +198,30 @@ final class Guard {
         }
     }
 
+    private static String hex(byte[] digest) {
+        StringBuilder text = new StringBuilder(digest.length * 2);
+        for (byte b : digest)
+            text.append(Character.forDigit((b & 255) >>> 4, 16)).append(Character.forDigit(b & 15, 16));
+        return text.toString();
+    }
+
+    private static byte[] read(InputStream source, int limit) throws IOException {
+        byte[] bytes = new byte[Math.min(8192, limit)];
+        int n = 0;
+        while (n < limit) {
+            if (n == bytes.length) bytes = Arrays.copyOf(bytes, Math.min(limit, n * 2));
+            int got = source.read(bytes, n, bytes.length - n);
+            if (got < 0) break;
+            if (got == 0) throw new IOException();
+            n += got;
+        }
+        return n == bytes.length ? bytes : Arrays.copyOf(bytes, n);
+    }
+
     private static byte[] read(InputStream source, String expected) throws Exception {
-        byte[] data = source.readNBytes((8 << 20) + 1);
+        byte[] data = read(source, (8 << 20) + 1);
         if (data.length > 8 << 20) return null;
-        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        String digest = hex(MessageDigest.getInstance("SHA-256").digest(data));
         return expected.equals(digest) ? data : null;
     }
 
@@ -217,17 +237,17 @@ final class Guard {
     }
 
     private Input input(Group group, String name, String expected, ClassLoader loader) throws Exception {
-        try (var source = loader.getResourceAsStream(name + ".class")) {
+        try (InputStream source = loader.getResourceAsStream(name + ".class")) {
             if (source == null) return null;
-            var prior = shared.get(name);
+            Input prior = shared.get(name);
             // A loader can serve different bytes at the next definition boundary.
             if (prior != null && prior.digest.equals(expected))
-                return Arrays.equals(prior.bytes, source.readNBytes(prior.bytes.length + 1)) ? prior : null;
+                return Arrays.equals(prior.bytes, read(source, prior.bytes.length + 1)) ? prior : null;
             byte[] bytes = read(source, expected);
             if (bytes == null) return null;
             if (bytes.length > (32 << 10) || shared.size() >= 8 || !pending(name, group))
                 return new Input(expected, bytes);
-            var input = new Input(expected, bytes.clone());
+            Input input = new Input(expected, bytes.clone());
             shared.put(name, input);
             return input;
         }
@@ -240,9 +260,9 @@ final class Guard {
     }
 
     private ClassNode verify(Group group, ClassNode target) throws Exception {
-        var loader = Thread.currentThread().getContextClassLoader();
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
         Input source = null;
-        for (var entry : group.required.entrySet()) {
+        for (Map.Entry<String, String> entry : group.required.entrySet()) {
             String name = entry.getKey();
             Input input = input(group, name, entry.getValue(), loader);
             if (input == null) {
@@ -254,20 +274,20 @@ final class Guard {
                 continue;
             }
             if (widened.contains(name) && !group.publicApi.contains(name)) {
-                var changed = new ClassNode();
+                ClassNode changed = new ClassNode();
                 new ClassReader(input.bytes).accept(tweak.apply(changed), Conflicts.HEADERS);
                 if (Conflicts.widened(input.header(), changed, group.members.get(name))) {
                     group.reject("access-widener:" + name);
                     return null;
                 }
             }
-            var mixins = new HashSet<>(Mixins.getMixinsForClass(name));
+            Set<IMixinInfo> mixins = new HashSet<>(Mixins.getMixinsForClass(name));
             // Applied mixins alone omit pending helpers on both loader families.
-            var info = ClassInfo.fromCache(name);
+            ClassInfo info = ClassInfo.fromCache(name);
             if (info != null) {
-                var pending = ClassInfo.class.getDeclaredField("mixins");
-                if (!pending.trySetAccessible()) group.reject("unverified-mixins");
-                else for (Object value : (Set<?>) pending.get(info)) mixins.add((IMixinInfo) value);
+                java.lang.reflect.Field pending = ClassInfo.class.getDeclaredField("mixins");
+                pending.setAccessible(true);
+                for (Object value : (Set<?>) pending.get(info)) mixins.add((IMixinInfo) value);
             }
             mixins.removeIf(m -> m.getClassName().equals("axial.boundary.Bindings"));
             if (mixins.isEmpty() && announced.contains(name)) group.reject("unknown-mixin:" + name);
@@ -285,7 +305,7 @@ final class Guard {
             ClassNode source = group.refused() ? null : verify(group, target);
             if (group.refusal == null) {
                 byte[] bytes;
-                try (var stream = Guard.class.getResourceAsStream(target.name + ".bin")) {
+                try (InputStream stream = Guard.class.getResourceAsStream(target.name + ".bin")) {
                     if (stream == null) throw new IOException();
                     bytes = read(stream, group.outputs.get(target.name));
                 }

@@ -42,7 +42,7 @@ final class Inputs {
 
     Inputs(Path root, Request request) throws IOException {
         java = request.java();
-        if (java < 17 || java > 25) throw new IOException("JAVA_TARGET");
+        if (java < 8 || java > 25) throw new IOException("JAVA_TARGET");
         namespace = Objects.requireNonNull(request.namespace());
         if (request.patches.size() + request.libraries.size() > 512) throw new IOException("ARCHIVE_LIMIT");
         List<String> dependencies = new ArrayList<>(), overlays = new ArrayList<>();
@@ -56,7 +56,7 @@ final class Inputs {
         for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
         digests = new Digests(client, overlays, dependencies, digestOf(request.official), digestOf(request.mappings));
         Definition main = classes.get(names.type("net/minecraft/client/main/Main"));
-        if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) != java + 44)
+        if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) > java + 44)
             throw new IOException("JAVA_TARGET");
     }
 

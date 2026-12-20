@@ -59,11 +59,17 @@ public final class TestCompiler {
     }
 
     private Inputs.FileSpec jar(String change, String... classes) throws IOException {
+        return jarAt(V21, change, classes);
+    }
+
+    private Inputs.FileSpec jarAt(int major, String change, String... classes) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes)) {
             for (String name : classes) {
                 zip.putNextEntry(new ZipEntry(name + ".class"));
-                zip.write(type(name, name.equals("a/Owner") ? change : ""));
+                byte[] data = type(name, name.equals("a/Owner") ? change : "");
+                data[7] = (byte) major;
+                zip.write(data);
                 zip.closeEntry();
             }
         }
@@ -193,6 +199,18 @@ public final class TestCompiler {
         invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT), Map.of()));
         invalid("DUPLICATE_CAPABILITY", () -> Compiler.resolve(inputs, List.of(ROOT, ROOT), Map.of()));
         invalid("JAVA_TARGET", () -> index(17, base, List.of(), helper));
+        invalid("JAVA_TARGET", () -> index(26, base, List.of(), helper));
+        for (int target : List.of(8, 16, 17)) {
+            int major = target + 44;
+            var old = jarAt(major, "", MAIN, "a/Owner");
+            var classic = index(target, old, List.of(), List.of(jarAt(major, "", "a/Helper")));
+            check(Compiler.resolve(classic, RULES, Map.of()).get("read").refusalReason() == null);
+            refused(index(target, old, List.of(), helper), Map.of(), Reason.JAVA_TARGET);
+            invalid("INVALID_EMISSION", () -> Compiler.run(classic, rules, true, Map.of()));
+            invalid("JAVA_TARGET", () -> index(target - 1, old, List.of(), List.of()));
+        }
+        invalid("INVALID_EMISSION", () -> Compiler.run(index(21, jarAt(V1_8, "", MAIN),
+            List.of(), List.of()), List.of(independent), true, Map.of()));
         invalid("DIGEST_MISMATCH", () -> index(21, new Inputs.FileSpec(base.path(), "bad"), List.of(), helper));
         invalid("INVALID_ARCHIVE", () -> index(21, file(new byte[64]), List.of(), helper));
         byte[] zip = Files.readAllBytes(folder.resolve(base.path()));

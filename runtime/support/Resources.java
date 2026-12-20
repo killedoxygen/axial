@@ -17,7 +17,7 @@ public final class Resources {
 
     public static int bufferSize(InputStream input) {
         Class<?> type = input.getClass();
-        if (input instanceof InflaterInputStream && type.getClassLoader() == ClassLoader.getPlatformClassLoader()
+        if (input instanceof InflaterInputStream && type.getClassLoader() == ClassLoader.getSystemClassLoader().getParent()
                 && type.getName().startsWith("jdk.nio.zipfs.")) {
             try {
                 int size = input.available();
@@ -40,7 +40,7 @@ public final class Resources {
     }
 
     public static Enumeration<? extends ZipEntry> entries(ZipFile file) {
-        var reload = Preparation.active;
+        Preparation reload = Preparation.active;
         return reload == null ? file.entries() : reload.packs.entries(file);
     }
 

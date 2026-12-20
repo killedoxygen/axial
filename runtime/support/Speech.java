@@ -9,7 +9,14 @@ public final class Speech implements Narrator {
 
     // The independently linked screen can load before the narrator. Publish an
     // unbound operation only, never the active client or its native engine.
-    private record Mode(MethodHandle read, Object off) {}
+    private static final class Mode {
+        final MethodHandle read;
+        final Object off;
+        Mode(MethodHandle read, Object off) {
+            this.read = read;
+            this.off = off;
+        }
+    }
     private static volatile Mode mode;
 
     public static Narrator create(MethodHandle read, Object off) {
@@ -18,7 +25,7 @@ public final class Speech implements Narrator {
     }
 
     public static boolean automatic(Object narrator, MethodHandle active) throws Throwable {
-        var current = mode;
+        Mode current = mode;
         if (current != null && narrator.getClass() == current.read.type().parameterType(0)
                 && current.read.invoke(narrator) == current.off) return false;
         return (boolean) active.invoke(narrator);

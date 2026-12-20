@@ -56,7 +56,7 @@ final class Contracts {
 
     ClassNode replace(String logical) {
         ClassNode base = type(logical);
-        if (base.version != inputs.java + 44 || base.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
+        if (base.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
             throw new Refused(Reason.OWNERSHIP_CONFLICT, logical);
         owned.add(base.name);
         return replacements.computeIfAbsent(base.name, name -> inputs.definition(name).parse());
@@ -84,6 +84,12 @@ final class Contracts {
 
     Member field(String owner, String name, int access, String... descriptors) {
         return resolve(owner, owner, name, access, false, descriptors);
+    }
+
+    boolean declares(String owner, String name, String descriptor) {
+        var symbol = names.symbol(owner, name, descriptor);
+        return type(owner).methods.stream().anyMatch(m ->
+            m.name.equals(symbol.name()) && m.desc.equals(symbol.descriptor()));
     }
 
     Member method(String owner, String name, int access, String... descriptors) {
@@ -146,9 +152,12 @@ final class Contracts {
     }
 
     void calls(String from, Member source, String to, Member target) {
-        ClassNode type = type(from);
-        if (!calls(type, body(from, source), names.type(to), target, true))
+        if (!callsDirectlyOrViaLambda(from, source, to, target))
             throw new Refused(Reason.BEHAVIOR, from + "." + source.name + " -> " + to + "." + target.name);
+    }
+
+    boolean callsDirectlyOrViaLambda(String from, Member source, String to, Member target) {
+        return calls(type(from), body(from, source), names.type(to), target, true);
     }
 
     private boolean calls(ClassNode type, MethodNode method, String owner, Member target, boolean allowLambda) {

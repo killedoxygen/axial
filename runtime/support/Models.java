@@ -6,7 +6,7 @@ import java.lang.invoke.MethodHandle;
 
 public final class Models {
     public static <T> void roots(Collection<T> values, Consumer<T> resolve, Class<?> simple, Class<?> multi) {
-        var seen = new IdentityHashMap<T, Boolean>(Math.min(4096, values.size()));
+        IdentityHashMap<T, Boolean> seen = new IdentityHashMap<>(Math.min(4096, values.size()));
         for (T value : values) {
             if (value == null || value.getClass() != simple && value.getClass() != multi || seen.put(value, true) == null)
                 resolve.accept(value);
@@ -16,15 +16,22 @@ public final class Models {
     /** Reuse one pure property test per selector and state definition. Custom
      * conditions, including composites with unknown children, always run. */
     static final class Predicates {
-        private record Test(Object definition, Predicate<?> predicate) {}
+        private static final class Test {
+            final Object definition;
+            final Predicate<?> predicate;
+            Test(Object definition, Predicate<?> predicate) {
+                this.definition = definition;
+                this.predicate = predicate;
+            }
+        }
         private final Map<Object, Test> tests = new IdentityHashMap<>();
 
         Predicate<?> compile(Object condition, Object state, MethodHandle original) throws Throwable {
             synchronized (tests) {
-                var known = tests.get(condition);
+                Test known = tests.get(condition);
                 if (known != null && known.definition == state) return known.predicate;
             }
-            var predicate = (Predicate<?>) original.invoke(condition, state);
+            Predicate<?> predicate = (Predicate<?>) original.invoke(condition, state);
             synchronized (tests) {
                 if (tests.size() < 4096) tests.put(condition, new Test(state, predicate));
             }
@@ -33,7 +40,7 @@ public final class Models {
     }
 
     public static Predicate<?> compile(Object condition, Object state, Class<?> simple, MethodHandle original) throws Throwable {
-        var reload = Preparation.active;
+        Preparation reload = Preparation.active;
         if (reload == null || condition.getClass() != simple) return (Predicate<?>) original.invoke(condition, state);
         return reload.predicates.compile(condition, state, original);
     }
@@ -46,7 +53,7 @@ public final class Models {
         public boolean isEmpty() { return empty; }
         public Collection<?> get(Object face) {
             List<?> bucket = buckets[((Enum<?>) face).ordinal()];
-            return bucket == null ? List.of() : bucket;
+            return bucket == null ? Collections.emptyList() : bucket;
         }
         @SuppressWarnings("unchecked")
         public boolean put(Object face, Object quad) {

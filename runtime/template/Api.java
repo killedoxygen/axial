@@ -13,6 +13,7 @@ abstract class State {
     abstract void initializeNeighbors(Object[][] transitions);
 }
 interface Factory {
+    State create(Object owner, Immutable values);
     Object create(Object owner, Property[] keys, Comparable<?>[] values);
     Object create(Object owner, Identity values, Codec codec);
     Object create(Object owner, Immutable values, Codec codec);
@@ -22,6 +23,7 @@ abstract class Sorted extends AbstractMap<String, Property> {
 }
 abstract class Frozen { static native Frozen copyOf(Collection<State> states); }
 abstract class Immutable extends AbstractMap<Property, Comparable<?>> {
+    static native Builder builder();
     static native Builder builderWithExpectedSize(int size);
 }
 abstract class Builder {

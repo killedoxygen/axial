@@ -71,9 +71,19 @@ final class Families {
     private static String entry(Contracts c) {
         String main = CLIENT + "main/Main", boot = MC + "server/Bootstrap";
         c.hierarchy(main, "java/lang/Object");
-        var entry = c.method(main, "main", PUBLIC | STATIC, "([Ljava/lang/String;)V");
         var bootstrap = c.method(boot, "bootStrap", PUBLIC | STATIC, "()V");
-        c.calls(main, entry, boot, bootstrap);
+        var entry = c.method(main, "main", PUBLIC | STATIC, "([Ljava/lang/String;)V");
+        if (!c.callsDirectlyOrViaLambda(main, entry, boot, bootstrap)) {
+            if (c.declares(main, "run", "([Ljava/lang/String;Z)V")) {
+                var helper = c.method(main, "run", PUBLIC | STATIC, "([Ljava/lang/String;Z)V");
+                c.calls(main, entry, main, helper);
+                entry = helper;
+            } else {
+                main = CLIENT + "Minecraft";
+                entry = c.method(main, "<init>", PUBLIC, "(L" + CLIENT + "main/GameConfig;)V");
+            }
+            c.calls(main, entry, boot, bootstrap);
+        }
         var owner = c.replace(main);
         var body = Resources.method(owner, entry);
         int calls = 0;

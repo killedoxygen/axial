@@ -6,7 +6,23 @@ import java.util.HashMap;
 
 /** One pristine SPIR-V copy per stage in the first reload. Device modules mutate their inputs. */
 public final class Shaders {
-    private record Stage(String id, String text, Object type, Object defines) {}
+    private static final class Stage {
+        final String id, text;
+        final Object type, defines;
+        Stage(String id, String text, Object type, Object defines) {
+            this.id = id;
+            this.text = text;
+            this.type = type;
+            this.defines = defines;
+        }
+        @Override public int hashCode() { return java.util.Objects.hash(id, text, type, defines); }
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof Stage)) return false;
+            Stage stage = (Stage) other;
+            return id.equals(stage.id) && text.equals(stage.text)
+                && java.util.Objects.equals(type, stage.type) && java.util.Objects.equals(defines, stage.defines);
+        }
+    }
     private final HashMap<Stage, byte[]> programs = new HashMap<>();
     private final Object compiler, source, device;
     private int remaining = 4 << 20;
@@ -19,7 +35,7 @@ public final class Shaders {
     }
 
     private synchronized byte[] lookup(Stage key) {
-        var bytes = programs.get(key);
+        byte[] bytes = programs.get(key);
         if (bytes != null) hits++;
         return bytes;
     }
@@ -29,7 +45,7 @@ public final class Shaders {
         long cost = length + 2L * (key.text.length() + key.id.length()) + 256;
         if (cost > remaining || programs.size() == 256 || programs.containsKey(key)) return;
         byte[] bytes = new byte[length];
-        code.get(code.position(), bytes);
+        code.duplicate().get(bytes);
         programs.put(key, bytes);
         remaining -= (int) cost;
     }
@@ -38,19 +54,20 @@ public final class Shaders {
 
     public static ByteBuffer compile(Object compiler, String id, String text, Object type, Object defines,
             Object source, Object device, MethodHandle original, MethodHandle allocate) throws Throwable {
-        var reload = Preparation.active;
+        Preparation reload = Preparation.active;
         if (reload == null || !source.getClass().getName().equals("net.minecraft.client.renderer.ShaderManager$Configs"))
             return (ByteBuffer) original.invoke(compiler, id, text, type, defines, source, device);
-        var batch = reload.shaders(compiler, source, device);
+        Shaders batch = reload.shaders(compiler, source, device);
         if (compiler != batch.compiler || source != batch.source || device != batch.device)
             return (ByteBuffer) original.invoke(compiler, id, text, type, defines, source, device);
-        var key = new Stage(id, text, type, defines);
+        Stage key = new Stage(id, text, type, defines);
         byte[] bytes = batch.lookup(key);
         if (bytes != null) {
             ByteBuffer copy = (ByteBuffer) allocate.invokeExact(bytes.length);
-            return copy.put(bytes).flip();
+            copy.put(bytes).flip();
+            return copy;
         }
-        var code = (ByteBuffer) original.invoke(compiler, id, text, type, defines, source, device);
+        ByteBuffer code = (ByteBuffer) original.invoke(compiler, id, text, type, defines, source, device);
         batch.record(key, code);
         return code;
     }

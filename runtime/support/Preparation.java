@@ -2,6 +2,7 @@ package axial.runtime;
 
 import java.io.*;
 import java.net.*;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
@@ -157,9 +158,19 @@ public final class Preparation {
         });
     }
 
+    // Match the launcher's IPv4 listener. A dual-stack socket can be refused even
+    // when the OS permits IPv4 loopback. Older VMs lack the protocol-family API.
+    private static Socket loopback() throws ReflectiveOperationException {
+        try {
+            return ((SocketChannel) SocketChannel.class.getMethod("open", ProtocolFamily.class)
+                .invoke(null, StandardProtocolFamily.INET)).socket();
+        } catch (NoSuchMethodException unavailable) {
+            return new Socket(Proxy.NO_PROXY);
+        }
+    }
+
     private static void exchange(String ticket) {
-        try (var channel = java.nio.channels.SocketChannel.open(StandardProtocolFamily.INET)) {
-            Socket socket = channel.socket();
+        try (Socket socket = loopback()) {
             int port = Integer.parseInt(ticket.substring(0, ticket.indexOf('/')));
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}), port), 1000);
             socket.setSoTimeout(3000);

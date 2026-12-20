@@ -88,7 +88,8 @@ public final class Compiler {
                 String name = entry.getKey();
                 byte[] data = entry.getValue();
                 ClassReader reader = new ClassReader(data);
-                if (!name.equals(reader.getClassName()) || reader.readUnsignedShort(6) != inputs.java + 44)
+                if (!name.equals(reader.getClassName()) || reader.readInt(4) != inputs.node(name).version
+                        || reader.readUnsignedShort(6) > inputs.java + 44)
                     throw new IOException("INVALID_EMISSION");
                 outputs.put(name, new Output(plan.id(), Inputs.digest(data), data.length));
                 classes.put(name, data);
@@ -118,7 +119,9 @@ public final class Compiler {
                     if (source == null) throw new IOException("MISSING_HELPER");
                     byte[] data = source.readAllBytes();
                     if (name.equals("axial/runtime/Speech")) data = Speech.bind(inputs, data);
-                    if (!new ClassReader(data).getClassName().equals(name)) throw new IOException("INVALID_HELPER");
+                    ClassReader helper = new ClassReader(data);
+                    if (!helper.getClassName().equals(name) || helper.readUnsignedShort(6) > inputs.java + 44)
+                        throw new IOException("INVALID_HELPER");
                     classes.put(name, data);
                     outputs.put(name, new Output("runtime", Inputs.digest(data), data.length));
                     pending.add(data);
