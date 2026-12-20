@@ -15,19 +15,27 @@ public final class Models {
 
     /** Reuse one pure property test per selector and state definition. Custom
      * conditions, including composites with unknown children, always run. */
-    public static final class Test {
-        private Object definition;
-        private Predicate<?> predicate;
+    static final class Predicates {
+        private record Test(Object definition, Predicate<?> predicate) {}
+        private final Map<Object, Test> tests = new IdentityHashMap<>();
 
-        public synchronized Predicate<?> compile(Object condition, Object state, Class<?> simple,
-                                                  MethodHandle original) throws Throwable {
-            if (condition.getClass() != simple) return (Predicate<?>) original.invoke(condition, state);
-            if (predicate == null || definition != state) {
-                predicate = (Predicate<?>) original.invoke(condition, state);
-                definition = state;
+        Predicate<?> compile(Object condition, Object state, MethodHandle original) throws Throwable {
+            synchronized (tests) {
+                var known = tests.get(condition);
+                if (known != null && known.definition == state) return known.predicate;
+            }
+            var predicate = (Predicate<?>) original.invoke(condition, state);
+            synchronized (tests) {
+                if (tests.size() < 4096) tests.put(condition, new Test(state, predicate));
             }
             return predicate;
         }
+    }
+
+    public static Predicate<?> compile(Object condition, Object state, Class<?> simple, MethodHandle original) throws Throwable {
+        var reload = Preparation.active;
+        if (reload == null || condition.getClass() != simple) return (Predicate<?>) original.invoke(condition, state);
+        return reload.predicates.compile(condition, state, original);
     }
 
     /** Temporary buckets are private to one quad builder. */

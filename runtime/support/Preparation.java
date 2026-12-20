@@ -54,6 +54,7 @@ public final class Preparation {
     private boolean changed;
     private volatile Winding winding;
     final PackIndex packs = new PackIndex();
+    final Models.Predicates predicates = new Models.Predicates();
 
     Winding winding() {
         Winding data = winding;

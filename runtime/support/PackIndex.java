@@ -7,11 +7,41 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.function.BiPredicate;
 import java.util.stream.Stream;
+import java.util.zip.*;
 
 /** Only the immutable client archive is indexed. Never cache a user pack or directory. */
 public final class PackIndex {
     private volatile FileSystem archive;
     private final Map<Object, Path> models = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    // One listing per live, immutable ZipFile. Drop the whole cache at the budget
+    // boundary. A reopened archive is a different object, even at the same path.
+    private final Map<ZipFile, List<ZipEntry>> listings = new IdentityHashMap<>();
+    private static final int LIMIT = 8 << 20;
+    private int used;
+
+    synchronized Enumeration<? extends ZipEntry> entries(ZipFile file) {
+        if (file.getClass() != ZipFile.class || file.size() > 32768) return file.entries();
+        var known = listings.get(file);
+        if (known != null) return Collections.enumeration(known);
+        if (listings.size() >= 32 || used > LIMIT / 2) {
+            listings.clear();
+            used = 0;
+        }
+        int bytes = file.size() * 256;
+        if (bytes > LIMIT - used) return file.entries();
+        var list = new ArrayList<ZipEntry>(file.size());
+        for (var it = file.entries(); it.hasMoreElements();) {
+            var entry = it.nextElement();
+            bytes += entry.getName().length() * 2;
+            if (bytes > LIMIT - used || entry.getExtra() != null || entry.getComment() != null)
+                return file.entries();
+            list.add(entry);
+        }
+        used += bytes;
+        listings.put(file, list);
+        return Collections.enumeration(list);
+    }
 
     // Track the exact supplier created by the vanilla archive enumeration.
     // Resource overrides, debug wrappers and other packs have distinct identities.

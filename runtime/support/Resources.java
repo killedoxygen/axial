@@ -39,33 +39,9 @@ public final class Resources {
         return true;
     }
 
-    // One listing per live, immutable ZipFile. Drop the whole cache at the budget
-    // boundary. A reopened archive is a different object, even at the same path.
-    private static final Map<ZipFile, List<ZipEntry>> listings = new WeakHashMap<>();
-    private static final int LIMIT = 8 << 20;
-    private static int used;
-
-    public static synchronized Enumeration<? extends ZipEntry> entries(ZipFile file) {
-        if (file.getClass() != ZipFile.class || file.size() > 32768) return file.entries();
-        var known = listings.get(file);
-        if (known != null) return Collections.enumeration(known);
-        if (listings.size() >= 32 || used > LIMIT / 2) {
-            listings.clear();
-            used = 0;
-        }
-        int bytes = file.size() * 256;
-        if (bytes > LIMIT - used) return file.entries();
-        var list = new ArrayList<ZipEntry>(file.size());
-        for (var it = file.entries(); it.hasMoreElements();) {
-            var entry = it.nextElement();
-            bytes += entry.getName().length() * 2;
-            if (bytes > LIMIT - used || entry.getExtra() != null || entry.getComment() != null)
-                return file.entries();
-            list.add(entry);
-        }
-        used += bytes;
-        listings.put(file, list);
-        return Collections.enumeration(list);
+    public static Enumeration<? extends ZipEntry> entries(ZipFile file) {
+        var reload = Preparation.active;
+        return reload == null ? file.entries() : reload.packs.entries(file);
     }
 
     // Column-major seeds and FIFO expansion reproduce the game's nearest-colour tie break.

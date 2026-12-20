@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 public final class TestPreparation {
     private static Preparation read(byte[] wire) throws IOException {
@@ -170,7 +171,55 @@ public final class TestPreparation {
         assert Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate) == first;
     }
 
+    private static void listings() throws IOException {
+        var path = java.nio.file.Files.createTempFile("pack", ".zip");
+        try {
+            try (var zip = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(path))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("model"));
+            }
+            try (var file = new java.util.zip.ZipFile(path.toFile())) {
+                Preparation.active = new Preparation();
+                var first = Resources.entries(file).nextElement();
+                assert first == Resources.entries(file).nextElement();
+                Preparation.active = new Preparation();
+                assert first != Resources.entries(file).nextElement();
+                Preparation.active = null;
+                assert first != Resources.entries(file).nextElement();
+            }
+        } finally {
+            Preparation.active = null;
+            java.nio.file.Files.delete(path);
+        }
+    }
+
+    private static void predicates() throws Throwable {
+        class Condition {
+            int calls;
+            Predicate<Object> compile(Object state) { calls++; return state::equals; }
+        }
+        var compile = MethodHandles.lookup().findVirtual(Condition.class, "compile",
+            MethodType.methodType(Predicate.class, Object.class));
+        var condition = new Condition();
+        Object state = new Object();
+        try {
+            Preparation.active = new Preparation();
+            var first = Models.compile(condition, state, Condition.class, compile);
+            assert first == Models.compile(condition, state, Condition.class, compile);
+            assert condition.calls == 1;
+            Models.compile(condition, new Object(), Condition.class, compile);
+            Models.compile(condition, state, Object.class, compile);
+            assert condition.calls == 3;
+        } finally {
+            Preparation.active = null;
+        }
+        Models.compile(condition, state, Condition.class, compile);
+        Models.compile(condition, state, Condition.class, compile);
+        assert condition.calls == 5;
+    }
+
     public static void verify() throws Throwable {
+        listings();
+        predicates();
         exchange();
         glyphs();
         masks();

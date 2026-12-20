@@ -79,32 +79,18 @@ final class Models {
     }
     static String multipart(Contracts c) {
         String base = BLOCK + "multipart/", owner = base + "Selector", condition = base + "Condition";
-        String rule = "axial/runtime/Models$Test";
         String desc = "(Lnet/minecraft/world/level/block/state/StateDefinition;)Ljava/util/function/Predicate;";
         var type = c.replace(owner);
-        var init = method(type, c.method(owner, "<init>", ACC_PUBLIC, "(L" + condition + ";L" + BLOCK + "MultiVariant;)V"));
         var get = c.method(owner, "getPredicate", ACC_PUBLIC, desc);
         c.calls(owner, get, condition, c.method(condition, "getPredicate", ACC_PUBLIC | ACC_ABSTRACT, desc));
         var code = method(type, get).instructions;
         var invoke = code.getLast().getPrevious();
-        expect(invoke instanceof MethodInsnNode && invoke.getOpcode() == INVOKEINTERFACE
-            && type.fields.stream().noneMatch(f -> f.name.equals("axial$test")), owner);
+        expect(invoke instanceof MethodInsnNode && invoke.getOpcode() == INVOKEINTERFACE, owner);
         var call = (MethodInsnNode) invoke;
-        type.fields.add(new FieldNode(ACC_PRIVATE | ACC_FINAL | ACC_SYNTHETIC, "axial$test", "L" + rule + ";", null, null));
-        var initialize = new InsnList();
-        initialize.add(new VarInsnNode(ALOAD, 0));
-        initialize.add(new TypeInsnNode(NEW, rule));
-        initialize.add(new InsnNode(DUP));
-        initialize.add(new MethodInsnNode(INVOKESPECIAL, rule, "<init>", "()V", false));
-        initialize.add(new FieldInsnNode(PUTFIELD, type.name, "axial$test", "L" + rule + ";"));
-        expect(init.instructions.getLast().getOpcode() == RETURN, owner);
-        init.instructions.insertBefore(init.instructions.getLast(), initialize);
-        code.insert(new FieldInsnNode(GETFIELD, type.name, "axial$test", "L" + rule + ";"));
-        code.insert(new VarInsnNode(ALOAD, 0));
         code.insertBefore(call, new LdcInsnNode(Type.getObjectType(c.type(base + "KeyValueCondition").name)));
         code.insertBefore(call, new LdcInsnNode(new Handle(H_INVOKEINTERFACE, call.owner, call.name, call.desc, true)));
-        code.set(call, new MethodInsnNode(INVOKEVIRTUAL, rule, "compile",
-            "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Class;" + HANDLE + ")Ljava/util/function/Predicate;", false));
+        code.set(call, helper("Models", "compile",
+            "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Class;" + HANDLE + ")Ljava/util/function/Predicate;"));
         return "property_test";
     }
 }
