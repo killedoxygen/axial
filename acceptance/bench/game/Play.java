@@ -117,13 +117,38 @@ public final class Play {
         }
     }
 
+    // A completed future on first observation gives an upper bound only.
+    private static CompletableFuture<Long> reload;
+    private static boolean observedLate;
+
+    private static boolean title() throws Exception {
+        if (reload == null) {
+            Object overlay = modern ? call(get(client, "Minecraft.gui"), "Gui.overlay") : call(client, "Minecraft.getOverlay");
+            if (type("LoadingOverlay").isInstance(overlay)) {
+                Object instance = get(overlay, "LoadingOverlay.reload");
+                var done = (CompletableFuture<?>) call(instance, "ReloadInstance.done");
+                observedLate = done.isDone();
+                reload = done.thenApply(ignored -> System.currentTimeMillis());
+            }
+        }
+        return clear() && type("TitleScreen").isInstance(screen());
+    }
+
     private static void run() throws Exception {
         event("loop");
         if (mode.equals("menu") || mode.equals("create")) {
-            until(() -> clear() && type("TitleScreen").isInstance(screen()));
+            until(Play::title);
             event("title");
+            if (reload != null && reload.isDone() && !reload.isCompletedExceptionally()) {
+                trace.append("reload_done\t").append(reload.join()).append('\n');
+                trace.append("reload_late\t").append(observedLate ? 1 : 0).append('\n');
+            }
             if (mode.equals("menu")) {
-                until(Play::clickOptions);
+                until(() -> {
+                    if (!clickOptions()) return false;
+                    event("click_handled");
+                    return true;
+                });
                 until(() -> clear() && type("OptionsScreen").isInstance(screen()));
                 event("options");
                 save();

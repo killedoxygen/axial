@@ -24,11 +24,24 @@ public final class Registry {
     private final Object absent = method("BooleanProperty.create", String.class).invoke(null, "axial_absent");
     private final Field cache = field("BlockBehaviour$BlockStateBase.cache");
     private final Field collision = field("BlockBehaviour$BlockStateBase$Cache.collisionShape");
+    private final MessageDigest geometry = MessageDigest.getInstance("SHA-256");
+    private final DataOutputStream details = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), geometry));
+    private final Field support = field("BlockBehaviour$BlockStateBase$Cache.faceSturdy");
+    private final Field full = field("BlockBehaviour$BlockStateBase$Cache.isCollisionShapeFullBlock");
+    private final Field large = field("BlockBehaviour$BlockStateBase$Cache.largeCollisionShape");
+    private final Class<?> wall = type("WallBlock");
+    private final Method outline = type("BlockBehaviour").getDeclaredMethod(names.getProperty("BlockBehaviour.getShape"),
+        type("BlockState"), type("BlockGetter"), type("BlockPos"), type("CollisionContext"));
+    private final Object view = field("EmptyBlockGetter.INSTANCE").get(null);
+    private final Object zero = field("BlockPos.ZERO").get(null);
+    private final Object empty = method("CollisionContext.empty").invoke(null);
+    private int walls, flags;
     private final Method boxes = method("VoxelShape.toAabbs");
     private final List<Field> coordinates = new ArrayList<>();
     private int transitions, refusals, shapes;
 
     private Registry() throws Exception {
+        outline.setAccessible(true);
         for (String name : List.of("minX", "minY", "minZ", "maxX", "maxY", "maxZ"))
             coordinates.add(field("AABB." + name));
     }
@@ -39,17 +52,31 @@ public final class Registry {
         return field;
     }
 
-    private void shape(Object state) throws Exception {
+    private void shape(Object owner, Object state) throws Exception {
+        if (owner.getClass() == wall) {
+            bounds(details, outline.invoke(owner, state, view, zero, empty));
+            walls++;
+        }
         Object cached = cache.get(state);
         if (cached == null) {
             out.writeInt(-1);
             return;
         }
-        List<?> bounds = (List<?>) boxes.invoke(collision.get(cached));
+        for (boolean sturdy : (boolean[]) support.get(cached)) {
+            details.writeBoolean(sturdy);
+            flags++;
+        }
+        details.writeBoolean(full.getBoolean(cached));
+        details.writeBoolean(large.getBoolean(cached));
+        bounds(out, collision.get(cached));
+        shapes++;
+    }
+
+    private void bounds(DataOutputStream out, Object shape) throws Exception {
+        List<?> bounds = (List<?>) boxes.invoke(shape);
         out.writeInt(bounds.size());
         for (Object box : bounds)
             for (Field axis : coordinates) out.writeLong(Double.doubleToRawLongBits(axis.getDouble(box)));
-        shapes++;
     }
 
     private static Class<?> type(String id) throws Exception {
@@ -99,7 +126,7 @@ public final class Registry {
             if (index.size() != states.size() || states.isEmpty()) throw new AssertionError("state identity");
             out.writeInt(states.size());
             for (Object state : states) {
-                if (kind.equals("Block")) shape(state);
+                if (kind.equals("Block")) shape(owner, state);
                 Collection<?> present = (Collection<?>)actual.invoke(state);
                 if (present.size() != keys.size()) throw new AssertionError("property cardinality");
                 for (Object property : present) {
@@ -136,6 +163,9 @@ public final class Registry {
         if (linked != Boolean.getBoolean("linked")) throw new AssertionError("wrong class selected");
         String result = registry("Block") + " " + registry("Fluid") + " transitions=" + transitions
             + " refusals=" + refusals + " shapes=" + shapes;
+        if (walls == 0 || flags == 0) throw new AssertionError("missing geometry");
+        Files.writeString(Path.of("geometry.txt"), "walls=" + walls + " flags=" + flags
+            + " sha256=" + HexFormat.of().formatHex(geometry.digest()) + "\n", StandardOpenOption.CREATE_NEW);
         Files.writeString(Path.of("registry.txt"), result + " sha256=" + HexFormat.of().formatHex(hash.digest()) + "\n",
             StandardOpenOption.CREATE_NEW);
     }

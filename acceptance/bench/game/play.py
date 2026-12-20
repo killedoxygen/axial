@@ -265,7 +265,8 @@ def run(args, wd):
     require("quit" in events and "Stopping!" in log, "no Quit")
     if args.mode == "menu":
         require(
-            events["options"] >= events["click"] >= events["title"],
+            events["options"] >= events["click"] >= events["title"] >= events["reload_done"]
+            and events["reload_late"] in (0, 1),
             "menu response missing",
         )
     else:

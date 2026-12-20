@@ -4,6 +4,8 @@ from zipfile import ZipFile
 
 # Methods include '(' to distinguish them from fields in Mojang's mapping.
 MEMBERS = {
+    "client.gui.screens.LoadingOverlay": "reload",
+    "server.packs.resources.ReloadInstance": "done(",
     "client.Minecraft": "getInstance( run( player options screen getOverlay( isPaused( pauseGame( stop( "
     "isGameLoadFinished( getSingleplayerServer( createWorldOpenFlows( getDebugOverlay( lastNanoTime",
     "client.gui.components.DebugScreenOverlay": "frameTimeLogger",

@@ -38,6 +38,18 @@ public final class Symbols {
         String box = type("world/phys/AABB");
         member(base, "cache", ref(cache));
         member(cache, "collisionShape", ref(voxel));
+        member(cache, "faceSturdy", "[Z");
+        member(cache, "isCollisionShapeFullBlock", "Z");
+        member(cache, "largeCollisionShape", "Z");
+        type(world + "block/WallBlock");
+        String view = type(world + "BlockGetter");
+        String pos = type("core/BlockPos");
+        String context = type("world/phys/shapes/CollisionContext");
+        member(type(world + "EmptyBlockGetter"), "INSTANCE", "Lnet/minecraft/world/level/EmptyBlockGetter;");
+        member(pos, "ZERO", ref(pos));
+        member(context, "empty", "()" + ref(context));
+        member(type(world + "block/state/BlockBehaviour"), "getShape", "(" + ref(type(world + "block/state/BlockState"))
+            + ref(view) + ref(pos) + ref(context) + ")" + ref(voxel));
         member(voxel, "toAabbs", "()Ljava/util/List;");
         for (String coord : List.of("minX", "minY", "minZ", "maxX", "maxY", "maxZ")) member(box, coord, "D");
         member(type("core/IdMap"), "getId", "(Ljava/lang/Object;)I");

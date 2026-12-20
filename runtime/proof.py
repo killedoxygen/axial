@@ -104,10 +104,12 @@ def compare(output, launch):
             (output / "names.properties").read_bytes()
         )
         launch(work, arm == "linked")
-        results.append((work / "registry.txt").read_bytes())
-        print(arm, results[-1].decode().strip(), flush=True)
+        results.append(
+            tuple((work / name).read_bytes() for name in ("registry.txt", "geometry.txt"))
+        )
+        print(arm, *(data.decode().strip() for data in results[-1]), flush=True)
     if results[0] != results[1]:
-        raise ValueError("Registry mismatch")
+        raise ValueError("Registry or geometry mismatch")
 
 
 def offline(request, output, java):

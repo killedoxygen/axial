@@ -47,11 +47,17 @@ def summary(wd):
     require(young, "missing G1 log")
     out.update(young=young[0][1], prior=sum(t[0] < end for t in young))
     if record["mode"] == "menu":
+        if "reload_done" in record:
+            out["reload_done"] = record["reload_done"] - record["begin"]
+            out["reload_late"] = bool(record["reload_late"])
         out.update(
             menu=end - record["begin"],
             title=record["title"] - record["begin"],
             click=end - record["click"],
         )
+        if "click_handled" in record:
+            out["dispatch"] = record["click_handled"] - record["click"]
+            out["after_dispatch"] = end - record["click_handled"]
         return out
     out.update(
         world=end - record["begin"], blocks=record["blocks"], span=record["span"]
