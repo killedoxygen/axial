@@ -56,7 +56,7 @@ def loader_apis():
 
 def tool(name):
     if home := os.getenv("JAVA_HOME"):
-        return str(Path(home) / "bin" / name)
+        return str(Path(home) / "bin" / (name + ".exe" if os.name == "nt" else name))
     return name
 
 
@@ -101,7 +101,7 @@ def build(libs, test):
                     os.pathsep.join(cp),
                     "-d",
                     str(output),
-                    *sorted((ROOT / folder).glob("*.java")),
+                    *sorted((ROOT / folder).glob("*.java"), key=lambda p: p.name),
                 ],
                 check=True,
             )
@@ -125,7 +125,8 @@ def build(libs, test):
                             and name != "module-info.class"
                         ):
                             archive.writestr(entry(name), dependency.read(name))
-            for file in sorted(classes.rglob("*.class")):
+            # Windows paths compare case-insensitively. The archive order is pinned.
+            for file in sorted(classes.rglob("*.class"), key=lambda p: p.parts):
                 if file == classes / "com/mojang/text2speech/Narrator.class":
                     continue
                 archive.writestr(

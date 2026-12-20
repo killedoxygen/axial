@@ -1,6 +1,6 @@
 # Offline compatibility compiler
 
-The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. The [launcher trials](../docs/RUNTIME.md#m6-launcher-qualification) passed equivalence and recovery on seven targets. Gameplay regressions keep the bundle out of default builds.
+The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. See [launcher qualification](../docs/RUNTIME.md#m6-launcher-qualification) for tested targets and release blockers.
 
 ## Build and test
 
@@ -22,6 +22,8 @@ node scripts/cargo-target.mjs run -- cargo build --locked -p axial-api -p axial-
 ```
 
 Both the bundle task and [Rust build](../core/app/build.rs) check [the pinned digest](compiler.sha256). A supplied missing or mismatched file fails the build. Leave the variable unset to build without the compiler. This setting applies at build time only.
+
+The [candidate workflow](../.github/workflows/release.yml) builds one bundle with JDK 21 on Linux. Each native packaging job embeds that same file and checks the final executable for the exact bytes before signing the handoff. Local builds omit the compiler by default.
 
 ## Compile local inputs
 

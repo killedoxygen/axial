@@ -46,10 +46,16 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
           source_sha=$(git rev-parse HEAD)
           node scripts/release/contract.mjs verify-source --tag "$CANDIDATE_TAG" --sha "$source_sha" --metadata "$RUNNER_TEMP/metadata.json" --output "$RUNNER_TEMP/source.json"
+      - name: Build and verify the shared runtime compiler
+        run: |
+          JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}" python3 -B runtime/build.py bundle
+          cp .run-logs/m2-compiler/compiler.jar "$RUNNER_TEMP/compiler.jar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-source
-          path: ${{ runner.temp }}/source.json
+          path: |
+            ${{ runner.temp }}/source.json
+            ${{ runner.temp }}/compiler.jar
           if-no-files-found: error
 
   package:
@@ -125,6 +131,7 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         env:
+          AXIAL_RUNTIME_COMPILER: ${{ runner.temp }}/candidate-source/compiler.jar
           CANDIDATE_TARGET: ${{ matrix.target }}
           CANDIDATE_OVERLAY: ${{ matrix.overlay }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -139,6 +146,17 @@ jobs:
           fi
           tail -n 80 "$RUNNER_TEMP/package.log"
           exit "$status"
+      - name: Require the verified compiler in the candidate executable
+        shell: bash
+        env:
+          BINARY: target/${{ matrix.target }}/release/${{ matrix.binary }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { join } from "node:path";
+            const jar = readFileSync(join(process.env.RUNNER_TEMP, "candidate-source", "compiler.jar"));
+            if (!jar.length || !readFileSync(process.env.BINARY).includes(jar)) throw Error("Missing runtime compiler");
+          '
       - name: Add the first-open guide to the disk image
         if: runner.os == 'macOS'
         shell: bash
