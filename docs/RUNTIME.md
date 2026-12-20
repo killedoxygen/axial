@@ -116,49 +116,37 @@ The live checks cover world entry, save and normal exit. The 1.21.1 and 26.4.1 p
 
 ### M4 verification scope
 
-**Warm launch improved, with substantial time still spent before the first reload finishes.** These figures describe a qualification build. Desktop Play and automatic enrollment remain on the installed client.
+**M4 remains open.** Ordinary Play uses the installed client. This qualification uses the Rust delivery driver, isolated game directories and a local compiler artifact. It excludes desktop account and intent admission.
 
-- The [delivery owner](../core/app/src/launch/delivery/compiler.rs) reopens a pinned receipt with a revision witness for every input and the compiled artifact. Unknown or changed evidence requires hashing. Admission and final selection still check the exact files. Median standalone check time across the seven targets fell from 285–463 ms to 13–19.5 ms. Verification accounted for 7.2–13.5 ms of that result. The full command took 33–40 ms before JVM startup, including the sandbox, driver and preparation service.
-- The [loader guard](../runtime/link/Guard.java) checks dependencies and [merges eligible methods](../runtime/link/Members.java) while preserving visibility changes and unrelated hooks. A changed target, changed helper or incompatible field layout declines the replacement. Recipe eligibility no longer depends on defining the reader class first. Use still requires a live, tracked reader and supplier.
-- Fabric 13 linked 12 capabilities and NeoForge 12 linked 18. Both linked all ten requested state, pack, reader, model, glyph, texture and predicate capabilities. Both warm launches of each pack reused 3,891 models and 19 path listings, with at least one font hit. Fabric 17 and NeoForge 16 yielded state construction and retained model reuse. The runtime has no mod-name rules.
-- [Bootstrap](../runtime/support/Geometry.java) reuses wall geometry and support comparisons. Minecraft still constructs each state's collision cache. Class definition can overlap crash-report setup on the system loader. Report initialization stays on the owning thread. Data-fixer and native initialization overlap only where an explicit bootstrap exists. Narration-off reload uses the game's own executor.
-- [Shader preparation](../runtime/support/Shaders.java) reuses identical pristine stages on a matching compiler, source and device within one reload. Minecraft receives independent native buffers and owns all GPU objects. The [initial transition](../runtime/compiler/Presentation.java) shortens only after the successful reload callback. No VM archive, custom worker pool or direct native reuse is enabled.
+- The [delivery owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned receipt with a revision witness for every input and the compiled artifact. Unknown or changed evidence requires hashing. Admission and final selection still check the exact files. Local vanilla artifacts store class entries uncompressed. The signed installation stays intact.
+- The [loader guard](../runtime/link/Guard.java) checks required members against [pending and applied Mixins](../runtime/link/Conflicts.java) and access changes. [Live method comparison](../runtime/link/Members.java) still rejects changed bodies and same-owner helpers. Unknown selectors and opaque plugins cause refusal. Fabric 13 linked 15 capabilities and NeoForge 12 linked 21. Their expanded packs linked 10 and 9 respectively. A Fabric bootstrap redirect still prevents bootstrap and dependent wall changes.
+- [State geometry](../runtime/compiler/Geometry.java) reuses the order of support types in a private read-only loop and evaluates the original bounds predicate directly. Minecraft builds each state's cache and owns every collision shape and support array. Both expanded packs modified this owner and kept their own implementation.
+- [Speech](../runtime/compiler/Speech.java) is independent of pack selection. With narration enabled, the device check still precedes pack opening. Explicit availability queries initialize the real device. Automatic screen narration can avoid native setup while disabled.
+- ZIP enumeration and multipart predicates now share the [initial preparation lifetime](../runtime/support/Preparation.java) with model, font, pixel, shader and winding data. Completion clears the active reference and joins the exchange worker. No VM archive, custom worker pool or direct native dispatch path is enabled.
 
 #### Apple Silicon observations
 
-The 2026-12-20 run used two alternating warm menu pairs per profile. Times are median milliseconds from the outer command, stock → M4b. The benchmark timestamps the initial reload future separately from reaching Options after a software click. The constrained profile limits Java to two processors and 1,536 MiB on the same host.
+The 2026-12-20 M4c run alternated three warm pairs per profile with stable native paths for both arms. Values are median milliseconds from the outer command, stock → candidate. The constrained profile exposes two processors and 1,536 MiB to Java on the same host. The initial transition is shorter after a successful reload. Only the reload column measures gains up to resource completion.
 
-| Profile | Reload completed | Options opened | Click to Options |
-| --- | ---: | ---: | ---: |
-| 26.4.1 | 6008.5 → 4697.5 | 8171 → 5251.5 | 46 → 31.5 |
-| 26.4.1 constrained | 6599 → 5077.5 | 8766.5 → 5647.5 | 48 → 31 |
-| 1.21.1 | 4374.5 → 3478 | 6473 → 3748 | 30.5 → 14.5 |
-| Fabric 13 | 5842 → 5820 | 7945.5 → 6089.5 | 14.5 → 14 |
-| NeoForge 12 | 6528 → 5889 | 8622.5 → 6172 | 17 → 15.5 |
-| Fabric 17 | 5788 → 5961 | 7899 → 6256.5 | 15 → 14.5 |
-| NeoForge 16 | 6822 → 6766 | 8909.5 → 7057.5 | 31 → 15.5 |
+| Profile | Reload completed | Options opened | World control |
+|---|---:|---:|---:|
+| 26.4.1 | 4,673 → 3,342 | 6,911 → 3,956 | 8,378 → 6,060 |
+| 26.4.1 constrained | 5,263 → 3,774 | 7,408 → 4,334 | 8,976 → 6,721 |
+| 1.21.1 | 3,746 → 2,779 | 5,847 → 3,057 | 6,201 → 4,834 |
+| Fabric 13 | 5,226 → 4,810 | 7,333 → 5,088 | 7,708 → 6,939 |
+| NeoForge 12 | 5,936 → 5,208 | 8,015 → 5,480 | 8,407 → 7,904 |
+| Fabric 17 | 5,049 → 5,122 | 7,151 → 5,402 | 7,688 → 7,235 |
+| NeoForge 16 | 6,263 → 6,263 | 8,342 → 6,550 | 8,873 → 8,960 |
 
-The 26.4.1 host reached reload completion 1,311 ms sooner. Another 1,609 ms came after completion. Fabric 13 saved only 22 ms through reload and Fabric 17 took 173 ms longer. Neither vanilla target reached three seconds, even at reload completion.
-
-The primary series gave each JVM fresh temporary storage. A separate two-pair control kept each arm’s writable LWJGL extraction path and read-only native directory stable between launches. Median command-to-Options times were 6,787 → 4,104.5 ms on 26.4.1 and 5,846 → 3,346 ms on 1.21.1. Both arms benefited. The selected builds reached reload completion at 3,551.5 and 3,067 ms. A separate click probe reproduced the previous build at 39 ms and M4b at 35 ms over three warm trials each. It could not establish the cause of the earlier 64 ms result.
+Neither vanilla release reached Options under three seconds. A separate 26.4.1 trace spent 465 of 589 post-reload milliseconds in a native Vulkan binding. Fabric 17 regressed at reload and NeoForge 16 regressed at world entry. Startup allocation estimates fell by 40% on 26.4.1, 53% on 1.21.1, 13% on Fabric 13 and 16% on NeoForge 12. Each estimate uses one JFR per arm.
 
 #### Correctness and gameplay
 
-The 2026-12-20 checks reproduced all seven artifacts and receipts. Stock and selected JVMs with full verification matched on the registry transcript, collision boxes, wall outlines, support flags, readers, glyphs, mip levels and three model passes with pack override, removal and restoration. The wall probe resolves the virtual method through its declaring type in each namespace.
+All seven builds reproduced the same artifacts and receipts. Stock and selected JVMs with full verification matched on registry transitions, collision and cached occlusion bounds, wall outlines, support flags, texture mipmaps, font decoding and all three model passes with pack overrides removed and restored. A separate forced reload failure removed the test pack and produced matching baked models after one retry on all seven targets. Eight narration-enabled launches opened the real speech engine before reload. The tests cover these exact clients and loaders.
 
-| Game | Clean loaders checked alongside vanilla | Block states | Wall outlines | Support flags | Quads per pass |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 26.4.1 | — | 37,840 | 11,988 | 676,818 | 974,644 |
-| 1.21.1 | Fabric, NeoForge | 26,684 | 8,100 | 477,090 | 641,890 |
-| 1.20.1 | Quilt, Forge | 24,135 | 7,128 | 431,208 | 590,222 |
+All 21 pairs ran 62-second non-flat survival traversals. All seven optimized saves reopened, saved again and exited under the corresponding stock client. The mod file sets, digests, inodes and modification times stayed unchanged.
 
-Separate JFR recordings estimated 38–49% less startup allocation on vanilla, 18% less on Fabric 13 and 13% less on NeoForge 12. Estimates use one recording per arm.
-
-There were three paired 62-second non-flat survival traversals on each primary profile and one pair on each expanded pack. All seven saves reopened, saved again and exited normally under the original client with the same mod set. Mod file hashes, identities and modification times stayed unchanged.
-
-**Gameplay does not pass.** In 17 pairs, frame gaps above 33.33 ms rose from 36 to 43. NeoForge 12 recorded 6 → 12 across three pairs. On the constrained profile, server tick p99 rose in every pair, with a median of 13.01 → 14.83 ms. Two optimized routes there covered less distance. Host 26.4.1 spent 168 → 217 ms in median cumulative in-play GC pauses.
-
-A follow-up with stable native paths ran three more pairs each on the constrained and NeoForge 12 profiles. The constrained tick p99 improved in all three pairs (median 15.13 → 13.42 ms). NeoForge frame gaps above 33.33 ms fell from 16 to 11, while tick p95 increased in all three pairs (median 9.34 → 9.95 ms). The two series disagree on some endpoints. Neither establishes gameplay parity.
+**Gameplay does not pass.** Gaps above 33.33 ms rose from 51 to 55 and gaps above 50 ms rose from one to three. On constrained 26.4.1, tick p99 rose from 13.18 to 15.27 ms and cumulative GC pauses from 332 to 382 ms. Both increased in every pair despite a smaller heap at entry. On the full host, median GC pauses were nearly equal but tick p99 rose from 15.77 to 18.96 ms. NeoForge 12 tick p95 increased in two pairs and fell in one. These results leave M4 unqualified for automatic selection.
 
 ## Release gates
 
