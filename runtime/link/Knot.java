@@ -3,6 +3,7 @@ package axial.link;
 import java.io.*;
 import java.nio.file.Path;
 import java.util.*;
+import org.objectweb.asm.*;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.*;
 
@@ -21,7 +22,7 @@ public final class Knot implements IMixinConfigPlugin {
     }
 
     public void acceptTargets(Set<String> own, Set<String> others) {
-        if (guard != null) guard.targets(others, "mixin");
+        if (guard != null) guard.mixins(others);
     }
 
     public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
@@ -38,8 +39,15 @@ public final class Knot implements IMixinConfigPlugin {
                 var api = Class.forName("net.fabricmc.loader.impl.FabricLoaderImpl");
                 Object tweaker = api.getMethod("getClassTweaker").invoke(api.getField("INSTANCE").get(null));
                 var type = Class.forName("net.fabricmc.loader.impl.lib.classtweaker.api.ClassTweaker");
-                for (Object target : (Set<?>) type.getMethod("getTargets").invoke(tweaker))
-                    guard.targets(List.of((String) target), "access-widener");
+                var visitor = type.getMethod("createClassVisitor", int.class, ClassVisitor.class, java.util.function.BiConsumer.class);
+                guard.widen((Set<?>) type.getMethod("getTargets").invoke(tweaker), output -> {
+                    try {
+                        return (ClassVisitor) visitor.invoke(tweaker, Opcodes.ASM9, output,
+                            (java.util.function.BiConsumer<String, byte[]>) (name, data) -> { throw new UnsupportedOperationException(); });
+                    } catch (ReflectiveOperationException failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                });
             } else {
                 var api = Class.forName("org.quiltmc.loader.api.QuiltLoader");
                 var mod = Class.forName("org.quiltmc.loader.api.ModContainer");

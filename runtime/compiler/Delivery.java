@@ -102,7 +102,7 @@ final class Delivery {
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
+        for (String type : List.of("Guard", "Guard$Group", "Conflicts", "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());
@@ -134,6 +134,12 @@ final class Delivery {
                 for (var entry : plan.conflictContracts().entrySet()) {
                     out.writeUTF(entry.getKey());
                     out.writeUTF(entry.getValue().sha256());
+                    var members = entry.getValue().members().values();
+                    out.writeInt(members.size());
+                    for (var member : members) {
+                        out.writeUTF(member.name());
+                        out.writeUTF(member.descriptor());
+                    }
                 }
                 // Widening cannot affect dispatch of a public static helper.
                 var publicApi = plan.conflictContracts().entrySet().stream()

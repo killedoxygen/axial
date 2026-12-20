@@ -15,11 +15,13 @@ final class InitialReload {
     static String resolve(Contracts c) {
         ClassNode game = c.replace(GAME);
         var ctor = c.method(GAME, "<init>", ACC_PUBLIC, "(L" + CLIENT + "main/GameConfig;)V");
-        c.type(CLIENT + "GameNarrator");
-        c.type(CLIENT + "Options");
-        c.type(CLIENT + "NarratorStatus");
-        c.type(PACK + "repository/PackRepository");
-        c.type(PACK + "resources/ReloadableResourceManager");
+        c.method(CLIENT + "GameNarrator", "checkStatus", ACC_PUBLIC, "(Z)V");
+        c.method(CLIENT + "Options", "narrator", ACC_PUBLIC, "()L" + CLIENT + "OptionInstance;");
+        c.field(CLIENT + "NarratorStatus", "OFF", ACC_PUBLIC | ACC_STATIC | ACC_FINAL, "L" + CLIENT + "NarratorStatus;");
+        c.method(PACK + "repository/PackRepository", "openAllSelected", ACC_PUBLIC, "()Ljava/util/List;");
+        c.method(PACK + "resources/ReloadableResourceManager", "createReload", ACC_PUBLIC,
+            "(Ljava/util/concurrent/Executor;Ljava/util/concurrent/Executor;Ljava/util/concurrent/CompletableFuture;Ljava/util/List;)L"
+            + PACK + "resources/ReloadInstance;");
         // Preserve the expanded frame for the title and accessibility branches.
         var expanded = new ClassNode();
         new org.objectweb.asm.ClassReader(c.inputs.definition(game.name).bytes()).accept(expanded,

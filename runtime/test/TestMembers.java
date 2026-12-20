@@ -1,6 +1,7 @@
 package axial.link;
 
 import org.objectweb.asm.tree.*;
+import java.util.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /** Exercise the actual publication boundary independently of loader discovery. */
@@ -24,7 +25,56 @@ public final class TestMembers {
         code.set(code.getFirst(), new InsnNode(op));
     }
 
+    private static void conflicts() {
+        var source = owner();
+        var required = Set.of("target()I", "valueI");
+        var live = owner();
+        live.methods.get(2).access = ACC_PUBLIC | ACC_STATIC;
+        assert !Conflicts.widened(source, live, required);
+        live.fields.get(0).access = ACC_PUBLIC;
+        assert Conflicts.widened(source, live, required);
+        var mixin = new ClassNode();
+        var hook = new MethodNode(ACC_PRIVATE, "hook", "()V", null, null);
+        mixin.methods.add(hook);
+        for (String kind : List.of("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant")) {
+            var a = new AnnotationNode("Lorg/spongepowered/asm/mixin/injection/" + kind + ";");
+            hook.visibleAnnotations = List.of(a);
+            a.values = List.of("method", List.of("named"));
+            assert !Conflicts.touches(mixin, source, required, s -> "LOwner;unrelated()I");
+            assert Conflicts.touches(mixin, source, required, s -> "target");
+            assert Conflicts.touches(mixin, source, required, s -> s);
+            assert Conflicts.touches(mixin, source, required, s -> "*");
+            a.values = List.of("method", List.of("unrelated", "target()I"));
+            assert Conflicts.touches(mixin, source, required, s -> s);
+        }
+        hook.visibleAnnotations = List.of(new AnnotationNode("Lorg/spongepowered/asm/mixin/Overwrite;"));
+        hook.name = "unrelated";
+        hook.desc = "()I";
+        assert !Conflicts.touches(mixin, source, required, s -> s);
+        hook.name = "target";
+        assert Conflicts.touches(mixin, source, required, s -> s);
+        hook.name = "unrelated";
+        hook.visibleAnnotations = List.of(new AnnotationNode("Lorg/spongepowered/asm/mixin/injection/Opaque;"));
+        assert Conflicts.touches(mixin, source, required, s -> s);
+        hook.access = ACC_PRIVATE;
+        hook.visibleAnnotations = List.of(new AnnotationNode("Lcustom/Opaque;"));
+        assert Conflicts.touches(mixin, source, required, s -> s);
+        var accessor = new AnnotationNode("Lorg/spongepowered/asm/mixin/gen/Accessor;");
+        accessor.values = List.of("value", "name");
+        hook.visibleAnnotations = List.of(accessor);
+        assert Conflicts.touches(mixin, source, required, s -> "LOwner;value:I");
+        assert Conflicts.touches(mixin, source, required, s -> "missing");
+        source.fields.add(new FieldNode(ACC_PRIVATE, "other", "I", null, null));
+        assert !Conflicts.touches(mixin, source, required, s -> "other");
+        hook.name = "<init>";
+        hook.visibleAnnotations = null;
+        assert Conflicts.touches(mixin, source, Set.of("<init>()V"), s -> s);
+        mixin.fields.add(new FieldNode(ACC_PRIVATE, "value", "I", null, null));
+        assert Conflicts.touches(mixin, source, required, s -> s);
+    }
+
     public static void run() {
+        conflicts();
         var candidate = owner();
         change(candidate, 0, ICONST_1);
         candidate.visitField(ACC_PRIVATE | ACC_SYNTHETIC, "axial$test", "I", null, null);

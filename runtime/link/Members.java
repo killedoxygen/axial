@@ -52,6 +52,8 @@ final class Members {
         for (var instruction : method.instructions) {
             if (instruction instanceof MethodInsnNode call && call.owner.equals(owner))
                 names.add(call.name + call.desc);
+            if (instruction instanceof LdcInsnNode constant && constant.cst instanceof Handle h && owner.equals(h.getOwner()))
+                names.add(h.getName() + h.getDesc());
             if (instruction instanceof InvokeDynamicInsnNode dynamic)
                 for (Object arg : dynamic.bsmArgs)
                     if (arg instanceof Handle h && owner.equals(h.getOwner())) names.add(h.getName() + h.getDesc());
@@ -91,8 +93,8 @@ final class Members {
                 if (active != null || (candidate.access & ACC_PRIVATE) == 0) return "new-method:" + candidate.name;
                 additions.add(candidate);
             } else {
-                if (active == null || !compatible(prior.access, active.access)) return "method-layout:" + prior.name;
                 if (Arrays.equals(body(prior), body(candidate))) continue;
+                if (active == null || !compatible(prior.access, active.access)) return "method-layout:" + prior.name;
                 required.add(key);
                 replacements.put(active, candidate);
             }
@@ -104,7 +106,7 @@ final class Members {
             var prior = original.get(key);
             if (prior == null) continue;
             var active = current.get(key);
-            if (active == null || !Arrays.equals(body(prior), body(active))) return "modified-method:" + prior.name;
+            if (active == null || !compatible(prior.access, active.access) || !Arrays.equals(body(prior), body(active))) return "modified-method:" + prior.name;
             var helpers = new HashSet<String>();
             dependencies(prior, live.name, helpers);
             for (String helper : helpers) if (required.add(helper)) pending.add(helper);
