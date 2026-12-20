@@ -26,7 +26,6 @@ public final class Knot implements IMixinConfigPlugin {
 
     public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
         checkAccess();
-        guard.apply(node);
     }
 
     private boolean checked;
@@ -56,5 +55,7 @@ public final class Knot implements IMixinConfigPlugin {
         }
     }
 
-    public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
+    public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+        guard.apply(node);
+    }
 }

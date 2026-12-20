@@ -17,8 +17,9 @@ public final class PackIndex {
     // Resource overrides, debug wrappers and other packs have distinct identities.
     public static void track(Object supplier, Path path) {
         Preparation cache = Preparation.active;
-        if (cache == null || path.getFileSystem() != cache.packs.archive
-            || !path.startsWith("/assets/minecraft/models")) return;
+        if (cache == null || path.getFileSystem() != cache.packs.archive) return;
+        path = path.toAbsolutePath();
+        if (!path.startsWith("/assets/minecraft/models")) return;
         Map<Object, Path> entries = cache.packs.models;
         synchronized (entries) {
             if (entries.size() < 8192) entries.put(supplier, path);
@@ -93,12 +94,19 @@ public final class PackIndex {
     }
 
     private static boolean bundled(Path root, Class<?> owner) {
-        if (!root.isAbsolute() || !root.getFileSystem().getClass().getName().equals("jdk.nio.zipfs.ZipFileSystem")
-                || !root.startsWith("/assets/minecraft")) return false;
+        if (!root.isAbsolute() || !root.startsWith("/assets/minecraft")) return false;
         try {
+            var source = owner.getProtectionDomain().getCodeSource().getLocation().toURI();
+            var fs = root.getFileSystem();
+            if (fs.getClass().getName().equals("cpw.mods.niofs.union.UnionFileSystem")) {
+                // Both the game class and its built-in asset marker must belong
+                // to this exact read-only mount. Other packs get their own FS.
+                return fs.isReadOnly() && Path.of(source).getFileSystem() == fs
+                    && Path.of(owner.getResource("/assets/.mcassetsroot").toURI()).getFileSystem() == fs;
+            }
+            if (!fs.getClass().getName().equals("jdk.nio.zipfs.ZipFileSystem")) return false;
             String jar = root.toUri().getRawSchemeSpecificPart();
-            return Paths.get(java.net.URI.create(jar.substring(0, jar.indexOf("!/"))))
-                .equals(Paths.get(owner.getProtectionDomain().getCodeSource().getLocation().toURI()));
+            return Path.of(java.net.URI.create(jar.substring(0, jar.indexOf("!/")))).equals(Path.of(source));
         } catch (Exception unavailable) {
             return false;
         }

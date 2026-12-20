@@ -16,6 +16,7 @@ final class Guard {
         final List<Group> requires = new ArrayList<>();
         final Map<String, String> outputs;
         final Map<String, String> required;
+        final Set<String> publicApi = new HashSet<>();
         String refusal;
         boolean linked;
 
@@ -25,9 +26,19 @@ final class Guard {
                 requires.add(Objects.requireNonNull(prior.get(in.readUTF())));
             outputs = entries(in);
             required = entries(in);
+            for (int i = count(in, 256); i > 0; i--) publicApi.add(in.readUTF());
             if (outputs.isEmpty() || !required.keySet().containsAll(outputs.keySet())) throw new IOException();
             // The loader exposes one final definition at a time. Never install half a coupled group.
             if (outputs.size() != 1) reject("non-atomic");
+        }
+
+        // The compiler resolved the complete graph. Class definition order is
+        // arbitrary. A late supplier is usable only through its live runtime token.
+        boolean refused() {
+            if (refusal == null && !linked)
+                for (Group prerequisite : requires)
+                    if (prerequisite.refused()) reject("prerequisite:" + prerequisite.id);
+            return refusal != null;
         }
 
         void reject(String reason) {
@@ -79,7 +90,9 @@ final class Guard {
         for (String target : names) {
             String name = target.replace('.', '/');
             for (Group group : owners.values())
-                if (group.required.containsKey(name)) group.reject(reason + ":" + name);
+                if (!group.outputs.containsKey(name) && group.required.containsKey(name)
+                        && !(reason.startsWith("access-") && group.publicApi.contains(name)))
+                    group.reject(reason + ":" + name);
         }
     }
 
@@ -118,27 +131,26 @@ final class Guard {
         }
     }
 
-    // Different readers can expand frames and omit line numbers or local variables.
-    private static byte[] shape(ClassNode node) {
-        var encoded = new ClassWriter(0);
-        node.accept(encoded);
-        var normalized = new ClassWriter(0);
-        ClassNode copy = new ClassNode();
-        new ClassReader(encoded.toByteArray()).accept(copy, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-        copy.accept(normalized);
-        return normalized.toByteArray();
-    }
-
     private static ClassNode decode(byte[] bytes) {
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, ClassReader.EXPAND_FRAMES);
         return node;
     }
 
-    private void verify(Group group, ClassNode target) throws Exception {
+    private ClassNode verify(Group group, ClassNode target) throws Exception {
         var loader = Thread.currentThread().getContextClassLoader();
+        ClassNode source = null;
         for (var entry : group.required.entrySet()) {
             String name = entry.getKey();
+            byte[] bytes = read(loader.getResourceAsStream(name + ".class"), entry.getValue());
+            if (bytes == null) {
+                group.reject("input-drift:" + name);
+                return null;
+            }
+            if (name.equals(target.name)) {
+                source = decode(bytes);
+                continue;
+            }
             for (var mixin : Mixins.getMixinsForClass(name))
                 if (!mixin.getClassName().equals("axial.boundary.Bindings")) group.reject("mixin:" + name);
             // ModLauncher does not call acceptTargets. Applied mixins alone omit pending helpers.
@@ -150,32 +162,22 @@ final class Guard {
                     else if (!((Set<?>) pending.get(info)).isEmpty()) group.reject("mixin:" + name);
                 }
             }
-            if (group.refusal != null) return;
-            var bytes = read(loader.getResourceAsStream(name + ".class"), entry.getValue());
-            if (bytes == null) {
-                group.reject("input-drift:" + name);
-                return;
-            }
-            if (name.equals(target.name) && !Arrays.equals(shape(target), shape(decode(bytes))))
-                group.reject("changed-owner");
+            if (group.refusal != null) return null;
         }
+        return source;
     }
 
     synchronized boolean apply(ClassNode target) {
         Group group = owners.get(target.name);
         if (group == null || group.linked) return false;
         try {
-            for (Group prerequisite : group.requires)
-                if (!prerequisite.linked) group.reject("prerequisite:" + prerequisite.id);
-            if (group.refusal == null) verify(group, target);
+            ClassNode source = group.refused() ? null : verify(group, target);
             if (group.refusal == null) {
                 var bytes = read(Guard.class.getResourceAsStream(target.name + ".bin"), group.outputs.get(target.name));
                 if (bytes == null) throw new IOException();
-                var linked = decode(bytes);
-                if (!linked.name.equals(target.name) || linked.version != target.version) throw new IOException();
-                target.fields = linked.fields;
-                target.methods = linked.methods;
-                group.linked = true;
+                String reason = Members.merge(target, source, decode(bytes));
+                if (reason == null) group.linked = true;
+                else group.reject(reason);
             }
         } catch (Exception | LinkageError failure) {
             group.reject("unverified-" + failure.getClass().getSimpleName());

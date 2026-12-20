@@ -102,7 +102,7 @@ final class Delivery {
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", knot ? "Knot" : "LaunchPlugin")) {
+        for (String type : List.of("Guard", "Guard$Group", "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());
@@ -135,6 +135,13 @@ final class Delivery {
                     out.writeUTF(entry.getKey());
                     out.writeUTF(entry.getValue().sha256());
                 }
+                // Widening cannot affect dispatch of a public static helper.
+                var publicApi = plan.conflictContracts().entrySet().stream()
+                    .filter(e -> e.getValue().members().values().stream().allMatch(member ->
+                        member.descriptor().startsWith("(") && (member.access() & (ACC_PUBLIC | ACC_STATIC)) == (ACC_PUBLIC | ACC_STATIC)))
+                    .map(Map.Entry::getKey).toList();
+                out.writeInt(publicApi.size());
+                for (String name : publicApi) out.writeUTF(name);
             }
         }
         content.put("axial/link/contract.bin", contract.toByteArray());
@@ -144,7 +151,7 @@ final class Delivery {
                 """.getBytes(StandardCharsets.UTF_8));
             content.put("axial.mixins.json", """
                 {"required":false,"minVersion":"0.8","package":"axial.boundary","plugin":"axial.link.Knot",
-                 "compatibilityLevel":"JAVA_17","mixins":["Bindings"]}
+                 "compatibilityLevel":"JAVA_17","priority":1,"mixins":["Bindings"]}
                 """.getBytes(StandardCharsets.UTF_8));
             var writer = new ClassWriter(0);
             writer.visit(V17, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/Bindings", null, "java/lang/Object", null);

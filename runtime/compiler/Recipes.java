@@ -12,10 +12,10 @@ final class Recipes {
     private static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
 
     static String reload(Contracts c) {
-        String owner = BASE + "SimpleReloadInstance", result = BASE + "ReloadInstance";
+        String owner = BASE + "ReloadableResourceManager", result = BASE + "ReloadInstance";
         var type = c.replace(owner);
-        var create = c.method(owner, "create", ACC_STATIC | ACC_PUBLIC, "(L" + BASE + "ResourceManager;Ljava/util/List;"
-            + "Ljava/util/concurrent/Executor;".repeat(2) + FUTURE + "Z)L" + result + ";");
+        var create = c.method(owner, "createReload", ACC_PUBLIC, "("
+            + "Ljava/util/concurrent/Executor;".repeat(2) + FUTURE + "Ljava/util/List;)L" + result + ";");
         var done = c.method(result, "done", ACC_PUBLIC | ACC_ABSTRACT, "()" + FUTURE);
         var code = method(type, create).instructions;
         code.insert(helper("Preparation", "start", "()V"));

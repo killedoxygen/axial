@@ -200,6 +200,7 @@ public final class TestCompiler {
     }
 
     public static void main(String[] args) throws Throwable {
+        axial.link.TestMembers.run();
         axial.runtime.TestPreparation.verify();
         new TestCompiler(Path.of(args[0])).test();
     }

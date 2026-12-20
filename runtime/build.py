@@ -117,7 +117,7 @@ def build(libs, test):
                 )
         if test:
             tests = Path(tmp) / "tests"
-            cp = [str(jar)]
+            cp = [str(jar), str(classes / "adapters")]
             compile_sources("test", 17, tests, cp)
             subprocess.run(
                 [
