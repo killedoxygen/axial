@@ -112,6 +112,8 @@ def build(libs, test):
                         ):
                             archive.writestr(ZipInfo(name), dependency.read(name))
             for file in sorted(classes.rglob("*.class")):
+                if file == classes / "com/mojang/text2speech/Narrator.class":
+                    continue
                 archive.writestr(
                     ZipInfo(file.relative_to(classes).as_posix()), file.read_bytes()
                 )

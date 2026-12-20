@@ -117,6 +117,7 @@ public final class Compiler {
                 try (var source = Compiler.class.getResourceAsStream("/" + name + ".class")) {
                     if (source == null) throw new IOException("MISSING_HELPER");
                     byte[] data = source.readAllBytes();
+                    if (name.equals("axial/runtime/Speech")) data = Speech.bind(inputs, data);
                     if (!new ClassReader(data).getClassName().equals(name)) throw new IOException("INVALID_HELPER");
                     classes.put(name, data);
                     outputs.put(name, new Output("runtime", Inputs.digest(data), data.length));

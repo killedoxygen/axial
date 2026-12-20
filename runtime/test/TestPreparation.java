@@ -217,9 +217,23 @@ public final class TestPreparation {
         assert condition.calls == 5;
     }
 
+    private static void narration() throws Throwable {
+        var state = new AtomicBoolean(false);
+        var status = MethodHandles.lookup().findVirtual(AtomicBoolean.class, "get", MethodType.methodType(boolean.class));
+        var active = MethodHandles.dropArguments(MethodHandles.constant(boolean.class, true), 0, AtomicBoolean.class);
+        assert Speech.automatic(state, active);
+        var engine = Speech.create(status, Boolean.FALSE);
+        assert !Speech.automatic(state, active);
+        state.set(true);
+        assert Speech.automatic(state, active);
+        engine.clear();
+        engine.destroy();
+    }
+
     public static void verify() throws Throwable {
         listings();
         predicates();
+        narration();
         exchange();
         glyphs();
         masks();

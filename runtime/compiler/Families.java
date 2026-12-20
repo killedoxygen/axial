@@ -42,6 +42,8 @@ final class Families {
         new Family("wall_geometry", List.of("entry_bootstrap"), Geometry::walls),
         new Family("center_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$2")),
         new Family("rigid_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$3")),
+        new Family("speech", List.of(), Speech::resolve),
+        new Family("screen_narration", List.of("speech"), Speech::screen),
         new Family("initial_reload", List.of(), InitialReload::resolve),
         new Family("splash_exit", List.of(), Presentation::splash),
         new Family("initial_title", List.of("splash_exit"), Presentation::title),
