@@ -24,6 +24,10 @@ public final class Registry {
     private final Object absent = method("BooleanProperty.create", String.class).invoke(null, "axial_absent");
     private final Field cache = field("BlockBehaviour$BlockStateBase.cache");
     private final Field collision = field("BlockBehaviour$BlockStateBase$Cache.collisionShape");
+    private final Field occlusion = names.containsKey("BlockBehaviour$BlockStateBase.occlusionShape")
+        ? field("BlockBehaviour$BlockStateBase.occlusionShape") : null;
+    private final Field faces = field(occlusion == null ? "BlockBehaviour$BlockStateBase$Cache.occlusionShapes"
+        : "BlockBehaviour$BlockStateBase.occlusionShapesByFace");
     private final MessageDigest geometry = MessageDigest.getInstance("SHA-256");
     private final DataOutputStream details = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), geometry));
     private final Field support = field("BlockBehaviour$BlockStateBase$Cache.faceSturdy");
@@ -58,6 +62,11 @@ public final class Registry {
             walls++;
         }
         Object cached = cache.get(state);
+        if (occlusion != null) bounds(details, occlusion.get(state));
+        Object[] sides = occlusion != null ? (Object[]) faces.get(state)
+            : cached == null ? null : (Object[]) faces.get(cached);
+        details.writeInt(sides == null ? -1 : sides.length);
+        if (sides != null) for (Object side : sides) bounds(details, side);
         if (cached == null) {
             out.writeInt(-1);
             return;
@@ -73,6 +82,10 @@ public final class Registry {
     }
 
     private void bounds(DataOutputStream out, Object shape) throws Exception {
+        if (shape == null) {
+            out.writeInt(-1);
+            return;
+        }
         List<?> bounds = (List<?>) boxes.invoke(shape);
         out.writeInt(bounds.size());
         for (Object box : bounds)

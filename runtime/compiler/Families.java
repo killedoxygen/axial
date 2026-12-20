@@ -38,6 +38,7 @@ final class Families {
 
     static final List<Family> ALL = List.of(
         new Family("entry_bootstrap", List.of(), Families::entry),
+        new Family("state_geometry", List.of(), Geometry::cache),
         new Family("wall_geometry", List.of("entry_bootstrap"), Geometry::walls),
         new Family("center_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$2")),
         new Family("rigid_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$3")),

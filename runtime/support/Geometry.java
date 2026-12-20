@@ -5,6 +5,11 @@ import java.util.*;
 
 /** One registry bootstrap. Never retain a block, a state or a world after it returns. */
 public final class Geometry {
+    public static <T> boolean any(T[] axes, java.util.function.Predicate<T> outside) {
+        for (T axis : axes) if (outside.test(axis)) return true;
+        return false;
+    }
+
     private static volatile Geometry active;
     private final Thread owner = Thread.currentThread();
     private final Map<Box, Object> boxes = new HashMap<>();

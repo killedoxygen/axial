@@ -24,7 +24,7 @@ public final class Symbols {
             names.symbol(owner, name, descriptor).name());
     }
 
-    private void collect() {
+    private void collect(int java) {
         String def = type("world/level/block/state/StateDefinition");
         String state = type("world/level/block/state/StateHolder");
         String property = type("world/level/block/state/properties/Property");
@@ -38,6 +38,12 @@ public final class Symbols {
         String box = type("world/phys/AABB");
         member(base, "cache", ref(cache));
         member(cache, "collisionShape", ref(voxel));
+        if (java >= 25) {
+            member(base, "occlusionShape", ref(voxel));
+            member(base, "occlusionShapesByFace", "[" + ref(voxel));
+        } else {
+            member(cache, "occlusionShapes", "[" + ref(voxel));
+        }
         member(cache, "faceSturdy", "[Z");
         member(cache, "isCollisionShapeFullBlock", "Z");
         member(cache, "largeCollisionShape", "Z");
@@ -85,7 +91,7 @@ public final class Symbols {
         Path path = Path.of(args[0]).toAbsolutePath();
         Inputs.Request request = new Gson().fromJson(Files.readString(path), Inputs.Request.class);
         var probe = new Symbols(new Inputs(path.getParent(), request).names);
-        probe.collect();
+        probe.collect(request.java());
         probe.labels.forEach((key, value) -> System.out.println(key + "=" + value));
     }
 }
