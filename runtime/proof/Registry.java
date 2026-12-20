@@ -50,13 +50,15 @@ public final class Registry {
             coordinates.add(field("AABB." + name));
     }
 
-    private static Field field(String id) throws Exception {
+    static Field field(String id) throws Exception {
         Field field = type(id.substring(0, id.indexOf('.'))).getDeclaredField(names.getProperty(id));
         field.setAccessible(true);
         return field;
     }
 
+    private final Gameplay gameplay = new Gameplay(this);
     private void shape(Object owner, Object state) throws Exception {
+        gameplay.state(state, view, zero);
         if (owner.getClass() == wall) {
             bounds(details, outline.invoke(owner, state, view, zero, empty));
             walls++;
@@ -81,7 +83,7 @@ public final class Registry {
         shapes++;
     }
 
-    private void bounds(DataOutputStream out, Object shape) throws Exception {
+    void bounds(DataOutputStream out, Object shape) throws Exception {
         if (shape == null) {
             out.writeInt(-1);
             return;
@@ -92,11 +94,13 @@ public final class Registry {
             for (Field axis : coordinates) out.writeLong(Double.doubleToRawLongBits(axis.getDouble(box)));
     }
 
-    private static Class<?> type(String id) throws Exception {
-        return Class.forName(names.getProperty(id), false, loader);
+    static String symbol(String id) { return names.getProperty(id); }
+
+    static Class<?> type(String id) throws Exception {
+        return Class.forName(names.getProperty(id, id), false, loader);
     }
 
-    private static Method method(String id, Class<?>... args) throws Exception {
+    static Method method(String id, Class<?>... args) throws Exception {
         return type(id.substring(0, id.indexOf('.'))).getMethod(names.getProperty(id), args);
     }
 
@@ -128,9 +132,11 @@ public final class Registry {
         int count = 0, owners = 0;
         for (Object owner : (Iterable<?>) registry) {
             out.writeInt((int) id.invoke(registry, owner));
-            out.writeUTF(identifier.invoke(registry, owner).toString());
+            String name = identifier.invoke(registry, owner).toString();
+            out.writeUTF(name);
             Object def = definition.invoke(owner);
             List<?> states = (List<?>) possible.invoke(def);
+            if (kind.equals("Block")) gameplay.fixture(name, states);
             Collection<?> keys = (Collection<?>) properties.invoke(def);
             out.writeInt(keys.size());
             for (Object property : keys) out.writeUTF((String) propertyName.invoke(property));
@@ -176,6 +182,7 @@ public final class Registry {
         if (linked != Boolean.getBoolean("linked")) throw new AssertionError("wrong class selected");
         String result = registry("Block") + " " + registry("Fluid") + " transitions=" + transitions
             + " refusals=" + refusals + " shapes=" + shapes;
+        gameplay.verify();
         if (walls == 0 || flags == 0) throw new AssertionError("missing geometry");
         Files.writeString(Path.of("geometry.txt"), "walls=" + walls + " flags=" + flags
             + " sha256=" + HexFormat.of().formatHex(geometry.digest()) + "\n", StandardOpenOption.CREATE_NEW);

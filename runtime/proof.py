@@ -1,4 +1,4 @@
-"""Reproduce the state proof locally with caller-provided verified archives and JVM."""
+"""Compare registry and gameplay results using caller-provided verified archives and JVM."""
 
 import argparse
 import hashlib
@@ -15,21 +15,13 @@ def prepare(request, output):
     output.mkdir()
     cp = str(LAB / "compiler.jar")
     probe = output / "probe"
-    for src in ("Symbols", "Registry"):
-        subprocess.run(
-            [
-                tool("javac"),
-                "-proc:none",
-                "--release",
-                "17",
-                "-cp",
-                cp,
-                "-d",
-                probe,
-                ROOT / "proof" / (src + ".java"),
-            ],
-            check=True,
-        )
+    subprocess.run(
+        [
+            tool("javac"), "-proc:none", "--release", "17", "-cp", cp, "-d", probe,
+            *sorted((ROOT / "proof").glob("*.java")),
+        ],
+        check=True,
+    )
 
     def compiler(*args):
         subprocess.run(
@@ -105,14 +97,14 @@ def compare(output, launch):
         )
         launch(work, arm == "linked")
         results.append(
-            tuple((work / name).read_bytes() for name in ("registry.txt", "geometry.txt"))
+            tuple((work / name).read_bytes() for name in ("registry.txt", "geometry.txt", "gameplay.txt"))
         )
         print(arm, *(data.decode().strip() for data in results[-1]), flush=True)
     if results[0] != results[1]:
-        raise ValueError("Registry or geometry mismatch")
+        raise ValueError("Registry, geometry or gameplay mismatch")
 
 
-def offline(request, output, java):
+def offline(request, output, java, sections):
     config = json.loads(request.read_bytes())
     if config["patches"]:
         raise ValueError(
@@ -130,6 +122,8 @@ def offline(request, output, java):
     libs = [request.parent / spec["path"] for spec in config["libraries"]]
 
     def launch(work, linked):
+        if sections is not None:
+            (work / "sections.nbt").write_bytes(sections)
         cp = os.pathsep.join(map(str, [probe, trial if linked else original, *libs]))
         with (work / "probe.log").open("xb") as log:
             subprocess.run(
@@ -166,7 +160,16 @@ if __name__ == "__main__":
         type=Path,
         help="run standalone registry comparison with this target JVM",
     )
+    parser.add_argument("--sections", type=Path, help="uncompressed NBT block_states compounds for traversal")
     args = parser.parse_args()
+    sections = None
+    if args.sections:
+        if not args.java:
+            parser.error("--sections requires --java")
+        with args.sections.open("rb") as source:
+            sections = source.read(2**20 + 1)
+        if not 0 < len(sections) <= 2**20:
+            parser.error("Expected up to 1 MiB of local section fixtures")
     prepare(args.request.resolve(), args.output.resolve())
     if args.java:
-        offline(args.request.resolve(), args.output.resolve(), args.java.resolve())
+        offline(args.request.resolve(), args.output.resolve(), args.java.resolve(), sections)

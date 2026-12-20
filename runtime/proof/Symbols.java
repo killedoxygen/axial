@@ -24,7 +24,79 @@ public final class Symbols {
             names.symbol(owner, name, descriptor).name());
     }
 
+    private void gameplay(int java) {
+        String level = "world/level/", chunk = level + "chunk/", shapes = "world/phys/shapes/";
+        String container = type(chunk + "PalettedContainer"), ro = type(chunk + "PalettedContainerRO");
+        String layout = type(chunk + (java >= 25 ? "Strategy" : "PalettedContainer$Strategy"));
+        String data = type(chunk + "PalettedContainer$Data"), packed = type(chunk + "PalettedContainerRO$PackedData");
+        String storage = type("util/BitStorage"), id = type("core/IdMap"), buffer = type("network/FriendlyByteBuf");
+        String object = "Ljava/lang/Object;", codec = "Lcom/mojang/serialization/Codec;";
+        String state = type(level + "block/state/BlockState"), block = type(level + "block/Block");
+        member(block, "BLOCK_STATE_REGISTRY", ref(type("core/IdMapper")));
+        member(state, "CODEC", codec);
+        if (java >= 25) member(layout, "createForBlockStates", "(" + ref(id) + ")" + ref(layout));
+        else member(layout, "SECTION_STATES", ref(layout));
+        String map = java >= 25 ? "" : ref(id);
+        member(container, "codecRW", "(" + map + codec + ref(layout) + object + ")" + codec);
+        member(container, "data", ref(data));
+        member(data, "storage", ref(storage));
+        member(data, "palette", ref(type(chunk + "Palette")));
+        member(data, "configuration", ref(type(chunk + (java >= 25 ? "Configuration" : "PalettedContainer$Configuration"))));
+        member(storage, "unpack", "([I)V");
+        member(ro, "get", "(III)" + object);
+        member(ro, "maybeHas", "(Ljava/util/function/Predicate;)Z");
+        member(ro, "getAll", "(Ljava/util/function/Consumer;)V");
+        member(ro, "count", "(" + ref(type(chunk + "PalettedContainer$CountConsumer")) + ")V");
+        member(container, "copy", "()" + ref(container));
+        member(ro, "recreate", "()" + ref(container));
+        member(ro, "write", "(" + ref(buffer) + ")V");
+        member(container, "read", "(" + ref(buffer) + ")V");
+        member(container, "set", "(III" + object + ")V");
+        for (String op : List.of("getAndSet", "getAndSetUnchecked")) member(container, op, "(III" + object + ")" + object);
+        for (String op : List.of("acquire", "release")) member(container, op, "()V");
+        member(ro, "pack", "(" + map + ref(layout) + ")" + ref(packed));
+        member(packed, "paletteEntries", "()Ljava/util/List;");
+        member(packed, "storage", "()Ljava/util/Optional;");
+        member(container, "unpack", "(" + map + ref(layout) + ref(packed) + ")Lcom/mojang/serialization/DataResult;");
+        String nbt = type("nbt/NbtIo"), compound = ref(type("nbt/CompoundTag"));
+        member(nbt, "read", "(Ljava/io/DataInput;)" + compound);
+        member(nbt, "write", "(" + compound + "Ljava/io/DataOutput;)V");
+        member(type("nbt/NbtOps"), "INSTANCE", "Lnet/minecraft/nbt/NbtOps;");
+
+        String shape = type(shapes + "VoxelShape"), query = type(shapes + "Shapes"), op = type(shapes + "BooleanOp");
+        String axis = ref(type("core/Direction$Axis")), face = ref(type("core/Direction")), box = ref(type("world/phys/AABB"));
+        String pair = "(" + ref(shape) + ref(shape), merge = pair + ref(op) + ")";
+        for (String operation : List.of("OR", "AND", "ONLY_FIRST", "ONLY_SECOND", "NOT_SAME"))
+            member(op, operation, ref(op));
+        member(shape, "collide", "(" + axis + box + "D)D");
+        member(query, "collide", "(" + axis + box + "Ljava/lang/Iterable;D)D");
+        member(query, "joinIsNotEmpty", merge + "Z");
+        member(query, "joinUnoptimized", merge + ref(shape));
+        member(query, "faceShapeOccludes", pair + ")Z");
+        member(query, "box", "(DDDDDD)" + ref(shape));
+        for (String f : List.of("mergedFaceOccludes", java >= 25 ? "blockOccludes" : "blockOccudes"))
+            member(query, f, pair + face + ")Z");
+        String stateBase = type(level + "block/state/BlockBehaviour$BlockStateBase");
+        String getter = type(level + "BlockGetter"), pos = ref(type("core/BlockPos"));
+        String args = "(" + ref(getter) + pos + ")";
+        for (String f : List.of("getShape", "getCollisionShape", "getBlockSupportShape"))
+            member(stateBase, f, args + ref(shape));
+        member(stateBase, "getOcclusionShape", (java >= 25 ? "()" : args) + ref(shape));
+        String view = type(level + "CollisionGetter");
+        member(view, "getChunkForCollisions", "(II)" + ref(getter));
+        member(getter, "getBlockState", "(" + pos + ")" + ref(state));
+        type(level + "BlockCollisions");
+        type("world/entity/Entity");
+        String section = type(chunk + "LevelChunkSection");
+        member(section, "getBlockState", "(III)" + ref(state));
+        String fluid = ref(type(level + "material/FluidState"));
+        member(getter, "getFluidState", "(" + pos + ")" + fluid);
+        member(section, "getFluidState", "(III)" + fluid);
+        for (String coordinate : List.of("getX", "getY", "getZ")) member(type("core/Vec3i"), coordinate, "()I");
+    }
+
     private void collect(int java) {
+        gameplay(java);
         String def = type("world/level/block/state/StateDefinition");
         String state = type("world/level/block/state/StateHolder");
         String property = type("world/level/block/state/properties/Property");
