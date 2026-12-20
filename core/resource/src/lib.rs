@@ -1,5 +1,8 @@
+mod pressure;
+pub use pressure::HostPressure;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, watch};
 
 const PROCESS_WORKER_LIMIT: usize = 4;
@@ -118,11 +121,22 @@ pub struct ActivitySnapshot {
 
 /// One recorded activity; dropping it releases its count and reservation.
 pub struct ActivityLease {
+    running: AtomicBool,
     owner: Arc<PhysicalWorkOwnerInner>,
     reserved_mib: u64,
 }
 
 impl ActivityLease {
+    /// Startup may itself need the link and workers. Quiet other work only
+    /// once the process exists, for the remaining lifetime of its reservation.
+    pub fn mark_running(&self) {
+        if !self.running.swap(true, Ordering::Relaxed) {
+            self.owner
+                .running_activities
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn reserved_mib(&self) -> u64 {
         self.reserved_mib
     }
@@ -139,6 +153,11 @@ impl std::fmt::Debug for ActivityLease {
 
 impl Drop for ActivityLease {
     fn drop(&mut self) {
+        if *self.running.get_mut() {
+            self.owner
+                .running_activities
+                .fetch_sub(1, Ordering::Relaxed);
+        }
         let mut ledger = self
             .owner
             .activity
@@ -162,20 +181,18 @@ pub struct PhysicalWorkOwner {
 
 pub struct PhysicalWorkAdmission {
     owner: Arc<PhysicalWorkOwnerInner>,
-    class: PhysicalWorkClass,
+    request: PhysicalWorkRequest,
     _background: Option<OwnedSemaphorePermit>,
     _quieted: Option<OwnedSemaphorePermit>,
     _scratch: Option<OwnedSemaphorePermit>,
     _heavy: Option<OwnedSemaphorePermit>,
     _worker: OwnedSemaphorePermit,
-    parallelism: usize,
 }
 
 /// The workers one admission lends to the calling thread's scoped jobs.
 pub struct PhysicalWorkParallelism {
     owner: Arc<PhysicalWorkOwnerInner>,
-    class: PhysicalWorkClass,
-    workers: usize,
+    request: PhysicalWorkRequest,
     _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -196,10 +213,12 @@ pub struct PhysicalWorkCancellation {
 }
 
 struct PhysicalWorkOwnerInner {
+    pressure: pressure::Pressure,
     workers: Arc<Semaphore>,
     worker_limit: usize,
     background: Arc<Semaphore>,
     background_during_activity: Arc<Semaphore>,
+    running_activities: AtomicUsize,
     activity: std::sync::Mutex<ActivitySnapshot>,
     activity_changed: watch::Sender<u64>,
     heavy: Arc<Semaphore>,
@@ -239,11 +258,35 @@ enum PhysicalWorkOutput<T> {
 pub fn process_physical_work() -> PhysicalWorkOwner {
     static OWNER: OnceLock<PhysicalWorkOwner> = OnceLock::new();
     OWNER
-        .get_or_init(|| PhysicalWorkOwner::new(PROCESS_LIMITS))
+        .get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(4, usize::from);
+            PhysicalWorkOwner::new(PhysicalWorkLimits::for_host(cores))
+        })
         .clone()
 }
 
 impl PhysicalWorkOwner {
+    /// Sampled at most once per second from an active blocking worker.
+    pub fn set_host_probe(&self, probe: fn() -> HostPressure) {
+        let _ = self.inner.pressure.probe.set(probe);
+    }
+
+    pub fn under_pressure(&self) -> bool {
+        self.inner.pressure.constrained()
+    }
+
+    pub fn storage_slow(&self) -> bool {
+        self.inner.pressure.storage_slow()
+    }
+
+    pub fn observe_io(&self, bytes: u64, elapsed: Duration) {
+        self.inner.pressure.io(bytes, elapsed);
+    }
+
+    pub fn worker_limit(&self) -> usize {
+        self.inner.worker_limit
+    }
+
     #[cfg(feature = "test-support")]
     pub fn isolated_for_test() -> Self {
         Self::new(PROCESS_LIMITS)
@@ -254,10 +297,12 @@ impl PhysicalWorkOwner {
         let scratch_units = usize::try_from(scratch_units).expect("scratch unit count fits usize");
         Self {
             inner: Arc::new(PhysicalWorkOwnerInner {
+                pressure: pressure::Pressure::default(),
                 workers: Arc::new(Semaphore::new(limits.workers)),
                 worker_limit: limits.workers,
                 background: Arc::new(Semaphore::new(limits.background)),
                 background_during_activity: Arc::new(Semaphore::new(BACKGROUND_DURING_ACTIVITY)),
+                running_activities: AtomicUsize::new(0),
                 activity: std::sync::Mutex::new(ActivitySnapshot::default()),
                 activity_changed: watch::channel(0).0,
                 heavy: Arc::new(Semaphore::new(limits.heavy)),
@@ -267,6 +312,11 @@ impl PhysicalWorkOwner {
                 running: std::array::from_fn(|_| AtomicUsize::new(0)),
             }),
         }
+    }
+
+    /// Scheduling hint only. The activity ledger owns admission and accounting.
+    pub fn has_running_activity(&self) -> bool {
+        self.inner.running_activities.load(Ordering::Relaxed) != 0
     }
 
     /// The host activities currently recorded.
@@ -319,6 +369,7 @@ impl PhysicalWorkOwner {
         drop(ledger);
         self.inner.activity_changed.send_replace(revision);
         Ok(ActivityLease {
+            running: AtomicBool::new(false),
             owner: Arc::clone(&self.inner),
             reserved_mib,
         })
@@ -347,9 +398,9 @@ impl PhysicalWorkOwner {
         } else {
             None
         };
-        // While a game runs, background work is narrowed, never stopped.
+        // Preserve progress on required background tasks even under pressure.
         let quieted = if request.class == PhysicalWorkClass::Background
-            && self.activity().count > 0
+            && (self.activity().count > 0 || self.under_pressure())
         {
             Some(acquire_one(&self.inner.background_during_activity).await?)
         } else {
@@ -364,13 +415,12 @@ impl PhysicalWorkOwner {
         self.inner.active[request.class.index()].fetch_add(1, Ordering::AcqRel);
         Ok(PhysicalWorkAdmission {
             owner: Arc::clone(&self.inner),
-            class: request.class,
+            request,
             _background: background,
             _quieted: quieted,
             _scratch: scratch,
             _heavy: heavy,
             _worker: worker,
-            parallelism: request.parallelism,
         })
     }
 
@@ -404,7 +454,6 @@ impl PhysicalWorkOwner {
         }
     }
 
-    #[cfg(feature = "test-support")]
     pub fn scratch_limit_bytes(&self) -> u64 {
         self.inner.scratch_limit_bytes
     }
@@ -422,19 +471,41 @@ impl PhysicalWorkOwner {
         Ok(self.try_admit(request)?.run_inline(work))
     }
 
-    fn try_admit(
+    /// Spend a second background slot on speculative reads only while idle.
+    /// Keep a worker free for a foreground request even on a small host.
+    pub fn try_admit_idle_read(&self) -> Result<PhysicalWorkAdmission, PhysicalWorkError> {
+        self.inner.pressure.sample_host();
+        if self.activity().count != 0 || self.under_pressure() {
+            return Err(PhysicalWorkError::Unavailable);
+        }
+        let mut read = PhysicalWorkRequest::background(PhysicalIoClass::Read, 0);
+        if self.inner.workers.available_permits() > 2 {
+            read.parallelism = 2;
+            if let Ok(admission) = self.try_admit(read) {
+                return Ok(admission);
+            }
+            read.parallelism = 1;
+        }
+        self.try_admit(read)
+    }
+
+    /// Optional work must yield immediately when a worker or its scratch budget is busy.
+    pub fn try_admit(
         &self,
         request: PhysicalWorkRequest,
     ) -> Result<PhysicalWorkAdmission, PhysicalWorkError> {
         validate_parallelism(&self.inner, request.parallelism)?;
         let scratch = self.try_reserve_scratch_inner(request.scratch_bytes)?;
         let background = if request.class == PhysicalWorkClass::Background {
-            Some(try_acquire_one(&self.inner.background)?)
+            Some(try_acquire_many(
+                &self.inner.background,
+                request.parallelism,
+            )?)
         } else {
             None
         };
         let quieted = if request.class == PhysicalWorkClass::Background
-            && self.activity().count > 0
+            && (self.activity().count > 0 || self.under_pressure())
         {
             Some(try_acquire_one(&self.inner.background_during_activity)?)
         } else {
@@ -449,13 +520,12 @@ impl PhysicalWorkOwner {
         self.inner.active[request.class.index()].fetch_add(1, Ordering::AcqRel);
         Ok(PhysicalWorkAdmission {
             owner: Arc::clone(&self.inner),
-            class: request.class,
+            request,
             _background: background,
             _quieted: quieted,
             _scratch: scratch,
             _heavy: heavy,
             _worker: worker,
-            parallelism: request.parallelism,
         })
     }
 
@@ -504,17 +574,15 @@ impl PhysicalWorkAdmission {
     where
         Work: FnOnce(&PhysicalWorkParallelism) -> T,
     {
-        let _admission = self;
-        let _running = RunningWorker::new(&_admission);
-        let parallelism = _admission.parallelism();
-        work(&parallelism)
+        self.owner.pressure.sample_host();
+        let _running = RunningWorker::new(&self);
+        work(&self.parallelism())
     }
 
     fn parallelism(&self) -> PhysicalWorkParallelism {
         PhysicalWorkParallelism {
             owner: Arc::clone(&self.owner),
-            class: self.class,
-            workers: self.parallelism,
+            request: self.request,
             _not_send: std::marker::PhantomData,
         }
     }
@@ -542,7 +610,9 @@ impl PhysicalWorkAdmission {
             group_cancelled: None,
             task_cancelled: cancelled,
         };
+        let queued = Instant::now();
         let task = tokio::task::spawn_blocking(move || {
+            self.owner.pressure.dispatched(queued.elapsed());
             let _admission = self;
             let _running = RunningWorker::new(&_admission);
             let parallelism = _admission.parallelism();
@@ -559,8 +629,22 @@ impl PhysicalWorkAdmission {
 }
 
 impl PhysicalWorkParallelism {
+    /// Lend a read-only activity check to scoped jobs without lending worker admission.
+    pub fn activity_check(&self) -> impl Fn() -> bool + Sync + '_ {
+        let ledger = &self.owner.activity;
+        let pressure = &self.owner.pressure;
+        move || {
+            pressure.constrained()
+                || ledger
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .count
+                    != 0
+        }
+    }
+
     pub const fn workers(&self) -> usize {
-        self.workers
+        self.request.parallelism
     }
 
     /// Runs the first job on the calling thread and every other job on its
@@ -570,7 +654,7 @@ impl PhysicalWorkParallelism {
         T: Send,
         Work: FnOnce() -> T + Send,
     {
-        if jobs.len() > self.workers {
+        if jobs.len() > self.workers() {
             return Err(PhysicalWorkError::WorkerLimit);
         }
         run_jobs(jobs)
@@ -587,15 +671,85 @@ impl PhysicalWorkParallelism {
         T: Send,
         Job: Fn(std::ops::Range<usize>) -> T + Sync,
     {
-        let wanted = len.min(max_workers).min(self.owner.worker_limit);
+        self.run_partitioned(len, max_workers, job, |workers| {
+            let span = len.div_ceil(workers);
+            (0..len)
+                .step_by(span)
+                .map(|first| first..first.saturating_add(span).min(len))
+                .collect()
+        })
+    }
+
+    /// Like `run_ranges`, balancing estimated work while keeping adjacent
+    /// inputs together. Supply a stable cost, sampled up to twice per item.
+    pub fn run_weighted_ranges<T, Job>(
+        &self,
+        len: usize,
+        max_workers: usize,
+        cost: impl Fn(usize) -> u64,
+        job: Job,
+    ) -> Vec<T>
+    where
+        T: Send,
+        Job: Fn(std::ops::Range<usize>) -> T + Sync,
+    {
+        self.run_partitioned(len, max_workers, job, |workers| {
+            // Sum in u128 so even a full slice of maximum-size files fits.
+            let weight = |i| u128::from(cost(i).max(1));
+            let mut remaining: u128 = (0..len).map(weight).sum();
+            let mut ranges = Vec::with_capacity(workers);
+            let mut target = remaining.div_ceil(workers as u128);
+            let mut first = 0;
+            let mut used = 0;
+            for i in 0..len {
+                let next = weight(i);
+                // Split on the nearer side of a large file and rebalance the rest.
+                if i > first && used + next / 2 >= target {
+                    ranges.push(first..i);
+                    first = i;
+                    if ranges.len() + 1 == workers {
+                        break;
+                    }
+                    remaining -= used;
+                    target = remaining.div_ceil((workers - ranges.len()) as u128);
+                    used = 0;
+                }
+                used += next;
+            }
+            ranges.push(first..len);
+            ranges
+        })
+    }
+
+    fn run_partitioned<T: Send>(
+        &self,
+        len: usize,
+        max_workers: usize,
+        job: impl Fn(std::ops::Range<usize>) -> T + Sync,
+        partition: impl FnOnce(usize) -> Vec<std::ops::Range<usize>>,
+    ) -> Vec<T> {
+        let active = self.owner.running_activities.load(Ordering::Relaxed) != 0;
+        let foreground = self.request.class == PhysicalWorkClass::Foreground;
+        let required_read = foreground && !active && self.request.io == PhysicalIoClass::Read;
+        let limit = match self.owner.pressure.level() {
+            HostPressure::Normal if !active => self.owner.worker_limit,
+            HostPressure::Normal => 2,
+            HostPressure::LowReserve if required_read => 4,
+            HostPressure::LimitedMemory if required_read => 2,
+            _ => 1,
+        };
+        let wanted = len.min(max_workers).min(limit).min(self.owner.worker_limit);
         if wanted <= 1 {
             return vec![job(0..len)];
         }
-        let lent = self.workers.min(wanted);
-        let extra = if self.class == PhysicalWorkClass::Foreground {
+        let lent = self.workers().min(wanted);
+        let extra = if foreground {
             (1..=wanted - lent).rev().find_map(|count| {
                 let permit = try_acquire_many(&self.owner.workers, count).ok()?;
-                Some((RunningWorker::extra(&self.owner, self.class, count), permit))
+                Some((
+                    RunningWorker::extra(&self.owner, self.request.class, count),
+                    permit,
+                ))
             })
         } else {
             None
@@ -604,10 +758,10 @@ impl PhysicalWorkParallelism {
         if workers <= 1 {
             return vec![job(0..len)];
         }
-        let span = len.div_ceil(workers);
         let job = &job;
-        let jobs = (0..len.div_ceil(span))
-            .map(|index| move || job(index * span..((index + 1) * span).min(len)))
+        let jobs = partition(workers)
+            .into_iter()
+            .map(|range| move || job(range))
             .collect();
         match run_jobs(jobs) {
             Ok(results) => results,
@@ -700,7 +854,9 @@ impl PhysicalWorkGroup {
             group_cancelled: Some(Arc::clone(&self.inner.cancelled)),
             task_cancelled,
         };
+        let queued = Instant::now();
         let task = tokio::task::spawn_blocking(move || {
+            admission.owner.pressure.dispatched(queued.elapsed());
             let _registration = registration;
             let _running = RunningWorker::new(&admission);
             let _admission = admission;
@@ -775,7 +931,11 @@ impl PhysicalWorkCancellation {
 
 impl RunningWorker {
     fn new(admission: &PhysicalWorkAdmission) -> Self {
-        Self::extra(&admission.owner, admission.class, admission.parallelism)
+        Self::extra(
+            &admission.owner,
+            admission.request.class,
+            admission.request.parallelism,
+        )
     }
 
     /// Workers that run for an existing admission without adding another.
@@ -797,7 +957,7 @@ impl Drop for RunningWorker {
 
 impl Drop for PhysicalWorkAdmission {
     fn drop(&mut self) {
-        self.owner.active[self.class.index()].fetch_sub(1, Ordering::AcqRel);
+        self.owner.active[self.request.class.index()].fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -904,15 +1064,59 @@ struct PhysicalWorkLimits {
     scratch_bytes: u64,
 }
 
+impl PhysicalWorkLimits {
+    fn for_host(cores: usize) -> Self {
+        // Leave capacity for the shell. Even a single core can overlap two I/O waits.
+        let workers = (cores - cores / 4).clamp(2, 8);
+        Self {
+            workers,
+            background: BACKGROUND_WORKER_LIMIT.min(workers - 1),
+            ..PROCESS_LIMITS
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn host_limits_leave_room_for_foreground_and_bound_large_machines() {
+        for (cores, workers, background) in [(1, 2, 1), (2, 2, 1), (8, 6, 2), (128, 8, 2)] {
+            let owner = PhysicalWorkOwner::new(PhysicalWorkLimits::for_host(cores));
+            assert_eq!(owner.worker_limit(), workers);
+            assert_eq!(owner.inner.background.available_permits(), background);
+            assert_eq!(owner.scratch_limit_bytes(), SCRATCH_LIMIT_BYTES);
+        }
+    }
+
+    #[test]
+    fn idle_reads_share_background_slots_and_yield_to_activity_and_slow_storage() {
+        for (cores, expected) in [(2, 1), (8, 2)] {
+            let owner = PhysicalWorkOwner::new(PhysicalWorkLimits::for_host(cores));
+            let read = owner.try_admit_idle_read().unwrap();
+            let workers = read.run_inline(|workers| {
+                assert!(owner.try_admit_idle_read().is_err());
+                workers.workers()
+            });
+            assert_eq!(workers, expected);
+            let activity = owner.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+            assert!(owner.try_admit_idle_read().is_err());
+            drop(activity);
+            assert!(owner.try_admit_idle_read().is_ok());
+            owner.observe_io(128, Duration::from_millis(100));
+            assert!(owner.try_admit_idle_read().is_err());
+        }
+    }
+
+    #[test]
     fn activity_leases_size_against_each_other_and_release_exactly() {
         let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
         let first = owner
-            .begin_activity(|ledger| Ok::<_, ()>(4096 - ledger.reserved_mib.min(4096)), ())
+            .begin_activity(
+                |ledger| Ok::<_, ()>(4096 - ledger.reserved_mib.min(4096)),
+                (),
+            )
             .unwrap();
         let second = owner
             .begin_activity(
@@ -923,11 +1127,21 @@ mod tests {
         assert_eq!((first.reserved_mib(), second.reserved_mib()), (4096, 512));
         let snapshot = owner.activity();
         assert_eq!((snapshot.count, snapshot.reserved_mib), (2, 4608));
+        assert!(!owner.has_running_activity());
+        first.mark_running();
+        first.mark_running();
+        assert!(owner.has_running_activity());
         drop(first);
+        assert!(!owner.has_running_activity());
         let after = owner.activity();
         assert_eq!((after.count, after.reserved_mib), (1, 512));
         assert!(after.revision > snapshot.revision);
-        assert_eq!(owner.begin_activity(|_| Err("refused"), "full").unwrap_err(), "refused");
+        assert_eq!(
+            owner
+                .begin_activity(|_| Err("refused"), "full")
+                .unwrap_err(),
+            "refused"
+        );
         // A reservation the ledger cannot add exactly is refused, not saturated.
         assert_eq!(
             owner.begin_activity(|_| Ok(u64::MAX), "full").unwrap_err(),
@@ -943,10 +1157,70 @@ mod tests {
         exhausted.inner.activity.lock().unwrap().revision = u64::MAX - 3;
         let live = exhausted.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
         assert_eq!(exhausted.activity().revision, u64::MAX - 2);
-        assert_eq!(exhausted.begin_activity(|_| Ok(1), "full").unwrap_err(), "full");
+        assert_eq!(
+            exhausted.begin_activity(|_| Ok(1), "full").unwrap_err(),
+            "full"
+        );
         drop(live);
         assert_eq!(exhausted.activity().revision, u64::MAX - 1);
         assert_eq!(exhausted.activity().count, 0);
+    }
+
+    #[test]
+    fn only_required_reads_can_use_spare_workers_with_low_memory() {
+        check_read_limit(|| HostPressure::LowReserve, 4);
+        check_read_limit(|| HostPressure::LimitedMemory, 2);
+        check_read_limit(|| HostPressure::High, 1);
+    }
+
+    fn check_read_limit(probe: fn() -> HostPressure, expected: usize) {
+        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
+        owner.set_host_probe(probe);
+        let before = idle(&owner);
+        let width = |request| {
+            owner
+                .try_run_inline_parallel(request, |workers| {
+                    workers.run_ranges(16, 4, |range| range).len()
+                })
+                .unwrap()
+        };
+        let read = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
+        let readers = width(read);
+        let deferred = owner.try_admit_idle_read().is_err();
+        let archive = width(PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, 0));
+        let game = owner.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        game.mark_running();
+        let playing = width(read);
+        drop(game);
+        owner.observe_io(128, Duration::from_millis(100));
+        let stalled = width(read);
+        let after = idle(&owner);
+        assert!(deferred);
+        assert_eq!((readers, archive, playing, stalled), (expected, 1, 1, 1));
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
+    async fn pressure_limits_opportunistic_workers_without_blocking_required_work() {
+        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
+        owner.set_host_probe(|| HostPressure::High);
+        let foreground = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
+        let ranges = owner
+            .admit(foreground)
+            .await
+            .unwrap()
+            .run_parallel(|_, workers| workers.run_ranges(16, 4, |range| range))
+            .await
+            .unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..16);
+        let background = PhysicalWorkRequest::background(PhysicalIoClass::Read, 0);
+        let _one = owner.try_admit(background).unwrap();
+        assert!(matches!(
+            owner.try_admit(background),
+            Err(PhysicalWorkError::Unavailable)
+        ));
+        assert!(owner.try_admit(foreground).is_ok());
     }
 
     #[tokio::test]
@@ -986,7 +1260,10 @@ mod tests {
 
     fn wait(gate: &Gate) {
         let (lock, wake) = &**gate;
-        drop(wake.wait_while(lock.lock().unwrap(), |open| !*open).unwrap());
+        drop(
+            wake.wait_while(lock.lock().unwrap(), |open| !*open)
+                .unwrap(),
+        );
     }
 
     fn open(gate: &Gate) {
@@ -1106,6 +1383,27 @@ mod tests {
             assert_eq!(observed, ranges, "{len} entries on {max_workers} workers");
             assert_eq!(idle(&owner), before);
         }
+    }
+
+    #[test]
+    fn weighted_ranges_preserve_order_and_cover_skewed_files_once() {
+        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
+        let before = idle(&owner);
+        let observed = owner.try_run_inline_parallel(
+            PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
+            |workers| {
+                let sizes = [1, 0, 1, 1, 4, 4, 4];
+                (
+                    workers.run_weighted_ranges(sizes.len(), 4, |i| sizes[i], |r| r),
+                    workers.run_weighted_ranges(5, 2, |i| if i < 3 { 0 } else { u64::MAX }, |r| r),
+                )
+            },
+        );
+        let after = idle(&owner);
+        let (unequal, large) = observed.unwrap();
+        assert_eq!(unequal, [0..4, 4..5, 5..6, 6..7]);
+        assert_eq!(large, [0..4, 4..5]);
+        assert_eq!(before, after);
     }
 
     #[test]
@@ -1244,7 +1542,10 @@ mod tests {
             }
 
             fn wake_by_ref(self: &Arc<Self>) {
-                let running = self.owner.snapshot(PhysicalWorkClass::Foreground).running_workers;
+                let running = self
+                    .owner
+                    .snapshot(PhysicalWorkClass::Foreground)
+                    .running_workers;
                 self.running.lock().unwrap().push(running);
             }
         }
@@ -1259,13 +1560,19 @@ mod tests {
             let pending = {
                 let admission = owner
                     .try_admit(PhysicalWorkRequest::foreground_parallel(
-                        PhysicalIoClass::Read, 0, 3,
+                        PhysicalIoClass::Read,
+                        0,
+                        3,
                     ))
                     .unwrap();
-                let waiting = owner.admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0));
+                let waiting =
+                    owner.admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0));
                 let mut waiting = std::pin::pin!(waiting);
                 let waker = Waker::from(Arc::clone(&observed));
-                let pending = waiting.as_mut().poll(&mut Context::from_waker(&waker)).is_pending();
+                let pending = waiting
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending();
                 if inline {
                     admission.run_inline(|_| ());
                 } else {
@@ -1360,7 +1667,10 @@ mod tests {
         let results = admission
             .run_parallel(move |_, parallelism| {
                 let snapshot = observed_owner.snapshot(PhysicalWorkClass::Foreground);
-                assert_eq!((snapshot.running_workers, snapshot.available_workers), (3, 0));
+                assert_eq!(
+                    (snapshot.running_workers, snapshot.available_workers),
+                    (3, 0)
+                );
                 parallelism.run_scoped((0..3).map(|index| move || index).collect())
             })
             .await

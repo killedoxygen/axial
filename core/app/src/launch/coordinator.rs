@@ -44,6 +44,7 @@ use crate::{
         selection::{CapturedAccount, CapturedSelection},
         session::AuthService,
     },
+    composition::{CompositionError, CompositionService},
     install::{
         artifacts::{Inspection, InventoryBudget, InventoryEvidence, VersionInspection},
         queue::{InstallError, InstallQueue},
@@ -53,7 +54,6 @@ use crate::{
         model::InstanceError,
     },
     library::{ApplicationRootPin, GenerationPin},
-    composition::{CompositionError, CompositionService},
     runtime::{
         discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
         model::JavaDiscoveryError,
@@ -172,6 +172,7 @@ impl LaunchCoordinator {
     }
 
     pub async fn launch(&self, request: LaunchRequest) -> Result<SessionSnapshot, LaunchError> {
+        let clock = super::reports::LaunchClock::received(request.client_started_at_ms);
         let reservation = self.intents.reserve_context(&request, None)?;
         let mut receiver = match reservation {
             ReservedIntent::Existing(receiver) => receiver,
@@ -201,7 +202,8 @@ impl LaunchCoordinator {
                 let coordinator = self.clone();
                 let failure_key = key.clone();
                 if let Err(error) = self.tasks.try_spawn(retained, move |cancel| async move {
-                    let telemetry = super::session::LaunchAttemptTelemetry::started(
+                    let telemetry = super::session::LaunchAttemptTelemetry::begin(
+                        clock,
                         coordinator.telemetry.clone(),
                         &admitted.record().instance.loader_key,
                     );
@@ -406,6 +408,11 @@ impl LaunchCoordinator {
         {
             return Err(LaunchError::InstanceChanged);
         }
+        let quick_play = request
+            .quick_play
+            .as_ref()
+            .map(|target| target.prepare(admitted.game_directory()))
+            .transpose()?;
         // The heap is decided against every other running game's reservation
         // and reserved for this session's life in the same step.
         let work = axial_resource::process_physical_work();
@@ -481,10 +488,7 @@ impl LaunchCoordinator {
                 version,
                 &effective,
             );
-            let mut environment = axial_minecraft::default_environment();
-            environment
-                .features
-                .insert("has_custom_resolution".into(), options.resolution.is_some());
+            let environment = super::plan::environment(options.resolution.is_some());
             let (composition, runtime, files, natives) = tokio::join!(
                 stages.time("composition", "Managed files", async {
                     self.compositions
@@ -493,9 +497,19 @@ impl LaunchCoordinator {
                         .map_err(composition_error)
                 }),
                 stages.time("runtime", "Java runtime", async {
-                    let runtime = self
-                        .runtime_discovery(&effective, &required)
-                        .prepare_for_launch(&required, &effective.java_path, cancellation)
+                    // Provisioning holds the entire download pipeline across yields.
+                    // Keep it off the nested launch and installation join frames.
+                    let discovery = self.runtime_discovery(&effective, &required);
+                    let runtime = stages
+                        .time(
+                            "java_discovery",
+                            "Select and verify Java",
+                            Box::pin(discovery.prepare_for_launch(
+                                &required,
+                                &effective.java_path,
+                                cancellation,
+                            )),
+                        )
                         .await
                         .map_err(LaunchError::RuntimeFailure)?;
                     let launcher_args = super::jvm::proven_launcher_args(
@@ -546,7 +560,7 @@ impl LaunchCoordinator {
                             &library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            bridge,
+                            crate::install::vanilla::NativeUse::Launch { bridge },
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?
@@ -572,7 +586,7 @@ impl LaunchCoordinator {
                 natives?,
             ))
         };
-        let (account, installation) = tokio::join!(account, installation);
+        let (account, installation) = tokio::join!(account, Box::pin(installation));
         let (
             composition,
             installed,
@@ -598,6 +612,7 @@ impl LaunchCoordinator {
         let plan = stages.time("plan", "Launch command", async {
             super::plan::build_admitted(
                 LaunchPlanRequest {
+                    quick_play,
                     library_operation,
                     library_dir,
                     target_version_id: instance.minecraft_version.clone(),
@@ -625,6 +640,11 @@ impl LaunchCoordinator {
             max_memory_mb,
             disk_mb,
         );
+        if resource_budget.memory_pressure
+            || super::resources::preparation_headroom(&host) == Some(false)
+        {
+            self.installs.release_idle_preparations();
+        }
         command.game_libraries = game_libraries;
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);

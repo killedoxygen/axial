@@ -16,9 +16,11 @@ function timers() {
   let next = 0;
   const timeouts = new Map<number, { callback: () => void; delay: number }>();
   const intervals = new Map<number, () => void>();
+  const delays = new Map<number, number>();
   return {
     timeouts,
     intervals,
+    delays,
     setTimeout(callback: () => void, delay: number): number {
       const id = ++next;
       timeouts.set(id, { callback, delay });
@@ -27,13 +29,15 @@ function timers() {
     clearTimeout(id: number): void {
       timeouts.delete(id);
     },
-    setInterval(callback: () => void): number {
+    setInterval(callback: () => void, delay: number): number {
       const id = ++next;
       intervals.set(id, callback);
+      delays.set(id, delay);
       return id;
     },
     clearInterval(id: number): void {
       intervals.delete(id);
+      delays.delete(id);
     },
     runTimeout(): void {
       const timer = timeouts.entries().next().value;
@@ -103,6 +107,7 @@ function instance(launchable = false): EnrichedInstance {
     version_id: '1.21',
     launchable,
     launch_action: {
+      quick_play: false,
       state_id: launchable ? 'ready' : 'blocked',
       label: launchable ? 'Launch' : 'Unavailable',
       tone: launchable ? 'ok' : 'warn',
@@ -124,7 +129,12 @@ function stateOwners() {
   return { launchState, instanceState, settings, store: { ...launchState, ...instanceState, config: settings.config } };
 }
 
-function launchHarness(intentResult?: unknown, running = true, saved = Promise.resolve(true)) {
+function launchHarness(
+  intentResult?: unknown,
+  running = true,
+  saved = Promise.resolve(true),
+  retryDelay: number | null = null,
+) {
   const owners = stateOwners();
   const { launchState, instanceState, settings, store } = owners;
   const clock = timers();
@@ -152,6 +162,10 @@ function launchHarness(intentResult?: unknown, running = true, saved = Promise.r
       calls.push(path);
       if (postLaunch) return postLaunch(body);
       throw new Error('Launch response lost');
+    }
+    if (method === 'POST' && path.startsWith('/launch/prepare/')) {
+      calls.push(path);
+      return retryDelay;
     }
     if (method === 'POST' && path.endsWith('/kill')) {
       calls.push(path);
@@ -185,11 +199,23 @@ function launchHarness(intentResult?: unknown, running = true, saved = Promise.r
     },
     { window: clock },
   );
+  const measures: string[] = [];
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  let idle = false;
+  const listeners = new Set<() => void>();
+  let frame: (() => void) | undefined;
   const launch = source<typeof import('../src/launch/controller')>(
     'launch/controller.ts',
     {
       'platform/transport': { isApiError },
-      'app/sound': { Sound: { init() {}, ui: (sound: string) => sounds.push(sound) } },
+      'app/sound': { Sound: { ui: (sound: string) => sounds.push(sound) } },
+      'ui/use-now': {
+        presentationPaused: () => idle || document.hidden,
+        onGameplayIdle: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
       'music/music': { Music: { suppress() {}, unsuppress() {} } },
       'app/log': { appendLog: (source: string, text: string) => lines.push({ source, text }) },
       'app/toast': { showError: (message: string) => errors.push(message), errMessage: String },
@@ -201,7 +227,19 @@ function launchHarness(intentResult?: unknown, running = true, saved = Promise.r
       'launch/notices': source('launch/notices.ts'),
       'launch/api': apiModule('launch/api.ts', call, subscribe),
     },
-    { ...clock, window: clock, crypto: { randomUUID: () => '9eb6ce58-c29a-44bc-a290-aea8973e9bdb' }, Date },
+    {
+      ...clock,
+      window: {
+        ...clock,
+        requestAnimationFrame: (callback: () => void) => {
+          frame = callback;
+        },
+      },
+      performance: { now: () => 10, clearMeasures() {}, measure: (name: string) => measures.push(name) },
+      document,
+      crypto: { randomUUID: () => '9eb6ce58-c29a-44bc-a290-aea8973e9bdb' },
+      Date,
+    },
   );
   if (intentResult === undefined && running) launch.reconnectLaunchSession('instance-1', 'Example');
   return {
@@ -215,6 +253,13 @@ function launchHarness(intentResult?: unknown, running = true, saved = Promise.r
     clock,
     finalLogs,
     readiness,
+    measures,
+    document,
+    idle(next: boolean): void {
+      idle = next;
+      for (const listener of listeners) listener();
+    },
+    render: () => frame?.(),
     launch,
     closed: () => closed,
     connections: () => connections,
@@ -325,6 +370,10 @@ test('Play waits for settings and a failed save prevents the launch', async () =
   const saved = deferred<boolean>();
   const h = launchHarness(undefined, false, saved.promise);
   const work = h.launch.launchGame();
+  assert.equal(h.store.launchState.value.status, 'preparing');
+  assert.deepEqual(h.measures, ['axial.play.readiness']);
+  h.render();
+  assert.deepEqual(h.measures, ['axial.play.readiness', 'axial.play.feedback']);
   await flush();
   assert.deepEqual(h.calls, []);
   saved.resolve(false);
@@ -402,6 +451,94 @@ function settledIntent() {
     },
   };
 }
+
+test('fallback supervision slows on game focus and immediately checks again on return', async () => {
+  const h = launchHarness();
+  await flush();
+  assert.deepEqual([...h.clock.delays.values()], [1000]);
+  const count = h.calls.length;
+  h.idle(true);
+  assert.deepEqual([...h.clock.delays.values()], [5000]);
+  assert.equal(h.calls.length, count);
+  h.idle(false);
+  h.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(h.calls.length, count + 1);
+  assert.deepEqual([...h.clock.delays.values()], [1000]);
+});
+
+test('warming ignores brief selections and yields to Play', () => {
+  const h = launchHarness(undefined, false);
+  const cancel = h.launch.warmGame('instance-1');
+  cancel?.();
+  assert.equal(h.clock.timeouts.size, 0);
+  h.launch.warmGame('instance-1');
+  h.clock.runTimeout();
+  assert.deepEqual(h.calls, ['/launch/prepare/instance-1']);
+  h.launch.warmGame('instance-1');
+  h.actions.startLaunch('instance-1');
+  h.clock.runTimeout();
+  assert.deepEqual(h.calls, ['/launch/prepare/instance-1']);
+});
+
+test('only the current selection resumes deferred preparation when the launcher becomes visible', async () => {
+  const h = launchHarness(undefined, false, undefined, 2250);
+  h.document.hidden = true;
+  const cancel = h.launch.warmGame('first');
+  h.clock.runTimeout();
+  cancel?.();
+  h.launch.warmGame('second');
+  h.clock.runTimeout();
+  assert.deepEqual(h.calls, []);
+  const show = () => {
+    h.document.hidden = false;
+    h.document.dispatchEvent(new Event('visibilitychange'));
+    h.clock.runTimeout();
+  };
+  show();
+  await flush();
+  h.document.hidden = true;
+  h.clock.runTimeout();
+  show();
+  await flush();
+  h.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(h.clock.timeouts.size, 0);
+  assert.deepEqual(h.calls, ['/launch/prepare/second', '/launch/prepare/second']);
+});
+
+test('a busy preparation retries once and a superseded selection never retries', async () => {
+  const h = launchHarness(undefined, false, undefined, 2250);
+  const cancel = h.launch.warmGame('first');
+  h.clock.runTimeout();
+  cancel?.();
+  await flush();
+  assert.equal(h.clock.timeouts.size, 0);
+  h.launch.warmGame('second');
+  h.clock.runTimeout();
+  await flush();
+  assert.equal([...h.clock.timeouts.values()][0].delay, 2250);
+  h.clock.runTimeout();
+  await flush();
+  assert.equal(h.clock.timeouts.size, 0);
+  assert.deepEqual(h.calls, ['/launch/prepare/first', '/launch/prepare/second', '/launch/prepare/second']);
+});
+
+test('Quick Play pins the selected version and sends only the chosen target', async () => {
+  const h = launchHarness(undefined, false);
+  const inst = h.store.instances.value[0];
+  const target = { kind: 'world' as const, name: 'My World' };
+  const sent: unknown[] = [];
+  h.postLaunch(async (body) => {
+    sent.push(body);
+    return status();
+  });
+  await h.launch.quickPlay(inst, target);
+  assert.equal(sent.length, 0);
+  h.actions.updateInstanceInList({ ...inst, launch_action: { ...inst.launch_action, quick_play: true } });
+  await h.launch.quickPlay(inst, target);
+  assert.equal(sent.length, 1);
+  assert.equal((sent[0] as { version_id: string }).version_id, inst.version_id);
+  assert.deepEqual((sent[0] as { quick_play: unknown }).quick_play, target);
+});
 
 async function acceptedPlay() {
   const h = launchHarness(undefined, false);

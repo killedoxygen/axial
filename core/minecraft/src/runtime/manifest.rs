@@ -340,7 +340,7 @@ pub(super) fn authenticated_runtime_source_fixture_for_test(
         component,
         RuntimeDownloadManifest {
             url: "https://fixtures.invalid/runtime-manifest.json".to_string(),
-            sha1: format!("{:x}", Sha1::digest(&manifest)),
+            sha1: hex::encode(Sha1::digest(&manifest)),
             size: manifest.len() as u64,
         },
         manifest,
@@ -363,7 +363,7 @@ pub(crate) fn authenticated_runtime_source_from_manifest_for_test(
         component,
         RuntimeDownloadManifest {
             url: "https://fixtures.invalid/runtime-manifest.json".to_string(),
-            sha1: format!("{:x}", Sha1::digest(&bytes)),
+            sha1: hex::encode(Sha1::digest(&bytes)),
             size: bytes.len() as u64,
         },
         bytes,

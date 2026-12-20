@@ -1,4 +1,4 @@
-use super::client::library_download_concurrency;
+use super::client::LIBRARY_JOBS;
 use super::facts::selected_download_source_label;
 use super::integrity::is_sha1_hex;
 use super::library_source::{
@@ -15,9 +15,7 @@ use crate::known_good_libraries::{
 };
 use crate::launch::{Library, LibraryArtifact, maven_to_path};
 use crate::managed::blocking::ManagedBlockingWorkers;
-use crate::managed::component::cache::{
-    ManagedComponentExactCache, ManagedComponentExactCacheError,
-};
+use crate::managed::component::cache::ManagedComponentExactCache;
 use crate::managed::component::table::ManagedComponentKind;
 use crate::managed::fs::ManagedLibraryOperation;
 use crate::paths::libraries_dir;
@@ -25,7 +23,6 @@ use crate::portable_path::PortableRelativePath;
 use crate::rules::{Environment, evaluate_rules, is_native_library, native_name_matches_env};
 use futures_util::StreamExt;
 use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
@@ -103,8 +100,7 @@ impl ExactLibraryCacheAdmission {
                 ManagedComponentKind::Libraries,
                 workers,
             )
-            .await
-            .map_err(cache_admission_error)?,
+            .await?,
         })
     }
 
@@ -116,8 +112,7 @@ impl ExactLibraryCacheAdmission {
         let observed = self
             .cache
             .full_sha1(&job.relative_path, expected_size)
-            .await
-            .map_err(cache_admission_error)?;
+            .await?;
         Ok(observed != Some(expected_sha1))
     }
 
@@ -167,21 +162,6 @@ fn exact_library_cache_contract(job: &DownloadJob) -> Result<(u64, [u8; 20]), Do
         .and_then(decode_sha1)
         .ok_or(LibraryPlanError::InvalidChecksum)?;
     Ok((expected_size, expected_sha1))
-}
-
-fn cache_admission_error(error: ManagedComponentExactCacheError) -> DownloadError {
-    match error {
-        ManagedComponentExactCacheError::Admission => {
-            DownloadError::Integrity("library cache admission failed".to_string())
-        }
-        ManagedComponentExactCacheError::Cancelled => DownloadError::FileOperation(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "library cache admission was cancelled",
-        )),
-        ManagedComponentExactCacheError::TaskStopped => DownloadError::FileOperation(
-            io::Error::other("library cache admission task stopped unexpectedly"),
-        ),
-    }
 }
 
 pub(super) struct RetainedClassifiedLibraryAcquisition {
@@ -423,30 +403,23 @@ async fn download_profile_retained_library_jobs<F>(
 where
     F: FnMut(DownloadProgress),
 {
-    let client = crate::http::artifact_client().clone();
     let source_pool = LibrarySourcePool::new_with_workers(workers)?;
     send(progress(phase, 0, jobs.len() as i32, None));
     let total_jobs = jobs.len() as i32;
     let mut completed_jobs = 0;
     let mut proofs = Vec::new();
     let mut sources = BTreeMap::new();
-    let mut downloads = futures_util::stream::iter(jobs.into_iter().map(|classified| {
-        let client = client.clone();
-        let fact_tx = fact_tx.clone();
-        let source_pool = source_pool.clone();
-        let cache_admission = cache_admission.clone();
-        async move {
+    let mut downloads = futures_util::stream::iter(jobs)
+        .map(|job| {
             acquire_retained_classified_library(
-                &client,
-                classified,
+                crate::http::artifact_client(),
+                job,
                 &cache_admission,
                 &source_pool,
                 fact_tx.as_ref(),
             )
-            .await
-        }
-    }))
-    .buffer_unordered(library_download_concurrency());
+        })
+        .buffer_unordered(LIBRARY_JOBS);
     while let Some(result) = downloads.next().await {
         let RetainedClassifiedLibraryAcquisition {
             relative_path,
@@ -480,7 +453,6 @@ async fn download_installer_classified_library_jobs<F>(
 where
     F: FnMut(DownloadProgress),
 {
-    let client = crate::http::artifact_client().clone();
     let source_pool = LibrarySourcePool::new_with_workers(workers.clone())?;
     let cache_admission =
         ExactLibraryCacheAdmission::bind_with_workers(library_root, workers).await?;
@@ -488,23 +460,17 @@ where
     let total_jobs = jobs.len() as i32;
     let mut completed_jobs = 0;
     let mut sources = BTreeMap::new();
-    let mut downloads = futures_util::stream::iter(jobs.into_iter().map(|classified| {
-        let client = client.clone();
-        let fact_tx = fact_tx.clone();
-        let source_pool = source_pool.clone();
-        let cache_admission = cache_admission.clone();
-        async move {
+    let mut downloads = futures_util::stream::iter(jobs)
+        .map(|job| {
             acquire_retained_installer_library(
-                &client,
-                classified,
+                crate::http::artifact_client(),
+                job,
                 &cache_admission,
                 &source_pool,
                 fact_tx.as_ref(),
             )
-            .await
-        }
-    }))
-    .buffer_unordered(library_download_concurrency());
+        })
+        .buffer_unordered(LIBRARY_JOBS);
     while let Some(result) = downloads.next().await {
         let (path, name, source) = result?;
         completed_jobs += 1;
@@ -729,7 +695,7 @@ mod tests {
             name: "exact-1.jar".to_string(),
             expected: ExpectedIntegrity {
                 size: Some(bytes.len() as u64),
-                sha1: Some(format!("{:x}", Sha1::digest(bytes))),
+                sha1: Some(hex::encode(Sha1::digest(bytes))),
             },
             is_native: false,
         }

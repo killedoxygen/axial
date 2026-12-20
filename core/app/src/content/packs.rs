@@ -166,7 +166,7 @@ impl PackFile {
                     .map_err(download_error)?
                     .into_bytes();
                 self.verify(&bytes)?;
-                (bytes.len() as u64, format!("{:x}", Sha512::digest(&bytes)))
+                (bytes.len() as u64, hex::encode(Sha512::digest(&bytes)))
             }
         };
         Ok(FileRef {
@@ -239,7 +239,7 @@ impl PackArchive {
             std::str::from_utf8(&raw).map_err(|_| PackError::Invalid("index is not UTF-8"))?,
         )?;
         let overrides = inspect_overrides(&mut zip)?;
-        let fingerprint = format!("{:x}", Sha256::digest(bytes.as_ref()));
+        let fingerprint = hex::encode(Sha256::digest(bytes.as_ref()));
         drop(zip);
         Ok(Self {
             bytes,
@@ -341,7 +341,7 @@ pub struct ResolvedPack {
 /// same bytes resolve to the same pack again from a stored copy.
 pub fn read_local_pack(bytes: impl Into<Arc<[u8]>>) -> PackResult<ResolvedPack> {
     let bytes = bytes.into();
-    let hash = format!("{:x}", Sha512::digest(bytes.as_ref()));
+    let hash = hex::encode(Sha512::digest(bytes.as_ref()));
     let archive = PackArchive::read(bytes)?;
     archive.check_local()?;
     Ok(ResolvedPack {
@@ -797,7 +797,7 @@ pub fn file_selection_id(
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value);
     }
-    format!("mpf1-{:x}", digest.finalize())
+    format!("mpf1-{}", hex::encode(digest.finalize()))
 }
 
 pub fn validate_selection_ids(ids: &[String]) -> PackResult<()> {
@@ -1012,7 +1012,7 @@ fn inspect_overrides<R: Read + std::io::Seek>(
                 archive_index,
                 archive_path,
                 size: bytes.len() as u64,
-                sha512: format!("{:x}", Sha512::digest(&bytes)),
+                sha512: hex::encode(Sha512::digest(&bytes)),
             };
             if position == overrides.len() {
                 overrides.push(source);
@@ -1080,8 +1080,8 @@ fn verify_payload(
     }
     if size.is_some_and(|size| size != bytes.len() as u64)
         || (sha1.is_none() && sha512.is_none())
-        || sha1.is_some_and(|hash| format!("{:x}", Sha1::digest(bytes)) != hash)
-        || sha512.is_some_and(|hash| format!("{:x}", Sha512::digest(bytes)) != hash)
+        || sha1.is_some_and(|hash| hex::encode(Sha1::digest(bytes)) != hash)
+        || sha512.is_some_and(|hash| hex::encode(Sha512::digest(bytes)) != hash)
     {
         return Err(PackError::Integrity);
     }
@@ -1405,8 +1405,8 @@ mod tests {
             path: "config/nested/data.bin".into(),
             url: "https://offline-fixture.invalid/data.bin".into(),
             size: Some(bytes.len() as u64),
-            sha512: Some(format!("{:x}", Sha512::digest(bytes))),
-            sha1: Some(format!("{:x}", Sha1::digest(bytes))),
+            sha512: Some(hex::encode(Sha512::digest(bytes))),
+            sha1: Some(hex::encode(Sha1::digest(bytes))),
         };
         let authenticated = file
             .authenticated_file(&client, &CancellationToken::new())
@@ -1429,7 +1429,7 @@ mod tests {
 
     #[test]
     fn selected_archive_member_cannot_be_replaced_by_another_primary_file() {
-        let hash = format!("{:x}", Sha512::digest(b"member"));
+        let hash = hex::encode(Sha512::digest(b"member"));
         let archive = archive(
             serde_json::json!({"dependencies":{"minecraft":"1.21.4"},"files":[{
                 "path":"resourcepacks/member.zip", "hashes":{"sha512":hash}, "fileSize":6,
@@ -1563,7 +1563,7 @@ mod tests {
         assert_eq!((hash.len(), &pack.version_id), (128, &hash));
         assert_eq!(
             hash,
-            format!("{:x}", Sha512::digest(pack.archive.bytes().as_ref()))
+            hex::encode(Sha512::digest(pack.archive.bytes().as_ref()))
         );
         assert_eq!(pack.name, "Private");
         let index = pack.archive.index();

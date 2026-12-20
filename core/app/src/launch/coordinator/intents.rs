@@ -24,6 +24,8 @@ pub struct LaunchRequest {
     pub instance_id: InstanceId,
     #[serde(default)]
     pub version_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_play: Option<crate::launch::QuickPlay>,
     #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
@@ -38,6 +40,12 @@ pub struct LaunchRequest {
 
 impl LaunchRequest {
     pub fn validate(&self) -> Result<(), LaunchError> {
+        if let Some(target) = &self.quick_play {
+            if self.version_id.as_ref().is_none_or(String::is_empty) {
+                return Err(LaunchError::InvalidRequest);
+            }
+            target.arguments()?;
+        }
         if let Some(key) = &self.intent_key {
             validate_intent_key(key)?;
         }
@@ -64,6 +72,7 @@ impl LaunchRequest {
     pub(super) fn same_effect(&self, other: &Self) -> bool {
         self.instance_id == other.instance_id
             && self.version_id == other.version_id
+            && self.quick_play == other.quick_play
             && self.username == other.username
             && self.max_memory_mb == other.max_memory_mb
             && self.min_memory_mb == other.min_memory_mb
@@ -728,6 +737,60 @@ impl LaunchIntents {
             })
         })
         .transpose()
+    }
+
+    /// Look up the original targets only for acknowledged sessions that
+    /// reached a world directly. No destination is inferred from log text.
+    pub(super) fn recent_targets(
+        &self,
+        id: &InstanceId,
+        version: &str,
+        library: &str,
+        directory: &str,
+    ) -> Result<Vec<crate::launch::QuickPlay>, LaunchError> {
+        use crate::launch::{QuickPlay, reports::decode_stored_report};
+        let Some(storage) = &self.storage else {
+            return Ok(Vec::new());
+        };
+        storage.read(|db| {
+            let mut query = db.prepare(
+                "SELECT i.intent_key,i.payload,r.payload,i.settlement,r.recorded_at
+                 FROM launch_reports r JOIN launch_intents i ON
+                 json_extract(CASE WHEN json_valid(CAST(i.payload AS TEXT)) THEN CAST(i.payload AS TEXT) ELSE '{}' END, '$.session_id')=r.session_id
+                 WHERE i.state IN ('accepted','interrupted') AND i.terminal_ack=1
+                   AND r.instance_id=?1 AND length(i.payload)<=16384 AND length(r.payload)<=262144
+                   AND json_type(CAST(i.payload AS TEXT),'$.request.quick_play')='object'
+                 ORDER BY r.recorded_at DESC,r.session_id DESC LIMIT 12")?;
+            let mut rows = query.query([id.as_str()])?;
+            let mut world = None;
+            let mut server = None;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let payload: Vec<u8> = row.get(1)?;
+                let Ok(intent) = decode_intent(&key, &payload) else { continue };
+                let Some(binding) = &intent.binding else { continue };
+                if intent.request.instance_id != *id || intent.request.version_id.as_deref() != Some(version)
+                    || binding.version != 1 || binding.library_id != library || binding.directory_name != id.as_str()
+                    || binding.directory_receipt != directory { continue }
+                let Ok(report) = decode_stored_report(&intent.session_id, id.as_str(), &row.get::<_,String>(4)?, &row.get::<_,Vec<u8>>(2)?) else { continue };
+                if !matches!(report.outcome.as_str(), "exited" | "stopped")
+                    || terminal_snapshot(&intent, &report).is_err()
+                    || row.get::<_,Option<Vec<u8>>>(3)?.is_some_and(|proof| {
+                        !decode_settlement(&intent, &payload, &proof).is_ok_and(|s| s.matches_report(&report))
+                    }) { continue }
+                let first = report.stages.iter().find(|stage| matches!(stage.stage.as_str(), "first_title" | "first_world"));
+                if !first.is_some_and(|stage| stage.stage == "first_world" && stage.result.as_deref() == Some("observed")) {
+                    continue;
+                }
+                match intent.request.quick_play {
+                    Some(target @ QuickPlay::World { .. }) => { world.get_or_insert(target); }
+                    Some(target @ QuickPlay::Server { .. }) => { server.get_or_insert(target); }
+                    None => {}
+                }
+                if world.is_some() && server.is_some() { break }
+            }
+            Ok(world.into_iter().chain(server).collect())
+        }).map_err(|_: StorageError| LaunchError::IntentUnavailable)
     }
 
     pub(super) fn terminal_session(

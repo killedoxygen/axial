@@ -554,66 +554,119 @@ pub fn resolve_arguments(
     env: &Environment,
     vars: &LaunchVars,
 ) -> (Vec<String>, Vec<String>) {
-    let var_map = vars.build_var_map();
-    let uses = |name: &str| {
-        version
-            .libraries
-            .iter()
-            .any(|lib| lib.name == name && evaluate_rules(&lib.rules, env))
-    };
-    let (mut jvm_args, mut game_args) = if version.is_legacy_version() {
-        let mut jvm = vec![
-            format!("-Dminecraft.applet.TargetDirectory={}", vars.game_directory),
-            format!("-Djava.library.path={}", vars.natives_directory),
-            format!("-Dminecraft.launcher.brand={}", vars.launcher_name),
-            format!("-Dminecraft.launcher.version={}", vars.launcher_version),
-            "-cp".into(),
-            vars.classpath.clone(),
-        ];
-        // Windows GDI exposes only OpenGL 1.1. Other clients can hang or draw blank menus.
-        const GDI_CLIENTS: &str = "
+    ArgumentTemplates::prepare(version, env).resolve(vars)
+}
+
+/// Rule selection depends only on verified metadata and the host environment.
+/// Bind player, JVM and directory values only when constructing a command.
+pub struct ArgumentTemplates {
+    jvm: Vec<String>,
+    game: Vec<String>,
+    logging: Option<LoggingEntry>,
+}
+
+impl ArgumentTemplates {
+    pub fn prepare(version: &VersionJson, env: &Environment) -> Self {
+        let eligible = |args: &[Argument]| {
+            args.iter()
+                .filter(|arg| evaluate_rules(&arg.rules, env))
+                .flat_map(|arg| arg.value.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let legacy = || {
+            version
+                .minecraft_arguments
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let uses = |name: &str| {
+            version
+                .libraries
+                .iter()
+                .any(|lib| lib.name == name && evaluate_rules(&lib.rules, env))
+        };
+        let (mut jvm_args, game_args) = if version.is_legacy_version() {
+            let mut jvm = vec![
+                "-Dminecraft.applet.TargetDirectory=${game_directory}".into(),
+                "-Djava.library.path=${natives_directory}".into(),
+                "-Dminecraft.launcher.brand=${launcher_name}".into(),
+                "-Dminecraft.launcher.version=${launcher_version}".into(),
+                "-cp".into(),
+                "${classpath}".into(),
+            ];
+            // Windows GDI exposes only OpenGL 1.1. Other clients can hang or draw blank menus.
+            const GDI_CLIENTS: &str = "
             1.4.7 1.4.6 1.4.5 1.4.4 1.4.3 1.4.2 1.4.1 1.4 1.3.2 1.3.1 1.3
             1.2.5 1.2.4 1.2.3 1.2.2 1.2.1 1.1 1.0 b1.8.1 b1.8 b1.7.3 b1.7.2 b1.7
             b1.6.6 b1.6.5 b1.6.4 b1.6.3 b1.6.2 b1.6.1 b1.6 b1.5_01 b1.5 b1.4_01 b1.4
             inf-20100618 c0.30_01c c0.0.13a c0.0.13a_03 c0.0.11a
             rd-161348 rd-160052 rd-20090515 rd-132328 rd-132211";
-        if env.os_name == "windows"
-            && GDI_CLIENTS
-                .split_ascii_whitespace()
-                .any(|id| id == version.id)
-            && uses("org.lwjgl.lwjgl:lwjgl:2.9.0")
-        {
-            jvm.push("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true".into());
-        }
-        (
-            jvm,
-            resolve_legacy_args(&version.minecraft_arguments, &var_map),
-        )
-    } else if let Some(arguments) = &version.arguments {
-        let mut game_args = resolve_legacy_args(&version.minecraft_arguments, &var_map);
-        game_args.extend(resolve_arg_list(&arguments.game, env, &var_map));
-        (resolve_arg_list(&arguments.jvm, env, &var_map), game_args)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+            if env.os_name == "windows"
+                && GDI_CLIENTS
+                    .split_ascii_whitespace()
+                    .any(|id| id == version.id)
+                && uses("org.lwjgl.lwjgl:lwjgl:2.9.0")
+            {
+                jvm.push("-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true".into());
+            }
+            (jvm, legacy())
+        } else if let Some(arguments) = &version.arguments {
+            let mut game = legacy();
+            game.extend(eligible(&arguments.game));
+            (eligible(&arguments.jvm), game)
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
-    // The Linux 3.1.6 allocator can crash in STB texture decoding. Later JVM options still win.
-    if env.os_name == "linux" && uses("org.lwjgl:lwjgl-jemalloc:3.1.6") {
-        jvm_args.insert(0, "-Dorg.lwjgl.system.allocator=system".into());
-    }
-    if let Some(client_logging) = version
-        .logging
-        .as_ref()
-        .and_then(|logging| logging.client.as_ref())
-    {
-        let log_arg = resolve_logging_arg(client_logging, &vars.assets_root);
-        if !log_arg.is_empty() {
-            jvm_args.push(log_arg);
+        // The Linux 3.1.6 allocator can crash in STB texture decoding. Later JVM options still win.
+        if env.os_name == "linux" && uses("org.lwjgl:lwjgl-jemalloc:3.1.6") {
+            jvm_args.insert(0, "-Dorg.lwjgl.system.allocator=system".into());
+        }
+        Self {
+            jvm: jvm_args,
+            game: game_args,
+            logging: version
+                .logging
+                .as_ref()
+                .and_then(|logging| logging.client.as_ref())
+                .cloned(),
         }
     }
 
-    game_args.retain(|arg| arg != "--demo");
-    (jvm_args, game_args)
+    pub fn retained_bytes(&self) -> usize {
+        let list = |args: &Vec<String>| {
+            args.capacity() * std::mem::size_of::<String>()
+                + args.iter().map(String::capacity).sum::<usize>()
+        };
+        let logging = self.logging.as_ref().map_or(0, |entry| {
+            entry.argument.capacity()
+                + entry.kind.capacity()
+                + entry.file.id.capacity()
+                + entry.file.sha1.capacity()
+                + entry.file.url.capacity()
+        });
+        list(&self.jvm) + list(&self.game) + logging
+    }
+
+    pub fn resolve(&self, vars: &LaunchVars) -> (Vec<String>, Vec<String>) {
+        let values = vars.build_var_map();
+        let bind = |args: &[String]| {
+            args.iter()
+                .map(|arg| substitute_vars(arg, &values))
+                .collect::<Vec<_>>()
+        };
+        let mut jvm = bind(&self.jvm);
+        let mut game = bind(&self.game);
+        if let Some(logging) = &self.logging {
+            let argument = resolve_logging_arg(logging, &vars.assets_root);
+            if !argument.is_empty() {
+                jvm.push(argument);
+            }
+        }
+        game.retain(|arg| arg != "--demo");
+        (jvm, game)
+    }
 }
 
 pub fn offline_uuid(username: &str) -> String {
@@ -803,30 +856,6 @@ fn parse_release_prefix(version_id: &str) -> Option<Vec<u32>> {
         .filter(|parts| parts.len() >= 2)
 }
 
-fn resolve_arg_list(
-    args: &[Argument],
-    env: &Environment,
-    var_map: &HashMap<&str, String>,
-) -> Vec<String> {
-    let mut resolved = Vec::new();
-    for arg in args {
-        if !evaluate_rules(&arg.rules, env) {
-            continue;
-        }
-        for value in &arg.value {
-            resolved.push(substitute_vars(value, var_map));
-        }
-    }
-    resolved
-}
-
-fn resolve_legacy_args(arguments: &str, var_map: &HashMap<&str, String>) -> Vec<String> {
-    arguments
-        .split_whitespace()
-        .map(|part| substitute_vars(part, var_map))
-        .collect()
-}
-
 fn resolve_logging_arg(entry: &LoggingEntry, assets_root: &str) -> String {
     if entry.argument.is_empty() || entry.file.id.is_empty() {
         return String::new();
@@ -842,10 +871,23 @@ fn resolve_logging_arg(entry: &LoggingEntry, assets_root: &str) -> String {
 }
 
 fn substitute_vars(input: &str, var_map: &HashMap<&str, String>) -> String {
-    let mut output = input.to_string();
-    for (key, value) in var_map {
-        output = output.replace(&format!("${{{key}}}"), value);
+    // Expand only tokens in the original template. A path or player value
+    // containing a placeholder must remain literal, regardless of map order.
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some((prefix, token)) = rest.split_once("${") {
+        let Some((name, tail)) = token.split_once('}') else {
+            break;
+        };
+        output.push_str(prefix);
+        if let Some(value) = var_map.get(name) {
+            output.push_str(value);
+        } else {
+            output.push_str(&rest[prefix.len()..rest.len() - tail.len()]);
+        }
+        rest = tail;
     }
+    output.push_str(rest);
     output
 }
 
@@ -899,6 +941,15 @@ pub(crate) fn resolve_version(mc_dir: &Path, version_id: &str) -> std::io::Resul
 mod tests {
     use super::*;
     use crate::rules::{Environment, OsRule, Rule, default_environment};
+
+    #[test]
+    fn argument_values_cannot_expand_other_tokens() {
+        let vars = HashMap::from([("a", "${b}".to_owned()), ("b", "two".to_owned())]);
+        assert_eq!(
+            substitute_vars("x${a}${b}${other}${", &vars),
+            "x${b}two${other}${"
+        );
+    }
 
     #[test]
     fn classpath_preserves_entry_order_and_uses_exact_path_identity() {

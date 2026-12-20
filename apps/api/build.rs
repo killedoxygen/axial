@@ -169,7 +169,7 @@ fn main() {
             file.bytes,
             "frontend file byte count drift"
         );
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let digest = hex::encode(Sha256::digest(&bytes));
         assert_eq!(digest, file.sha256, "frontend file digest drift");
 
         let output = destination.join(&file.path);
@@ -193,10 +193,10 @@ fn main() {
         graph: &manifest.graph,
     };
     assert_eq!(
-        format!(
-            "{:x}",
-            Sha256::digest(canonical_json(&identity, manifest.schema_version))
-        ),
+        hex::encode(Sha256::digest(canonical_json(
+            &identity,
+            manifest.schema_version
+        ))),
         manifest.generation_id
     );
     fs::write(destination.join("generation.json"), manifest_bytes)

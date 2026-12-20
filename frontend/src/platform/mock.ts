@@ -1264,7 +1264,10 @@ const handlers: Record<string, Handler> = {
     mockContentInstall({ instance_id: created.id, selections, allow_incompatible: false });
     return created;
   },
+  'POST /install/prepare': () => null,
   'GET /install/queue': (): InstallQueueStateResponse => mockEmptyInstallQueue(),
+  'POST /launch/prepare/{id}': () => null,
+  'GET /launch/{id}/destinations': () => [],
   'GET /launch/sessions': () => ({ sessions: [] }),
   'GET /flags': () => flagsResponse(),
   'PUT /flags/{key}': (body, path) => updateFlag(path?.slice('/flags/'.length) ?? '', body),
@@ -1536,6 +1539,8 @@ export async function mockApi(method: string, path: string, body?: unknown): Pro
 function handlerKey(method: string, path: string): string {
   const exact = `${method} ${path}`;
   if (Object.prototype.hasOwnProperty.call(handlers, exact)) return exact;
+  if (/^\/launch\/[^/]+\/destinations$/.test(path)) return `${method} /launch/{id}/destinations`;
+  if (/^\/launch\/prepare\/[^/]+$/.test(path)) return `${method} /launch/prepare/{id}`;
   if (method === 'PUT' && path.startsWith('/flags/')) return 'PUT /flags/{key}';
   if (/^\/accounts\/[^/]+\/select$/.test(path)) return `${method} /accounts/{id}/select`;
   if (/^\/instances\/[^/]+\/content$/.test(path)) return `${method} /instances/{id}/content`;
@@ -2012,6 +2017,7 @@ function instanceFixture(
       tone: 'ok',
       launchable: true,
       primary_action: 'launch',
+      quick_play: false,
     },
     status_detail: '',
     needs_install: '',

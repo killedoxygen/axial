@@ -231,6 +231,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
     let library_id = library.snapshot().current.unwrap().library_id;
     let cache = service.installs.runtime_cache().clone();
     let work = process_physical_work();
+    let worker_limit = work.worker_limit();
     let pressure = Arc::new(Mutex::new(None));
     let clear_hooks = || {
         service
@@ -321,7 +322,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             );
             assert_eq!(before_decode, after_decode);
             assert_eq!(before_decode.available_scratch_bytes, 1 << 20);
-            assert_eq!(before_decode.available_workers, 4);
+            assert_eq!(before_decode.available_workers, worker_limit);
             assert!(
                 matches!(slots_ready, Err(InstallError::AtCapacity))
                     && matches!(slots_resolution, Err(InstanceError::Busy)),
@@ -337,7 +338,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                             work.admit(PhysicalWorkRequest::foreground_parallel(
                                 PhysicalIoClass::Read,
                                 0,
-                                4,
+                                worker_limit,
                             ))
                             .await,
                         )
@@ -439,7 +440,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                                             work.admit(PhysicalWorkRequest::foreground_parallel(
                                                 PhysicalIoClass::Read,
                                                 0,
-                                                4,
+                                                worker_limit,
                                             ))
                                             .now_or_never()
                                         })
@@ -473,7 +474,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                         && held.available_scratch_bytes == work.scratch_limit_bytes()
                 } else {
                     matches!(&occupied, Some((Ok(Some(_)), None)))
-                        && held.available_workers == 4
+                        && held.available_workers == worker_limit
                         && held.available_scratch_bytes == 0
                 };
                 drop(occupied);
@@ -547,7 +548,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                 .admit(PhysicalWorkRequest::foreground_parallel(
                     PhysicalIoClass::Read,
                     0,
-                    4,
+                    worker_limit,
                 ))
                 .await
                 .unwrap();
@@ -619,7 +620,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             assert!(accepted.active.is_none());
             let (_, mut updates) = queue.subscribe();
             let workers = work.admit(PhysicalWorkRequest::foreground_parallel(
-                PhysicalIoClass::Read, 0, 4,
+                PhysicalIoClass::Read, 0, worker_limit,
             )).await.unwrap();
             drop(blocker);
             queue.resume_queued();
@@ -690,7 +691,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
         && shutdown.is_ok()
         && matches!(observers, Ok(Ok(())))
         && queue_settled.is_ok()
-        && state.available_workers == 4
+        && state.available_workers == worker_limit
         && state.running_workers == 0
         && state.active_admissions == 0
         && state.available_scratch_bytes == work.scratch_limit_bytes();

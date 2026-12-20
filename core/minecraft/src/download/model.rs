@@ -2,13 +2,66 @@ use super::install::{
     ManagedInstallAcknowledgementRecoveryState, ManagedInstallDurableEvidenceState,
     ManagedInstallDurableRecoveryState, ManagedInstallPublicationSeed,
 };
+use crate::managed::blocking::ManagedBlockingTaskError as WorkerError;
+use crate::managed::component::cache::ManagedComponentExactCacheError as CacheError;
 use crate::managed::component::lifecycle::ComponentPublicationRecovery;
+use crate::managed::component::source_spool::{
+    RetainedComponentSourceAppendError, RetainedComponentSourceSpoolError,
+};
 use crate::portable_path::PortableRelativePath;
 use crate::runtime::RuntimeSourceFailure;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::io;
 use thiserror::Error;
+
+impl From<CacheError> for DownloadError {
+    fn from(error: CacheError) -> Self {
+        match error {
+            CacheError::Admission => Self::Integrity("library cache admission failed".into()),
+            CacheError::Cancelled => WorkerError::Cancelled.into(),
+            CacheError::TaskStopped => WorkerError::TaskStopped.into(),
+        }
+    }
+}
+
+impl From<WorkerError> for DownloadError {
+    fn from(error: WorkerError) -> Self {
+        match error {
+            WorkerError::Cancelled => {
+                io::Error::new(io::ErrorKind::Interrupted, "source work was cancelled")
+            }
+            WorkerError::TaskStopped => io::Error::other("source worker stopped unexpectedly"),
+        }
+        .into()
+    }
+}
+
+impl From<RetainedComponentSourceSpoolError> for DownloadError {
+    fn from(error: RetainedComponentSourceSpoolError) -> Self {
+        match error {
+            RetainedComponentSourceSpoolError::StorageFull => {
+                io::Error::from(io::ErrorKind::StorageFull).into()
+            }
+            RetainedComponentSourceSpoolError::CapacityExceeded => {
+                Self::Integrity("source exceeds the aggregate retained-source limit".into())
+            }
+            RetainedComponentSourceSpoolError::OperationFailed => io::Error::other(error).into(),
+        }
+    }
+}
+
+impl From<RetainedComponentSourceAppendError> for DownloadError {
+    fn from(error: RetainedComponentSourceAppendError) -> Self {
+        match error {
+            RetainedComponentSourceAppendError::Cancelled => WorkerError::Cancelled.into(),
+            RetainedComponentSourceAppendError::SourceRejected => {
+                Self::Integrity("source changed during retained admission".into())
+            }
+            RetainedComponentSourceAppendError::Spool(error) => error.into(),
+        }
+    }
+}
 
 const MANAGED_INSTALL_EVIDENCE_PREFIX: &str = "managed-install-v1";
 const MANAGED_INSTALL_EVIDENCE_ENCODED_LEN: usize =
@@ -826,7 +879,7 @@ impl DownloadError {
             io::ErrorKind::NotFound => DownloadFileFailureClass::NotFound,
             io::ErrorKind::AlreadyExists => DownloadFileFailureClass::Conflict,
             io::ErrorKind::PermissionDenied => DownloadFileFailureClass::PermissionDenied,
-            io::ErrorKind::StorageFull => DownloadFileFailureClass::StorageFull,
+            kind if crate::download::is_storage_full(kind) => DownloadFileFailureClass::StorageFull,
             io::ErrorKind::Interrupted => DownloadFileFailureClass::Interrupted,
             io::ErrorKind::WouldBlock => DownloadFileFailureClass::Unsettled,
             _ => DownloadFileFailureClass::Other,

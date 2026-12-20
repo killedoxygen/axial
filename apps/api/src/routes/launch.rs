@@ -30,6 +30,8 @@ struct LaunchState {
 pub fn router(coordinator: LaunchCoordinator, sessions: SessionManager) -> Router {
     Router::new()
         .route("/api/v1/launch", post(launch))
+        .route("/api/v1/launch/prepare/{id}", post(prepare))
+        .route("/api/v1/launch/{id}/destinations", get(destinations))
         .route("/api/v1/launch/sessions", get(list_sessions))
         .route("/api/v1/launch/intents/{key}", get(intent))
         .route("/api/v1/launch/{id}/status", get(status))
@@ -42,6 +44,27 @@ pub fn router(coordinator: LaunchCoordinator, sessions: SessionManager) -> Route
             coordinator,
             sessions,
         })
+}
+
+async fn prepare(State(state): State<LaunchState>, Path(id): Path<String>) -> ApiResult<Option<u32>> {
+    let id = id.parse().map_err(|_| LaunchError::InvalidRequest)?;
+    Ok(Json(state.coordinator.warm(id).await))
+}
+
+#[derive(serde::Deserialize)]
+struct DestinationQuery {
+    version: String,
+}
+
+async fn destinations(
+    State(state): State<LaunchState>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DestinationQuery>,
+) -> ApiResult<Vec<axial_app::launch::QuickPlay>> {
+    let id = id.parse().map_err(|_| LaunchError::InvalidRequest)?;
+    Ok(Json(
+        state.coordinator.destinations(id, query.version).await,
+    ))
 }
 
 async fn launch(

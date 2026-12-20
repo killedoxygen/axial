@@ -30,6 +30,7 @@ function created(overrides: Partial<CreateInstanceResponse> = {}): CreateInstanc
       version_id: '1.21.1',
       launchable: false,
       launch_action: {
+        quick_play: false,
         state_id: 'needs_install',
         label: 'Install',
         tone: 'mute',

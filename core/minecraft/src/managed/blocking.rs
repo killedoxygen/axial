@@ -145,13 +145,16 @@ impl ManagedBlockingWorkers {
         T: Send + 'static,
         F: FnOnce(ManagedCancellation) -> T + Send + 'static,
     {
-        self.run_physical(PhysicalIoClass::Read, 0, work).await
+        self.run_physical(
+            PhysicalWorkRequest::background(PhysicalIoClass::Read, 0),
+            work,
+        )
+        .await
     }
 
     pub(crate) async fn run_physical<T, F>(
         &self,
-        io_class: PhysicalIoClass,
-        scratch_bytes: u64,
+        request: PhysicalWorkRequest,
         work: F,
     ) -> Result<T, ManagedBlockingTaskError>
     where
@@ -163,17 +166,14 @@ impl ManagedBlockingWorkers {
         let result = self
             .inner
             .physical
-            .run(
-                PhysicalWorkRequest::background(io_class, scratch_bytes),
-                move |physical_cancellation| {
-                    let _registration = registration;
-                    if physical_cancellation.is_cancelled() || cancellation.is_cancelled() {
-                        ManagedBlockingTaskOutput::Cancelled
-                    } else {
-                        ManagedBlockingTaskOutput::Complete(work(cancellation))
-                    }
-                },
-            )
+            .run(request, move |physical_cancellation| {
+                let _registration = registration;
+                if physical_cancellation.is_cancelled() || cancellation.is_cancelled() {
+                    ManagedBlockingTaskOutput::Cancelled
+                } else {
+                    ManagedBlockingTaskOutput::Complete(work(cancellation))
+                }
+            })
             .await;
         match result {
             Ok(ManagedBlockingTaskOutput::Complete(output)) => Ok(output),

@@ -14,6 +14,11 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 pub(crate) type DirectoryHandle = OwnedFd;
 
+pub(crate) fn available_bytes(handle: &impl std::os::fd::AsFd) -> Option<u64> {
+    let disk = rfs::fstatvfs(handle).ok()?;
+    disk.f_bavail.checked_mul(disk.f_frsize)
+}
+
 pub(crate) struct FileCleanupHandle(File);
 
 pub(crate) struct DirectoryCleanupHandle(DirectoryHandle);

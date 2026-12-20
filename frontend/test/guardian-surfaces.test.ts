@@ -113,6 +113,7 @@ test('launch action presentation follows backend launch, install, blocked, queue
     launchActionPresentation({
       ...base,
       launchAction: {
+        quick_play: false,
         state_id: 'launch_ready',
         label: 'Launch',
         tone: 'ok',
@@ -134,6 +135,7 @@ test('launch action presentation follows backend launch, install, blocked, queue
   const install = launchActionPresentation({
     ...base,
     launchAction: {
+      quick_play: false,
       state_id: 'install_required',
       label: 'Install required files',
       tone: 'warn',
@@ -149,6 +151,7 @@ test('launch action presentation follows backend launch, install, blocked, queue
   const blocked = launchActionPresentation({
     ...base,
     launchAction: {
+      quick_play: false,
       state_id: 'repair_required',
       label: 'Repair required',
       tone: 'err',
@@ -165,6 +168,7 @@ test('launch action presentation follows backend launch, install, blocked, queue
   const queued = launchActionPresentation({
     ...base,
     launchAction: {
+      quick_play: false,
       state_id: 'install_required',
       label: 'Install',
       tone: 'warn',
@@ -181,6 +185,7 @@ test('launch action presentation follows backend launch, install, blocked, queue
   const progress = launchActionPresentation({
     ...base,
     launchAction: {
+      quick_play: false,
       state_id: 'launch_ready',
       label: 'Launch',
       tone: 'ok',

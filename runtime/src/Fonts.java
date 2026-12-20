@@ -6,8 +6,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import org.objectweb.asm.Handle;
-import static org.objectweb.asm.Opcodes.H_INVOKEVIRTUAL;
 
 /** Bind the provider list in FontManager.finalizeProviderLoading. */
 public final class Fonts {
@@ -21,21 +19,18 @@ public final class Fonts {
         return DIGITS[value & 255];
     }
 
-    final String descriptor;
-    final Handle unwrap;
+    final String descriptor, provider, conditional;
     private final List<String> eager = new ArrayList<>();
 
-    Fonts(String[] names, boolean named) {
-        String provider = names[1], conditional = names[2];
-        boolean direct = conditional.equals("-");
-        descriptor = "(Ljava/util/List;L" + (direct ? provider : conditional) + ";)V";
-        unwrap = direct ? null : new Handle(H_INVOKEVIRTUAL, conditional,
-            named ? "provider" : "a", "()L" + provider + ";", false);
+    Fonts(String[] names) {
+        provider = names[1];
+        conditional = names[2].equals("-") ? null : names[2];
+        descriptor = "(Ljava/util/List;L" + (conditional == null ? provider : conditional) + ";)V";
         for (int i = 3; i < names.length; i++) eager.add(names[i].replace('/', '.'));
     }
 
     public static Iterator<?> warmup(List<?> entries, MethodHandle unwrap) throws Throwable {
-        return Bridge.game.fonts.needsWarmup(entries, unwrap) ? entries.iterator() : Collections.emptyIterator();
+        return Minecraft.current().target.fonts.needsWarmup(entries, unwrap) ? entries.iterator() : Collections.emptyIterator();
     }
 
     // The warmup discards every glyph. Only skip it if every lookup is a pure

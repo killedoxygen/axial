@@ -228,7 +228,7 @@ fn validate_client_source(
     if u64::try_from(client.size).ok() != Some(bytes.len() as u64)
         || !client
             .sha1
-            .eq_ignore_ascii_case(&format!("{:x}", Sha1::digest(bytes)))
+            .eq_ignore_ascii_case(&hex::encode(Sha1::digest(bytes)))
     {
         return Err(BoundProcessorError::Authority);
     }
@@ -1342,7 +1342,7 @@ fn validate_mapping_bytes(
     if u64::try_from(mappings.size).ok() != Some(bytes.len() as u64)
         || !mappings
             .sha1
-            .eq_ignore_ascii_case(&format!("{:x}", Sha1::digest(bytes)))
+            .eq_ignore_ascii_case(&hex::encode(Sha1::digest(bytes)))
     {
         return Err(BoundProcessorError::Authority);
     }
@@ -2383,7 +2383,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"id": "1.20.1"})).expect("base version");
         base.downloads.client_mappings = Some(crate::launch::DownloadEntry {
             url: "https://piston-data.mojang.com/client.txt".to_string(),
-            sha1: format!("{:x}", Sha1::digest(MCP_MAPPINGS)),
+            sha1: hex::encode(Sha1::digest(MCP_MAPPINGS)),
             size: MCP_MAPPINGS.len() as i64,
             ..Default::default()
         });
@@ -2733,7 +2733,7 @@ mod tests {
         let cleanup = owner.cleanup();
         cleanup.expect("settled owner cleanup");
         assert_eq!(
-            format!("{:x}", Sha1::digest(bytes)),
+            hex::encode(Sha1::digest(bytes)),
             "4c76f0fc157635dfdda3bce53aac5576e8c996eb"
         );
         assert!(matches!(refused, Err(BoundProcessorError::Authority)));
@@ -2808,7 +2808,7 @@ esac
                     "type": "file", "executable": true,
                     "downloads": {"raw": {
                         "url": url,
-                        "sha1": format!("{:x}", Sha1::digest(&program)),
+                        "sha1": hex::encode(Sha1::digest(&program)),
                         "size": program.len()
                     }}
                 }

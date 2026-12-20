@@ -22,6 +22,7 @@ import { enrichedInstance } from './wire';
  * @property {() => Promise<unknown>} updates
  * @property {(...args: Parameters<typeof import('../src/content/api').installContent>) => Promise<unknown>} install
  * @property {(...args: Parameters<typeof import('../src/content/api').uninstallContents>) => Promise<unknown>} uninstall
+ * @property {typeof import('../src/launch/controller').quickPlay} launch
  * @property {() => Promise<void>} queue
  */
 
@@ -32,6 +33,7 @@ const { build } = /** @type {typeof import('esbuild')} */ (require(esbuildPath))
 const dependencyRoot = resolve(dirname(esbuildPath), '../../');
 /** @type {Record<string, string>} */
 const boundaries = {
+  'launch/controller': `export const quickPlay = (...args) => io.launch(...args);`,
   'platform/transport': `export const request = (...args) => io.api(...args); export const send = (...args) => io.api(...args); export const apiResourceUrl = path => 'https://local.invalid/api/v1' + path; export const isApiError = error => error instanceof Error && error.name === 'ApiError';`,
   'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'err']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
   'ui/Dialog': `export const prompt = (...args) => io.prompt(...args); export const showChoice = (...args) => io.choice(...args); export const showConfirm = (...args) => io.confirm(...args);`,
@@ -101,6 +103,7 @@ function setup(overrides = {}) {
     updates: async () => ({ updates: [] }),
     install: async () => ({ accepted: true }),
     uninstall: async () => ({ accepted: true }),
+    launch: async () => undefined,
     queue: async () => undefined,
     ...overrides,
   };
@@ -142,6 +145,24 @@ const instance = enrichedInstance({
     supports_mods: true,
   },
 });
+test('the world menu forwards only an explicitly supported destination', () => {
+  /** @type {Parameters<ResourceIo['launch']>[]} */
+  const calls = [];
+  const { actions } = setup({
+    launch: async (...args) => {
+      calls.push(args);
+    },
+  });
+  const world = 'My World';
+  const unavailable = actions.worldMenuItems(instance, world, () => {});
+  assert.ok(!unavailable.some((item) => item.label === 'Play world'));
+  const ready = { ...instance, launch_action: { ...instance.launch_action, quick_play: true } };
+  const button = actions.worldMenuItems(ready, world, () => {}).find((item) => item.label === 'Play world');
+  assert.ok(button);
+  button.onSelect();
+  assert.deepEqual(calls, [[ready, { kind: 'world', name: world }]]);
+});
+
 const shot = { name: 'photo #1.png', size: 25, modified_at: '2026-09-08T12:00:00Z' };
 
 /** @param {string} name @param {boolean} [enabled] @returns {import('../src/generated/InstanceModInfo').InstanceModInfo} */

@@ -19,6 +19,7 @@ function instance(id = instanceId): EnrichedInstance {
     version_id: '1.21.1',
     launchable: false,
     launch_action: {
+      quick_play: false,
       state_id: 'install_required',
       label: 'Install',
       tone: 'warn',

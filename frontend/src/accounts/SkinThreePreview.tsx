@@ -1,4 +1,5 @@
 import type { JSX } from 'preact';
+import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   addFloorSpotlight,
@@ -242,7 +243,7 @@ async function setupScene(
   let paused = true;
   let canvasVisible = true;
   function syncPaused(): void {
-    const next = instant || document.hidden || !canvasVisible;
+    const next = instant || presentationPaused() || !canvasVisible;
     if (paused === next) return;
     paused = next;
     if (paused) {
@@ -258,6 +259,7 @@ async function setupScene(
     syncPaused();
   });
   intersectionObserver.observe(canvas);
+  const unsubscribe = onGameplayIdle(syncPaused);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   const resizeObserver = new ResizeObserver(resize);
@@ -339,6 +341,7 @@ async function setupScene(
       window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
+      unsubscribe();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);

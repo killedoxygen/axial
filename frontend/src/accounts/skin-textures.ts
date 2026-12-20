@@ -1,3 +1,5 @@
+import { onGameplayIdle } from '../ui/use-now';
+
 interface TextureCacheEntry {
   promise: Promise<Blob>;
   lastUsed: number;
@@ -15,6 +17,9 @@ const SKIN_WIDTH = 64;
 const SKIN_HEIGHT = 64;
 const LEGACY_SKIN_HEIGHT = 32;
 const textureBlobCache = new Map<string, TextureCacheEntry>();
+onGameplayIdle((idle) => {
+  if (idle) textureBlobCache.clear();
+});
 
 function textureCacheKey(src: string, identity?: string): string | null {
   if (identity) return identity;

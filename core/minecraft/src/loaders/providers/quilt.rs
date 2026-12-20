@@ -128,7 +128,7 @@ async fn resolve_sidecar_integrity(
         };
         // Quilt Meta can authenticate the raw Maven checksum body rather than the JAR.
         // Unauthenticated responses never replace the original exact artifact pair.
-        if format!("{:x}", Sha1::digest(&bytes)) != meta_sha1 {
+        if hex::encode(Sha1::digest(&bytes)) != meta_sha1 {
             continue;
         }
         if bytes.len() != 40 || !bytes.iter().all(u8::is_ascii_hexdigit) {
@@ -466,7 +466,7 @@ mod tests {
             ),
         ] {
             source[field]["hashes"] =
-                serde_json::json!({"sha1": format!("{:x}", Sha1::digest(body.as_bytes()))});
+                serde_json::json!({"sha1": hex::encode(Sha1::digest(body.as_bytes()))});
             source[field]["file_size"] = serde_json::json!(size);
             sidecars.push((path, body.as_bytes().to_vec()));
         }
@@ -493,7 +493,7 @@ mod tests {
     #[tokio::test]
     async fn live_profile_proof_preserves_direct_pair_for_unauthenticated_sidecars() {
         let raw = b"2fa21d6438f63c8dd40f2e81290b0a09de1442b3";
-        let meta = format!("{:x}", Sha1::digest(raw));
+        let meta = hex::encode(Sha1::digest(raw));
         for body in [
             None,
             Some(vec![b'b'; 40]),
@@ -522,8 +522,7 @@ mod tests {
     async fn live_profile_proof_rejects_authenticated_non_hex_sidecar() {
         let mut source = metadata();
         let body = vec![b'z'; 40];
-        source["loader"]["hashes"]["sha1"] =
-            serde_json::json!(format!("{:x}", Sha1::digest(&body)));
+        source["loader"]["hashes"]["sha1"] = serde_json::json!(hex::encode(Sha1::digest(&body)));
         let (proof, requests) =
             fetch_fixture_proof(&record(), source, vec![(LOADER_SIDECAR, body)]).await;
         assert!(matches!(
@@ -576,8 +575,7 @@ mod tests {
             record.loader_version
         ));
         let body = vec![b'a'; 40];
-        source["loader"]["hashes"]["sha1"] =
-            serde_json::json!(format!("{:x}", Sha1::digest(&body)));
+        source["loader"]["hashes"]["sha1"] = serde_json::json!(hex::encode(Sha1::digest(&body)));
         let path = "/repository/release/org/quiltmc/quilt-loader/0.31%2F..%2Fescape%3Fquery%23fragment/quilt-loader-0.31%2F..%2Fescape%3Fquery%23fragment.jar.sha1";
         let (proof, requests) = fetch_fixture_proof(&record, source, vec![(path, body)]).await;
         assert_eq!(

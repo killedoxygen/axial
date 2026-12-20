@@ -53,6 +53,7 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
     },
     launchable: false,
     launch_action: {
+      quick_play: false,
       state_id: installTarget ? 'install' : 'blocked',
       label: installTarget ? 'Install' : 'Unavailable',
       tone: 'warn',
@@ -226,6 +227,7 @@ function detailHarness(inst: EnrichedInstance) {
   const view = loadSource<typeof import('../src/instances/detail/InstanceDetailView')>(
     'instances/detail/InstanceDetailView.tsx',
     {
+      'ui/use-now': {},
       'preact/hooks': {
         useState: <T>(initial: T | (() => T)) => {
           const index = cursor++;
@@ -262,7 +264,7 @@ function detailHarness(inst: EnrichedInstance) {
       'instances/state': instanceState,
       'launch/state': launchState,
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
-      'launch/controller': {},
+      'launch/controller': { warmGame: () => undefined },
       'install/queue': {},
       'install/DownloadFailureNotice': { InstallRecovery: 'InstallRecovery' },
       'app/toast': { errMessage: (error: Error) => error.message },
@@ -403,7 +405,14 @@ test('the real instance header follows installation and backend readiness instea
     {
       ...inst,
       launchable: true,
-      launch_action: { state_id: 'ready', primary_action: 'launch', label: 'Launch', launchable: true, tone: 'ok' },
+      launch_action: {
+        quick_play: false,
+        state_id: 'ready',
+        primary_action: 'launch',
+        label: 'Launch',
+        launchable: true,
+        tone: 'ok',
+      },
     },
   ];
   assert.equal(status(), undefined);
@@ -435,7 +444,14 @@ test('entering instance details and refreshing Mods recover stale availability w
   const ready: EnrichedInstance = {
     ...busy,
     launchable: true,
-    launch_action: { state_id: 'ready', primary_action: 'launch', label: 'Launch', launchable: true, tone: 'ok' },
+    launch_action: {
+      quick_play: false,
+      state_id: 'ready',
+      primary_action: 'launch',
+      label: 'Launch',
+      launchable: true,
+      tone: 'ok',
+    },
   };
   const h = detailHarness(busy);
   h.respond(async () => ready);
@@ -472,7 +488,14 @@ test('instance details reread resources once setup releases the instance', async
   const ready: EnrichedInstance = {
     ...pending,
     launchable: true,
-    launch_action: { state_id: 'ready', primary_action: 'launch', label: 'Launch', launchable: true, tone: 'ok' },
+    launch_action: {
+      quick_play: false,
+      state_id: 'ready',
+      primary_action: 'launch',
+      label: 'Launch',
+      launchable: true,
+      tone: 'ok',
+    },
   };
   const h = detailHarness(settling);
   h.respond(async () => h.store.instances.value[0]);

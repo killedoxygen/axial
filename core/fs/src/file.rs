@@ -303,6 +303,14 @@ impl FileParkRequest {
 impl_redacted_debug!(FileCapability);
 
 impl FileCapability {
+    /// Order an interrupted private write before its tree's final flush.
+    #[cfg(unix)]
+    pub fn sync_revision(&self, revision: &FileRevision, sync: SyncMode<'_>) -> io::Result<()> {
+        self.validate_revision(revision)?;
+        sync.sync_file(self)?;
+        self.validate_revision(revision)
+    }
+
     pub fn validate_within(&self, anchor: &Directory) -> io::Result<()> {
         self.parent.validate_within(anchor)?;
         self.revision().map(|_| ())

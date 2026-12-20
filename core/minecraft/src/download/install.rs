@@ -1,12 +1,13 @@
-use super::asset_source::{RetainedAssetComponentSource, RetainedAssetSourceSet};
+use super::asset_source::RetainedAssetSourceSet;
+#[cfg(test)]
+use super::assets::AssetDownloadPipeline;
 use super::assets::{
     ASSET_OBJECT_BASE_URL, AssetDownloadPipelineEvent, AssetSourceAcquisitionInputs,
     RetainedAssetsAcquisition, abort_asset_download_pipeline, next_asset_download_pipeline_event,
     prepare_asset_download_pipeline, spawn_asset_download_pipeline,
 };
-#[cfg(test)]
-use super::assets::{AssetDownloadPipeline, asset_cache_error};
-use super::client::library_download_concurrency;
+use super::checkpoints::{Artifact, DownloadDraft};
+use super::client::LIBRARY_JOBS;
 use super::facts::selected_download_source_label;
 use super::libraries::{
     ExactLibraryCacheAdmission, RetainedClassifiedLibraryAcquisition,
@@ -65,9 +66,8 @@ use crate::managed::component::effects::{
 };
 use crate::managed::component::lifecycle::{
     ComponentClassification, ComponentClassificationRecovery, ComponentLifecycleError,
-    ComponentPublicationRecovery, ComponentPublicationSourceIdentity,
-    ManagedComponentLifecycleOutcome, RetainedComponentPublicationSource,
-    StagedComponentPublicationSource, classify_component_settlement, lifecycle_outcome,
+    ComponentPublicationRecovery, ManagedComponentLifecycleOutcome,
+    RetainedComponentPublicationSource, classify_component_settlement, lifecycle_outcome,
     publish_managed_component_effect, publish_version_bundle_component,
 };
 use crate::managed::component::publication::ComponentRollbackEffect;
@@ -161,7 +161,11 @@ fn ready_concurrent_lane(
 }
 
 impl SelectedSourceTaskSpec {
-    fn spawn(self, client: reqwest::Client) -> SelectedSourcePipeline {
+    fn spawn(
+        self,
+        client: reqwest::Client,
+        checkpoints: super::checkpoints::Checkpoints,
+    ) -> SelectedSourcePipeline {
         let Self {
             kind,
             url,
@@ -173,16 +177,19 @@ impl SelectedSourceTaskSpec {
             label,
         } = self;
         let task = tokio::spawn(async move {
-            acquire_authenticated_selected_artifact_source(SelectedArtifactSourceRequest {
-                client: &client,
-                kind,
-                url: &url,
-                logical_identity: &logical_identity,
-                expected: &expected,
-                max_bytes,
-                target: &target,
-                fact_tx: fact_tx.as_ref(),
-            })
+            super::transfer::acquire_resumable_source(
+                SelectedArtifactSourceRequest {
+                    client: &client,
+                    kind,
+                    url: &url,
+                    logical_identity: &logical_identity,
+                    expected: &expected,
+                    max_bytes,
+                    target: &target,
+                    fact_tx: fact_tx.as_ref(),
+                },
+                &checkpoints,
+            )
             .await
         });
         SelectedSourcePipeline {
@@ -342,30 +349,8 @@ impl RetainedComponentPublicationSource for VersionBundleComponentSource {
         self.observed_sha1
     }
 
-    async fn stage_create_new(
-        self,
-        staging_bucket: &ManagedDir,
-        slot: &str,
-        lifetime_guard: crate::managed::publication::ManagedPublicationLifetimeGuard,
-    ) -> Result<StagedComponentPublicationSource, crate::loaders::LoaderError> {
-        let file = staging_bucket
-            .import_authenticated_create_new(
-                slot,
-                std::io::Cursor::new(self.bytes),
-                self.observed_size,
-                self.observed_sha1,
-                lifetime_guard,
-            )
-            .await?;
-        Ok(StagedComponentPublicationSource::new(
-            ComponentPublicationSourceIdentity::new(
-                self.relative_path,
-                self.kind,
-                self.observed_size,
-                self.observed_sha1,
-            ),
-            file,
-        ))
+    fn into_reader(self) -> Result<impl io::Read + io::Seek, crate::loaders::LoaderError> {
+        Ok(io::Cursor::new(self.bytes))
     }
 }
 
@@ -558,7 +543,7 @@ impl AuthenticatedVersionBundleMemberSource {
                 "local version bundle source exceeds the admitted bounds",
             ));
         }
-        let observed_sha1 = format!("{:x}", Sha1::digest(&bytes));
+        let observed_sha1 = hex::encode(Sha1::digest(&bytes));
         Ok(Self {
             kind,
             logical_identity,
@@ -1134,21 +1119,117 @@ impl Downloader {
                 library_operation,
                 runtime_cache,
             },
-            client: crate::http::artifact_client().clone(),
-            asset_object_base_url: Arc::from(ASSET_OBJECT_BASE_URL),
-            #[cfg(feature = "test-support")]
-            test_endpoints: None,
-            #[cfg(test)]
-            install_manifest: None,
-            #[cfg(test)]
-            runtime_source: None,
-            #[cfg(test)]
-            processor_mappings_transport: None,
-            #[cfg(test)]
-            acquisition_workers: None,
-            #[cfg(test)]
-            wait_for_concurrent_terminals: false,
+            ..Self::source_only()
         }
+    }
+
+    pub async fn prepare_downloads(
+        version_id: &str,
+        draft: &DownloadDraft,
+        cache: &ManagedRuntimeCache,
+        free: Option<u64>,
+        fresh: bool,
+        #[cfg(feature = "test-support")] endpoints: Option<super::InstallTestEndpoints>,
+    ) -> Result<(), DownloadError> {
+        validate_install_version_id(version_id)?;
+        let source = Self::source_only();
+        #[cfg(feature = "test-support")]
+        let source = match endpoints {
+            Some(endpoints) => source.with_test_endpoints(endpoints),
+            None => source,
+        };
+        let entry = source.resolve_manifest_entry(version_id).await?;
+        let AuthenticatedVanillaVersionSource {
+            version,
+            environment,
+            ..
+        } = source
+            .acquire_vanilla_version_source(version_id, &entry, None)
+            .await?;
+        let Some(client) = &version.downloads.client else {
+            return Ok(());
+        };
+        let size = exact_version_bundle_source_limit(client.size, "client")? as u64;
+        super::space::require(free, size)?;
+        let checkpoints = &cache.checkpoints;
+        struct Job(Artifact, String, Option<&'static reqwest::Client>);
+        let download = |Job(artifact, url, pool)| async move {
+            draft
+                .collect(checkpoints, artifact, || {
+                    let client = pool.or_else(|| crate::http::client_for(&url).ok())?;
+                    Some(client.get(url))
+                })
+                .await;
+        };
+        let jar = async {
+            if let Some(artifact) = Artifact::exact(Some(size), Some(&client.sha1)) {
+                download(Job(artifact, client.url.clone(), None)).await;
+            }
+            Ok(())
+        };
+        let java = async {
+            if cache.needs_runtime_files(&version.java_version)
+                && let Ok(runtime) = source.acquire_runtime_source(&version.java_version).await
+                && matches!(
+                    runtime.prefetch_files(cache, draft).await,
+                    Err(crate::runtime::JavaRuntimeLookupError::StorageFull)
+                )
+            {
+                return Err(DownloadError::FileOperation(
+                    io::ErrorKind::StorageFull.into(),
+                ));
+            }
+            Ok(())
+        };
+        let shared = async {
+            if !fresh {
+                return Ok(());
+            }
+            let mut jobs = Vec::new();
+            if let Ok(libraries) = library_jobs_for(&version.libraries, &environment) {
+                for job in libraries {
+                    if let Some(artifact) =
+                        Artifact::exact(job.expected.size, job.expected.sha1.as_deref())
+                        && artifact.size <= 32 << 20
+                    {
+                        jobs.push(Job(artifact, job.url, None));
+                    }
+                }
+            }
+            if validate_vanilla_asset_index_contract(&version).is_ok()
+                && let Ok(Some(index)) = source.acquire_asset_index_source(&version, None).await
+                && let Ok(assets) = super::assets::asset_jobs(&index)
+            {
+                for job in assets.into_iter().rev().take(8192) {
+                    jobs.push(Job(
+                        Artifact {
+                            size: job.expected_size,
+                            sha1: job.expected_sha1,
+                        },
+                        job.url(&source.asset_object_base_url),
+                        job.pool(&source.asset_object_base_url),
+                    ));
+                }
+            }
+            // Keep bandwidth busy while small objects wait on round trips. Both
+            // streams use the same adaptive network window and draft budget.
+            jobs.sort_unstable_by_key(|Job(artifact, ..)| artifact.size);
+            let split = jobs.partition_point(|Job(artifact, ..)| {
+                artifact.size < super::checkpoints::BLOCK as u64
+            });
+            let bulk = jobs.split_off(split);
+            tokio::join!(
+                futures_util::stream::iter(bulk.into_iter().rev().map(download))
+                    .buffer_unordered(8)
+                    .collect::<()>(),
+                futures_util::stream::iter(jobs.into_iter().map(download))
+                    .buffer_unordered(super::client::MAX_REQUESTS / 2)
+                    .collect::<()>(),
+            );
+            Ok(())
+        };
+        tokio::try_join!(biased; jar, java, shared)?;
+        Ok(())
     }
 
     pub(crate) fn source_only() -> Self {
@@ -1182,22 +1263,11 @@ impl Downloader {
         let library_operation = library_root
             .try_acquire()
             .expect("managed test library operation");
-        Self {
-            root: DownloaderRoot::Managed {
-                library_operation,
-                runtime_cache: ManagedRuntimeCache::isolated_for_test()
-                    .expect("isolated downloader runtime cache"),
-            },
-            client: crate::http::artifact_client().clone(),
-            asset_object_base_url: Arc::from(ASSET_OBJECT_BASE_URL),
-            #[cfg(feature = "test-support")]
-            test_endpoints: None,
-            install_manifest: Some(manifest),
-            runtime_source: None,
-            processor_mappings_transport: None,
-            acquisition_workers: None,
-            wait_for_concurrent_terminals: false,
-        }
+        Self::new(
+            library_operation,
+            ManagedRuntimeCache::isolated_for_test().expect("isolated downloader runtime cache"),
+        )
+        .with_test_manifest(manifest)
     }
 
     /// Redirect only provider entrypoints; retain real source authentication,
@@ -1653,6 +1723,7 @@ impl Downloader {
             .as_ref()
             .and_then(|client| ExpectedIntegrity::from_mojang(client.size, &client.sha1).size)
             .unwrap_or(0);
+        super::space::require(self.managed_operation().available_bytes(), client_jar_bytes)?;
         plan.contribute_total(client_jar_bytes);
         let log_config_bytes = version
             .logging
@@ -1729,12 +1800,16 @@ impl Downloader {
             acquisition_workers.clone(),
         )
         .await?;
-        let library_source_pool = LibrarySourcePool::new_with_workers(acquisition_workers.clone())?;
+        let checkpoints = &self.managed_runtime_cache().checkpoints;
+        let mut library_source_pool =
+            LibrarySourcePool::new_with_workers(acquisition_workers.clone())?;
+        library_source_pool.checkpoints = checkpoints.clone();
         let prepared_asset_pipeline = if asset_index_source.is_some() {
             Some(
                 prepare_asset_download_pipeline(
                     self.managed_operation(),
                     acquisition_workers.clone(),
+                    checkpoints.clone(),
                 )
                 .await?,
             )
@@ -1783,9 +1858,10 @@ impl Downloader {
             ));
         }
 
-        let mut client_pipeline = client_source_spec.spawn(self.client.clone());
+        let mut client_pipeline =
+            client_source_spec.spawn(self.client.clone(), checkpoints.clone());
         let mut log_config_pipeline =
-            log_config_source_spec.map(|spec| spec.spawn(self.client.clone()));
+            log_config_source_spec.map(|spec| spec.spawn(self.client.clone(), checkpoints.clone()));
         let mut asset_pipeline = match (
             prepared_asset_pipeline,
             asset_index_source,
@@ -1827,26 +1903,18 @@ impl Downloader {
         let mut library_proofs = Vec::with_capacity(total_library_jobs as usize);
         let mut library_sources = Vec::with_capacity(total_library_jobs as usize);
         let mut library_downloads =
-            futures_util::stream::iter(library_jobs.into_iter().zip(library_contributions).map(
-                |(classified, contribution)| {
-                    let client = self.client.clone();
-                    let fact_tx = fact_tx.cloned();
-                    let source_pool = library_source_pool.clone();
-                    let cache_admission = library_cache_admission.clone();
-                    async move {
-                        let acquisition = acquire_retained_classified_library(
-                            &client,
-                            classified,
-                            &cache_admission,
-                            &source_pool,
-                            fact_tx.as_ref(),
-                        )
-                        .await?;
-                        Ok::<_, DownloadError>((acquisition, contribution))
-                    }
-                },
-            ))
-            .buffer_unordered(library_download_concurrency());
+            futures_util::stream::iter(library_jobs.into_iter().zip(library_contributions))
+                .map(|(job, contribution)| {
+                    acquire_retained_classified_library(
+                        &self.client,
+                        job,
+                        &library_cache_admission,
+                        &library_source_pool,
+                        fact_tx,
+                    )
+                    .map(move |result| result.map(|source| (source, contribution)))
+                })
+                .buffer_unordered(LIBRARY_JOBS);
 
         enum LaneEvent {
             Client(Result<AuthenticatedSelectedArtifactSource, DownloadError>),
@@ -3537,7 +3605,7 @@ async fn publish_managed_install_publication_seed_owned(
         publish_managed_projection_sequence(
             lease,
             &seed.authority,
-            seed.asset_sources.retained_replay().into_sources(),
+            &seed.asset_sources,
             seed.library_sources
                 .iter()
                 .map(RetainedLibraryComponentSource::retained_replay)
@@ -3561,7 +3629,7 @@ async fn publish_managed_install_publication_seed_owned(
                 ManagedInstallPublicationRecovery::new(seed, publication),
             ))
         }
-        Err(error) => Err(managed_projection_sequence_install_error(error.component())),
+        Err(ManagedProjectionSequenceError::Failed(error)) => Err(error),
     }
 }
 
@@ -3571,44 +3639,52 @@ enum ManagedProjectionSequenceOutcome {
 }
 
 enum ManagedProjectionSequenceError {
-    Projection(ManagedKnownGoodComponent),
-    Component(ManagedKnownGoodComponent),
-    VersionBundle,
+    Failed(DownloadError),
     Indeterminate(ComponentPublicationRecovery),
 }
 
 impl ManagedProjectionSequenceError {
-    fn component(&self) -> ManagedKnownGoodComponent {
-        match self {
-            Self::Projection(component) | Self::Component(component) => *component,
-            Self::VersionBundle => ManagedKnownGoodComponent::VersionBundle,
-            Self::Indeterminate(_) => ManagedKnownGoodComponent::VersionBundle,
+    fn failed(component: ManagedKnownGoodComponent) -> Self {
+        Self::Failed(managed_projection_sequence_install_error(component))
+    }
+
+    fn publication(component: ManagedKnownGoodComponent, error: ComponentLifecycleError) -> Self {
+        use crate::managed::component::lifecycle::PrepareComponentIntentError;
+        if let ComponentLifecycleError::Prepare(PrepareComponentIntentError::Filesystem(
+            crate::loaders::LoaderError::Io(error),
+        )) = error
+            && crate::download::is_storage_full(error.kind())
+        {
+            return Self::Failed(error.into());
         }
+        Self::failed(component)
     }
 }
 
 async fn publish_managed_projection_sequence(
     lease: ManagedRootPublicationLease,
     authority: &PendingKnownGoodInstallAuthority,
-    asset_sources: Vec<RetainedAssetComponentSource>,
+    asset_sources: &RetainedAssetSourceSet,
     library_sources: Vec<RetainedLibraryComponentSource>,
     version_bundle_source: AuthenticatedVersionBundleSource,
 ) -> Result<ManagedProjectionSequenceOutcome, ManagedProjectionSequenceError> {
     let assets = authority
         .component_projection(ManagedKnownGoodComponent::Assets)
-        .map_err(|_| {
-            ManagedProjectionSequenceError::Projection(ManagedKnownGoodComponent::Assets)
-        })?;
-    let assets = publish_managed_component_effect(
-        lease,
-        assets,
-        ManagedComponentKind::Assets,
-        asset_sources,
-    )
-    .await;
-    let lease = match assets
-        .map_err(|_| ManagedProjectionSequenceError::Component(ManagedKnownGoodComponent::Assets))?
-    {
+        .map_err(|_| ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::Assets))?;
+    let assets = if let Some(stage) = &asset_sources.stage {
+        stage.clone().publish(lease, assets).await
+    } else {
+        publish_managed_component_effect(
+            lease,
+            assets,
+            ManagedComponentKind::Assets,
+            asset_sources.retained_replay(),
+        )
+        .await
+    };
+    let lease = match assets.map_err(|error| {
+        ManagedProjectionSequenceError::publication(ManagedKnownGoodComponent::Assets, error)
+    })? {
         ManagedComponentLifecycleOutcome::Committed(receipt) => receipt.into_lease(),
         ManagedComponentLifecycleOutcome::RolledBack => {
             return Ok(ManagedProjectionSequenceOutcome::RolledBack(
@@ -3619,7 +3695,7 @@ async fn publish_managed_projection_sequence(
     let libraries = authority
         .component_projection(ManagedKnownGoodComponent::Libraries)
         .map_err(|_| {
-            ManagedProjectionSequenceError::Projection(ManagedKnownGoodComponent::Libraries)
+            ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::Libraries)
         })?;
     let libraries = publish_managed_component_effect(
         lease,
@@ -3628,8 +3704,8 @@ async fn publish_managed_projection_sequence(
         library_sources,
     )
     .await;
-    let lease = match libraries.map_err(|_| {
-        ManagedProjectionSequenceError::Component(ManagedKnownGoodComponent::Libraries)
+    let lease = match libraries.map_err(|error| {
+        ManagedProjectionSequenceError::publication(ManagedKnownGoodComponent::Libraries, error)
     })? {
         ManagedComponentLifecycleOutcome::Committed(receipt) => receipt.into_lease(),
         ManagedComponentLifecycleOutcome::RolledBack => {
@@ -3639,7 +3715,7 @@ async fn publish_managed_projection_sequence(
         }
     };
     let projection_error =
-        || ManagedProjectionSequenceError::Projection(ManagedKnownGoodComponent::VersionBundle);
+        || ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::VersionBundle);
     let activation_contract = authority
         .activation_contract_id()
         .map_err(|_| projection_error())?
@@ -3663,7 +3739,10 @@ async fn publish_managed_projection_sequence(
         Err(ComponentLifecycleError::Indeterminate(recovery)) => {
             Err(ManagedProjectionSequenceError::Indeterminate(recovery))
         }
-        Err(_) => Err(ManagedProjectionSequenceError::VersionBundle),
+        Err(error) => Err(ManagedProjectionSequenceError::publication(
+            ManagedKnownGoodComponent::VersionBundle,
+            error,
+        )),
     }
 }
 
@@ -4298,24 +4377,19 @@ mod tests {
     }
 
     #[test]
-    fn asset_cache_mapping_preserves_cancellation_and_task_failure() {
+    fn cache_mapping_preserves_cancellation_and_task_failure() {
+        use crate::managed::component::cache::ManagedComponentExactCacheError as CacheError;
         assert!(matches!(
-            asset_cache_error(
-                crate::managed::component::cache::ManagedComponentExactCacheError::Admission
-            ),
+            DownloadError::from(CacheError::Admission),
             DownloadError::Integrity(_)
         ));
         assert!(matches!(
-            asset_cache_error(
-                crate::managed::component::cache::ManagedComponentExactCacheError::Cancelled
-            ),
+            DownloadError::from(CacheError::Cancelled),
             DownloadError::FileOperation(error)
                 if error.kind() == std::io::ErrorKind::Interrupted
         ));
         assert!(matches!(
-            asset_cache_error(
-                crate::managed::component::cache::ManagedComponentExactCacheError::TaskStopped
-            ),
+            DownloadError::from(CacheError::TaskStopped),
             DownloadError::FileOperation(error) if error.kind() == std::io::ErrorKind::Other
         ));
     }

@@ -88,7 +88,7 @@ pub async fn modpack_file_target(
     bytes: Vec<u8>,
 ) -> PackResult<ModpackTarget> {
     let bytes: Arc<[u8]> = bytes.into();
-    let hash = format!("{:x}", Sha512::digest(bytes.as_ref()));
+    let hash = hex::encode(Sha512::digest(bytes.as_ref()));
     let archive = PackArchive::read(bytes.clone())?;
     let published = service
         .identify(std::slice::from_ref(&hash))
@@ -483,7 +483,14 @@ fn remove_stored_archive(
         let revision = file.revision()?;
         let mut reader = file.reader(MAX_PACK_ARCHIVE_BYTES)?;
         let mut digest = Sha256::new();
-        std::io::copy(&mut reader, &mut digest)?;
+        let mut buffer = [0; 8192];
+        loop {
+            let count = std::io::Read::read(&mut reader, &mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            digest.update(&buffer[..count]);
+        }
         reader.finish()?;
         file.validate_revision(&revision)?;
         std::io::Result::Ok(axial_fs::ExpectedFileContent::new(
@@ -767,8 +774,8 @@ mod tests {
         let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"2.0",
             "name":"Private pack","dependencies":{"minecraft":"1.21.4"},"files":[{
                 "path":"resourcepacks/member.zip","downloads":[CDN],"fileSize":MEMBER.len(),
-                "hashes":{"sha1":format!("{:x}", Sha1::digest(MEMBER)),
-                    "sha512":format!("{:x}", Sha512::digest(MEMBER))}}]});
+                "hashes":{"sha1":hex::encode(Sha1::digest(MEMBER)),
+                    "sha512":hex::encode(Sha512::digest(MEMBER))}}]});
         for (path, bytes) in [
             ("modrinth.index.json", serde_json::to_vec(&index).unwrap()),
             ("overrides/config/fixture.txt", b"defaults".to_vec()),

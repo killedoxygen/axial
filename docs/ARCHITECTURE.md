@@ -25,7 +25,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 The [launch selector](../core/app/src/launch/integration.rs) admits exact vanilla releases with managed Java, automatic JVM settings and instance optimization enabled. A loader or custom runtime keeps its own launch path. The installer publishes the bundled bridge with the verified native files. Plain and enhanced launches have separate cache entries and the session retains the same directory receipt through exit.
 
-The selector and the [Java adapter](../runtime/src/Target.java) share one [release table](../runtime/releases.tsv). The launcher checks the client, entry point and Java generation. The adapter binds the drawing API and startup hooks to that release. A class must match its loader, digest and expected edits. All changes stay in memory.
+The selector and the [Java adapter](../runtime/src/Target.java) share one [release table](../runtime/releases.tsv). The launcher checks the client, entry point and Java generation. The [build compiler](../runtime/compiler/Client.java) generates menu drawing adapters from this table. It can rediscover the drawing bindings from verified clients without loading game code. The bridge still connects the game's callbacks at runtime, checking each class against its loader, digest and expected edits. See the [runtime decision](RUNTIME.md) for the remaining migration.
 
 The bridge shortens the initial exit animation after resource loading completes. Only releases that build block-face caches at startup get the registry optimization. Its temporary cache is released before play. The menu draws without taking input.
 

@@ -86,6 +86,36 @@ pub(crate) struct DirectoryHandle {
     enumeration: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
+impl AsRawHandle for DirectoryHandle {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.file.as_raw_handle()
+    }
+}
+
+pub(crate) fn available_bytes(handle: &impl AsRawHandle) -> Option<u64> {
+    use ntapi::ntioapi::{
+        FILE_FS_SIZE_INFORMATION, FileFsSizeInformation, IO_STATUS_BLOCK,
+        NtQueryVolumeInformationFile,
+    };
+    // Directory handles are synchronous. Both outputs live through the query.
+    let mut status = unsafe { std::mem::zeroed::<IO_STATUS_BLOCK>() };
+    let mut size = unsafe { std::mem::zeroed::<FILE_FS_SIZE_INFORMATION>() };
+    let result = unsafe {
+        NtQueryVolumeInformationFile(
+            handle.as_raw_handle().cast(),
+            &mut status,
+            std::ptr::addr_of_mut!(size).cast(),
+            size_of::<FILE_FS_SIZE_INFORMATION>() as u32,
+            FileFsSizeInformation,
+        )
+    };
+    nt_status_result(result).ok()?;
+    u64::try_from(unsafe { *size.AvailableAllocationUnits.QuadPart() })
+        .ok()?
+        .checked_mul(u64::from(size.SectorsPerAllocationUnit))?
+        .checked_mul(u64::from(size.BytesPerSector))
+}
+
 impl DirectoryHandle {
     fn new(file: File) -> Self {
         Self {

@@ -220,12 +220,19 @@ impl Body {
     }
 
     pub async fn bytes(self) -> Result<Vec<u8>, FetchError> {
-        self.collect(|_| {}).await
+        let mut bytes = Vec::new();
+        self.collect_into(&mut bytes, |_, _| {}).await?;
+        Ok(bytes)
     }
 
-    async fn collect(mut self, mut observe: impl FnMut(&[u8])) -> Result<Vec<u8>, FetchError> {
-        let mut bytes = Vec::new();
-        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+    async fn collect_into(
+        mut self,
+        bytes: &mut Vec<u8>,
+        mut observe: impl FnMut(&[u8], &[u8]),
+    ) -> Result<(), FetchError> {
+        let limit = bytes
+            .len()
+            .saturating_add(usize::try_from(self.limit).unwrap_or(usize::MAX));
         // Cap both the initial hint from the server and geometric growth within the caller's budget.
         let hint = self.declared.unwrap_or(0).min(1 << 20) as usize;
         while let Some(chunk) = self.chunk().await? {
@@ -245,10 +252,10 @@ impl Body {
                     .try_reserve_exact(capacity - bytes.len())
                     .map_err(|_| FetchError::Allocation)?;
             }
-            observe(chunk);
             bytes.extend_from_slice(chunk);
+            observe(chunk, bytes);
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
@@ -265,6 +272,7 @@ pub struct Expected {
 
 #[derive(Debug)]
 pub struct Fetched {
+    pub transferred: u64,
     pub bytes: Vec<u8>,
     pub sha1: [u8; 20],
 }
@@ -276,20 +284,173 @@ pub async fn fetch_once(
     limit: u64,
     expected: Expected,
 ) -> Result<Fetched, FetchError> {
+    fetch_into(client, url, limit, expected, &mut Vec::new()).await
+}
+
+/// A prefix is private to one authenticated source and its retry budget.
+pub(crate) async fn fetch_into(
+    client: &reqwest::Client,
+    url: &str,
+    limit: u64,
+    expected: Expected,
+    prefix: &mut Vec<u8>,
+) -> Result<Fetched, FetchError> {
+    fetch_progress(client, url, limit, expected, prefix, None).await
+}
+
+pub(crate) fn exact_suffix(response: &reqwest::Response, offset: u64, size: u64) -> bool {
+    use reqwest::header::{CONTENT_ENCODING, CONTENT_RANGE};
+    if offset >= size || response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return false;
+    }
+    let wanted = format!("bytes {offset}-{}/{size}", size - 1);
+    let mut ranges = response.headers().get_all(CONTENT_RANGE).iter();
+    ranges.next().is_some_and(|value| value == wanted.as_str())
+        && ranges.next().is_none()
+        && !response.headers().contains_key(CONTENT_ENCODING)
+        && response.content_length() == Some(size - offset)
+}
+
+pub(crate) async fn fetch_progress(
+    client: &reqwest::Client,
+    url: &str,
+    limit: u64,
+    expected: Expected,
+    prefix: &mut Vec<u8>,
+    progress: Option<crate::download::checkpoints::Progress<'_>>,
+) -> Result<Fetched, FetchError> {
+    use crate::download::checkpoints::BLOCK;
+    use reqwest::header::{ACCEPT_ENCODING, RANGE};
     if let Some(size) = expected.size.filter(|size| *size > limit) {
         return Err(FetchError::TooLarge {
             limit,
             observed: size,
         });
     }
-    let mut hasher = Sha1::new();
-    let bytes = send(client.get(url), limit)
-        .await?
-        .collect(|chunk| hasher.update(chunk))
-        .await?;
-    let sha1 = hasher.finalize().into();
-    expected.verify(bytes.len() as u64, sha1)?;
-    Ok(Fetched { bytes, sha1 })
+    let mut from_cache = false;
+    let mut saved = prefix.len() / BLOCK * BLOCK;
+    if prefix.is_empty()
+        && let Some(bytes) = progress.and_then(|cache| cache.take_draft())
+    {
+        *prefix = bytes;
+        from_cache = true;
+    } else if prefix.is_empty()
+        && let Some(cache) = progress
+        && let Some(size) = expected.size.and_then(|size| usize::try_from(size).ok())
+    {
+        while let Some(block) = cache.read(prefix.len() as u64).await {
+            if prefix.is_empty() && prefix.try_reserve_exact(size).is_err() {
+                break;
+            }
+            prefix.extend_from_slice(&block);
+            saved = prefix.len();
+            from_cache = true;
+        }
+    }
+    if from_cache && Some(prefix.len() as u64) == expected.size {
+        let sha1 = Sha1::digest(&*prefix).into();
+        if expected.verify(prefix.len() as u64, sha1).is_ok() {
+            return Ok(Fetched {
+                transferred: 0,
+                bytes: std::mem::take(prefix),
+                sha1,
+            });
+        }
+        prefix.clear();
+    }
+    loop {
+        let offset = prefix.len() as u64;
+        let resume = expected
+            .size
+            .filter(|&size| expected.sha1.is_some() && offset >= 256 * 1024 && offset < size);
+        let mut request = client.get(url);
+        if resume.is_some() {
+            request = request
+                .header(RANGE, format!("bytes={offset}-"))
+                .header(ACCEPT_ENCODING, "identity");
+        }
+        let response = request.send().await.map_err(request_error)?;
+        let remaining = if let Some(size) = resume
+            && response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            if !exact_suffix(&response, offset, size) {
+                prefix.clear();
+                if from_cache {
+                    from_cache = false;
+                    continue;
+                }
+                return Err(FetchError::Incomplete);
+            }
+            size - offset
+        } else {
+            prefix.clear();
+            // A proxy can reject a Range header even when ordinary GET works.
+            if from_cache
+                && resume.is_some()
+                && matches!(response.status().as_u16(), 400 | 405 | 412 | 416 | 501)
+            {
+                from_cache = false;
+                continue;
+            }
+            if resume.is_some() && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                return Err(FetchError::Incomplete);
+            }
+            limit
+        };
+        let body = admit(response, remaining)?;
+        let mut hasher = Sha1::new();
+        hasher.update(&*prefix);
+        let resumed = !prefix.is_empty();
+        saved = saved.min(prefix.len());
+        // The private asset tree is itself a resumable cache. Only duplicate
+        // partial blocks for long transfers or when a transfer breaks.
+        let started = std::time::Instant::now();
+        let checkpoint = |bytes: &[u8], saved: &mut usize| {
+            if let Some(cache) = progress {
+                while *saved + BLOCK <= bytes.len()
+                    && Some((*saved + BLOCK) as u64) != expected.size
+                {
+                    cache.save(*saved as u64, &bytes[*saved..*saved + BLOCK]);
+                    *saved += BLOCK;
+                    // Feed the RAM prefix to the confirmed install gradually.
+                    if *saved < offset as usize {
+                        break;
+                    }
+                }
+            }
+        };
+        let staged = progress.is_some_and(|cache| cache.staging);
+        if let Err(error) = body
+            .collect_into(prefix, |chunk, bytes| {
+                hasher.update(chunk);
+                if !staged || started.elapsed().as_millis() >= 500 {
+                    checkpoint(bytes, &mut saved);
+                }
+            })
+            .await
+        {
+            checkpoint(prefix, &mut saved);
+            return Err(error);
+        }
+        let sha1 = hasher.finalize().into();
+        if let Err(error) = expected.verify(prefix.len() as u64, sha1) {
+            prefix.clear();
+            if resumed && from_cache {
+                // One fresh GET replaces the bad prefix for subsequent attempts.
+                from_cache = false;
+                continue;
+            }
+            return Err(error);
+        }
+        if let Some(cache) = progress.filter(|cache| !cache.staging) {
+            cache.save(saved as u64, &prefix[saved..]);
+        }
+        return Ok(Fetched {
+            transferred: prefix.len() as u64 - if resumed { offset } else { 0 },
+            bytes: std::mem::take(prefix),
+            sha1,
+        });
+    }
 }
 
 impl Expected {
@@ -329,9 +490,32 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,
 {
+    retry_with_state(
+        delays,
+        (),
+        |()| {
+            let request = attempt();
+            async move { ((), request.await) }
+        },
+        retryable,
+    )
+    .await
+}
+
+pub(crate) async fn retry_with_state<S, T, E, Fut>(
+    delays: &[Duration],
+    mut state: S,
+    mut attempt: impl FnMut(S) -> Fut,
+    retryable: impl Fn(&E) -> bool,
+) -> Result<T, E>
+where
+    Fut: Future<Output = (S, Result<T, E>)>,
+{
     let mut delays = delays.iter();
     loop {
-        match attempt().await {
+        let (next, result) = attempt(state).await;
+        state = next;
+        match result {
             Err(error) if retryable(&error) => match delays.next() {
                 Some(delay) => tokio::time::sleep(*delay).await,
                 None => return Err(error),
@@ -462,6 +646,80 @@ mod tests {
 
     fn digest(bytes: &[u8]) -> [u8; 20] {
         Sha1::digest(bytes).into()
+    }
+
+    #[tokio::test]
+    async fn interrupted_artifact_uses_only_an_exact_authenticated_suffix() {
+        let prefix = vec![b'a'; 256 * 1024];
+        let mut complete = prefix.clone();
+        complete.extend_from_slice(b"end");
+        let size = complete.len() as u64;
+        let expected = Expected {
+            size: Some(size),
+            sha1: Some(digest(&complete)),
+        };
+        let suffix = "bytes 262144-262146/262147";
+        for (response_bytes, valid) in [
+            (
+                response("206 Partial Content", &[("Content-Range", suffix)], b"end"),
+                true,
+            ),
+            (response("200 OK", &[], &complete), true),
+            (
+                response("206 Partial Content", &[("Content-Range", suffix)], b"bad"),
+                false,
+            ),
+            (
+                response(
+                    "206 Partial Content",
+                    &[("Content-Range", "bytes 0-2/262147")],
+                    b"end",
+                ),
+                false,
+            ),
+            (
+                response(
+                    "206 Partial Content",
+                    &[("Content-Range", suffix), ("Content-Range", suffix)],
+                    b"end",
+                ),
+                false,
+            ),
+        ] {
+            let server = serve(vec![
+                response("200 OK", &[("Content-Length", "262147")], &prefix),
+                response_bytes,
+            ])
+            .await;
+            let url = server.url("/file");
+            let url = &url;
+            let result = retry_with_state(
+                &[Duration::ZERO],
+                Vec::new(),
+                |mut retained| async move {
+                    let result =
+                        fetch_into(loopback_client(), url, size, expected, &mut retained).await;
+                    (retained, result)
+                },
+                FetchError::is_retryable,
+            )
+            .await;
+            let requests = server.finish();
+            assert_eq!(requests.len(), 2);
+            assert!(
+                requests[1]
+                    .to_ascii_lowercase()
+                    .contains("range: bytes=262144-")
+            );
+            if valid {
+                assert_eq!(result.unwrap().bytes, complete);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(FetchError::Incomplete | FetchError::DigestMismatch { .. })
+                ));
+            }
+        }
     }
 
     #[test]

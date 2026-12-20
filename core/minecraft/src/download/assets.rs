@@ -1,5 +1,5 @@
 use super::asset_source::{AssetSourcePool, RetainedAssetSourceSet};
-use super::client::asset_download_concurrency;
+use super::client::MAX_REQUESTS;
 use super::facts::selected_download_source_label;
 use super::libraries::decode_sha1;
 use super::model::{
@@ -8,20 +8,17 @@ use super::model::{
 };
 use super::plan::{TransferPlan, TransferPlanContribution};
 use super::transfer::{
-    AuthenticatedSelectedArtifactSource, SelectedArtifactSourceRequest,
-    acquire_authenticated_selected_artifact_source,
+    AuthenticatedSelectedArtifactSource, SelectedArtifactSourceRequest, acquire_resumable_source,
 };
 use crate::asset_index::{LegacyAssetLayout, LegacyAssets, parse_asset_index};
 use crate::known_good::{MAX_TIER2_AGGREGATE_BYTES, MAX_TIER2_ARTIFACT_BYTES, MAX_TIER2_ENTRIES};
 use crate::loaders::types::LoaderError;
-use crate::managed::blocking::{ManagedBlockingTaskError, ManagedBlockingWorkers};
-use crate::managed::component::cache::{
-    ManagedComponentExactCache, ManagedComponentExactCacheError,
-};
+use crate::managed::blocking::ManagedBlockingWorkers;
+use crate::managed::component::cache::ManagedComponentExactCache;
 use crate::managed::component::table::ManagedComponentKind;
 use crate::managed::fs::{ManagedDir, ManagedLibraryOperation};
 use crate::portable_path::{PortableFileName, PortableRelativePath};
-use axial_resource::PhysicalIoClass;
+use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::io;
@@ -29,7 +26,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 pub(crate) const ASSET_OBJECT_BASE_URL: &str = "https://resources.download.minecraft.net";
-const ASSET_TREE_IO_SCRATCH_BYTES: u64 = 64 * 1024;
+pub(super) const ASSET_TREE_IO_SCRATCH_BYTES: u64 = 64 * 1024;
 
 pub(super) struct AssetDownloadPipeline {
     task: Option<tokio::task::JoinHandle<Result<RetainedAssetsAcquisition, DownloadError>>>,
@@ -113,15 +110,20 @@ impl<'a, F> AssetSourceAcquisitionRequest<'a, F> {
 pub(super) async fn prepare_asset_download_pipeline(
     library_root: &crate::managed::fs::ManagedLibraryOperation,
     workers: ManagedBlockingWorkers,
+    checkpoints: super::checkpoints::Checkpoints,
 ) -> Result<PreparedAssetDownloadPipeline, DownloadError> {
-    let source_pool = AssetSourcePool::new_with_workers(workers.clone())?;
-    let cache = ManagedComponentExactCache::bind_with_workers(
-        library_root,
+    let mut source_pool = AssetSourcePool::new_with_workers(workers.clone())?;
+    source_pool.checkpoints = checkpoints;
+    let root = library_root
+        .managed_directory()
+        .map_err(managed_asset_error)?;
+    let cache = ManagedComponentExactCache::bind_guarded_with_workers(
+        root.clone(),
         ManagedComponentKind::Assets,
         workers,
     )
-    .await
-    .map_err(asset_cache_error)?;
+    .await?;
+    source_pool.root = cache.root_missing().then_some(root);
     Ok(PreparedAssetDownloadPipeline { source_pool, cache })
 }
 
@@ -259,7 +261,7 @@ where
                     },
                 mut send,
             },
-        source_pool,
+        mut source_pool,
         cache,
     } = request;
     source_pool.ensure_active()?;
@@ -270,55 +272,77 @@ where
             "authenticated asset index identity is invalid".to_string(),
         ));
     }
-    let index =
-        parse_asset_index(asset_index_source.bytes()).map_err(DownloadError::ParseVersion)?;
-    let jobs = unique_asset_object_jobs(
-        asset_index_source.observed_size(),
-        index
-            .objects
-            .values()
-            .map(|object| (object.hash.as_str(), object.size)),
-    )?;
+    let mut jobs = asset_jobs(&asset_index_source)?;
     let index_path = PortableRelativePath::new(&format!("indexes/{asset_index_id}.json"))
         .map_err(|_| DownloadError::Integrity("asset index path is invalid".to_string()))?;
-    let index_source = source_pool
-        .retain_index(&asset_index_source, index_path)
+    let stage = source_pool
+        .prepare_tree(&jobs, &index_path, &asset_index_source)
         .await?;
+    let mut sources = RetainedAssetSourceSet::new();
+    if let Some(tree) = &stage {
+        let remaining = jobs
+            .iter()
+            .filter(|job| !tree.contains(&job.relative_path))
+            .map(|job| job.expected_size)
+            .sum();
+        super::space::require(tree.available_bytes(), remaining)?;
+        // Mix bulk and latency-bound requests across shards, largest first within each.
+        jobs.sort_by_key(|job| job.expected_sha1[0]);
+        source_pool.checkpoints.staging = true;
+    }
+    sources.stage = stage.clone();
+    if !stage
+        .as_ref()
+        .is_some_and(|tree| tree.contains(&index_path))
+        && let Some(source) = source_pool
+            .retain(stage.clone(), &asset_index_source, index_path, None)
+            .await?
+    {
+        sources.insert(source)?;
+    }
 
-    let object_bytes = jobs.iter().try_fold(0_u64, |total, job| {
-        total.checked_add(job.expected_size).ok_or_else(|| {
-            DownloadError::Integrity("asset object byte budget overflowed".to_string())
-        })
-    })?;
-    contribution.resolve(object_bytes);
+    // Job construction already checked the aggregate byte bound.
+    contribution.resolve(jobs.iter().map(|job| job.expected_size).sum());
     send(progress("assets", 0, jobs.len() as i32, None));
     let total_jobs = jobs.len() as i32;
     let mut completed_jobs = 0;
     let mut asset_downloads = futures_util::stream::iter(jobs.into_iter().map(|job| {
-        let client = client.clone();
-        let fact_tx = fact_tx.clone();
-        let source_pool = source_pool.clone();
-        let cache = cache.clone();
-        let asset_object_base_url = Arc::clone(&asset_object_base_url);
+        let client = stage
+            .as_ref()
+            .and_then(|_| job.pool(&asset_object_base_url))
+            .unwrap_or(&client);
+        let fact_tx = fact_tx.as_ref();
+        let source_pool = &source_pool;
+        let cache = &cache;
+        let stage = stage.clone();
+        let resumed = stage
+            .as_ref()
+            .is_some_and(|tree| tree.contains(&job.relative_path));
+        let asset_object_base_url = asset_object_base_url.as_ref();
         async move {
             source_pool.ensure_active()?;
-            if cache
-                .full_sha1(&job.relative_path, job.expected_size)
-                .await
-                .map_err(asset_cache_error)?
-                == Some(job.expected_sha1)
+            if resumed
+                || cache
+                    .full_sha1(&job.relative_path, job.expected_size)
+                    .await?
+                    == Some(job.expected_sha1)
             {
                 return Ok::<_, DownloadError>((job.expected_size, None));
             }
-            let permit = source_pool.reserve(job.expected_size).await?;
-            let url = format!("{asset_object_base_url}/{}/{}", &job.hash[..2], job.hash);
+            let scratch = if stage.is_some() {
+                ASSET_TREE_IO_SCRATCH_BYTES
+            } else {
+                0
+            };
+            let permit = source_pool.reserve(job.expected_size + scratch).await?;
+            let url = job.url(asset_object_base_url);
             let target = selected_download_source_label(
                 SelectedDownloadArtifactKind::AssetObject,
                 &job.hash,
             );
-            let source =
-                acquire_authenticated_selected_artifact_source(SelectedArtifactSourceRequest {
-                    client: &client,
+            let source = acquire_resumable_source(
+                SelectedArtifactSourceRequest {
+                    client,
                     kind: SelectedDownloadArtifactKind::AssetObject,
                     url: &url,
                     logical_identity: &job.hash,
@@ -329,18 +353,19 @@ where
                         )
                     })?,
                     target: &target,
-                    fact_tx: fact_tx.as_ref(),
-                })
-                .await?;
+                    fact_tx,
+                },
+                &source_pool.checkpoints,
+            )
+            .await?;
             let retained = source_pool
-                .retain_object(source, job.relative_path, permit)
+                .retain(stage, &source, job.relative_path, Some(permit))
                 .await?;
-            Ok((job.expected_size, Some(retained)))
+            Ok((job.expected_size, retained))
         }
     }))
-    .buffer_unordered(asset_download_concurrency());
-    let mut sources = RetainedAssetSourceSet::new();
-    sources.insert(index_source)?;
+    .buffer_unordered(MAX_REQUESTS);
+
     while let Some(result) = asset_downloads.next().await {
         let (bytes, source) = result?;
         if let Some(source) = source {
@@ -390,8 +415,10 @@ pub async fn materialize_virtual_assets(
         let library = library.clone();
         workers
             .run_physical(
-                PhysicalIoClass::Heavy,
-                ASSET_TREE_IO_SCRATCH_BYTES,
+                PhysicalWorkRequest::background(
+                    PhysicalIoClass::Heavy,
+                    ASSET_TREE_IO_SCRATCH_BYTES,
+                ),
                 move |_| {
                     let assets = library
                         .managed_directory()
@@ -407,8 +434,7 @@ pub async fn materialize_virtual_assets(
                     Ok::<_, DownloadError>((objects, tree))
                 },
             )
-            .await
-            .map_err(asset_tree_worker_error)??
+            .await??
     };
     let mut copies = futures_util::stream::iter(jobs.into_values().map(|job| {
         let (objects, tree) = roots.clone();
@@ -416,16 +442,18 @@ pub async fn materialize_virtual_assets(
         async move {
             workers
                 .run_physical(
-                    PhysicalIoClass::Heavy,
-                    ASSET_TREE_IO_SCRATCH_BYTES,
+                    PhysicalWorkRequest::background(
+                        PhysicalIoClass::Heavy,
+                        ASSET_TREE_IO_SCRATCH_BYTES,
+                    ),
                     move |_| materialize_virtual_asset(&objects, &tree, job),
                 )
                 .await
         }
     }))
-    .buffer_unordered(asset_download_concurrency().clamp(1, 4));
+    .buffer_unordered(4);
     while let Some(result) = copies.next().await {
-        result.map_err(asset_tree_worker_error)??;
+        result??;
     }
     Ok(())
 }
@@ -494,17 +522,11 @@ fn materialize_virtual_asset(
     Ok(())
 }
 
-fn managed_asset_error(error: LoaderError) -> DownloadError {
+pub(super) fn managed_asset_error(error: LoaderError) -> DownloadError {
     match error {
         LoaderError::Io(error) => DownloadError::FileOperation(error),
         error => DownloadError::Integrity(error.to_string()),
     }
-}
-
-fn asset_tree_worker_error(error: ManagedBlockingTaskError) -> DownloadError {
-    DownloadError::FileOperation(io::Error::other(format!(
-        "virtual asset task failed: {error:?}"
-    )))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,6 +536,38 @@ pub(super) struct AssetObjectDownloadJob {
     pub(super) expected_size: u64,
     pub(super) expected_sha1: [u8; 20],
     pub(super) expected: ExpectedIntegrity,
+}
+
+pub(super) fn asset_jobs(
+    asset_index_source: &AuthenticatedSelectedArtifactSource,
+) -> Result<Vec<AssetObjectDownloadJob>, DownloadError> {
+    let index =
+        parse_asset_index(asset_index_source.bytes()).map_err(DownloadError::ParseVersion)?;
+    unique_asset_object_jobs(
+        asset_index_source.observed_size(),
+        index
+            .objects
+            .values()
+            .map(|object| (object.hash.as_str(), object.size)),
+    )
+}
+
+impl AssetObjectDownloadJob {
+    // Separate HTTP/2 pools keep bulk responses from delaying small objects.
+    // Both still acquire the same adaptive link and memory permits.
+    pub(super) fn pool(&self, base: &str) -> Option<&'static reqwest::Client> {
+        (base == ASSET_OBJECT_BASE_URL).then(|| {
+            if self.expected_size >= super::checkpoints::BLOCK as u64 {
+                crate::http::client()
+            } else {
+                crate::http::artifact_client()
+            }
+        })
+    }
+
+    pub(super) fn url(&self, base: &str) -> String {
+        format!("{base}/{}/{}", &self.hash[..2], self.hash)
+    }
 }
 
 pub(super) fn unique_asset_object_jobs<'a>(
@@ -596,19 +650,4 @@ pub(super) fn asset_object_hash_prefix(hash: &str) -> Result<&str, DownloadError
         ));
     }
     Ok(&hash[..2])
-}
-
-pub(super) fn asset_cache_error(error: ManagedComponentExactCacheError) -> DownloadError {
-    match error {
-        ManagedComponentExactCacheError::Admission => {
-            DownloadError::Integrity("asset cache admission failed".to_string())
-        }
-        ManagedComponentExactCacheError::Cancelled => DownloadError::FileOperation(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "asset cache admission was cancelled",
-        )),
-        ManagedComponentExactCacheError::TaskStopped => DownloadError::FileOperation(
-            io::Error::other("asset cache admission task stopped unexpectedly"),
-        ),
-    }
 }

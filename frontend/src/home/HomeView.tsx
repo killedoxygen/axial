@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { InstanceFacts, SessionChip } from '../ui/InstanceFacts';
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, Chip } from '../ui/Atoms';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
@@ -9,12 +9,14 @@ import { InstanceTile } from '../ui/InstanceVisual';
 import { Vista, warmVistas } from '../vista/Vista';
 import { instances } from '../instances/state';
 import { fmtRelative } from '../ui/format';
-import { launchGame } from '../launch/controller';
+import { recentDestinations } from '../launch/api';
+import type { QuickPlay } from '../generated/QuickPlay';
+import { launchGame, quickPlay, warmGame } from '../launch/controller';
 import { navigate, openCreate } from '../app/route';
 import { config } from '../settings/state';
 import { launchSessions, launchState } from '../launch/state';
 import { instanceInstallStatus } from '../install/status';
-import { openInstanceContextMenu } from '../instances/detail/instance-menu';
+import { joinServer, openInstanceContextMenu } from '../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 
 const GAP = 28;
@@ -39,6 +41,52 @@ export async function warmHome(): Promise<void> {
   if (instances.value.length) await warmVistas();
 }
 
+function PlayButton({ instanceId }: { instanceId: string }): JSX.Element {
+  return (
+    <Button
+      size="lg"
+      icon="play"
+      sound="launchPress"
+      busy={launchState.value.status === 'preparing'}
+      onClick={() => void launchGame(instanceId)}
+    >
+      Play
+    </Button>
+  );
+}
+
+function Destinations({ inst }: { inst: EnrichedInstance }): JSX.Element {
+  const [targets, setTargets] = useState<QuickPlay[]>([]);
+  useEffect(() => {
+    let current = true;
+    void recentDestinations(inst.id, inst.version_id)
+      .then((items) => {
+        if (current) setTargets(items);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [inst.id, inst.version_id, inst.revision]);
+  return (
+    <>
+      {targets.map((target) => (
+        <Button
+          key={target.kind}
+          size="lg"
+          variant="secondary"
+          title={target.kind === 'world' ? target.name : target.address}
+          sound="launchPress"
+          disabled={launchState.value.status === 'preparing'}
+          onClick={() => void quickPlay(inst, target)}
+        >
+          {target.kind === 'world' ? 'Continue world' : 'Rejoin server'}
+        </Button>
+      ))}
+    </>
+  );
+}
+
 /** The last-played instance: its name as display type, its facts, and the way in. */
 function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const session = launchSessions.value[inst.id];
@@ -46,6 +94,8 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const action = inst.launch_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
   const canPlay = action.launchable && !session && !install.installing;
+  const warmId = canPlay && !Object.keys(launchSessions.value).length ? inst.id : undefined;
+  useEffect(() => warmGame(warmId), [warmId, inst.version_id, inst.revision]);
   // Just after an install the instance is still as it was before it; it stays busy until it is re-read.
   const busy = install.installing || (install.settling && !action.launchable);
   return (
@@ -68,15 +118,15 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
       <div class="cp-home-actions">
         {canPlay ? (
           <>
-            <Button
-              size="lg"
-              icon="play"
-              sound="launchPress"
-              busy={launchState.value.status === 'preparing'}
-              onClick={() => void launchGame(inst.id)}
-            >
-              Play
-            </Button>
+            <PlayButton instanceId={inst.id} />
+            {action.quick_play && (
+              <Destinations key={JSON.stringify([inst.id, inst.version_id, inst.revision])} inst={inst} />
+            )}
+            {action.quick_play && (
+              <Button size="lg" variant="secondary" onClick={() => void joinServer(inst)}>
+                Join server
+              </Button>
+            )}
             <Button size="lg" variant="secondary" onClick={open}>
               Open
             </Button>

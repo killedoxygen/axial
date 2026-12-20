@@ -11,7 +11,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-/** Compare the ordered outline, collision and face boxes across every registered wall state. */
+/** Compare every static collision cache and the ordered boxes of each wall shape. */
 public final class Walls {
     private static final ByteBuffer coordinates = ByteBuffer.allocate(6 * Double.BYTES);
 
@@ -22,8 +22,20 @@ public final class Walls {
         var world = EmptyBlockGetter.INSTANCE;
         var pos = BlockPos.ZERO;
         var unique = new IdentityHashMap<VoxelShape, Boolean>();
+        var caches = new IdentityHashMap<Object, Boolean>();
+        var field = net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase.class.getDeclaredField("cache");
+        field.setAccessible(true);
+        int cached = 0;
         int count = 0;
         for (var state : Block.BLOCK_STATE_REGISTRY) {
+            var cache = field.get(state);
+            if (cache != null) {
+                cached++;
+                caches.put(cache, true);
+                boxes(state.getCollisionShape(world, pos), digest);
+                digest.update((byte) (state.hasLargeCollisionShape() ? 1 : 0));
+                digest.update((byte) (state.isCollisionShapeFullBlock(world, pos) ? 1 : 0));
+            }
             if (!(state.getBlock() instanceof WallBlock)) continue;
             count++;
             for (var shape : new VoxelShape[]{state.getShape(world, pos), state.getCollisionShape(world, pos)}) {
@@ -33,8 +45,11 @@ public final class Walls {
             }
         }
         if (count == 0) throw new AssertionError("Missing wall states");
-        if (args.length > 1 && args[1].equals("enhanced") && unique.size() > 2 * 162)
-            throw new AssertionError("Wall shapes were rebuilt for each material");
+        if (args.length > 1 && args[1].equals("enhanced")) {
+            if (unique.size() > 2 * 162) throw new AssertionError("Wall shapes were rebuilt for each material");
+            if (caches.size() >= cached) throw new AssertionError("No static collision caches reused");
+        }
+        console.println("Caches " + cached + " " + caches.size());
         console.println("Walls " + count + " " + HexFormat.of().formatHex(digest.digest()));
     }
 

@@ -1,4 +1,4 @@
-import { request, send } from '../platform/transport';
+import { isApiError, request, send } from '../platform/transport';
 import type { CreateInstanceRequest } from '../generated/CreateInstanceRequest';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
@@ -12,6 +12,16 @@ export function createView(source: string): Promise<CreateView> {
 export function loaderBuilds(source: string, minecraftVersion: string): Promise<CreateLoaderBuildsView> {
   const query = new URLSearchParams({ source, minecraft_version: minecraftVersion });
   return request('GET', `/instances/create-view/loader-builds?${query}`);
+}
+
+/** The request lifetime is the lifetime of the speculative download. */
+export async function prepareDownloads(version: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    await request('POST', '/install/prepare', version, signal);
+  } catch (error) {
+    return isApiError(error) && error.status === 507;
+  }
+  return false;
 }
 
 export function createInstance(body: CreateInstanceRequest): Promise<CreateInstanceResponse> {

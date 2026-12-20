@@ -1,3 +1,4 @@
+import { onGameplayIdle } from '../ui/use-now';
 import { getContentDetail } from '../content/api';
 import type { ContentDetail } from '../generated/ContentDetail';
 
@@ -29,6 +30,7 @@ export interface DetailCacheOptions {
 }
 
 export interface DetailCache<T> {
+  setIdle: (idle: boolean) => void;
   cached: (key: string) => T | undefined;
   load: (key: string) => Promise<T>;
   schedulePrefetch: (key: string, delayMs?: number) => () => void;
@@ -50,6 +52,17 @@ export function createDetailCache<T>(
   const prefetchJobs = new Map<string, PrefetchJob>();
   const prefetchQueue: PrefetchJob[] = [];
   let activePrefetches = 0;
+  let idle = false;
+  const setIdle = (next: boolean): void => {
+    idle = next;
+    if (!idle) return;
+    entries.clear();
+    for (const job of prefetchJobs.values()) {
+      if (job.timer) clearTimeout(job.timer);
+    }
+    prefetchJobs.clear();
+    prefetchQueue.length = 0;
+  };
 
   const entry = (key: string, touch: boolean): CacheEntry<T> | undefined => {
     const hit = entries.get(key);
@@ -100,7 +113,7 @@ export function createDetailCache<T>(
 
     const tracked = request
       .then((value) => {
-        store(key, value);
+        if (!idle) store(key, value);
         return value;
       })
       .finally(() => {
@@ -156,7 +169,7 @@ export function createDetailCache<T>(
   };
 
   const schedulePrefetch = (key: string, delayMs = 0): (() => void) => {
-    if (!key || isFresh(key)) return () => {};
+    if (idle || !key || isFresh(key)) return () => {};
 
     const listener = Symbol(key);
     let job = prefetchJobs.get(key);
@@ -191,10 +204,11 @@ export function createDetailCache<T>(
     };
   };
 
-  return { cached, load, schedulePrefetch };
+  return { cached, load, schedulePrefetch, setIdle };
 }
 
 const contentDetailCache = createDetailCache(getContentDetail);
+onGameplayIdle(contentDetailCache.setIdle);
 
 export function cachedDetail(canonicalId: string): ContentDetail | undefined {
   return contentDetailCache.cached(canonicalId);

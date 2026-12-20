@@ -1,5 +1,1 @@
    size_t MetaspaceSize                            = 134217728                                 {product} {command line}
-     intx Tier4BackEdgeThreshold                   = 120000                                    {product} {command line}
-     intx Tier4CompileThreshold                    = 30000                                     {product} {command line}
-     intx Tier4InvocationThreshold                 = 15000                                     {product} {command line}
-     intx Tier4MinInvocationThreshold              = 1800                                      {product} {command line}

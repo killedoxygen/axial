@@ -220,10 +220,13 @@ function StatusPill(): JSX.Element | null {
   const [bodyWidth, setBodyWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     const el = swapRef.current;
-    if (!el) return;
-    const measure = (): void => setBodyWidth(el.getBoundingClientRect().width);
-    measure();
-    const ro = new ResizeObserver(() => measure());
+    if (!el) {
+      setBodyWidth(null);
+      return;
+    }
+    const ro = new ResizeObserver(([entry]) => {
+      if (entry?.target === swapRef.current) setBodyWidth(entry.contentRect.width);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [glyph]);

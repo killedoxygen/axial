@@ -12,22 +12,20 @@ use crate::loaders::types::LoaderError;
 #[cfg(test)]
 use crate::managed::blocking::ManagedBlockingAttemptGuard;
 use crate::managed::blocking::{
-    ManagedBlockingCheckpoint, ManagedBlockingTaskError, ManagedBlockingWorkers,
-    ManagedCancellation,
+    ManagedBlockingCheckpoint, ManagedBlockingWorkers, ManagedCancellation,
 };
-use crate::managed::component::cache::{
-    ManagedBoundedReaderOutcome, ManagedComponentExactCache, ManagedComponentExactCacheError,
-};
-use crate::managed::component::lifecycle::{
-    ComponentPublicationSourceIdentity, RetainedComponentPublicationSource,
-    StagedComponentPublicationSource,
-};
+use crate::managed::component::cache::{ManagedBoundedReaderOutcome, ManagedComponentExactCache};
+use crate::managed::component::lifecycle::RetainedComponentPublicationSource;
+#[cfg(test)]
+use crate::managed::component::lifecycle::StagedComponentPublicationSource;
 use crate::managed::component::source_spool::{
     RetainedComponentSourceAllocation, RetainedComponentSourceAppendError,
-    RetainedComponentSourceReader, RetainedComponentSourceSpool, RetainedComponentSourceSpoolError,
+    RetainedComponentSourceReader, RetainedComponentSourceSpool,
 };
 use crate::managed::component::table::ManagedComponentArtifactKind;
+#[cfg(test)]
 use crate::managed::fs::ManagedDir;
+#[cfg(test)]
 use crate::managed::publication::ManagedPublicationLifetimeGuard;
 use crate::portable_path::PortableRelativePath;
 use axial_resource::{PhysicalScratchPermit, PhysicalWorkOwner, process_physical_work};
@@ -56,6 +54,7 @@ const ZIP_MAX_COMMENT_BYTES: usize = u16::MAX as usize;
 
 #[derive(Clone)]
 pub(crate) struct LibrarySourcePool {
+    pub(super) checkpoints: super::checkpoints::Checkpoints,
     acquisition_permits: Arc<Semaphore>,
     physical: PhysicalWorkOwner,
     spool: Arc<RetainedComponentSourceSpool>,
@@ -78,17 +77,15 @@ impl LibrarySourcePool {
     ) -> Result<Self, DownloadError> {
         Ok(Self {
             acquisition_permits: Arc::new(Semaphore::new(LIBRARY_SOURCE_BUDGET_UNITS as usize)),
+            checkpoints: Default::default(),
             physical: process_physical_work(),
-            spool: RetainedComponentSourceSpool::new(retained_bytes)
-                .map_err(retained_spool_download_error)?,
+            spool: RetainedComponentSourceSpool::new(retained_bytes)?,
             workers,
         })
     }
 
     pub(super) fn ensure_active(&self) -> Result<(), DownloadError> {
-        self.workers
-            .ensure_active()
-            .map_err(managed_blocking_download_error)
+        self.workers.ensure_active().map_err(DownloadError::from)
     }
 
     async fn reserve(&self, hard_limit: u64) -> Result<LibrarySourceScratchPermit, DownloadError> {
@@ -124,43 +121,16 @@ impl LibrarySourcePool {
         let spool = Arc::clone(&self.spool);
         let outcome = cache
             .with_bounded_reader(relative_path, observed_size, move |reader, cancellation| {
-                let validation = validate_and_rewind_bounded_jar(reader, cancellation);
-                let outcome = if validation.is_err() && cancellation.is_cancelled() {
-                    ManagedBoundedReaderOutcome::Cancel(Err(managed_blocking_download_error(
-                        ManagedBlockingTaskError::Cancelled,
-                    )))
-                } else if validation.is_err() {
-                    ManagedBoundedReaderOutcome::Cancel(Ok(None))
-                } else {
-                    match spool.append_authenticated(
-                        reader,
-                        observed_size,
-                        observed_sha1,
-                        cancellation,
-                    ) {
-                        Ok(allocation) => ManagedBoundedReaderOutcome::Finish(Ok(Some(allocation))),
-                        Err(RetainedComponentSourceAppendError::Cancelled) => {
-                            ManagedBoundedReaderOutcome::Cancel(Err(
-                                managed_blocking_download_error(
-                                    ManagedBlockingTaskError::Cancelled,
-                                ),
-                            ))
-                        }
-                        Err(RetainedComponentSourceAppendError::SourceRejected) => {
-                            ManagedBoundedReaderOutcome::Cancel(Ok(None))
-                        }
-                        Err(RetainedComponentSourceAppendError::Spool(error)) => {
-                            ManagedBoundedReaderOutcome::Cancel(Err(retained_spool_download_error(
-                                error,
-                            )))
-                        }
+                let _permit = permit;
+                match retain_cached_jar(&spool, reader, observed_size, observed_sha1, cancellation)
+                {
+                    Ok(Some(allocation)) => {
+                        ManagedBoundedReaderOutcome::Finish(Ok(Some(allocation)))
                     }
-                };
-                drop(permit);
-                outcome
+                    result => ManagedBoundedReaderOutcome::Cancel(result),
+                }
             })
-            .await
-            .map_err(exact_cache_download_error)?;
+            .await?;
         outcome.unwrap_or(Ok(None))
     }
 
@@ -178,35 +148,16 @@ impl LibrarySourcePool {
         let spool = Arc::clone(&self.spool);
         self.workers
             .run(move |cancellation| {
-                let validation = validate_and_rewind_bounded_jar(&mut reader, &cancellation);
-                let allocation = if validation.is_err() && cancellation.is_cancelled() {
-                    Err(managed_blocking_download_error(
-                        ManagedBlockingTaskError::Cancelled,
-                    ))
-                } else if validation.is_err() {
-                    Ok(None)
-                } else {
-                    match spool.append_authenticated(
-                        reader,
-                        observed_size,
-                        observed_sha1,
-                        &cancellation,
-                    ) {
-                        Ok(allocation) => Ok(Some(allocation)),
-                        Err(RetainedComponentSourceAppendError::Cancelled) => Err(
-                            managed_blocking_download_error(ManagedBlockingTaskError::Cancelled),
-                        ),
-                        Err(RetainedComponentSourceAppendError::SourceRejected) => Ok(None),
-                        Err(RetainedComponentSourceAppendError::Spool(error)) => {
-                            Err(retained_spool_download_error(error))
-                        }
-                    }
-                };
-                drop(permit);
-                allocation
+                let _permit = permit;
+                retain_cached_jar(
+                    &spool,
+                    &mut reader,
+                    observed_size,
+                    observed_sha1,
+                    &cancellation,
+                )
             })
-            .await
-            .map_err(managed_blocking_download_error)?
+            .await?
     }
 
     #[cfg(test)]
@@ -229,19 +180,7 @@ impl LibrarySourcePool {
                 drop(permit);
                 allocation
             })
-            .await
-            .map_err(managed_blocking_download_error)?
-            .map_err(|error| match error {
-                RetainedComponentSourceAppendError::Cancelled => {
-                    managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
-                }
-                RetainedComponentSourceAppendError::SourceRejected => {
-                    source_integrity_error("changed during retained local source admission")
-                }
-                RetainedComponentSourceAppendError::Spool(error) => {
-                    retained_spool_download_error(error)
-                }
-            })?;
+            .await??;
         Ok(
             RetainedLibraryComponentSource::from_authenticated_local_allocation(
                 allocation,
@@ -271,36 +210,6 @@ struct AcquiredLibrarySource {
     observed_sha1: [u8; 20],
     expected: ExpectedIntegrity,
     provider_url: String,
-}
-
-impl AcquiredLibrarySource {
-    #[cfg(test)]
-    pub(super) fn observed_size(&self) -> u64 {
-        self.observed_size
-    }
-
-    #[cfg(test)]
-    pub(super) fn observed_sha1(&self) -> [u8; 20] {
-        self.observed_sha1
-    }
-
-    #[cfg(test)]
-    pub(super) fn expected(&self) -> &ExpectedIntegrity {
-        &self.expected
-    }
-
-    #[cfg(test)]
-    pub(super) fn relative_path(&self) -> &PortableRelativePath {
-        &self.relative_path
-    }
-
-    #[cfg(test)]
-    pub(super) fn observed_expected(&self) -> ExpectedIntegrity {
-        ExpectedIntegrity {
-            size: Some(self.observed_size),
-            sha1: Some(hex::encode(self.observed_sha1)),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -448,7 +357,7 @@ impl RetainedLibraryComponentStorage {
         match self {
             Self::Aggregate(allocation) => allocation
                 .replay_reader()
-                .map_err(retained_spool_loader_error)
+                .map_err(|error| LoaderError::Io(io::Error::other(error)))
                 .map(RetainedLibrarySourceReader::Aggregate),
             Self::Owned(_) => Err(LoaderError::Verify(
                 "owned local library bytes do not expose replay authority".to_string(),
@@ -460,7 +369,7 @@ impl RetainedLibraryComponentStorage {
         match self {
             Self::Aggregate(allocation) => allocation
                 .into_reader()
-                .map_err(retained_spool_loader_error)
+                .map_err(|error| LoaderError::Io(io::Error::other(error)))
                 .map(RetainedLibrarySourceReader::Aggregate),
             Self::Owned(bytes) => Ok(RetainedLibrarySourceReader::Owned(Cursor::new(bytes))),
         }
@@ -644,35 +553,13 @@ impl RetainedLibraryComponentSource {
         lifetime_guard: ManagedPublicationLifetimeGuard,
         blocking_hook: BlockingValidationHook,
     ) -> Result<StagedComponentPublicationSource, LoaderError> {
-        let Self {
-            storage,
-            relative_path,
-            observed_size,
-            observed_sha1,
-            origin: _,
-            kind,
-            requires_exact_prior: _,
-        } = self;
-        let reader = storage.into_reader()?;
-        let file = staging_bucket
-            .import_authenticated_create_new_with_hook(
-                slot,
-                reader,
-                observed_size,
-                observed_sha1,
-                lifetime_guard,
-                blocking_hook,
-            )
-            .await?;
-        Ok(StagedComponentPublicationSource::new(
-            ComponentPublicationSourceIdentity::new(
-                relative_path,
-                component_source_kind(kind),
-                observed_size,
-                observed_sha1,
-            ),
-            file,
-        ))
+        let slot = slot.to_owned();
+        staging_bucket
+            .import_batch(lifetime_guard, move |bucket| {
+                blocking_hook();
+                self.stage_create_new(bucket, &slot)
+            })
+            .await
     }
 }
 
@@ -697,40 +584,8 @@ impl RetainedComponentPublicationSource for RetainedLibraryComponentSource {
         self.requires_exact_prior
     }
 
-    async fn stage_create_new(
-        self,
-        staging_bucket: &ManagedDir,
-        slot: &str,
-        lifetime_guard: ManagedPublicationLifetimeGuard,
-    ) -> Result<StagedComponentPublicationSource, LoaderError> {
-        let Self {
-            storage,
-            relative_path,
-            observed_size,
-            observed_sha1,
-            origin: _,
-            kind,
-            requires_exact_prior: _,
-        } = self;
-        let reader = storage.into_reader()?;
-        let file = staging_bucket
-            .import_authenticated_create_new(
-                slot,
-                reader,
-                observed_size,
-                observed_sha1,
-                lifetime_guard,
-            )
-            .await?;
-        Ok(StagedComponentPublicationSource::new(
-            ComponentPublicationSourceIdentity::new(
-                relative_path,
-                component_source_kind(kind),
-                observed_size,
-                observed_sha1,
-            ),
-            file,
-        ))
+    fn into_reader(self) -> Result<impl Read + Seek, LoaderError> {
+        self.storage.into_reader()
     }
 }
 
@@ -883,8 +738,12 @@ async fn acquire_library_source_attempt_inner(
         size: request.expected.size,
         sha1,
     };
-    let (mut source, observed_size, observed_sha1) =
-        fetch_jar(request, hard_limit, expected).await?;
+    let (mut source, observed_size, observed_sha1, _) = super::client::download(
+        fetch_jar(request, hard_limit, expected),
+        |(_, _, _, transferred)| *transferred,
+        |error| error.retryable,
+    )
+    .await?;
     let spool = request.pool.spool.clone();
     let retained = request
         .pool
@@ -911,7 +770,7 @@ async fn acquire_library_source_attempt_inner(
                 ExecutionDownloadFactKind::TempWriteFailed,
                 no_download_fact_fields(),
             );
-            nonretryable(managed_blocking_download_error(error))
+            nonretryable(DownloadError::from(error))
         })?
         .map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
@@ -924,19 +783,7 @@ async fn acquire_library_source_attempt_inner(
             );
             nonretryable(error.into())
         })?;
-    let allocation = retained.map_err(|error| {
-        nonretryable(match error {
-            RetainedComponentSourceAppendError::Cancelled => {
-                managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
-            }
-            RetainedComponentSourceAppendError::SourceRejected => {
-                source_integrity_error("validated JAR changed during retained source admission")
-            }
-            RetainedComponentSourceAppendError::Spool(error) => {
-                retained_spool_download_error(error)
-            }
-        })
-    })?;
+    let allocation = retained.map_err(|error| nonretryable(error.into()))?;
 
     Ok(AcquiredLibrarySource {
         allocation,
@@ -955,16 +802,25 @@ async fn fetch_jar(
     request: &LibrarySourceRequest<'_>,
     limit: u64,
     expected: http::Expected,
-) -> Result<(Box<dyn JarReader>, u64, [u8; 20]), LibrarySourceAttemptError> {
+) -> Result<(Box<dyn JarReader>, u64, [u8; 20], u64), LibrarySourceAttemptError> {
     use tokio::io::AsyncWriteExt;
 
     let fetch_error = |error| source_fetch_failure(request, error);
-    if limit <= IN_MEMORY_JAR_LIMIT {
-        let fetched = http::fetch_once(request.client, request.url, limit, expected)
+    let progress = request.pool.checkpoints.for_source(expected, limit);
+    if limit <= IN_MEMORY_JAR_LIMIT || (progress.is_some() && limit <= 32 << 20) {
+        let fetched = request
+            .pool
+            .checkpoints
+            .fetch(request.client, request.url, limit, expected)
             .await
             .map_err(fetch_error)?;
         let size = fetched.bytes.len() as u64;
-        return Ok((Box::new(Cursor::new(fetched.bytes)), size, fetched.sha1));
+        return Ok((
+            Box::new(Cursor::new(fetched.bytes)),
+            size,
+            fetched.sha1,
+            fetched.transferred,
+        ));
     }
 
     // Large or unknown-length inputs use anonymous scratch. Only the verified
@@ -980,19 +836,27 @@ async fn fetch_jar(
     let mut body = http::send(request.client.get(request.url), limit)
         .await
         .map_err(fetch_error)?;
-    let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(write_error)?);
+    let file = tempfile::tempfile().map_err(write_error)?;
+    super::space::require(
+        axial_fs::file_available_bytes(&file),
+        expected.size.unwrap_or(0),
+    )
+    .map_err(write_error)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut hasher = Sha1::new();
     let mut size = 0;
     while let Some(chunk) = body.chunk().await.map_err(fetch_error)? {
         let bytes = chunk.as_ref();
+        let started = std::time::Instant::now();
         file.write_all(bytes).await.map_err(write_error)?;
+        process_physical_work().observe_io(bytes.len() as u64, started.elapsed());
         hasher.update(bytes);
         size += bytes.len() as u64;
     }
     file.flush().await.map_err(write_error)?;
     let sha1 = hasher.finalize().into();
     expected.verify(size, sha1).map_err(fetch_error)?;
-    Ok((Box::new(file.into_std().await), size, sha1))
+    Ok((Box::new(file.into_std().await), size, sha1, size))
 }
 
 fn validate_bounded_jar<R: Read + Seek>(
@@ -1047,6 +911,25 @@ fn validate_bounded_jar<R: Read + Seek>(
         ));
     }
     Ok(())
+}
+
+fn retain_cached_jar(
+    spool: &Arc<RetainedComponentSourceSpool>,
+    reader: &mut (impl Read + Seek),
+    size: u64,
+    sha1: [u8; 20],
+    cancellation: &ManagedCancellation,
+) -> Result<Option<RetainedComponentSourceAllocation>, DownloadError> {
+    let validation = validate_and_rewind_bounded_jar(reader, cancellation);
+    cancellation.check_io()?;
+    if validation.is_err() {
+        return Ok(None);
+    }
+    match spool.append_authenticated(reader, size, sha1, cancellation) {
+        Ok(allocation) => Ok(Some(allocation)),
+        Err(RetainedComponentSourceAppendError::SourceRejected) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn validate_and_rewind_bounded_jar<R: Read + Seek>(
@@ -1247,46 +1130,6 @@ fn nonretryable(error: DownloadError) -> LibrarySourceAttemptError {
 
 fn source_integrity_error(message: &str) -> DownloadError {
     DownloadError::Integrity(format!("library source {message}"))
-}
-
-fn exact_cache_download_error(error: ManagedComponentExactCacheError) -> DownloadError {
-    match error {
-        ManagedComponentExactCacheError::Admission => {
-            source_integrity_error("exact-cache admission failed")
-        }
-        ManagedComponentExactCacheError::Cancelled => {
-            managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
-        }
-        ManagedComponentExactCacheError::TaskStopped => {
-            managed_blocking_download_error(ManagedBlockingTaskError::TaskStopped)
-        }
-    }
-}
-
-fn managed_blocking_download_error(error: ManagedBlockingTaskError) -> DownloadError {
-    let (kind, message) = match error {
-        ManagedBlockingTaskError::Cancelled => (
-            io::ErrorKind::Interrupted,
-            "retained library source work was cancelled",
-        ),
-        ManagedBlockingTaskError::TaskStopped => (
-            io::ErrorKind::Other,
-            "retained library source task stopped unexpectedly",
-        ),
-    };
-    DownloadError::FileOperation(io::Error::new(kind, message))
-}
-
-fn retained_spool_download_error(error: RetainedComponentSourceSpoolError) -> DownloadError {
-    if error.is_capacity_exceeded() {
-        source_integrity_error("exceeds the aggregate retained-source limit")
-    } else {
-        DownloadError::FileOperation(io::Error::other(error.to_string()))
-    }
-}
-
-fn retained_spool_loader_error(error: RetainedComponentSourceSpoolError) -> LoaderError {
-    LoaderError::Io(io::Error::other(error.to_string()))
 }
 
 #[cfg(test)]
@@ -1547,16 +1390,6 @@ mod tests {
         assert_eq!(central_index, sizes.len());
     }
 
-    async fn wait_for_requests(requests: &AtomicUsize, expected: usize) {
-        for _ in 0..6_000 {
-            if requests.load(Ordering::SeqCst) == expected {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(requests.load(Ordering::SeqCst), expected);
-    }
-
     fn sha1_bytes(bytes: &[u8]) -> [u8; 20] {
         Sha1::digest(bytes).into()
     }
@@ -1640,17 +1473,10 @@ mod tests {
     }
 
     fn assert_source(source: &AcquiredLibrarySource, body: &[u8], expected: &ExpectedIntegrity) {
-        assert_eq!(source.observed_size(), body.len() as u64);
-        assert_eq!(source.observed_sha1(), sha1_bytes(body));
-        assert_eq!(source.expected(), expected);
-        assert_eq!(source.relative_path(), &fixture_relative_path());
-        assert_eq!(
-            source.observed_expected(),
-            ExpectedIntegrity {
-                size: Some(body.len() as u64),
-                sha1: Some(sha1_hex(body)),
-            }
-        );
+        assert_eq!(source.observed_size, body.len() as u64);
+        assert_eq!(source.observed_sha1, sha1_bytes(body));
+        assert_eq!(&source.expected, expected);
+        assert_eq!(source.relative_path, fixture_relative_path());
         let mut file = source
             .allocation
             .replay_reader()
@@ -1918,7 +1744,7 @@ mod tests {
         let slot = "000001";
         let proof = source.exact_download_proof().expect("network source proof");
         let staged = source
-            .stage_create_new(&bucket, slot, lease.lifetime_guard())
+            .stage_create_new_with_hook(&bucket, slot, lease.lifetime_guard(), Box::new(|| {}))
             .await
             .expect("stage retained component source");
         assert!(staged.matches(
@@ -1955,7 +1781,7 @@ mod tests {
         .await
         .expect("retained occupied-slot source");
         let error = match occupied
-            .stage_create_new(&bucket, slot, lease.lifetime_guard())
+            .stage_create_new_with_hook(&bucket, slot, lease.lifetime_guard(), Box::new(|| {}))
             .await
         {
             Err(error) => error,
@@ -2010,7 +1836,7 @@ mod tests {
         let staging = root.create_child_new("staging").expect("staging directory");
         let bucket = staging.create_child_new("000000").expect("staging bucket");
         source
-            .stage_create_new(&bucket, "000001", lease.lifetime_guard())
+            .stage_create_new_with_hook(&bucket, "000001", lease.lifetime_guard(), Box::new(|| {}))
             .await
             .expect("consume final source authority");
         assert_eq!(
@@ -2683,9 +2509,22 @@ mod tests {
             }));
         }
 
-        wait_for_requests(&requests, 15).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(requests.load(Ordering::SeqCst), 15);
+        // The link can be narrower than the scratch budget. Observe reserved
+        // bytes directly, including requests queued for a transfer slot.
+        let remaining = LIBRARY_SOURCE_MAX_BYTES - 15 * EXPECTED_SIZE;
+        let reserved = tokio::time::timeout(Duration::from_secs(5), async {
+            while pool
+                .physical
+                .snapshot(axial_resource::PhysicalWorkClass::Foreground)
+                .available_scratch_bytes
+                != remaining
+                || requests.load(Ordering::SeqCst) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let started = requests.load(Ordering::SeqCst);
 
         for gate in gates {
             let _ = gate.send(());
@@ -2693,6 +2532,8 @@ mod tests {
         for task in tasks {
             assert!(task.await.expect("weighted task").is_err());
         }
+        assert!(reserved.is_ok());
+        assert!((1..=15).contains(&started));
         assert_eq!(requests.load(Ordering::SeqCst), 16);
         assert_eq!(pool.available_bytes(), LIBRARY_SOURCE_MAX_BYTES);
     }

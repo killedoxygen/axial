@@ -6,6 +6,7 @@ fn log_text_looks_sensitive(value: &str) -> bool {
         || lower.contains("/private/")
         || lower.contains("://")
         || lower.contains("setting user:")
+        || lower.contains("connecting to ")
         || lower.contains("uuid of player")
         || lower.contains("/home/")
         || lower.contains("/users/")

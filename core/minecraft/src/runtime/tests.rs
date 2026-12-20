@@ -289,7 +289,7 @@ fn actual(size: u64, sha1: &str) -> RuntimeDownloadActual {
 fn sha1_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn manifest_file(kind: &str) -> ComponentManifestFile {

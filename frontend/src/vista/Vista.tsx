@@ -1,6 +1,7 @@
 import { computed, signal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
+import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { useTheme } from '../app/use-theme';
 import { instances } from '../instances/state';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -32,6 +33,13 @@ export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
     if (!canvas || !ctx || slot === undefined || seed === undefined) return;
     let drawn = false;
     const paint = (): void => {
+      if (presentationPaused()) {
+        if (document.hidden && drawn) {
+          canvas.width = canvas.height = 0;
+          drawn = false;
+        }
+        return;
+      }
       const { width, height } = canvas.getBoundingClientRect();
       if (width <= 0 || height <= 0) return;
       const ratio = Math.min(window.devicePixelRatio || 1, 4096 / width, Math.sqrt(7_000_000 / (width * height)));
@@ -46,7 +54,13 @@ export function Vista({ inst }: { inst: EnrichedInstance }): JSX.Element {
     paint();
     const observer = new ResizeObserver(paint);
     observer.observe(canvas);
-    return () => observer.disconnect();
+    const unsubscribe = onGameplayIdle(paint);
+    document.addEventListener('visibilitychange', paint);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', paint);
+      observer.disconnect();
+    };
   }, [seed, slot, renderer, hue, vibrancy]);
 
   return <canvas ref={ref} class="cp-vista" aria-hidden="true" />;

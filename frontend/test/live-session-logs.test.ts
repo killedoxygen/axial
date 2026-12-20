@@ -32,6 +32,7 @@ function instance(): EnrichedInstance {
     version_id: '1.20.1',
     launchable: false,
     launch_action: {
+      quick_play: false,
       state_id: 'blocked',
       label: 'Unavailable',
       tone: 'warn',
@@ -145,10 +146,18 @@ function harness() {
     'instances/api': apiModule('instances/api.ts', call),
     'launch/api': apiModule('launch/api.ts', call),
   });
+  const visibility = new EventTarget() as EventTarget & { hidden: boolean };
+  visibility.hidden = false;
+  const ticker = source<typeof import('../src/ui/use-now')>(
+    'ui/use-now.ts',
+    { 'preact/hooks': hooks },
+    { window: clock, document: visibility },
+  );
   const pane = source<typeof import('../src/instances/detail/tabs/LogsPane')>(
     'instances/detail/tabs/LogsPane.tsx',
     {
       'preact/hooks': hooks,
+      'ui/use-now': ticker,
       'preact/jsx-runtime': requireDependency('preact/jsx-runtime'),
       'ui/Atoms': { Button: 'Button', Chip: 'Chip', Empty: 'Empty', IconButton: 'IconButton' },
       'ui/Segmented': { Segmented: 'Segmented' },
@@ -198,6 +207,7 @@ function harness() {
     folders,
     logs,
     intervals,
+    visibility,
     render,
     unmount,
     read(next: typeof read): void {
@@ -362,4 +372,24 @@ test('session history discloses retained or truncated output', async () => {
   await h.logs.fetchSessionLog('session/encoded');
   assert.equal(h.calls[h.calls.length - 1], '/launch/session%2Fencoded/logs');
   h.unmount();
+});
+
+test('hidden logs stop polling and resume with one immediate refresh', async () => {
+  const h = harness();
+  h.render();
+  await flush();
+  const before = h.calls.length;
+  h.visibility.hidden = true;
+  h.visibility.dispatchEvent(new Event('visibilitychange'));
+  h.poll();
+  assert.equal(h.calls.length, before);
+  assert.equal(h.intervals.size, 0);
+  h.visibility.hidden = false;
+  h.visibility.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.equal(h.calls.length, before + 1);
+  assert.equal(h.intervals.size, 1);
+  h.unmount();
+  h.visibility.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(h.intervals.size, 0);
 });

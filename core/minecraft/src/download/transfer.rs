@@ -196,12 +196,20 @@ pub(super) struct SelectedArtifactSourceRequest<'a> {
 pub(super) async fn acquire_authenticated_selected_artifact_source(
     request: SelectedArtifactSourceRequest<'_>,
 ) -> Result<AuthenticatedSelectedArtifactSource, DownloadError> {
-    acquire_with_retry_delays(request, &crate::http::RETRY_DELAYS).await
+    acquire_resumable_source(request, &Default::default()).await
+}
+
+pub(super) async fn acquire_resumable_source(
+    request: SelectedArtifactSourceRequest<'_>,
+    checkpoints: &super::checkpoints::Checkpoints,
+) -> Result<AuthenticatedSelectedArtifactSource, DownloadError> {
+    acquire_with_retry_delays(request, &crate::http::RETRY_DELAYS, checkpoints).await
 }
 
 async fn acquire_with_retry_delays(
     request: SelectedArtifactSourceRequest<'_>,
     retry_delays: &[Duration],
+    checkpoints: &super::checkpoints::Checkpoints,
 ) -> Result<AuthenticatedSelectedArtifactSource, DownloadError> {
     let Some(expected_sha1) = request.expected.sha1.as_deref() else {
         emit_source_metadata_failure(
@@ -227,29 +235,38 @@ async fn acquire_with_retry_delays(
         size: request.expected.size,
         sha1: Some(sha1),
     };
-    let fetched = http::retry(
+    let progress = checkpoints.for_source(expected, request.max_bytes as u64);
+    let request = &request;
+    let fetched = http::retry_with_state(
         retry_delays,
-        || async {
-            let result = http::fetch_once(
-                request.client,
-                request.url,
-                request.max_bytes as u64,
-                expected,
+        Vec::new(),
+        |mut prefix| async move {
+            let result = super::client::download(
+                http::fetch_progress(
+                    request.client,
+                    request.url,
+                    request.max_bytes as u64,
+                    expected,
+                    &mut prefix,
+                    progress,
+                ),
+                |fetched| fetched.transferred,
+                http::FetchError::is_retryable,
             )
             .await;
             if let Err(error) = &result {
-                let fact = match integrity_error(&request, error) {
+                let fact = match integrity_error(request, error) {
                     Some(integrity) => integrity_mismatch_fact(request.target, &integrity),
                     None => fetch_failure_fact(request.target, error),
                 };
                 emit_execution_download_facts(request.fact_tx, &[fact]);
             }
-            result
+            (prefix, result)
         },
         http::FetchError::is_retryable,
     )
     .await
-    .map_err(|error| fetch_download_error(&request, error))?;
+    .map_err(|error| fetch_download_error(request, error))?;
     Ok(AuthenticatedSelectedArtifactSource {
         observed_size: fetched.bytes.len() as u64,
         observed_sha1: fetched.sha1,
@@ -282,6 +299,7 @@ pub(super) async fn acquire_authenticated_selected_artifact_source_with_retry_de
             fact_tx: None,
         },
         retry_delays,
+        &Default::default(),
     )
     .await
 }
@@ -368,7 +386,7 @@ mod processor_mappings_tests {
             "downloads": {
                 "client": {"size": 1, "sha1": "0".repeat(40), "url": "https://example.invalid/client"},
                 "client_mappings": {
-                    "size": 3, "sha1": format!("{:x}", Sha1::digest(b"map")),
+                    "size": 3, "sha1": hex::encode(Sha1::digest(b"map")),
                     "url": "https://example.invalid/client-mappings.txt"
                 }
             }
@@ -381,7 +399,7 @@ mod processor_mappings_tests {
         let (entry, expected) = processor_mappings_contract(&base).unwrap();
         assert_eq!(entry, base.downloads.client_mappings.as_ref().unwrap());
         assert_eq!(expected.size, Some(3));
-        assert_eq!(expected.sha1, Some(format!("{:x}", Sha1::digest(b"map"))));
+        assert_eq!(expected.sha1, Some(hex::encode(Sha1::digest(b"map"))));
     }
 
     #[tokio::test]

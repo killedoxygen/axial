@@ -69,6 +69,13 @@ function LoaderBuild({ build }: { build: CreateForm['loaderBuild'] }): JSX.Eleme
 function Notices({ form, packError }: { form: CreateForm; packError: string | null }): JSX.Element | null {
   const { pack, draft, staged, versions, notices } = form;
   const shown = [
+    form.lowSpace && (
+      <Notice key="space" tone="warn" role="alert" title="Free up disk space before installing Minecraft.">
+        <Button variant="secondary" size="sm" onClick={form.recheckSpace}>
+          Check again
+        </Button>
+      </Notice>
+    ),
     packError && <Notice key="pack" tone="err" role="alert" title={packError} />,
     draft && staged.error && (
       <Notice key="draft" tone="err" role="alert" title="Could not check what your picks support">

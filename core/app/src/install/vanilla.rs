@@ -23,7 +23,7 @@ use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 const MAX_NATIVE_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_NATIVE_FILE_BYTES: u64 = 128 * 1024 * 1024;
@@ -35,6 +35,7 @@ const MAX_NATIVE_ENTRIES: usize = 16_384;
 struct NativeTree {
     directory: ManagedNativeDirectory,
     path: PathBuf,
+    key: [u8; 32],
     bridge: bool,
     sources: Vec<NativeSource>,
 }
@@ -68,15 +69,25 @@ const NATIVE_FILE_GUARD_BYTES: u64 = 256;
 enum NativeSlot {
     /// Capacity held for a publication that has not finished.
     Reserved,
-    InUse { tree: Arc<NativeTree>, users: usize },
-    Idle { tree: Arc<NativeTree>, since: std::time::Instant },
+    InUse {
+        tree: Arc<NativeTree>,
+        users: usize,
+    },
+    Idle {
+        tree: Arc<NativeTree>,
+        since: std::time::Instant,
+    },
     /// Its settlement is running; still counted until it reports.
     Settling,
     /// Settlement failed (its files no longer match their proof); the exact
     /// obligation stays owned here and the tree is never reused.
-    Unresolved { tree: Arc<NativeTree> },
+    Unresolved {
+        tree: Arc<NativeTree>,
+    },
     /// Startup cleanup is retained before its first file effect and on failure.
-    Recovered { directory: Arc<ManagedNativeDirectory> },
+    Recovered {
+        directory: Arc<ManagedNativeDirectory>,
+    },
 }
 
 struct RetainedNatives {
@@ -90,6 +101,7 @@ struct RetainedNatives {
 struct NativeLedger {
     next: u64,
     entries: Vec<RetainedNatives>,
+    preparing: BTreeMap<[u8; 32], Weak<Mutex<()>>>,
 }
 
 impl NativeLedger {
@@ -112,7 +124,7 @@ impl NativeLedger {
 /// restart.
 #[derive(Clone, Default)]
 pub(crate) struct NativeRetention {
-    ledger: Arc<std::sync::Mutex<NativeLedger>>,
+    ledger: Arc<Mutex<NativeLedger>>,
 }
 
 /// Capacity reserved for one fresh publication; dropping it uncommitted
@@ -142,6 +154,29 @@ impl Drop for NativeReservation {
 }
 
 impl NativeRetention {
+    pub(super) fn can_warm(&self, inputs: &LaunchInputs) -> bool {
+        !inputs.natives.is_empty() && self.has_room_for(&native_key(&inputs.natives, true))
+    }
+
+    fn has_room_for(&self, key: &[u8; 32]) -> bool {
+        let ledger = self.lock();
+        ledger.entries.len() < MAX_RETAINED_NATIVES
+            && !ledger.entries.iter().any(|entry| &entry.key == key)
+    }
+
+    // Only admitted workers hold these locks. Peers recheck the published
+    // proof after the publisher releases its lock, without holding the ledger.
+    fn preparation(&self, key: [u8; 32]) -> Arc<Mutex<()>> {
+        let mut ledger = self.lock();
+        ledger.preparing.retain(|_, lock| lock.strong_count() > 0);
+        let lock = ledger.preparing.entry(key).or_default();
+        lock.upgrade().unwrap_or_else(|| {
+            let owned = Arc::default();
+            *lock = Arc::downgrade(&owned);
+            owned
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, NativeLedger> {
         self.ledger
             .lock()
@@ -151,12 +186,20 @@ impl NativeRetention {
     /// A retained tree for `key`, if its proof still holds. A retained idle
     /// tree whose proof fails is settled, or kept unresolved. Blocking I/O.
     fn reuse(&self, key: &[u8; 32]) -> Option<Arc<NativeTree>> {
-        let (id, candidate) = self.lock().entries.iter().find_map(|entry| match &entry.slot {
-            NativeSlot::InUse { tree, .. } | NativeSlot::Idle { tree, .. } if &entry.key == key => {
-                Some((entry.id, tree.clone()))
-            }
-            _ => None,
-        })?;
+        let (id, candidate) = self
+            .lock()
+            .entries
+            .iter()
+            // An older, damaged tree can still be in use by another session.
+            .rev()
+            .find_map(|entry| match &entry.slot {
+                NativeSlot::InUse { tree, .. } | NativeSlot::Idle { tree, .. }
+                    if &entry.key == key =>
+                {
+                    Some((entry.id, tree.clone()))
+                }
+                _ => None,
+            })?;
         let proven = candidate.revalidate().is_ok();
         let mut ledger = self.lock();
         let entry = ledger.get(id)?;
@@ -188,11 +231,18 @@ impl NativeRetention {
     /// owned directory is in use or unresolved: the caller's session then
     /// owns its directory alone. Blocking I/O.
     fn reserve(&self, key: [u8; 32], bytes: u64) -> Option<NativeReservation> {
+        self.reserve_for(key, bytes, false)
+    }
+
+    fn reserve_for(&self, key: [u8; 32], bytes: u64, warming: bool) -> Option<NativeReservation> {
         if bytes > MAX_RETAINED_NATIVE_BYTES {
             return None;
         }
         for _ in 0..=MAX_RETAINED_NATIVES {
             let mut ledger = self.lock();
+            if warming && ledger.entries.iter().any(|entry| entry.key == key) {
+                return None;
+            }
             if ledger.entries.len() < MAX_RETAINED_NATIVES
                 && ledger.bytes() + bytes <= MAX_RETAINED_NATIVE_BYTES
             {
@@ -209,6 +259,9 @@ impl NativeRetention {
                     id,
                     committed: false,
                 });
+            }
+            if warming {
+                return None;
             }
             let oldest = ledger
                 .entries
@@ -240,20 +293,16 @@ impl NativeRetention {
             _ => unreachable!("only unused native directories can be settled"),
         };
         if let Err(error) = &result {
+            if let Some(entry) = self.lock().get(id) {
+                entry.slot = retained;
+            }
             tracing::warn!(
                 io_error_kind = ?error.kind(),
                 native_code = ?error.raw_os_error(),
                 "Retained native directory settlement failed"
             );
-        }
-        let mut ledger = self.lock();
-        match &result {
-            Ok(()) => ledger.entries.retain(|entry| entry.id != id),
-            Err(_) => {
-                if let Some(entry) = ledger.get(id) {
-                    entry.slot = retained;
-                }
-            }
+        } else {
+            self.lock().entries.retain(|entry| entry.id != id);
         }
         result
     }
@@ -329,39 +378,35 @@ impl NativeRetention {
                 failure.get_or_insert(error);
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None if self.lock().entries.is_empty() => Ok(()),
-            None => {
-                let ledger = self.lock();
-                let reserved = ledger
-                    .entries
-                    .iter()
-                    .filter(|entry| matches!(entry.slot, NativeSlot::Reserved))
-                    .count();
-                let in_use = ledger
-                    .entries
-                    .iter()
-                    .filter(|entry| matches!(entry.slot, NativeSlot::InUse { .. }))
-                    .count();
-                let settling = ledger
-                    .entries
-                    .iter()
-                    .filter(|entry| matches!(entry.slot, NativeSlot::Settling))
-                    .count();
-                tracing::warn!(
-                    retained = ledger.entries.len(),
-                    reserved,
-                    in_use,
-                    settling,
-                    "Native retention still owns active directories"
-                );
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::ResourceBusy,
-                    "retained native libraries are still in use",
-                ))
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let ledger = self.lock();
+        let retained = ledger.entries.len();
+        if retained == 0 {
+            return Ok(());
+        }
+        let (mut reserved, mut in_use, mut settling) = (0, 0, 0);
+        for entry in &ledger.entries {
+            match entry.slot {
+                NativeSlot::Reserved => reserved += 1,
+                NativeSlot::InUse { .. } => in_use += 1,
+                NativeSlot::Settling => settling += 1,
+                _ => {}
             }
         }
+        drop(ledger);
+        tracing::warn!(
+            retained,
+            reserved,
+            in_use,
+            settling,
+            "Native retention still owns active directories"
+        );
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            "retained native libraries are still in use",
+        ))
     }
 
     #[cfg(test)]
@@ -374,8 +419,9 @@ impl NativeRetention {
 fn native_entry_bytes(extraction: &NativeExtraction, library_root: &Path) -> u64 {
     let sources = extraction.sources.iter().fold(0_u64, |bytes, source| {
         bytes.saturating_add(
-            (source.path.as_os_str().len() + source.name.len() + std::mem::size_of::<NativeSource>())
-                as u64,
+            (source.path.as_os_str().len()
+                + source.name.len()
+                + std::mem::size_of::<NativeSource>()) as u64,
         )
     });
     let files = extraction.files.iter().fold(0_u64, |bytes, (name, _)| {
@@ -384,7 +430,9 @@ fn native_entry_bytes(extraction: &NativeExtraction, library_root: &Path) -> u64
     sources
         .saturating_add(files)
         .saturating_add(library_root.as_os_str().len() as u64 + 512)
-        .saturating_add((std::mem::size_of::<NativeTree>() + std::mem::size_of::<RetainedNatives>()) as u64)
+        .saturating_add(
+            (std::mem::size_of::<NativeTree>() + std::mem::size_of::<RetainedNatives>()) as u64,
+        )
 }
 
 /// One session's use of verified native files. Settling releases the use;
@@ -400,6 +448,28 @@ const BRIDGE_JAR: &str = "axial-runtime.jar";
 impl PreparedNatives {
     pub(crate) fn bridge_jar(&self) -> Option<PathBuf> {
         self.tree.bridge.then(|| self.path().join(BRIDGE_JAR))
+    }
+
+    // LWJGL 3.4 checks its bundled resources before either native search path.
+    // This exact Apple Silicon set contains only native payloads and metadata in
+    // the eleven LWJGL classifiers. Keep the Java bindings and JTracy on the classpath.
+    pub(crate) fn lwjgl_classpath(&self, classpath: &str) -> Option<String> {
+        const KEY: &str = "b6a6855b7c9e1bf741a6aa3355a532d48f71020bab5be4196f12bd063b4ac9e8";
+        if hex::encode(self.tree.key) != KEY {
+            return None;
+        }
+        let mut bundled = self
+            .tree
+            .sources
+            .iter()
+            .filter(|source| source.name.starts_with("org.lwjgl:"))
+            .map(|source| source.path.to_str())
+            .collect::<Option<std::collections::BTreeSet<_>>>()?;
+        let entries = classpath
+            .split(':')
+            .filter(|path| !bundled.remove(*path))
+            .collect::<Vec<_>>();
+        bundled.is_empty().then(|| entries.join(":"))
     }
 
     /// Invoke only after the process tree and output have settled. A failed
@@ -430,20 +500,19 @@ impl PreparedNatives {
         self.tree.revalidate()
     }
 
-    pub(crate) fn validate_sources(
+    pub(crate) fn validate_sources<'a>(
         &self,
-        libraries: &[ResolvedLibrary],
+        libraries: impl Iterator<Item = &'a ResolvedLibrary>,
     ) -> Result<(), NativePreparationError> {
         let selected = libraries
-            .iter()
             .filter(|library| library.is_native)
-            .map(|library| (library.abs_path.clone(), library.name.clone()))
+            .map(|library| (&library.abs_path, &library.name))
             .collect::<BTreeSet<_>>();
         let prepared = self
             .tree
             .sources
             .iter()
-            .map(|source| (source.path.clone(), source.name.clone()))
+            .map(|source| (&source.path, &source.name))
             .collect::<BTreeSet<_>>();
         if selected != prepared {
             return Err(NativePreparationError::SourcesMismatch);
@@ -543,13 +612,94 @@ pub(crate) fn recover_native_directories(
 struct NativeExtraction {
     sources: Vec<NativeSource>,
     files: Vec<(PortableFileName, Vec<u8>)>,
-    manifest: Vec<u8>,
 }
 
-/// Prepare the selected native JARs before entering the pure launch planner.
-/// The path argument is accepted only as a projection of `library`. With a
-/// retention, an earlier verified extraction of the exact same inputs is
-/// reused after its proof is rechecked; otherwise a fresh one is published.
+/// Immutable launch inputs from one fully verified inventory. No settings,
+/// account data, process handles or writable directories are retained.
+pub(crate) struct LaunchInputs {
+    root: PathBuf,
+    pub classpath: String,
+    pub arguments: axial_minecraft::launch::ArgumentTemplates,
+    natives: Arc<[SelectedNative]>,
+}
+
+impl LaunchInputs {
+    pub(super) fn prepare(
+        root: PathBuf,
+        version: &VersionJson,
+        client: &Path,
+        exact: &BTreeMap<String, (String, u64)>,
+    ) -> Option<Self> {
+        let environment = axial_minecraft::default_environment();
+        let libraries = axial_minecraft::resolve_libraries(version, &root, &environment);
+        let classpath = axial_minecraft::build_classpath(&libraries, Some(client)).ok()?;
+        let natives = select_native_sources(&root, version, &environment, exact, libraries).ok()?;
+        Some(Self {
+            root,
+            classpath,
+            natives,
+            arguments: axial_minecraft::launch::ArgumentTemplates::prepare(version, &environment),
+        })
+    }
+
+    pub(super) fn retained_bytes(&self) -> u64 {
+        let sources = self
+            .natives
+            .iter()
+            .map(|source| {
+                std::mem::size_of::<SelectedNative>()
+                    + source.library.name.capacity()
+                    + source.library.abs_path.capacity()
+                    + source.relative.as_str().len()
+                    + source.expected.sha1.as_ref().map_or(0, String::capacity)
+            })
+            .sum::<usize>();
+        (std::mem::size_of::<Self>()
+            + 64
+            + self.root.capacity()
+            + self.classpath.capacity()
+            + self.arguments.retained_bytes()
+            + sources) as u64
+    }
+
+    pub(super) fn matches(&self, root: &Path, environment: &Environment) -> bool {
+        self.root.as_os_str() == root.as_os_str()
+            && *environment == axial_minecraft::default_environment()
+    }
+
+    pub fn native_libraries(&self) -> impl Iterator<Item = &ResolvedLibrary> {
+        self.natives.iter().map(|source| &source.library)
+    }
+}
+
+pub(super) enum NativeInputs {
+    Prepared(Arc<[SelectedNative]>),
+    Resolve {
+        version: Arc<VersionJson>,
+        environment: Environment,
+        exact: Arc<BTreeMap<String, (String, u64)>>,
+    },
+}
+
+impl NativeInputs {
+    pub(super) fn select(
+        prepared: Option<&LaunchInputs>,
+        version: &Arc<VersionJson>,
+        environment: &Environment,
+        exact: &Arc<BTreeMap<String, (String, u64)>>,
+    ) -> Self {
+        match prepared {
+            Some(inputs) => Self::Prepared(inputs.natives.clone()),
+            None => Self::Resolve {
+                version: version.clone(),
+                environment: environment.clone(),
+                exact: exact.clone(),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn prepare_natives_with_exact_files(
     library: &ManagedLibraryOperation,
     library_root: &Path,
@@ -559,112 +709,189 @@ pub(crate) async fn prepare_natives_with_exact_files(
     retention: Option<NativeRetention>,
     bridge: bool,
 ) -> Result<Option<PreparedNatives>, NativePreparationError> {
+    let inputs = NativeInputs::select(None, &Arc::new(version.clone()), environment, &exact);
+    prepare_natives(
+        library,
+        library_root,
+        inputs,
+        retention,
+        NativeUse::Launch { bridge },
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NativeUse {
+    Launch { bridge: bool },
+    WarmBridge,
+}
+
+pub(super) async fn prepare_natives(
+    library: &ManagedLibraryOperation,
+    library_root: &Path,
+    inputs: NativeInputs,
+    retention: Option<NativeRetention>,
+    purpose: NativeUse,
+) -> Result<Option<PreparedNatives>, NativePreparationError> {
     library
         .validate_read_projection(library_root)
         .map_err(|_| NativePreparationError::Changed)?;
-    enum Planned {
-        None,
-        Reused(Arc<NativeTree>),
-        Fresh(Option<NativeReservation>, NativeExtraction),
-    }
     let root = library_root.to_owned();
     let operation = library.clone();
-    let version = version.clone();
-    let environment = environment.clone();
-    let reuse = retention.clone();
-    let planned = tokio::task::spawn_blocking(move || {
-        let Some(selected) = select_native_sources(&root, &version, &environment, &exact)? else {
-            return Ok(Planned::None);
-        };
-        let key = native_key(&selected, bridge);
-        if let Some(tree) = reuse.as_ref().and_then(|retention| retention.reuse(&key)) {
-            return Ok(Planned::Reused(tree));
-        }
-        let extraction = plan_native_extraction(&operation, &root, selected, bridge)?;
-        let reservation = reuse
-            .as_ref()
-            .and_then(|retention| retention.reserve(key, native_entry_bytes(&extraction, &root)));
-        Ok(Planned::Fresh(reservation, extraction))
-    })
-    .await
-    .map_err(|_| NativePreparationError::Archive)??;
-    let (reservation, extraction) = match planned {
-        Planned::None => return Ok(None),
-        Planned::Reused(tree) => {
-            return Ok(Some(PreparedNatives {
-                tree,
-                retention,
-                released: std::sync::atomic::AtomicBool::new(false),
-            }));
-        }
-        Planned::Fresh(reservation, extraction) => (reservation, extraction),
-    };
-
-    // All sources were authenticated and all archive entries checked before any
-    // publication. The leaf creates a new generated directory, never adopting a
-    // marker or overwriting an existing cache directory.
-    let mut files = extraction.files;
-    files.push((
-        PortableFileName::new_exact(".axial-native-manifest.json")
-            .map_err(|_| NativePreparationError::Publication)?,
-        extraction.manifest,
-    ));
-    let directory = match library.publish_native_directory(files).await {
-        Ok(directory) => directory,
-        Err(failure) => {
-            let (_, directory) = failure.into_parts();
-            if let Some(directory) = directory {
-                settle_native_directory(directory).await;
+    let work = axial_resource::process_physical_work();
+    use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
+    let warming = matches!(purpose, NativeUse::WarmBridge);
+    let bridge = !matches!(purpose, NativeUse::Launch { bridge: false });
+    // Speculation never evicts a tree or waits for capacity. Reserve both
+    // input and expanded bytes until publication has transferred ownership.
+    let admission = if warming {
+        work.try_admit(PhysicalWorkRequest::background(
+            PhysicalIoClass::Heavy,
+            48 << 20,
+        ))
+    } else {
+        work.admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Write, 0))
+            .await
+    }
+    .map_err(|_| NativePreparationError::Limit)?;
+    let prepared = admission
+        .run_parallel(move |_, workers| -> Result<_, NativePreparationError> {
+            let selected = match inputs {
+                NativeInputs::Prepared(selected) => selected,
+                NativeInputs::Resolve {
+                    version,
+                    environment,
+                    exact,
+                } => {
+                    let libraries =
+                        axial_minecraft::resolve_libraries(&version, &root, &environment);
+                    select_native_sources(&root, &version, &environment, &exact, libraries)?
+                }
+            };
+            if selected.is_empty() {
+                return Ok(NativePreparation::Skipped);
             }
-            return Err(NativePreparationError::Publication);
+            let key = native_key(&selected, bridge);
+            let lock = retention.as_ref().map(|owner| owner.preparation(key));
+            let _preparing = match &lock {
+                Some(lock) if warming => match lock.try_lock() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => return Ok(NativePreparation::Skipped),
+                },
+                Some(lock) => Some(
+                    lock.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ),
+                None => None,
+            };
+            if warming {
+                if !retention
+                    .as_ref()
+                    .is_some_and(|owner| owner.has_room_for(&key))
+                {
+                    return Ok(NativePreparation::Skipped);
+                }
+            } else if let Some(tree) = retention.as_ref().and_then(|owner| owner.reuse(&key)) {
+                return Ok(NativePreparation::Ready(tree, retention));
+            }
+            let extraction =
+                plan_native_extraction(&operation, &root, &selected, bridge, &workers, warming)?;
+            let reservation = retention.as_ref().and_then(|owner| {
+                owner.reserve_for(key, native_entry_bytes(&extraction, &root), warming)
+            });
+            if warming
+                && (reservation.is_none() || work.activity().count > 0 || work.under_pressure())
+            {
+                return Ok(NativePreparation::Skipped);
+            }
+            let directory = match operation.publish_native_directory(extraction.files) {
+                Ok(directory) => directory,
+                Err(failure) => {
+                    let (_, directory) = failure.into_parts();
+                    return Ok(NativePreparation::Cleanup {
+                        directory: Arc::new(directory.ok_or(NativePreparationError::Publication)?),
+                        reason: NativePreparationError::Publication,
+                        reservation,
+                    });
+                }
+            };
+            let tree = NativeTree {
+                path: directory.relative_path().join_under(&root),
+                directory,
+                key,
+                bridge,
+                sources: extraction.sources,
+            };
+            Ok(NativePreparation::verify(tree, reservation))
+        })
+        .await
+        .map_err(|_| NativePreparationError::Archive)??;
+    prepared.finish().await
+}
+
+enum NativePreparation {
+    Skipped,
+    Ready(Arc<NativeTree>, Option<NativeRetention>),
+    Cleanup {
+        directory: Arc<ManagedNativeDirectory>,
+        reason: NativePreparationError,
+        reservation: Option<NativeReservation>,
+    },
+}
+
+impl NativePreparation {
+    fn verify(tree: NativeTree, reservation: Option<NativeReservation>) -> Self {
+        if let Err(reason) = tree.revalidate() {
+            return Self::Cleanup {
+                directory: Arc::new(tree.directory),
+                reason,
+                reservation,
+            };
         }
-    };
-    let tree = verify_native_tree(NativeTree {
-        path: directory.relative_path().join_under(library_root),
-        directory,
-        bridge,
-        sources: extraction.sources,
-    })
-    .await?;
-    let tree = Arc::new(tree);
-    // Without reserved capacity this session owns its directory alone.
-    let retention = reservation.map(|reservation| {
-        reservation.commit(NativeSlot::InUse { tree: tree.clone(), users: 1 });
-        retention.expect("a reservation comes from the retention")
-    });
-    Ok(Some(PreparedNatives {
-        tree,
-        retention,
-        released: std::sync::atomic::AtomicBool::new(false),
-    }))
-}
-
-async fn verify_native_tree(tree: NativeTree) -> Result<NativeTree, NativePreparationError> {
-    if let Err(error) = tree.revalidate() {
-        // A changed source does not release ownership of the extraction that
-        // was already published. Accepted launch preparation keeps its task and
-        // admission until this exact receipt has settled, including retries.
-        settle_native_directory(tree.directory).await;
-        return Err(error);
+        let tree = Arc::new(tree);
+        let retention = reservation.map(|reservation| {
+            let owner = reservation.retention.clone();
+            reservation.commit(NativeSlot::InUse {
+                tree: tree.clone(),
+                users: 1,
+            });
+            owner
+        });
+        Self::Ready(tree, retention)
     }
-    Ok(tree)
-}
 
-async fn settle_native_directory(directory: ManagedNativeDirectory) {
-    let directory = Arc::new(directory);
-    loop {
-        let retained = directory.clone();
-        if matches!(
-            tokio::task::spawn_blocking(move || retained.settle()).await,
-            Ok(Ok(()))
-        ) {
-            return;
+    async fn finish(self) -> Result<Option<PreparedNatives>, NativePreparationError> {
+        let (directory, reason, _reservation) = match self {
+            Self::Skipped => return Ok(None),
+            Self::Ready(tree, retention) => {
+                return Ok(Some(PreparedNatives {
+                    tree,
+                    retention,
+                    released: false.into(),
+                }));
+            }
+            Self::Cleanup {
+                directory,
+                reason,
+                reservation,
+            } => (directory, reason, reservation),
+        };
+        // The accepted task keeps this exact receipt and its capacity until
+        // settlement succeeds, even when a source changed after publication.
+        loop {
+            let retained = directory.clone();
+            if matches!(
+                tokio::task::spawn_blocking(move || retained.settle()).await,
+                Ok(Ok(()))
+            ) {
+                return Err(reason);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 
-struct SelectedNative {
+pub(super) struct SelectedNative {
     library: ResolvedLibrary,
     relative: PortableRelativePath,
     expected: ExpectedIntegrity,
@@ -677,13 +904,14 @@ fn select_native_sources(
     version: &VersionJson,
     environment: &Environment,
     exact: &BTreeMap<String, (String, u64)>,
-) -> Result<Option<Vec<SelectedNative>>, NativePreparationError> {
-    let selected = axial_minecraft::resolve_libraries(version, library_root, environment)
+    libraries: Vec<ResolvedLibrary>,
+) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
+    let selected = libraries
         .into_iter()
         .filter(|library| library.is_native)
         .collect::<Vec<_>>();
     if selected.is_empty() {
-        return Ok(None);
+        return Ok(Arc::default());
     }
     if selected.len() > MAX_NATIVE_ENTRIES {
         return Err(NativePreparationError::Limit);
@@ -723,7 +951,7 @@ fn select_native_sources(
             })
         })
         .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .map(Arc::from)
 }
 
 /// The bridge bytes are fixed for the lifetime of this in-memory cache.
@@ -758,30 +986,30 @@ fn native_key(selected: &[SelectedNative], bridge: bool) -> [u8; 32] {
 fn plan_native_extraction(
     library: &ManagedLibraryOperation,
     library_root: &Path,
-    selected: Vec<SelectedNative>,
+    selected: &[SelectedNative],
     bridge: bool,
+    workers: &axial_resource::PhysicalWorkParallelism,
+    warming: bool,
 ) -> Result<NativeExtraction, NativePreparationError> {
     library
         .validate_read_projection(library_root)
         .map_err(|_| NativePreparationError::Changed)?;
-    let mut sources = Vec::new();
-    let mut manifest_sources = Vec::new();
-    let mut payload = NativePayload::default();
+    let budget = ExtractionBudget {
+        warming,
+        ..Default::default()
+    };
+    let mut payload = NativePayload::new(&budget);
     if bridge {
         let jar = include_bytes!("../../../../runtime/bridge.jar");
         let name = PortableFileName::new_exact(BRIDGE_JAR).unwrap();
-        payload.entries += 1;
+        budget.entries(1)?;
         payload.add(name, jar.len() as u64, &jar[..])?;
     }
+    let mut sources = Vec::with_capacity(selected.len());
     let mut archive_bytes = 0_u64;
-    for SelectedNative {
-        library: selected,
-        relative,
-        expected,
-    } in selected
-    {
+    for input in selected {
         let file = library
-            .observe_file(&relative)
+            .observe_file(&input.relative)
             .map_err(|_| NativePreparationError::Changed)?
             .ok_or(NativePreparationError::Missing)?;
         archive_bytes = archive_bytes
@@ -790,39 +1018,77 @@ fn plan_native_extraction(
         if file.size() > MAX_NATIVE_ARCHIVE_BYTES || archive_bytes > MAX_NATIVE_TOTAL_BYTES {
             return Err(NativePreparationError::Limit);
         }
-        let bytes = file
-            .read_bounded(MAX_NATIVE_ARCHIVE_BYTES)
-            .map_err(|_| NativePreparationError::Changed)?;
-        let digest = format!("{:x}", Sha1::digest(&bytes));
-        if expected.size.is_some_and(|size| size != bytes.len() as u64)
-            || !expected
-                .sha1
-                .as_ref()
-                .is_some_and(|sha1| digest.eq_ignore_ascii_case(sha1))
-        {
-            return Err(NativePreparationError::Integrity);
-        }
-        payload.extract(bytes, &digest, &selected.name)?;
-        manifest_sources.push(NativeManifestSource {
-            path: relative.as_str().to_string(),
-            sha1: digest,
-            size: file.size(),
-        });
         sources.push(NativeSource {
             file,
-            path: selected.abs_path,
-            name: selected.name,
+            path: input.library.abs_path.clone(),
+            name: input.library.name.clone(),
         });
+    }
+
+    // Only overlap small archives when their compressed inputs fit alongside
+    // other admitted work. The expanded-byte and entry ceilings span all jobs.
+    let work = axial_resource::process_physical_work();
+    if warming && archive_bytes > 16 << 20 {
+        return Err(NativePreparationError::Limit);
+    }
+    let scratch = (!warming && selected.len() > 1 && archive_bytes <= 32 << 20)
+        .then(|| work.try_reserve_scratch(archive_bytes).ok().flatten())
+        .flatten();
+    let parallelism = if scratch.is_some() { 4 } else { 1 };
+    let busy = workers.activity_check();
+    let parts = workers.run_ranges(selected.len(), parallelism, |range| {
+        let mut part = NativePayload::new(&budget);
+        let mut manifest = Vec::with_capacity(range.len());
+        for index in range {
+            if warming && busy() {
+                return Err(NativePreparationError::Limit);
+            }
+            let input = &selected[index];
+            let file = &sources[index].file;
+            let started = std::time::Instant::now();
+            let bytes = file
+                .read_bounded(file.size())
+                .map_err(|_| NativePreparationError::Changed)?;
+            work.observe_io(file.size(), started.elapsed());
+            let digest = hex::encode(Sha1::digest(&bytes));
+            if input
+                .expected
+                .size
+                .is_some_and(|size| size != bytes.len() as u64)
+                || !input
+                    .expected
+                    .sha1
+                    .as_ref()
+                    .is_some_and(|sha1| digest.eq_ignore_ascii_case(sha1))
+            {
+                return Err(NativePreparationError::Integrity);
+            }
+            part.extract(bytes, &digest, &input.library.name)?;
+            manifest.push(NativeManifestSource {
+                path: input.relative.as_str().to_string(),
+                sha1: digest,
+                size: file.size(),
+            });
+        }
+        Ok((part.files, manifest))
+    });
+    let mut manifest_sources = Vec::with_capacity(selected.len());
+    for part in parts {
+        let (files, manifest) = part?;
+        manifest_sources.extend(manifest);
+        for (name, bytes) in files.into_values() {
+            payload.insert(name, bytes)?;
+        }
     }
     if payload.files.is_empty() {
         return Err(NativePreparationError::Archive);
     }
-    let files = payload.files.into_values().collect::<Vec<_>>();
+    let mut files = payload.files.into_values().collect::<Vec<_>>();
     let manifest_files = files
         .iter()
         .map(|(name, bytes)| NativeManifestFile {
             name: name.as_str().to_string(),
-            sha1: format!("{:x}", Sha1::digest(bytes)),
+            sha1: hex::encode(Sha1::digest(bytes)),
             size: bytes.len() as u64,
         })
         .collect();
@@ -832,27 +1098,52 @@ fn plan_native_extraction(
         files: manifest_files,
     })
     .map_err(|_| NativePreparationError::Archive)?;
+    files.push((
+        PortableFileName::new_exact(".axial-native-manifest.json")
+            .map_err(|_| NativePreparationError::Publication)?,
+        manifest,
+    ));
     for source in &sources {
         source
             .file
             .revalidate()
             .map_err(|_| NativePreparationError::Changed)?;
     }
-    Ok(NativeExtraction {
-        sources,
-        files,
-        manifest,
-    })
+    Ok(NativeExtraction { sources, files })
 }
 
 #[derive(Default)]
-struct NativePayload {
-    files: BTreeMap<String, (PortableFileName, Vec<u8>)>,
-    entries: usize,
-    expanded: u64,
+struct ExtractionBudget {
+    warming: bool,
+    entries: std::sync::atomic::AtomicUsize,
+    expanded: std::sync::atomic::AtomicU64,
 }
 
-impl NativePayload {
+impl ExtractionBudget {
+    fn entries(&self, count: usize) -> Result<(), NativePreparationError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.entries
+            .fetch_update(Relaxed, Relaxed, |n| {
+                n.checked_add(count).filter(|&n| n <= MAX_NATIVE_ENTRIES)
+            })
+            .map(|_| ())
+            .map_err(|_| NativePreparationError::Limit)
+    }
+}
+
+struct NativePayload<'a> {
+    files: BTreeMap<String, (PortableFileName, Vec<u8>)>,
+    budget: &'a ExtractionBudget,
+}
+
+impl<'a> NativePayload<'a> {
+    fn new(budget: &'a ExtractionBudget) -> Self {
+        Self {
+            files: BTreeMap::new(),
+            budget,
+        }
+    }
+
     fn extract(
         &mut self,
         bytes: Vec<u8>,
@@ -863,12 +1154,8 @@ impl NativePayload {
             .map_err(|_| NativePreparationError::Archive)?;
         let glfw = digest == axial_minecraft::launch::MACOS_GLFW_SHA1;
         let legacy = glfw && name == "org.lwjgl:lwjgl-glfw:3.1.2:natives-macos";
-        self.entries = self
-            .entries
-            .checked_add(archive.len())
-            .and_then(|n| n.checked_add(usize::from(legacy)))
-            .filter(|&n| n <= MAX_NATIVE_ENTRIES)
-            .ok_or(NativePreparationError::Limit)?;
+        self.budget
+            .entries(archive.len().saturating_add(usize::from(legacy)))?;
         #[cfg(target_os = "macos")]
         if legacy {
             let adapter = include_bytes!(concat!(env!("OUT_DIR"), "/libglfw-legacy.dylib"));
@@ -917,14 +1204,19 @@ impl NativePayload {
         if size > MAX_NATIVE_FILE_BYTES {
             return Err(NativePreparationError::Limit);
         }
-        self.expanded = self
+        use std::sync::atomic::Ordering::Relaxed;
+        self.budget
             .expanded
-            .checked_add(size)
-            .ok_or(NativePreparationError::Limit)?;
-        if self.expanded > MAX_NATIVE_TOTAL_BYTES {
-            return Err(NativePreparationError::Limit);
-        }
-        let mut content = Vec::new();
+            .fetch_update(Relaxed, Relaxed, |n| {
+                let limit = if self.budget.warming {
+                    32 << 20
+                } else {
+                    MAX_NATIVE_TOTAL_BYTES
+                };
+                n.checked_add(size).filter(|&n| n <= limit)
+            })
+            .map_err(|_| NativePreparationError::Limit)?;
+        let mut content = Vec::with_capacity(size as usize + 1);
         reader
             .take(size + 1)
             .read_to_end(&mut content)
@@ -932,6 +1224,14 @@ impl NativePayload {
         if content.len() as u64 != size {
             return Err(NativePreparationError::Archive);
         }
+        self.insert(filename, content)
+    }
+
+    fn insert(
+        &mut self,
+        filename: PortableFileName,
+        content: Vec<u8>,
+    ) -> Result<(), NativePreparationError> {
         let key = filename.key().as_str().to_owned();
         if let Some((existing_name, existing_bytes)) = self.files.get(&key) {
             if existing_name != &filename || existing_bytes != &content {
@@ -1090,7 +1390,10 @@ mod tests {
             use std::io::Write;
             let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             archive
-                .start_file("fixture-native.bin", zip::write::SimpleFileOptions::default())
+                .start_file(
+                    "fixture-native.bin",
+                    zip::write::SimpleFileOptions::default(),
+                )
                 .unwrap();
             write!(archive, "owned native fixture {n}").unwrap();
             let archive = archive.finish().unwrap().into_inner();
@@ -1102,7 +1405,7 @@ mod tests {
                     "name": format!("fixture:native:{n}"),
                     "natives": {"osx":"fixture-native", "linux":"fixture-native", "windows":"fixture-native"},
                     "downloads": {"classifiers":{"fixture-native":{
-                        "path": path, "sha1":format!("{:x}", Sha1::digest(&archive)),
+                        "path": path, "sha1":hex::encode(Sha1::digest(&archive)),
                         "size":archive.len(), "url":"https://invalid.example/native.jar"
                     }}}
                 }]
@@ -1135,6 +1438,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn warming_yields_to_play_and_reuses_only_verified_natives() {
+        if !crate::install::artifacts::tests::preparation_child(
+            "install::vanilla::tests::warming_yields_to_play_and_reuses_only_verified_natives",
+        )
+        .await
+        {
+            return;
+        }
+        let fixture = NativeFixture::new();
+        let version = Arc::new(fixture.version(1));
+        let warm = async || {
+            let inputs = NativeInputs::select(
+                None,
+                &version,
+                &axial_minecraft::default_environment(),
+                &Arc::default(),
+            );
+            prepare_natives(
+                &fixture.authority,
+                fixture.root.path(),
+                inputs,
+                Some(fixture.retention.clone()),
+                NativeUse::WarmBridge,
+            )
+            .await
+        };
+        let work = axial_resource::process_physical_work();
+        let active = work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        let deferred = warm().await;
+        drop(active);
+        let prepared = warm().await.unwrap().unwrap();
+        let path = prepared.path().to_owned();
+        prepared.settle().unwrap();
+        let duplicate = warm().await;
+        let launched = fixture.prepare_with_bridge(&version, true).await;
+        let reused = launched.path() == path && launched.revalidate().is_ok();
+        launched.settle().unwrap();
+        let count = fixture.retention.retained();
+        fixture.retention.settle_idle().unwrap();
+        assert!(matches!(
+            deferred,
+            Err(NativePreparationError::Limit) | Ok(None)
+        ));
+        assert!(duplicate.unwrap().is_none() && reused && count == 1 && !path.exists());
+    }
+
+    #[tokio::test]
+    async fn archive_workers_share_limits_and_reject_cross_archive_conflicts() {
+        let fixture = NativeFixture::new();
+        let mut version = fixture.version(1);
+        version.libraries.extend(fixture.version(2).libraries);
+        let result = prepare_natives_with_exact_files(
+            &fixture.authority,
+            fixture.root.path(),
+            &version,
+            &axial_minecraft::default_environment(),
+            Arc::default(),
+            Some(fixture.retention.clone()),
+            false,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NativePreparationError::ConflictingFiles)
+        ));
+        assert!(fixture.retention.lock().entries.is_empty());
+        let budget = ExtractionBudget::default();
+        budget.entries(MAX_NATIVE_ENTRIES).unwrap();
+        assert_eq!(budget.entries(1), Err(NativePreparationError::Limit));
+        budget
+            .expanded
+            .store(MAX_NATIVE_TOTAL_BYTES, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            NativePayload::new(&budget).add(
+                PortableFileName::new_exact("a.bin").unwrap(),
+                1,
+                &b"x"[..]
+            ),
+            Err(NativePreparationError::Limit)
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    #[ignore = "requires the local 26.4.1 release manifest and installed libraries"]
+    async fn verified_lwjgl_classifiers_are_replaced_as_a_set() {
+        let fixture = NativeFixture::new();
+        let version: VersionJson = serde_json::from_slice(
+            &std::fs::read(std::env::var_os("AXIAL_BENCH_MANIFEST").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let installed = PathBuf::from(std::env::var_os("AXIAL_BENCH_LIBRARY").unwrap());
+        let root = fixture.root.path();
+        let libraries = axial_minecraft::resolve_libraries(
+            &version,
+            root,
+            &axial_minecraft::default_environment(),
+        );
+        for native in libraries.iter().filter(|library| library.is_native) {
+            let path = native.abs_path.strip_prefix(root).unwrap();
+            std::fs::create_dir_all(native.abs_path.parent().unwrap()).unwrap();
+            std::fs::copy(installed.join(path), &native.abs_path).unwrap();
+        }
+        let full = axial_minecraft::build_classpath(&libraries, None).unwrap();
+        let tree = fixture.prepare_with_bridge(&version, true).await;
+        let linked = tree.lwjgl_classpath(&full);
+        let incomplete = tree.lwjgl_classpath("client.jar");
+        tree.revalidate().unwrap();
+        tree.settle().unwrap();
+        fixture.retention.settle_idle().unwrap();
+        let linked = linked.unwrap();
+        assert_eq!(full.split(':').count(), linked.split(':').count() + 11);
+        assert!(linked.contains("jtracy-1.14.42-natives-macos-arm64.jar"));
+        assert!(linked.contains("lwjgl-3.4.3-mojang.jar"));
+        assert!(incomplete.is_none());
+    }
+
+    #[tokio::test]
     async fn bridge_is_verified_and_retained_only_for_matching_launches() {
         let fixture = NativeFixture::new();
         let version = fixture.version(0);
@@ -1144,6 +1565,7 @@ mod tests {
         let jar = enhanced.bridge_jar().unwrap();
         assert_eq!(shared.bridge_jar().as_ref(), Some(&jar));
         assert!(plain.bridge_jar().is_none());
+        assert!(enhanced.lwjgl_classpath("fixture.jar").is_none());
         assert!(!plain.path().join(BRIDGE_JAR).exists());
         assert_eq!(
             std::fs::read(&jar).unwrap(),
@@ -1217,17 +1639,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_launches_share_the_replacement_of_a_damaged_live_tree() {
+        let fixture = NativeFixture::new();
+        let version = fixture.version(0);
+        let original = fixture.prepare(&version).await;
+        let extra = original.path().join("unlisted");
+        std::fs::write(&extra, b"preserve").unwrap();
+        let (first, second) = tokio::join!(fixture.prepare(&version), fixture.prepare(&version));
+        let refused = original.revalidate().is_err();
+        let shared = first.path() == second.path() && first.path() != original.path();
+        let preserved = std::fs::read(&extra).unwrap();
+        std::fs::remove_file(extra).unwrap();
+        for prepared in [original, first, second] {
+            prepared.settle().unwrap();
+        }
+        fixture.retention.settle_idle().unwrap();
+        assert!(refused && shared);
+        assert_eq!(preserved, b"preserve");
+    }
+
+    #[tokio::test]
     async fn verified_natives_are_reused_only_while_their_exact_proof_holds() {
         let fixture = NativeFixture::new();
         let version = fixture.version(0);
         let retention = &fixture.retention;
-        let first = fixture.prepare(&version).await;
-        let second = fixture.prepare(&version).await;
-        assert_eq!(first.path(), second.path(), "the exact inputs reuse one tree");
+        let (first, second) = tokio::join!(fixture.prepare(&version), fixture.prepare(&version));
+        assert_eq!(
+            first.path(),
+            second.path(),
+            "the exact inputs reuse one tree"
+        );
         assert_eq!(retention.retained(), 1);
         first.settle().unwrap();
         second.settle().unwrap();
-        assert!(first.path().exists(), "an unused tree stays retained for reuse");
+        assert!(
+            first.path().exists(),
+            "an unused tree stays retained for reuse"
+        );
 
         // A changed extracted file fails the proof: the failed tree is kept as
         // an owned, unusable obligation and a fresh tree replaces it.
@@ -1289,7 +1737,10 @@ mod tests {
         assert_eq!(retention.retained(), MAX_RETAINED_NATIVES);
         let refused_path = refused.path().to_owned();
         refused.settle().unwrap();
-        assert!(!refused_path.exists(), "the session owned its directory alone");
+        assert!(
+            !refused_path.exists(),
+            "the session owned its directory alone"
+        );
 
         // A reservation still publishing blocks release, as does use.
         held.push(admitted);
@@ -1307,8 +1758,8 @@ mod tests {
         assert_eq!(retention.retained(), 1);
     }
 
-    #[tokio::test]
-    async fn failed_startup_cleanup_stays_owned_until_shutdown_can_retry() {
+    #[test]
+    fn failed_startup_cleanup_stays_owned_until_shutdown_can_retry() {
         let fixture = NativeFixture::new();
         let published = fixture
             .authority
@@ -1322,7 +1773,6 @@ mod tests {
                     b"{}".to_vec(),
                 ),
             ])
-            .await
             .unwrap();
         let path = fixture.root.path().join(published.relative_path().as_str());
         drop(published);
@@ -1409,7 +1859,10 @@ mod tests {
                     .map(|version| fixture.prepare(version)),
             )
             .await;
-            assert!(fixture.retention.retained() <= MAX_RETAINED_NATIVES, "round {round}");
+            assert!(
+                fixture.retention.retained() <= MAX_RETAINED_NATIVES,
+                "round {round}"
+            );
             for prepared in &prepared {
                 prepared.revalidate().unwrap();
                 paths.insert(prepared.path().to_owned());
@@ -1520,12 +1973,12 @@ mod tests {
                     b"{}".to_vec(),
                 ),
             ])
-            .await
             .unwrap();
         let path = directory.relative_path().join_under(root.path());
         let prepared = NativeTree {
             directory,
             path: path.clone(),
+            key: [0; 32],
             bridge: false,
             sources: vec![NativeSource {
                 file,
@@ -1536,7 +1989,7 @@ mod tests {
         std::fs::write(root.path().join("libraries/native.jar"), b"changed archive").unwrap();
 
         assert!(matches!(
-            verify_native_tree(prepared).await,
+            NativePreparation::verify(prepared, None).finish().await,
             Err(NativePreparationError::Changed)
         ));
         assert!(!path.exists());

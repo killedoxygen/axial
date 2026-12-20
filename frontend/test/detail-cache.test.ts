@@ -119,3 +119,30 @@ test('cancels delayed prefetch and keeps speculative failures retryable', async 
   await settle();
   assert.equal(calls, 2);
 });
+
+test('gameplay drops speculative work and retained results while explicit reads still finish', async () => {
+  const calls: string[] = [];
+  const first = deferred<string>();
+  const cache = createDetailCache(
+    (key) => {
+      calls.push(key);
+      return key === 'first' ? first.promise : Promise.resolve(key);
+    },
+    { maxPrefetchConcurrency: 1 },
+  );
+  await cache.load('visible');
+  cache.schedulePrefetch('first');
+  cache.schedulePrefetch('queued');
+  cache.setIdle(true);
+  cache.schedulePrefetch('hidden');
+  first.resolve('first');
+  assert.equal(await cache.load('requested'), 'requested');
+  await settle();
+  assert.equal(cache.cached('visible'), undefined);
+  assert.equal(cache.cached('first'), undefined);
+  cache.setIdle(false);
+  cache.schedulePrefetch('resumed');
+  await settle();
+  assert.deepEqual(calls, ['visible', 'first', 'requested', 'resumed']);
+  assert.equal(cache.cached('resumed'), 'resumed');
+});

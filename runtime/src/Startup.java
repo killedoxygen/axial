@@ -5,34 +5,34 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 
-/** Overlap construction of the data fixer tables with the main thread's native bootstrap. */
+/** Initialize the data fixers while the main thread loads native libraries. */
 public final class Startup {
     private static final ThreadLocal<Throwable> failure = new ThreadLocal<>();
 
-    public static void load(MethodHandle libraries) throws Throwable {
+    public static void load(MethodHandle original) throws Throwable {
         if (Runtime.getRuntime().availableProcessors() < 2) {
-            libraries.invokeExact();
+            original.invokeExact();
             return;
         }
-        overlap(libraries, () -> {
+        overlap(original, () -> {
             Class.forName("net.minecraft.util.datafix.DataFixTypes");
             Class.forName("net.minecraft.util.datafix.DataFixers");
             return null;
         });
     }
 
-    static void overlap(MethodHandle libraries, Callable<Void> prepare) throws Throwable {
+    static void overlap(MethodHandle original, Callable<Void> prepare) throws Throwable {
         FutureTask<Void> job = new FutureTask<>(prepare);
         Thread worker;
         try {
             worker = new Thread(job, "Prepare data fixers");
             worker.start();
         } catch (SecurityException | OutOfMemoryError unavailable) {
-            libraries.invokeExact();
+            original.invokeExact();
             return;
         }
         try {
-            libraries.invokeExact();
+            original.invokeExact();
         } finally {
             boolean interrupted = false;
             while (worker.isAlive()) {

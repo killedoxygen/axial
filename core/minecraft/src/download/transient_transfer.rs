@@ -1094,6 +1094,7 @@ impl std::error::Error for TransferClientBuildError {}
 
 #[derive(Clone)]
 pub struct TransferClient {
+    checkpoints: super::checkpoints::Checkpoints,
     inner: reqwest::Client,
     origins: Arc<[TransferOrigin]>,
 }
@@ -1143,8 +1144,25 @@ impl TransferClient {
         }
         builder
             .build()
-            .map(|inner| Self { inner, origins })
+            .map(|inner| Self {
+                inner,
+                origins,
+                checkpoints: Default::default(),
+            })
             .map_err(|_| TransferClientBuildError)
+    }
+
+    pub(crate) fn with_checkpoints(mut self, checkpoints: super::checkpoints::Checkpoints) -> Self {
+        self.checkpoints = checkpoints;
+        self
+    }
+
+    pub(crate) fn request(&self, url: &reqwest::Url) -> Option<reqwest::RequestBuilder> {
+        self.admits_url(url).then(|| {
+            self.inner
+                .get(url.clone())
+                .headers(identity_request_headers())
+        })
     }
 
     pub fn admits_url(&self, url: &reqwest::Url) -> bool {
@@ -1944,6 +1962,7 @@ pub(crate) fn copy_create_only_transfer(
     let mut written = 0_u64;
     let mut hashers = WriterHashers::new(&contract.digests);
     let mut chunk = [0_u8; FRAME_BYTES];
+    let mut writes = super::WriteBudget::default();
     loop {
         if cancellation.is_cancelled() {
             reader.take().expect("local reader is retained").cancel();
@@ -1974,7 +1993,7 @@ pub(crate) fn copy_create_only_transfer(
                 return local_copy_failure(stage, failure, authority);
             }
         };
-        if let Err(error) = stage.write_all(&chunk[..read]) {
+        if let Err(error) = writes.write_chunk(&mut stage, contract.bytes.limit(), &chunk[..read]) {
             reader.take().expect("local reader is retained").cancel();
             return local_copy_failure(
                 stage,
@@ -2326,23 +2345,27 @@ async fn run_attempt(
     url: &reqwest::Url,
     destination: TransientDestination,
     contract: &TransferContract,
-    cancellation: TransferCancellation,
+    mut cancellation: TransferCancellation,
 ) -> AttemptOutcome {
-    // Frames are reserved before the request; the writer worker is admitted
-    // concurrently, so small bodies buffer fully and hold a worker only to write.
-    let _scratch = match process_physical_work()
-        .reserve_scratch(STREAM_SCRATCH_BYTES)
+    let work = process_physical_work();
+    let _scratch = match cancellation
+        .wait(work.reserve_scratch(STREAM_SCRATCH_BYTES))
         .await
     {
-        Ok(scratch) => scratch,
-        Err(_) => {
+        Some(Ok(scratch)) => scratch,
+        failure => {
             return AttemptOutcome::Discarded {
-                failure: TransferFailureKind::WorkerStopped,
+                failure: if failure.is_none() {
+                    TransferFailureKind::Cancelled
+                } else {
+                    TransferFailureKind::WorkerStopped
+                },
                 destination,
             };
         }
     };
-    let (messages, receiver) = tokio::sync::mpsc::channel(FRAME_CAPACITY);
+    // Keep the first frame in the async receiver until disk capacity is available.
+    let (messages, mut receiver) = tokio::sync::mpsc::channel(FRAME_CAPACITY - 1);
     let (abort_admission, mut admission_aborted) = tokio::sync::oneshot::channel::<()>();
     let mut attempt_cancellation = AttemptCancellationGuard::new();
     let writer_cancellation = WriterCancellation {
@@ -2351,7 +2374,12 @@ async fn run_attempt(
     };
     let writer_contract = contract.clone();
     let writer = tokio::spawn(async move {
-        let work = process_physical_work();
+        let Some(first) = receiver.recv().await else {
+            return Ok(WriterExit::Discarded {
+                failure: TransferFailureKind::WorkerStopped,
+                destination,
+            });
+        };
         let admission = tokio::select! {
             biased;
             _ = &mut admission_aborted => None,
@@ -2366,7 +2394,11 @@ async fn run_attempt(
             });
         };
         admission
-            .run(move |_| run_writer(destination, writer_contract, receiver, writer_cancellation))
+            .run(move |_| {
+                let frames =
+                    std::iter::once(first).chain(std::iter::from_fn(|| receiver.blocking_recv()));
+                run_writer(destination, writer_contract, frames, writer_cancellation)
+            })
             .await
     });
 
@@ -2409,7 +2441,7 @@ impl TransferClient {
         &self,
         url: &reqwest::Url,
         contract: &TransferContract,
-        mut send: F,
+        send: F,
     ) -> Result<(u64, Option<u64>), TransferFailureKind>
     where
         F: FnMut(Vec<u8>) -> Fut,
@@ -2418,10 +2450,56 @@ impl TransferClient {
         if !self.admits_url(url) {
             return Err(TransferFailureKind::RequestPolicy);
         }
+        super::client::download(
+            self.read_frames(url, contract, send),
+            |(_, transferred)| *transferred,
+            |error| error.is_retryable(),
+        )
+        .await
+        .map(|(result, _)| result)
+    }
+
+    async fn read_frames<F, Fut>(
+        &self,
+        url: &reqwest::Url,
+        contract: &TransferContract,
+        mut send: F,
+    ) -> Result<((u64, Option<u64>), u64), TransferFailureKind>
+    where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), TransferFailureKind>>,
+    {
+        use super::checkpoints::BLOCK;
+        let progress = match contract.bytes {
+            TransferByteContract::Exact(size) => self.checkpoints.for_source(
+                crate::http::Expected {
+                    size: Some(size.get()),
+                    sha1: contract.digests.expected_sha1().copied(),
+                },
+                64 << 20,
+            ),
+            _ => None,
+        };
+        // A restart may replay only data checked against this exact manifest.
+        // Leave the streaming path intact when spare memory is unavailable.
+        let scratch = progress.and_then(|_| {
+            process_physical_work()
+                .try_reserve_scratch(BLOCK as u64)
+                .ok()
+                .flatten()
+        });
+        let progress = progress.filter(|_| scratch.is_some());
+        if let Some(cache) = progress
+            && let Some((bytes, transferred, _reservation)) = cache.restore(&self.inner, url).await
+        {
+            for frame in bytes.chunks(FRAME_BYTES) {
+                send(frame.to_vec()).await?;
+            }
+            return Ok(((bytes.len() as u64, Some(bytes.len() as u64)), transferred));
+        }
         let mut response = self
-            .inner
-            .get(url.clone())
-            .headers(identity_request_headers())
+            .request(url)
+            .ok_or(TransferFailureKind::RequestPolicy)?
             .send()
             .await
             .map_err(|error| classify_request_error(&error))?;
@@ -2441,13 +2519,31 @@ impl TransferClient {
             });
         }
         let mut produced = 0_u64;
-        let mut pending = Vec::with_capacity(FRAME_BYTES);
+        let capacity = declared_length
+            .unwrap_or(FRAME_BYTES as u64)
+            .min(FRAME_BYTES as u64);
+        let mut pending = Vec::with_capacity(capacity as usize);
+        let mut saved = 0;
+        let mut block = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|error| classify_request_error(&error))?
         {
             produced = admit_bytes(contract.bytes, produced, chunk.len())?;
+            if let Some(cache) = progress {
+                let mut input = &chunk[..];
+                while !input.is_empty() {
+                    let count = input.len().min(BLOCK - block.len());
+                    block.extend_from_slice(&input[..count]);
+                    input = &input[count..];
+                    if block.len() == BLOCK {
+                        cache.save(saved, &block);
+                        saved += BLOCK as u64;
+                        block.clear();
+                    }
+                }
+            }
             let mut remaining = &chunk[..];
             while !remaining.is_empty() {
                 let taken = remaining.len().min(FRAME_BYTES - pending.len());
@@ -2474,7 +2570,12 @@ impl TransferClient {
         if !contract.bytes.admits_final(produced) {
             return Err(final_size_failure(contract.bytes, produced));
         }
-        Ok((produced, declared_length))
+        if let Some(cache) = progress
+            && !block.is_empty()
+        {
+            cache.save(saved, &block);
+        }
+        Ok(((produced, declared_length), produced))
     }
 
     /// The caller reserves space for the frame and subsequent processing together.
@@ -2646,7 +2747,7 @@ fn final_size_failure(contract: TransferByteContract, observed: u64) -> Transfer
 fn run_writer(
     destination: TransientDestination,
     contract: TransferContract,
-    mut receiver: tokio::sync::mpsc::Receiver<WriterMessage>,
+    mut receiver: impl Iterator<Item = WriterMessage>,
     cancellation: WriterCancellation,
 ) -> WriterExit {
     if cancellation.is_cancelled() {
@@ -2750,16 +2851,17 @@ fn run_writer(
 fn receive_frames(
     stage: &mut TransientStage,
     contract: &TransferContract,
-    receiver: &mut tokio::sync::mpsc::Receiver<WriterMessage>,
+    receiver: &mut impl Iterator<Item = WriterMessage>,
     cancellation: &WriterCancellation,
     written: &mut u64,
     hashers: &mut WriterHashers,
 ) -> Result<(u64, Option<u64>), TransferFailureKind> {
+    let mut writes = super::WriteBudget::default();
     loop {
         if cancellation.is_cancelled() {
             return Err(TransferFailureKind::Cancelled);
         }
-        let Some(message) = receiver.blocking_recv() else {
+        let Some(message) = receiver.next() else {
             return Err(if cancellation.is_cancelled() {
                 TransferFailureKind::Cancelled
             } else {
@@ -2772,9 +2874,11 @@ fn receive_frames(
         match message {
             WriterMessage::Frame(frame) => {
                 *written = admit_bytes(contract.bytes, *written, frame.len())?;
-                stage
-                    .write_all(&frame)
+                let started = std::time::Instant::now();
+                writes
+                    .write_chunk(stage, contract.bytes.limit(), &frame)
                     .map_err(|error| TransferFailureKind::StageWrite(error.kind()))?;
+                process_physical_work().observe_io(frame.len() as u64, started.elapsed());
                 if cancellation.is_cancelled() {
                     return Err(TransferFailureKind::Cancelled);
                 }

@@ -155,7 +155,7 @@ impl ManagedRuntimeCache {
             relative.into(),
             serde_json::json!({"type": "file", "executable": cfg!(unix), "downloads": {"raw": {
                 "url": "https://example.invalid/java",
-                "sha1": format!("{:x}", sha1::Sha1::digest(java)),
+                "sha1": hex::encode(sha1::Sha1::digest(java)),
                 "size": java.len(),
             }}}),
         );
@@ -167,7 +167,7 @@ impl ManagedRuntimeCache {
                 "lib/jvm.cfg".into(),
                 serde_json::json!({"type": "file", "downloads": {"raw": {
                     "url": "https://example.invalid/jvm.cfg",
-                    "sha1": format!("{:x}", sha1::Sha1::digest(b"jvm")),
+                    "sha1": hex::encode(sha1::Sha1::digest(b"jvm")),
                     "size": 3,
                 }}}),
             );
@@ -193,6 +193,13 @@ pub(super) struct PreparedManifest {
 
 impl ManagedRuntimeComponent {
     pub fn launch_receipt(&self) -> std::io::Result<super::layout::ManagedRuntimeLaunchReceipt> {
+        self.root.observe_validated(
+            || self.capture_executable(),
+            |error| std::io::Error::other(error.to_string()),
+        )
+    }
+
+    fn capture_executable(&self) -> std::io::Result<super::layout::ManagedRuntimeLaunchReceipt> {
         self.validate_projection()?;
         if !self.structurally_ready() {
             return Err(std::io::Error::other(

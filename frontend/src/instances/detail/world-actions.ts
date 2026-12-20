@@ -1,3 +1,4 @@
+import { quickPlay } from '../../launch/controller';
 import { prompt, showChoice } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
 import { toast } from '../../app/toast';
@@ -83,6 +84,15 @@ export async function backupWorld(inst: EnrichedInstance, worldName: string, onD
 
 export function worldMenuItems(inst: EnrichedInstance, worldName: string, onDone: () => void): ContextMenuItem[] {
   return [
+    ...(inst.launch_action.quick_play
+      ? [
+          {
+            icon: 'play' as const,
+            label: 'Play world',
+            onSelect: () => void quickPlay(inst, { kind: 'world', name: worldName }),
+          },
+        ]
+      : []),
     { icon: 'edit', label: 'Rename', onSelect: () => void renameWorld(inst, worldName, onDone) },
     { icon: 'archive', label: 'Back up', onSelect: () => void backupWorld(inst, worldName, onDone) },
     { icon: 'folder', label: 'Open saves folder', onSelect: () => void openInstanceFolder(inst.id, 'saves') },

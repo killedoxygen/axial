@@ -21,7 +21,7 @@ final class Baking extends Adapter {
     @Override boolean complete() {
         switch (hook) {
             case BAKERY: return edits == 4;
-            case ROOTS: return edits == 1;
+            case ROOTS: return edits == (game.named ? 3 : 1);
             case QUADS: return edits == (game.version.startsWith("26.") ? 16 : 10);
             case SELECTOR: return edits == 2;
             case PARENTS: return edits == 4;
@@ -42,6 +42,7 @@ final class Baking extends Adapter {
                 if (desc.endsWith(")Ljava/util/function/Predicate;")) return predicate(out, desc);
                 break;
             case ROOTS:
+                if (game.named && method.equals("lambda$loadBlockModels$2")) return recipes(out);
                 if ((flags & ACC_STATIC) != 0 && desc.startsWith("(Ljava/util/Map;") && desc.endsWith(";"))
                     return roots(out);
                 break;
@@ -109,6 +110,40 @@ final class Baking extends Adapter {
                     out.visitLdcInsn(new Handle(H_INVOKEINTERFACE, owner, id, type, true));
                     out.visitMethodInsn(INVOKEVIRTUAL, RULE, "compile",
                         "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/invoke/MethodHandle;)Ljava/util/function/Predicate;", false);
+                    edits++;
+                } else super.visitMethodInsn(opcode, owner, id, type, itf);
+            }
+        };
+    }
+
+    private MethodVisitor recipes(MethodVisitor out) {
+        return new MethodVisitor(ASM9, out) {
+            @Override public void visitMethodInsn(int opcode, String owner, String id, String type, boolean itf) {
+                if (opcode == INVOKEVIRTUAL && id.equals("openAsReader") && type.equals("()Ljava/io/BufferedReader;")) {
+                    out.visitLdcInsn(new Handle(H_INVOKEVIRTUAL, owner, id, type, false));
+                    out.visitMethodInsn(INVOKESTATIC, "axial/ModelData", "open",
+                        "(Ljava/lang/Object;Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;", false);
+                    // The pinned loader has already converted the file ID in slot 1.
+                    // Return a hit inside its exception handler, before the reader scope.
+                    Label miss = new Label();
+                    out.visitInsn(DUP);
+                    out.visitTypeInsn(INSTANCEOF, "net/minecraft/client/resources/model/cuboid/CuboidModel");
+                    out.visitJumpInsn(IFEQ, miss);
+                    out.visitVarInsn(ALOAD, 1);
+                    out.visitInsn(SWAP);
+                    out.visitMethodInsn(INVOKESTATIC, "com/mojang/datafixers/util/Pair", "of",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)Lcom/mojang/datafixers/util/Pair;", false);
+                    out.visitInsn(ARETURN);
+                    out.visitLabel(miss);
+                    out.visitFrame(F_NEW, 2, new Object[]{"java/util/Map$Entry", "net/minecraft/resources/Identifier"},
+                        1, new Object[]{"java/lang/Object"});
+                    out.visitTypeInsn(CHECKCAST, "java/io/Reader");
+                    edits++;
+                } else if (opcode == INVOKESTATIC && owner.endsWith("/CuboidModel") && id.equals("fromStream")) {
+                    out.visitLdcInsn(new Handle(H_INVOKESTATIC, owner, id, type, false));
+                    out.visitMethodInsn(INVOKESTATIC, "axial/ModelData", "read",
+                        "(Ljava/io/Reader;Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;", false);
+                    out.visitTypeInsn(CHECKCAST, owner);
                     edits++;
                 } else super.visitMethodInsn(opcode, owner, id, type, itf);
             }

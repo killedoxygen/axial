@@ -16,6 +16,16 @@ pub(crate) struct AssetIndex {
     map_to_resources: bool,
 }
 
+impl AssetIndex {
+    pub(crate) fn layout(&self) -> Option<LegacyAssetLayout> {
+        match (self.map_to_resources, self.virtual_tree) {
+            (true, _) => Some(LegacyAssetLayout::Resources),
+            (false, true) => Some(LegacyAssetLayout::Virtual),
+            (false, false) => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct AssetObject {
     pub(crate) hash: String,
@@ -72,10 +82,8 @@ pub fn legacy_assets(index: &[u8]) -> Result<Option<LegacyAssets>, AssetIndexErr
     use AssetIndexError::Invalid;
 
     let index = parse_asset_index(index)?;
-    let layout = match (index.map_to_resources, index.virtual_tree) {
-        (true, _) => LegacyAssetLayout::Resources,
-        (false, true) => LegacyAssetLayout::Virtual,
-        (false, false) => return Ok(None),
+    let Some(layout) = index.layout() else {
+        return Ok(None);
     };
     if index.objects.len() > MAX_TIER2_ENTRIES {
         return Err(Invalid("asset index exceeds the entry bound"));

@@ -108,12 +108,12 @@ export function isRepeatableRefusal(error: unknown): boolean {
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** A JSON command or read. The response is the generated wire type the route returns. */
-export async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (__AXIAL_MOCK_API__) {
     const { mockApi } = await import('./mock');
     return (await mockApi(method, path, body)) as T;
   }
-  const init: RequestInit = { method };
+  const init: RequestInit = { method, signal };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);

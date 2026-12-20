@@ -253,6 +253,7 @@ function accountRenameHarness({ lostReply = false, nativeInvoke } = {}) {
       version_id: '1.21',
       launchable,
       launch_action: {
+        quick_play: false,
         state_id: launchable ? 'ready' : 'blocked',
         label: launchable ? 'Launch' : 'Unavailable',
         tone: launchable ? 'ok' : 'warn',

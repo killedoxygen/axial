@@ -1,5 +1,6 @@
 mod asset_source;
 mod assets;
+pub mod checkpoints;
 mod client;
 mod facts;
 mod install;
@@ -10,6 +11,8 @@ mod model;
 mod path_safety;
 mod plan;
 mod runtime;
+pub(crate) mod space;
+pub use space::{WriteBudget, has_install_space, is_storage_full};
 #[cfg(feature = "test-support")]
 mod test_support;
 mod transfer;

@@ -4,69 +4,33 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RetainedComponentSourceSpoolError(RetainedComponentSourceSpoolErrorKind);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RetainedComponentSourceSpoolErrorKind {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum RetainedComponentSourceSpoolError {
+    #[error("retained component source capacity is exhausted")]
     CapacityExceeded,
+    #[error("temporary storage is full")]
+    StorageFull,
+    #[error("retained component source spool operation failed")]
     OperationFailed,
 }
 
-impl RetainedComponentSourceSpoolError {
-    fn capacity_exceeded() -> Self {
-        Self(RetainedComponentSourceSpoolErrorKind::CapacityExceeded)
-    }
-
-    fn operation_failed() -> Self {
-        Self(RetainedComponentSourceSpoolErrorKind::OperationFailed)
-    }
-
-    pub(crate) fn is_capacity_exceeded(self) -> bool {
-        self.0 == RetainedComponentSourceSpoolErrorKind::CapacityExceeded
-    }
-}
-
-impl std::fmt::Display for RetainedComponentSourceSpoolError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            RetainedComponentSourceSpoolErrorKind::CapacityExceeded => {
-                formatter.write_str("retained component source capacity is exhausted")
-            }
-            RetainedComponentSourceSpoolErrorKind::OperationFailed => {
-                formatter.write_str("retained component source spool operation failed")
-            }
+impl From<io::Error> for RetainedComponentSourceSpoolError {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            kind if crate::download::is_storage_full(kind) => Self::StorageFull,
+            _ => Self::OperationFailed,
         }
     }
 }
 
-impl std::error::Error for RetainedComponentSourceSpoolError {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum RetainedComponentSourceAppendError {
+    #[error("retained component source append cancelled")]
     Cancelled,
+    #[error("retained component source authentication failed")]
     SourceRejected,
-    Spool(RetainedComponentSourceSpoolError),
-}
-
-impl std::fmt::Display for RetainedComponentSourceAppendError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Cancelled => formatter.write_str("retained component source append cancelled"),
-            Self::SourceRejected => {
-                formatter.write_str("retained component source authentication failed")
-            }
-            Self::Spool(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for RetainedComponentSourceAppendError {}
-
-impl From<RetainedComponentSourceSpoolError> for RetainedComponentSourceAppendError {
-    fn from(error: RetainedComponentSourceSpoolError) -> Self {
-        Self::Spool(error)
-    }
+    #[error(transparent)]
+    Spool(#[from] RetainedComponentSourceSpoolError),
 }
 
 struct RetainedComponentSourceBudget {
@@ -80,6 +44,7 @@ pub(crate) struct RetainedComponentSourceSpool {
 }
 
 struct RetainedComponentSourceSpoolState {
+    writes: crate::download::space::WriteBudget,
     file: File,
     high_water: u64,
     valid: bool,
@@ -113,7 +78,7 @@ impl RetainedComponentSourceBudget {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *available = available
             .checked_sub(bytes)
-            .ok_or_else(RetainedComponentSourceSpoolError::capacity_exceeded)?;
+            .ok_or(RetainedComponentSourceSpoolError::CapacityExceeded)?;
         Ok(())
     }
 
@@ -124,9 +89,9 @@ impl RetainedComponentSourceBudget {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let refunded = available
             .checked_add(bytes)
-            .ok_or_else(RetainedComponentSourceSpoolError::operation_failed)?;
+            .ok_or(RetainedComponentSourceSpoolError::OperationFailed)?;
         if refunded > self.limit_bytes {
-            return Err(RetainedComponentSourceSpoolError::operation_failed());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed);
         }
         *available = refunded;
         Ok(())
@@ -144,18 +109,18 @@ impl RetainedComponentSourceBudget {
 impl RetainedComponentSourceSpoolState {
     fn validate_integrity(&mut self) -> Result<(), RetainedComponentSourceSpoolError> {
         if !self.valid {
-            return Err(RetainedComponentSourceSpoolError::operation_failed());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed);
         }
         let physical_length = match self.file.metadata() {
             Ok(metadata) => metadata.len(),
             Err(_) => {
                 self.valid = false;
-                return Err(RetainedComponentSourceSpoolError::operation_failed());
+                return Err(RetainedComponentSourceSpoolError::OperationFailed);
             }
         };
         if physical_length != self.high_water {
             self.valid = false;
-            return Err(RetainedComponentSourceSpoolError::operation_failed());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed);
         }
         Ok(())
     }
@@ -170,8 +135,8 @@ impl RetainedComponentSourceSpool {
         Ok(Arc::new(Self {
             budget: RetainedComponentSourceBudget::new(bytes),
             state: Mutex::new(RetainedComponentSourceSpoolState {
-                file: tempfile::tempfile()
-                    .map_err(|_| RetainedComponentSourceSpoolError::operation_failed())?,
+                writes: Default::default(),
+                file: tempfile::tempfile()?,
                 high_water: 0,
                 valid: true,
             }),
@@ -199,6 +164,10 @@ impl RetainedComponentSourceSpool {
             return Err(RetainedComponentSourceAppendError::Cancelled);
         }
         state.validate_integrity()?;
+        let RetainedComponentSourceSpoolState { writes, file, .. } = &mut *state;
+        writes
+            .admit(expected_size, || axial_fs::file_available_bytes(file))
+            .map_err(RetainedComponentSourceSpoolError::from)?;
         self.budget.try_reserve(expected_size)?;
         if cancellation.is_cancelled() {
             self.budget.refund(expected_size)?;
@@ -207,12 +176,12 @@ impl RetainedComponentSourceSpool {
         let offset = state.high_water;
         let Some(end) = offset.checked_add(expected_size) else {
             self.budget.refund(expected_size)?;
-            return Err(RetainedComponentSourceSpoolError::operation_failed().into());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed.into());
         };
         if state.file.seek(SeekFrom::Start(offset)).is_err() {
             state.poison();
             self.budget.refund(expected_size)?;
-            return Err(RetainedComponentSourceSpoolError::operation_failed().into());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed.into());
         }
         cancellation.checkpoint(ManagedBlockingCheckpoint::SourceSpool);
 
@@ -230,15 +199,15 @@ impl RetainedComponentSourceSpool {
             self.rollback_provisional(&mut state, offset, expected_size)?;
             return Err(RetainedComponentSourceAppendError::Cancelled);
         }
-        if state.file.flush().is_err() {
+        if let Err(error) = state.file.flush() {
             self.rollback_provisional(&mut state, offset, expected_size)?;
-            return Err(RetainedComponentSourceSpoolError::operation_failed().into());
+            return Err(RetainedComponentSourceSpoolError::from(error).into());
         }
         match state.file.metadata() {
             Ok(metadata) if metadata.len() == end => {}
             Ok(_) | Err(_) => {
                 self.rollback_provisional(&mut state, offset, expected_size)?;
-                return Err(RetainedComponentSourceSpoolError::operation_failed().into());
+                return Err(RetainedComponentSourceSpoolError::OperationFailed.into());
             }
         }
         state.high_water = end;
@@ -269,7 +238,7 @@ impl RetainedComponentSourceSpool {
         })();
         if rollback.is_err() {
             state.poison();
-            return Err(RetainedComponentSourceSpoolError::operation_failed());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed);
         }
         self.budget.refund(reserved_bytes)
     }
@@ -308,7 +277,7 @@ fn copy_authenticated(
             return Err(Cancelled);
         }
         file.write_all(&chunk[..read])
-            .map_err(|_| RetainedComponentSourceSpoolError::operation_failed())?;
+            .map_err(RetainedComponentSourceSpoolError::from)?;
         hasher.update(&chunk[..read]);
     }
     if remaining != 0 || <[u8; 20]>::from(hasher.finalize()) != expected_sha1 {
@@ -347,11 +316,11 @@ impl RetainedComponentSourceAllocation {
         let end = self
             .offset
             .checked_add(self.length)
-            .ok_or_else(RetainedComponentSourceSpoolError::operation_failed)?;
+            .ok_or(RetainedComponentSourceSpoolError::OperationFailed)?;
         state.validate_integrity()?;
         if end > state.high_water {
             state.poison();
-            return Err(RetainedComponentSourceSpoolError::operation_failed());
+            return Err(RetainedComponentSourceSpoolError::OperationFailed);
         }
         drop(state);
         Ok(RetainedComponentSourceReader {

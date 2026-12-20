@@ -148,12 +148,30 @@ impl KnownGoodEntry {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct KnownGoodInventory {
+    object_index: Option<[u8; 32]>,
     entries: Vec<KnownGoodEntry>,
 }
 
+/// Bind the optional layout result to the same exact bytes as the installed
+/// inventory. This hint is never used to verify or admit a file.
+pub fn object_index_key(sha1: &str, size: u64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"axial:object-index:v1")
+        .chain_update(sha1)
+        .chain_update(size.to_be_bytes())
+        .finalize()
+        .into()
+}
+
 impl KnownGoodInventory {
+    pub fn object_index(&self) -> Option<[u8; 32]> {
+        self.object_index
+    }
+
     fn loader_derivation_copy(&self) -> Self {
         Self {
+            object_index: self.object_index,
             entries: self.entries.clone(),
         }
     }
@@ -255,7 +273,7 @@ impl KnownGoodInventory {
                     path: KnownGoodRelativePath::new(&path).expect("test version bundle path"),
                     kind,
                     integrity: KnownGoodIntegrity::Sha1 {
-                        digest: Sha1Digest::from_metadata(&format!("{:x}", Sha1::digest(bytes)))
+                        digest: Sha1Digest::from_metadata(&hex::encode(Sha1::digest(bytes)))
                             .expect("test version bundle digest"),
                         size: u64::try_from(bytes.len()).expect("test version bundle size"),
                     },
@@ -472,7 +490,7 @@ pub(crate) fn managed_version_bundle_client_fixture_parts_for_test(
 ) -> Result<ManagedVersionBundleFixtureParts, DownloadError> {
     const LOG_ID: &str = "guardian-version-bundle.xml";
     const LOG_BYTES: &[u8] = b"<Configuration/>";
-    let client_sha1 = format!("{:x}", Sha1::digest(client_bytes));
+    let client_sha1 = hex::encode(Sha1::digest(client_bytes));
     let mut version_json = serde_json::json!({
         "id": version_id,
         "type": "release",
@@ -592,6 +610,7 @@ impl AuthenticatedKnownGoodReceipt {
             return Err(KnownGoodInventoryError::VersionIdentityMismatch);
         }
         let mut builder = InventoryBuilder::default();
+        builder.object_index = self.inventory.object_index;
         for entry in &self.inventory.entries {
             builder.insert(entry.clone())?;
         }
@@ -2246,6 +2265,7 @@ fn add_inherited_assets_and_runtime(
     builder: &mut InventoryBuilder,
     base: &KnownGoodInventory,
 ) -> Result<(), KnownGoodInventoryError> {
+    builder.object_index = base.object_index;
     for entry in base.entries.iter().filter(|entry| {
         matches!(
             entry.root(),
@@ -2326,6 +2346,10 @@ fn add_asset_index(
     })?;
 
     let index = parse_asset_index(bytes).map_err(|_| KnownGoodInventoryError::AssetIndexParse)?;
+    if index.layout().is_none() {
+        let digest = Sha1Digest::from_metadata(&asset_index.sha1)?;
+        builder.object_index = Some(object_index_key(digest.as_str(), bytes.len() as u64));
+    }
     for object in index.objects.values() {
         let digest = Sha1Digest::from_metadata(&object.hash)
             .map_err(|_| KnownGoodInventoryError::InvalidAssetObject)?;
@@ -2523,7 +2547,7 @@ fn validate_bytes(
 fn sha1_digest(bytes: &[u8]) -> Sha1Digest {
     let mut hasher = Sha1::new();
     hasher.update(bytes);
-    Sha1Digest(format!("{:x}", hasher.finalize()))
+    Sha1Digest(hex::encode(hasher.finalize()))
 }
 
 impl KnownGoodLinkTarget {
@@ -2600,6 +2624,7 @@ fn windows_prefixed(value: &str) -> bool {
 
 #[derive(Default)]
 struct InventoryBuilder {
+    object_index: Option<[u8; 32]>,
     entries: BTreeMap<(String, String, String), KnownGoodEntry>,
 }
 
@@ -2626,6 +2651,7 @@ impl InventoryBuilder {
 
     fn finish(self) -> KnownGoodInventory {
         KnownGoodInventory {
+            object_index: self.object_index,
             entries: self.entries.into_values().collect(),
         }
     }
@@ -3645,6 +3671,7 @@ mod tests {
             component: KnownGoodId::new("java-runtime-delta").expect("component"),
         };
         let inventory = KnownGoodInventory {
+            object_index: None,
             entries: vec![
                 tier_one_sha1_entry(
                     KnownGoodRoot::Assets,
@@ -3763,6 +3790,7 @@ mod tests {
         ] {
             assert_eq!(
                 KnownGoodInventory {
+                    object_index: None,
                     entries: vec![tier_one_sha1_entry(root, "private/entry", kind, 1)],
                 }
                 .managed_component_projection(component)
@@ -3801,6 +3829,7 @@ mod tests {
         ] {
             assert_eq!(
                 KnownGoodInventory {
+                    object_index: None,
                     entries: vec![tier_one_entry(root, "entry", kind, integrity)],
                 }
                 .managed_component_projection(component)
@@ -3823,6 +3852,7 @@ mod tests {
         );
         assert_eq!(
             KnownGoodInventory {
+                object_index: None,
                 entries: vec![entry.clone(), entry],
             }
             .managed_component_projection(ManagedKnownGoodComponent::Libraries)
@@ -3836,6 +3866,7 @@ mod tests {
 
         assert_eq!(
             KnownGoodInventory {
+                object_index: None,
                 entries: vec![
                     tier_one_sha1_entry(
                         KnownGoodRoot::Libraries,
@@ -3871,6 +3902,7 @@ mod tests {
         );
         assert_eq!(
             KnownGoodInventory {
+                object_index: None,
                 entries: vec![bounded; MAX_TIER2_ENTRIES + 1],
             }
             .managed_component_projection(ManagedKnownGoodComponent::Libraries)
@@ -3883,6 +3915,7 @@ mod tests {
         let oversized = MAX_TIER2_ARTIFACT_BYTES + 1;
         assert_eq!(
             KnownGoodInventory {
+                object_index: None,
                 entries: vec![tier_one_sha1_entry(
                     KnownGoodRoot::Assets,
                     "objects/aa/oversized",
@@ -3912,6 +3945,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         KnownGoodInventory {
+            object_index: None,
             entries: entries.clone(),
         }
         .managed_component_projection(ManagedKnownGoodComponent::Libraries)
@@ -3924,9 +3958,12 @@ mod tests {
             1,
         ));
         assert_eq!(
-            KnownGoodInventory { entries: above }
-                .managed_component_projection(ManagedKnownGoodComponent::Libraries)
-                .expect_err("aggregate byte bound must be refused"),
+            KnownGoodInventory {
+                object_index: None,
+                entries: above
+            }
+            .managed_component_projection(ManagedKnownGoodComponent::Libraries)
+            .expect_err("aggregate byte bound must be refused"),
             ManagedComponentProjectionError::AggregateByteLimitExceeded {
                 selected_entry_count: entry_count + 1,
                 expected_byte_count: MAX_TIER2_AGGREGATE_BYTES + 1,
@@ -4115,6 +4152,25 @@ mod tests {
             KnownGoodArtifactKind::RuntimeExecutable,
             &KnownGoodIntegrity::LinkTarget(KnownGoodLinkTarget("java-real".to_string())),
         );
+    }
+
+    #[test]
+    fn only_authenticated_modern_indexes_prepare_the_object_layout() {
+        let mut fixture = fixture(false);
+        let index = &fixture.version.asset_index;
+        assert_eq!(
+            fixture.derive().unwrap().object_index(),
+            Some(object_index_key(&index.sha1, index.size as u64))
+        );
+        for flag in ["virtual", "map_to_resources"] {
+            fixture.replace_asset_index(
+                format!(r#"{{"{flag}":true,"objects":{{}}}}"#).into_bytes(),
+                0,
+            );
+            assert_eq!(fixture.derive().unwrap().object_index(), None);
+        }
+        fixture.asset_index = br#"{"objects":{}}"#.to_vec();
+        assert!(fixture.derive().is_err());
     }
 
     #[test]

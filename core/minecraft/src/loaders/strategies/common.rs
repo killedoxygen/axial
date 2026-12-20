@@ -380,7 +380,7 @@ async fn derive_legacy_archive_inputs(
     let client = version.downloads.client.as_mut().ok_or_else(|| {
         LoaderError::Verify("authenticated base version has no client download".to_string())
     })?;
-    client.sha1 = format!("{:x}", Sha1::digest(&child_client_bytes));
+    client.sha1 = hex::encode(Sha1::digest(&child_client_bytes));
     client.size = i64::try_from(child_client_bytes.len())
         .map_err(|_| LoaderError::Verify("legacy client is too large".to_string()))?;
     client.url.clear();
@@ -507,7 +507,7 @@ async fn reconstruct_installer_authority_with_downloader(
     let client = version.downloads.client.as_mut().ok_or_else(|| {
         LoaderError::Verify("authenticated base version has no client download".to_string())
     })?;
-    client.sha1 = format!("{:x}", Sha1::digest(child_client.bytes()));
+    client.sha1 = hex::encode(Sha1::digest(child_client.bytes()));
     client.size = i64::try_from(child_client.bytes().len())
         .map_err(|_| LoaderError::Verify("loader client is too large".to_string()))?;
     client.url.clear();
@@ -867,7 +867,7 @@ where
     let client = version.downloads.client.as_mut().ok_or_else(|| {
         LoaderError::Verify("authenticated base version has no client download".to_string())
     })?;
-    client.sha1 = format!("{:x}", Sha1::digest(child_client.bytes()));
+    client.sha1 = hex::encode(Sha1::digest(child_client.bytes()));
     client.size = i64::try_from(child_client.bytes().len())
         .map_err(|_| LoaderError::Verify("loader client is too large".to_string()))?;
     client.url.clear();
@@ -1184,12 +1184,9 @@ where
                     .map_err(|_| LoaderError::Verify("invalid game library path".into()))?;
                     if let Some(file) = batch.observe_file(&path).map_err(LoaderError::Io)? {
                         if file.size() != requirement.size()
-                            || format!(
-                                "{:x}",
-                                sha1::digest::Output::<Sha1>::from(
-                                    file.sha1_bounded(requirement.size())
-                                        .map_err(LoaderError::Io)?
-                                )
+                            || hex::encode(
+                                file.sha1_bounded(requirement.size())
+                                    .map_err(LoaderError::Io)?,
                             ) != requirement.sha1()
                         {
                             return Err(LoaderError::Verify(
@@ -5068,7 +5065,7 @@ printf '%s' 'processor-terminal' > "$last"
             .expect("authentic FML declaration fixture");
         assert_eq!(declaration.len(), 1172);
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(&declaration)),
+            hex::encode(sha2::Sha256::digest(&declaration)),
             "dbccc9ce173f5db2f24cbb566d39fd9b784be8710d6bc791087efe22bf967b4a"
         );
         let root = temp_dir("legacy-fml-prerequisite-conflict");
@@ -7028,7 +7025,7 @@ esac
     fn sha1_hex(bytes: &[u8]) -> String {
         let mut hasher = Sha1::new();
         hasher.update(bytes);
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     }
 
     fn vanilla_version_bytes(id: &str, client_url: &str, client_bytes: &[u8]) -> Vec<u8> {

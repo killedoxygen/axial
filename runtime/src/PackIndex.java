@@ -1,0 +1,92 @@
+package axial;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.*;
+import java.util.function.BiPredicate;
+import java.util.stream.Stream;
+
+/** Only the immutable client archive is indexed. Never cache a user pack or directory. */
+public final class PackIndex {
+    private volatile FileSystem archive;
+    private final Map<Object, Path> models = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    // Track the exact supplier created by the vanilla archive enumeration.
+    // Resource overrides, debug wrappers and other packs have distinct identities.
+    public static void track(Object supplier, Path path) {
+        Preparation cache = Preparation.active;
+        if (cache == null || path.getFileSystem() != cache.packs.archive
+            || !path.startsWith("/assets/minecraft/models")) return;
+        Map<Object, Path> entries = cache.packs.models;
+        if (entries.size() < 8192) entries.put(supplier, path);
+    }
+
+    Preparation.Key model(Object supplier) {
+        Path path = models.remove(supplier);
+        if (path == null) return null;
+        return new Preparation.Key(Preparation.Kind.MODEL, path.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static Stream<Path> find(Path root, int depth, BiPredicate<Path, BasicFileAttributes> test,
+                                    FileVisitOption[] options, Class<?> owner) throws IOException {
+        Preparation cache = Preparation.active;
+        if (cache == null || depth != Integer.MAX_VALUE || options.length != 0 || !bundled(root, owner))
+            return Files.find(root, depth, test, options);
+        long start = Preparation.begin();
+        cache.packs.archive = root.getFileSystem();
+        Preparation.Key key = new Preparation.Key(Preparation.Kind.PACK,
+            root.toString().getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = cache.get(key);
+        if (bytes != null) {
+            try {
+                DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+                List<Path> paths = new ArrayList<>();
+                while (in.available() > 0) {
+                    String name = in.readUTF();
+                    if (paths.size() >= 24000 || !valid(name)) throw new IOException();
+                    paths.add(root.resolve(name));
+                }
+                cache.sample(key.kind, start, true);
+                return paths.stream();
+            } catch (IOException | RuntimeException invalid) {
+                // Rebuild this listing from the verified archive.
+            }
+        }
+        try (Stream<Path> files = Files.find(root, depth, test, options)) {
+            Iterator<Path> entries = files.iterator();
+            List<Path> paths = new ArrayList<>();
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(data);
+            while (entries.hasNext()) {
+                Path path = entries.next();
+                String name = root.relativize(path).toString();
+                if (paths.size() >= 24000 || data.size() > 1 << 20 || !valid(name))
+                    return Files.find(root, depth, test, options);
+                paths.add(path);
+                out.writeUTF(name);
+            }
+            if (!paths.isEmpty()) cache.replace(key, data.toByteArray());
+            cache.sample(key.kind, start, false);
+            return paths.stream();
+        }
+    }
+
+    private static boolean valid(String name) {
+        return !name.isEmpty() && name.length() <= 512 && name.charAt(0) != '/'
+            && !name.contains("..") && name.indexOf('\\') < 0 && name.indexOf(':') < 0;
+    }
+
+    private static boolean bundled(Path root, Class<?> owner) {
+        if (!root.isAbsolute() || !root.getFileSystem().getClass().getName().equals("jdk.nio.zipfs.ZipFileSystem")
+                || !root.startsWith("/assets/minecraft")) return false;
+        try {
+            String jar = root.toUri().getRawSchemeSpecificPart();
+            return Paths.get(java.net.URI.create(jar.substring(0, jar.indexOf("!/"))))
+                .equals(Paths.get(owner.getProtectionDomain().getCodeSource().getLocation().toURI()));
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+}

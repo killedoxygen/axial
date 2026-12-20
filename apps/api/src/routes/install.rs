@@ -1,7 +1,9 @@
 use super::error::{ApiResult, Extracted};
 use axial_app::{
     install::{
-        model::{InstallEvent, InstallQueueRequest, InstallQueueStateResponse},
+        model::{
+            InstallEvent, InstallQueueRequest, InstallQueueStateResponse, InstallStartResponse,
+        },
         queue::{InstallError, InstallQueue},
     },
     instances::setup::SetupService,
@@ -27,9 +29,11 @@ struct RetryQuery {
 /// Mount beneath the composition owner's capability and stream-ticket checks.
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
     Router::new()
+        .route("/api/v1/install/prepare", post(prepare))
         .route("/api/v1/install/queue", get(snapshot).post(enqueue))
         .route("/api/v1/install/queue/events", get(queue_events))
         .route("/api/v1/install/queue/{id}", delete(remove))
+        .route("/api/v1/install/queue/{id}/status", get(progress))
         .route(
             "/api/v1/install/queue/failures/{operation_id}",
             delete(dismiss_failure),
@@ -46,6 +50,22 @@ pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
 async fn snapshot(State(queue): State<Arc<InstallQueue>>) -> Json<InstallQueueStateResponse> {
     Json(queue.snapshot())
 }
+async fn progress(
+    State(queue): State<Arc<InstallQueue>>,
+    Path(id): Path<String>,
+) -> ApiResult<InstallStartResponse> {
+    Ok(Json(queue.progress_view(&id)?))
+}
+
+async fn prepare(
+    State(queue): State<Arc<InstallQueue>>,
+    version: Result<Json<String>, JsonRejection>,
+) -> ApiResult<()> {
+    let version = version.or_refuse(|| InstallError::InvalidRequest)?;
+    queue.prepare_downloads(version).await?;
+    Ok(Json(()))
+}
+
 async fn enqueue(
     State(queue): State<Arc<InstallQueue>>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,

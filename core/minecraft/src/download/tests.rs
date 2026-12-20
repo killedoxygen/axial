@@ -1,5 +1,4 @@
 use super::assets::unique_asset_object_jobs;
-use super::client::adaptive_download_concurrency;
 use super::facts::execution_download_fact;
 use super::install::{
     observe_managed_install_lease_wait_for_test,
@@ -2527,16 +2526,6 @@ fn legacy_native_classifier_prefers_windows_generic_classifier() {
 }
 
 #[test]
-fn adaptive_download_concurrency_scales_with_bounds() {
-    assert_eq!(adaptive_download_concurrency(1, 4, 16, 2), 4);
-    assert_eq!(adaptive_download_concurrency(4, 4, 16, 2), 8);
-    assert_eq!(adaptive_download_concurrency(32, 4, 16, 2), 16);
-    assert_eq!(super::client::asset_concurrency_for(1), 8);
-    assert_eq!(super::client::asset_concurrency_for(4), 16);
-    assert_eq!(super::client::asset_concurrency_for(16), 64);
-}
-
-#[test]
 fn library_jobs_deduplicate_same_relative_path() {
     let env = Environment {
         os_name: "linux".to_string(),
@@ -3193,7 +3182,7 @@ async fn install_version_rejects_unsafe_identity_before_filesystem_effects() {
 fn sha1_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn strict_library_jobs(libraries: &[Library], env: &Environment) -> Vec<DownloadJob> {

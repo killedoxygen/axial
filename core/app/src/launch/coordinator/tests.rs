@@ -12,9 +12,7 @@ async fn preflight_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceI
 async fn preflight_fixture_with_credentials(
     credentials: Arc<crate::accounts::credential_store::CredentialStore>,
 ) -> (tempfile::TempDir, LaunchCoordinator, InstanceId) {
-    use crate::{
-        skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
-    };
+    use crate::skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore};
     use std::os::unix::fs::PermissionsExt;
 
     let (root, directories, storage, request) = recovery_fixture().await;
@@ -66,12 +64,8 @@ async fn preflight_fixture_with_credentials(
         credentials,
         tasks.clone(),
     ));
-    let compositions = CompositionService::new(
-        storage.clone(),
-        directories.clone(),
-        tasks.clone(),
-    )
-    .unwrap();
+    let compositions =
+        CompositionService::new(storage.clone(), directories.clone(), tasks.clone()).unwrap();
     let root_pin = directories.library().admit_application_root().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
@@ -571,7 +565,7 @@ async fn historical_fml_client_requires_install_before_launch() {
                 root.path(),
                 &axial_minecraft::default_environment(),
                 None,
-                false,
+                crate::install::vanilla::NativeUse::Launch { bridge: false },
             )
             .await
             .unwrap()
@@ -1194,7 +1188,12 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
             .validated_command()
             .args()
             .iter()
-            .find_map(|arg| arg.strip_prefix("-Xmx")?.strip_suffix('M')?.parse::<i32>().ok())
+            .find_map(|arg| {
+                arg.strip_prefix("-Xmx")?
+                    .strip_suffix('M')?
+                    .parse::<i32>()
+                    .ok()
+            })
             .unwrap();
         assert_eq!(prepared.scenario().requested_memory_mb, Some(xmx));
         assert_eq!(prepared.reserved_heap_mib(), xmx as u64);
@@ -1794,6 +1793,7 @@ fn profile_commit_can_advance_revision_but_cannot_replace_the_selected_login() {
 pub(super) fn request() -> LaunchRequest {
     LaunchRequest {
         instance_id: InstanceId::new(),
+        quick_play: None,
         version_id: None,
         username: Some("Player".into()),
         max_memory_mb: None,
@@ -1817,7 +1817,8 @@ pub(super) fn binding(request: &LaunchRequest) -> IntentBinding {
 #[test]
 fn intent_retry_retains_rejection_and_cannot_change_target() {
     let intents = LaunchIntents::new(2);
-    let request = request();
+    let mut request = request();
+    request.version_id = Some("1.20.1".into());
     let ReservedIntent::New { key, .. } = intents.reserve(&request).unwrap() else {
         panic!()
     };
@@ -1830,6 +1831,14 @@ fn intent_retry_retains_rejection_and_cannot_change_target() {
         LaunchIntentStatus::Rejected { .. }
     ));
     let mut different = request.clone();
+    different.quick_play = Some(crate::launch::QuickPlay::Server {
+        address: "localhost:25565".into(),
+    });
+    assert!(matches!(
+        intents.reserve(&different),
+        Err(LaunchError::IntentConflict)
+    ));
+    different.quick_play = None;
     different.instance_id = InstanceId::new();
     assert!(matches!(
         intents.reserve(&different),
@@ -2670,6 +2679,84 @@ fn terminal_report(
     });
     report.scenario.version_id = Some("fixture".into());
     report
+}
+
+#[test]
+fn shortcuts_require_acknowledged_direct_world_entry_and_the_original_directory() {
+    use crate::launch::{
+        QuickPlay,
+        logs::Redactor,
+        outcome::{SessionExitReason, SessionOutcomeKind},
+    };
+    let db = Arc::new(MetadataStore::in_memory().unwrap());
+    let intents = durable_intents(db.clone());
+    let mut launch = request();
+    launch.version_id = Some("fixture".into());
+    let binding = binding(&launch);
+    let world = QuickPlay::World {
+        name: "Valley".into(),
+    };
+    let server = QuickPlay::Server {
+        address: "example.org".into(),
+    };
+    for (n, target) in [
+        world.clone(),
+        server.clone(),
+        QuickPlay::World {
+            name: "Not loaded".into(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        launch.quick_play = Some(target);
+        launch.intent_key = Some(uuid::Uuid::new_v4().to_string());
+        let ReservedIntent::New {
+            key, session_id, ..
+        } = intents.reserve(&launch).unwrap()
+        else {
+            panic!()
+        };
+        intents.accept(&key, binding.clone()).unwrap();
+        let mut report = terminal_report(&launch, session_id);
+        report.recorded_at = format!("2026-09-27T10:00:0{}.000Z", n + 1);
+        report.outcome = "exited".into();
+        report.session_outcome.kind = SessionOutcomeKind::Clean;
+        report.session_outcome.reason = SessionExitReason::CleanExit;
+        report.session_outcome.summary = "Game closed".into();
+        report.exit_code = Some(0);
+        let event = if n == 2 {
+            "Axial/1 title 100 0 0"
+        } else {
+            "Axial/1 world 100"
+        };
+        report.stages.push(
+            crate::launch::reports::runtime_stage(
+                crate::launch::integration::Observation::parse(event).unwrap(),
+                std::time::Duration::from_millis(150),
+            )
+            .unwrap(),
+        );
+        intents
+            .reports
+            .as_ref()
+            .unwrap()
+            .record(report, &Redactor::new(vec![]))
+            .unwrap();
+    }
+    drop(intents);
+    let reopened = durable_intents(db);
+    let recent = |version, directory| {
+        reopened
+            .recent_targets(&launch.instance_id, version, &binding.library_id, directory)
+            .unwrap()
+    };
+    assert_eq!(
+        recent("fixture", &binding.directory_receipt),
+        vec![world, server]
+    );
+    assert!(recent("other", &binding.directory_receipt).is_empty());
+    assert!(recent("fixture", "replaced").is_empty());
 }
 
 fn insert_unacknowledged_report(
@@ -3605,6 +3692,9 @@ async fn play_admits_settled_managed_files_and_refuses_changed_ones_through_the_
     assert_eq!(settled, Ok(()));
     assert!(matches!(composition, Some(Ok(()))));
     assert_eq!(changed, Err(LaunchError::PerformanceUnsettled));
-    assert!(retained, "the changed composition stays owned until recovery settles it");
+    assert!(
+        retained,
+        "the changed composition stays owned until recovery settles it"
+    );
     assert_eq!(recovered.unwrap(), 1);
 }

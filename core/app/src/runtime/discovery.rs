@@ -51,6 +51,14 @@ pub(crate) struct SelectedRuntime {
     manifest: Option<([u8; 32], u64)>,
 }
 
+impl SelectedRuntime {
+    fn check(&self, requirement: &JavaRequirement) -> Result<(), JavaDiscoveryError> {
+        requirement
+            .validate(self.probe.info(), self.probe.architecture())
+            .map_err(JavaDiscoveryError::from)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum RuntimeObservation {
     Ready(SelectedRuntime),
@@ -298,20 +306,22 @@ impl RuntimeDiscovery {
         if !axial_minecraft::runtime::is_known_runtime_component(&component) {
             return Err(JavaDiscoveryError::ManagedNotReady);
         }
-        if self
+        if let Some(admitted) = self
             .cache
             .admit_component(&component)
             .map_err(|_| JavaDiscoveryError::Replaced)?
-            .is_some()
         {
-            return match self.select(java, override_value, cancellation).await {
+            let requirement = JavaRequirement::for_game(java)?;
+            let selected = self.select_managed(admitted, cancellation, None).await?;
+            return match selected.check(&requirement) {
                 // An app-managed runtime below the admitted floor is replaced
                 // by the rebuild owner from the current compliant source.
                 Err(JavaDiscoveryError::OutdatedJava8) => {
                     self.rebuild(java, cancellation).await?;
                     self.select(java, override_value, cancellation).await
                 }
-                selected => selected,
+                Ok(()) => Ok(selected),
+                Err(error) => Err(error),
             };
         }
         let source = self.runtime_source(java, cancellation).await?;
@@ -528,7 +538,12 @@ impl RuntimeDiscovery {
         let requirement = JavaRequirement::for_game(java)?;
         let requested = override_value.trim();
         let selected = if let Some(component) = managed_component(java, requested) {
-            self.select_managed(component, cancellation, scratch)
+            let admitted = self
+                .cache
+                .admit_component(&component)
+                .map_err(|_| JavaDiscoveryError::Replaced)?
+                .ok_or(JavaDiscoveryError::Missing)?;
+            self.select_managed(admitted, cancellation, scratch)
                 .await?
         } else {
             let path = Path::new(requested);
@@ -546,9 +561,7 @@ impl RuntimeDiscovery {
                 manifest: None,
             }
         };
-        let admitted = requirement
-            .validate(selected.probe.info(), selected.probe.architecture())
-            .map_err(JavaDiscoveryError::from);
+        let admitted = selected.check(&requirement);
         Ok((selected, admitted))
     }
 
@@ -557,15 +570,11 @@ impl RuntimeDiscovery {
     /// stops waiting never abandons a shared verification or probe.
     async fn select_managed(
         &self,
-        component: String,
+        admitted: ManagedRuntimeComponent,
         cancellation: &CancellationToken,
         scratch: Option<PhysicalScratchPermit>,
     ) -> Result<SelectedRuntime, JavaDiscoveryError> {
-        let admitted = self
-            .cache
-            .admit_component(&component)
-            .map_err(|_| JavaDiscoveryError::Replaced)?
-            .ok_or(JavaDiscoveryError::Missing)?;
+        let component = admitted.component().to_owned();
         let slot = self
             .proven
             .lock()
@@ -582,7 +591,7 @@ impl RuntimeDiscovery {
                 let mut proven = slot.lock().await;
                 let checked = admitted.clone();
                 let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
-                let verified = process_physical_work()
+                let (verified, receipt) = process_physical_work()
                     .admit(PhysicalWorkRequest::foreground(
                         PhysicalIoClass::Read,
                         if scratch.is_some() {
@@ -595,7 +604,8 @@ impl RuntimeDiscovery {
                     .map_err(|_| JavaDiscoveryError::Failed)?
                     .run(move |_| {
                         let _scratch = scratch;
-                        checked.verified_manifest()
+                        let verified = checked.verified_manifest()?;
+                        Some((verified, checked.launch_receipt().ok()?))
                     })
                     .await
                     .map_err(|_| JavaDiscoveryError::Failed)?
@@ -609,9 +619,6 @@ impl RuntimeDiscovery {
                     );
                 }
                 let manifest = verified.0;
-                let receipt = admitted
-                    .launch_receipt()
-                    .map_err(|_| JavaDiscoveryError::Replaced)?;
                 let path = admitted.java_executable_path();
                 let reusable = proven.as_ref().filter(|proven| {
                     proven.manifest == manifest
@@ -902,11 +909,11 @@ mod proof_tests {
         let manifest = serde_json::to_vec(&serde_json::json!({"files":{(path):{
             "type":"file", "executable":true,
             "downloads":{"raw":{"url":format!("{base}/java"),
-                "sha1":format!("{:x}", Sha1::digest(&program)),"size":program.len()}}
+                "sha1":hex::encode(Sha1::digest(&program)),"size":program.len()}}
         }}}))
         .unwrap();
         let descriptor = serde_json::json!({"manifest":{"url":format!("{base}/manifest"),
-            "sha1":format!("{:x}",Sha1::digest(&manifest)),"size":manifest.len()}});
+            "sha1":hex::encode(Sha1::digest(&manifest)),"size":manifest.len()}});
         let catalog = ["mac-os-arm64", "mac-os", "linux", "linux-i386"]
             .into_iter()
             .map(|platform| {

@@ -172,6 +172,8 @@ pub enum RuntimeEnsureEvent {
 
 #[derive(Debug, Error)]
 pub enum JavaRuntimeLookupError {
+    #[error("not enough disk space for Java")]
+    StorageFull,
     #[error("java runtime not found: {component} (Java {major}) not installed")]
     NotFound { component: String, major: i32 },
     #[error("failed to install java runtime: {0}")]

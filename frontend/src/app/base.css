@@ -292,3 +292,7 @@ textarea:focus-visible {
     animation-iteration-count: infinite !important;
   }
 }
+
+[data-game-idle] :is(.cp-music-eq > span, .cp-ring-run, [data-ghost], .cp-mark-left, .cp-mark-right) {
+  animation-play-state: paused !important;
+}

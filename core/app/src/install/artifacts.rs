@@ -8,7 +8,8 @@ use crate::library::GenerationPin;
 use axial_minecraft::known_good::{KnownGoodActivationSource, KnownGoodIntegrity, KnownGoodRoot};
 use axial_minecraft::loaders::{LoaderInstallBaseCommit, VerifiedLoaderInstallBaseCommit};
 use axial_minecraft::managed_path::{
-    FileAbsence, FileObservation, ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation,
+    FileAbsence, FileHashSample, FileObservation, ManagedLibraryFile, ManagedLibraryFileBatch,
+    ManagedLibraryOperation,
 };
 use axial_minecraft::portable_path::{PortableFileName, PortableRelativePath};
 use axial_minecraft::{
@@ -52,21 +53,38 @@ pub(crate) enum Inspection {
     Integrity,
     /// Integrity that reuses this process's full hashes of unchanged file revisions.
     Reverified,
+    /// Same evidence as Reverified, but yields to a foreground launch.
+    Warm,
 }
 
 impl Inspection {
+    pub(crate) fn reuses_hashes(self) -> bool {
+        matches!(self, Self::Reverified | Self::Warm)
+    }
+
     fn hashes(self) -> bool {
         self != Self::Summary
     }
 
-    fn observes(self, path: &str) -> bool {
-        self.hashes()
-            || !path.starts_with("assets/")
-            || is_asset_index(path)
-            || path
-                .strip_prefix("assets/log_configs/")
-                .is_some_and(|id| PortableFileName::new_exact(id).is_ok())
+    fn observed_entries(self, files: &[ActivatedFile]) -> usize {
+        if self.hashes() {
+            files.len()
+        } else {
+            files
+                .iter()
+                .filter(|file| self.observes(&file.path))
+                .count()
+        }
     }
+
+    fn observes(self, path: &str) -> bool {
+        self.hashes() || !path.starts_with("assets/") || is_asset_index(path) || is_log_config(path)
+    }
+}
+
+fn is_log_config(path: &str) -> bool {
+    path.strip_prefix("assets/log_configs/")
+        .is_some_and(|id| PortableFileName::new_exact(id).is_ok())
 }
 
 fn is_asset_index(path: &str) -> bool {
@@ -107,13 +125,7 @@ impl InventoryBudget {
     ) -> Result<(), super::queue::InstallError> {
         use super::queue::InstallError;
         let checks = (inventory.files.len() as u64)
-            .checked_add(
-                inventory
-                    .files
-                    .iter()
-                    .filter(|file| inspection.observes(&file.path))
-                    .count() as u64,
-            )
+            .checked_add(inspection.observed_entries(&inventory.files) as u64)
             .ok_or(InstallError::AtCapacity)?;
         if checks > self.remaining_checks {
             tracing::debug!(
@@ -171,6 +183,9 @@ impl InventoryBudget {
 /// are distinct from the complete verified receipts required for launch.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ActivatedVersion {
+    /// Optional result of parsing an exact, object-store-only index during installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_index: Option<[u8; 32]>,
     pub version_id: String,
     pub contract_id: String,
     pub files: Vec<ActivatedFile>,
@@ -284,6 +299,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
         #[derive(Deserialize)]
         #[serde(field_identifier, rename_all = "snake_case")]
         enum Field {
+            ObjectIndex,
             VersionId,
             ContractId,
             Files,
@@ -299,9 +315,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
                 A: serde::de::MapAccess<'de>,
             {
                 use serde::de::Error;
+                let mut object_index = None;
                 let (mut version_id, mut contract_id, mut files) = (None, None, None);
                 while let Some(field) = map.next_key()? {
                     match field {
+                        Field::ObjectIndex => {
+                            if object_index.is_some() {
+                                return Err(A::Error::duplicate_field("object_index"));
+                            }
+                            object_index = Some(map.next_value()?);
+                        }
                         Field::VersionId => {
                             if version_id.is_some() {
                                 return Err(A::Error::duplicate_field("version_id"));
@@ -323,6 +346,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
                     }
                 }
                 Ok(ActivatedVersion {
+                    object_index,
                     version_id: version_id.ok_or_else(|| A::Error::missing_field("version_id"))?,
                     contract_id: contract_id
                         .ok_or_else(|| A::Error::missing_field("contract_id"))?,
@@ -335,6 +359,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
             {
                 use serde::de::Error;
                 Ok(ActivatedVersion {
+                    object_index: None,
                     version_id: sequence
                         .next_element()?
                         .ok_or_else(|| A::Error::invalid_length(0, &self))?,
@@ -349,7 +374,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for &mut InventoryDecoder {
         }
         deserializer.deserialize_struct(
             "ActivatedVersion",
-            &["version_id", "contract_id", "files"],
+            &["object_index", "version_id", "contract_id", "files"],
             Version(self),
         )
     }
@@ -448,6 +473,7 @@ impl ActivatedVersion {
             })
             .collect();
         Self {
+            object_index: source.inventory().object_index(),
             version_id: source.version_id().into(),
             contract_id: source.activation_contract_id().as_str().into(),
             files,
@@ -495,28 +521,26 @@ impl ActivatedVersion {
             version: Option<VersionJson>,
         }
         let files = &self.files;
+        let active = workers.activity_check();
         let inspect_range = |range: std::ops::Range<usize>| {
             let range_started = measured.then(Instant::now);
             let (first, end) = (range.start, range.end);
             let mut observations = 0_u64;
             let mut observation_time = Duration::ZERO;
-            let mut digest_time = Duration::ZERO;
             let mut read_time = Duration::ZERO;
             let mut hash_time = Duration::ZERO;
             let mut bytes_hashed = 0_u64;
             let mut digest_hits = 0_u64;
             let mut inspected = InspectedRange {
-                guards: Vec::with_capacity(
-                    files[range.clone()]
-                        .iter()
-                        .filter(|file| inspection.observes(&file.path))
-                        .count(),
-                ),
+                guards: Vec::with_capacity(inspection.observed_entries(&files[range.clone()])),
                 ..InspectedRange::default()
             };
             let mut batch = operation.file_batch();
             observe_inventory(&operation, || {
                 for index in range {
+                    if inspection == Inspection::Warm && index % 32 == 0 && active() {
+                        return Err(InstallError::AtCapacity);
+                    }
                     let expected = &files[index];
                     if expected.size > 2 * 1024 * 1024 * 1024 {
                         return Err(InstallError::NotReady);
@@ -535,105 +559,82 @@ impl ActivatedVersion {
                     {
                         return Err(InstallError::NotReady);
                     }
-                    let is_asset_index = is_asset_index(&expected.path);
-                    let is_required_library = root == Some("libraries")
-                        || expected
-                            .path
-                            .strip_prefix("assets/log_configs/")
-                            .is_some_and(|id| PortableFileName::new_exact(id).is_ok());
                     if !inspection.observes(&expected.path) {
                         continue;
                     }
+                    let hash = inspection.hashes() || expected.path == metadata_path;
+                    let mut sample = (measured || index % 32 == 0).then(FileHashSample::default);
                     let observing = measured.then(Instant::now);
-                    let observation = batch
-                        .observe_file_with_absence(&path)
+                    let (observation, digest) = batch
+                        .observe_file_sha1(
+                            &path,
+                            hash.then_some(expected.size),
+                            inspection.reuses_hashes(),
+                            sample.as_mut(),
+                        )
                         .map_err(|_| InstallError::NotReady)?;
                     if let Some(observing) = observing {
                         observation_time += observing.elapsed();
                         observations += 1;
                     }
-                    let file = match observation {
-                        FileObservation::Present(file) => file,
-                        FileObservation::Missing(absence) => {
-                            let reason = if path == client_path {
-                                InstallError::ClientJarMissing
-                            } else if expected.path == metadata_path {
-                                InstallError::VersionJsonMissing
-                            } else if is_required_library {
-                                InstallError::LibrariesMissing
-                            } else if is_asset_index {
-                                InstallError::AssetIndexMissing
-                            } else {
-                                InstallError::NotReady
-                            };
-                            if !diagnostics || reason == InstallError::NotReady {
-                                return Err(reason);
+                    if let Some(sample) = sample.filter(|_| digest.is_some()) {
+                        if !sample.cache_hit {
+                            axial_resource::process_physical_work()
+                                .observe_io(sample.bytes_hashed, sample.read_time);
+                        }
+                        read_time += sample.read_time;
+                        hash_time += sample.hash_time;
+                        bytes_hashed += sample.bytes_hashed;
+                        digest_hits += u64::from(sample.cache_hit);
+                    }
+                    let missing = match observation {
+                        FileObservation::Missing(absence) => Some(absence),
+                        FileObservation::Present(file) => {
+                            inspected.guards.push((path, file.revision_observation()));
+                            if file.size() == expected.size
+                                && digest == hash.then_some(expected_digest)
+                            {
+                                if expected.path == metadata_path {
+                                    let bytes = file
+                                        .read_bounded(16 << 20)
+                                        .map_err(|_| InstallError::NotReady)?;
+                                    inspected.version = Some(
+                                        serde_json::from_slice::<VersionJson>(&bytes)
+                                            .map_err(|_| InstallError::NotReady)?,
+                                    );
+                                }
+                                continue;
                             }
-                            if !inspected.damage.iter().any(|(seen, _)| *seen == reason) {
-                                inspected.damage.push((reason, Some(absence)));
-                            }
-                            continue;
+                            None
                         }
                     };
-                    let size_matches = file.size() == expected.size;
-                    let digest_matches = if size_matches
-                        && (inspection.hashes() || expected.path == metadata_path)
-                    {
-                        let hashing = measured.then(Instant::now);
-                        let digest = if measured {
-                            let (digest, sample) = file
-                                .sample_sha1(expected.size, inspection == Inspection::Reverified)
-                                .map_err(|_| InstallError::NotReady)?;
-                            read_time += sample.read_time;
-                            hash_time += sample.hash_time;
-                            bytes_hashed += sample.bytes_hashed;
-                            digest_hits += u64::from(sample.cache_hit);
-                            digest
-                        } else if inspection == Inspection::Reverified {
-                            file.sha1_reverified(expected.size)
-                                .map_err(|_| InstallError::NotReady)?
-                        } else {
-                            file.sha1_bounded(expected.size)
-                                .map_err(|_| InstallError::NotReady)?
-                        };
-                        if let Some(hashing) = hashing {
-                            digest_time += hashing.elapsed();
-                        }
-                        digest == expected_digest
+                    let damage = |absent, corrupt| if missing.is_some() { absent } else { corrupt };
+                    let reason = if expected.path == client {
+                        damage(
+                            InstallError::ClientJarMissing,
+                            InstallError::ClientJarCorrupt,
+                        )
+                    } else if expected.path == metadata_path {
+                        damage(InstallError::VersionJsonMissing, InstallError::NotReady)
+                    } else if root == Some("libraries") || is_log_config(&expected.path) {
+                        damage(
+                            InstallError::LibrariesMissing,
+                            InstallError::LibrariesCorrupt,
+                        )
+                    } else if is_asset_index(&expected.path) {
+                        damage(
+                            InstallError::AssetIndexMissing,
+                            InstallError::AssetIndexCorrupt,
+                        )
                     } else {
-                        true
+                        InstallError::NotReady
                     };
-                    if !size_matches || !digest_matches {
-                        let reason = if path == client_path {
-                            InstallError::ClientJarCorrupt
-                        } else if is_required_library {
-                            InstallError::LibrariesCorrupt
-                        } else if is_asset_index {
-                            InstallError::AssetIndexCorrupt
-                        } else {
-                            InstallError::NotReady
-                        };
-                        if !diagnostics || reason == InstallError::NotReady {
-                            return Err(reason);
-                        }
-                        if !inspected.damage.iter().any(|(seen, _)| *seen == reason) {
-                            inspected.damage.push((reason, None));
-                        }
-                        inspected.guards.push((path, file.revision_observation()));
-                        continue;
+                    if !diagnostics || reason == InstallError::NotReady {
+                        return Err(reason);
                     }
-                    if expected.path == metadata_path {
-                        let bytes = file
-                            .read_bounded(16 << 20)
-                            .map_err(|_| InstallError::NotReady)?;
-                        inspected.version = Some(
-                            serde_json::from_slice::<VersionJson>(&bytes)
-                                .map_err(|_| InstallError::NotReady)?,
-                        );
+                    if !inspected.damage.iter().any(|(seen, _)| *seen == reason) {
+                        inspected.damage.push((reason, missing));
                     }
-                    // Retain compact revision evidence, not an open descriptor for
-                    // every asset object. Re-observation below is bounded to one file.
-                    inspected.guards.push((path, file.revision_observation()));
                 }
                 Ok(())
             })?;
@@ -643,7 +644,6 @@ impl ActivatedVersion {
                     ?inspection, first, end, observations, bytes_hashed, digest_hits,
                     elapsed_us = %started.elapsed().as_micros(),
                     observation_us = %observation_time.as_micros(),
-                    digest_us = %digest_time.as_micros(),
                     reader_us = %read_time.as_micros(),
                     hasher_us = %hash_time.as_micros(),
                     "Inventory range observation completed."
@@ -651,11 +651,27 @@ impl ActivatedVersion {
             }
             Ok(inspected)
         };
-        let observed_entries = files
-            .iter()
-            .filter(|file| inspection.observes(&file.path))
-            .count();
-        let ranges = inventory_ranges(workers, files.len(), observed_entries, inspect_range)?;
+        let observed_entries = inspection.observed_entries(files);
+        let ranges = if inspection.reuses_hashes() {
+            // Sorted inventories end with the largest libraries and client.
+            // Charge one read buffer per file for opening and checking its name.
+            workers
+                .run_weighted_ranges(
+                    files.len(),
+                    verification_workers(observed_entries),
+                    |i| files[i].size.saturating_add(64 << 10),
+                    inspect_range,
+                )
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            inventory_ranges(
+                workers,
+                files.len(),
+                inventory_workers(observed_entries),
+                inspect_range,
+            )?
+        };
         let completed_ranges = ranges.len();
         let entries = files.len();
         let mut guards = Vec::with_capacity(ranges.iter().map(|range| range.guards.len()).sum());
@@ -716,10 +732,7 @@ impl ActivatedVersion {
         };
         let inspected = if !reasons.is_empty() {
             evidence.revalidate(workers)?;
-            VersionInspection::Damaged(ObservedDamage {
-                evidence,
-                reasons,
-            })
+            VersionInspection::Damaged(ObservedDamage { evidence, reasons })
         } else if inspection == Inspection::Summary {
             let version = version.ok_or(InstallError::NotReady)?;
             VersionInspection::Summary(VersionSummary {
@@ -736,8 +749,9 @@ impl ActivatedVersion {
             );
             let receipt = InstalledVersionReceipt {
                 evidence: Arc::new(evidence),
-                version,
+                version: Arc::new(version),
                 objects_only: Arc::default(),
+                launch: None,
                 exact: Arc::new(
                     self.files
                         .into_iter()
@@ -747,6 +761,16 @@ impl ActivatedVersion {
                 client_jar,
             };
             receipt.revalidate(workers)?;
+            // Only a fully verified receipt can consume a prepared layout.
+            if let Some(key) = self.object_index
+                && let Some((sha1, size)) = receipt.exact.get(&format!(
+                    "assets/indexes/{}.json",
+                    receipt.version.asset_index.id
+                ))
+                && key == axial_minecraft::known_good::object_index_key(sha1, *size)
+            {
+                let _ = receipt.objects_only.set(());
+            }
             VersionInspection::Ready(receipt)
         };
         if let Some(started) = started {
@@ -793,12 +817,12 @@ pub(crate) struct InventoryRetention {
 struct RetainedInventory {
     library: crate::library::LibraryId,
     generation: crate::library::GenerationId,
-    version_id: String,
     /// SHA-256 of the exact `inventory_json` record this inspection verified.
     record: [u8; 32],
     guards: Arc<Vec<FileGuard>>,
-    version: VersionJson,
+    version: Arc<VersionJson>,
     objects_only: Arc<OnceLock<()>>,
+    launch: Option<Arc<super::vanilla::LaunchInputs>>,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     client: PortableRelativePath,
     bytes: u64,
@@ -808,12 +832,54 @@ impl RetainedInventory {
     fn matches(&self, pin: &GenerationPin, version_id: &str, record: &[u8; 32]) -> bool {
         self.library == pin.library_id()
             && self.generation == pin.generation()
-            && self.version_id == version_id
+            && self.version.id == version_id
             && self.record == *record
     }
 }
 
 impl InventoryRetention {
+    pub(crate) fn release_idle(&self) {
+        // Evicting a live command's entry cannot free its shared evidence.
+        // Another launch still has to recheck the record and every revision.
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|entry| Arc::strong_count(&entry.guards) > 1);
+    }
+
+    /// Only a hint for skipping speculative work. Launch always rechecks the record and files.
+    pub(crate) fn launch_hint(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+        base: &str,
+        eligible: impl FnOnce(&VersionJson) -> bool,
+    ) -> Option<(
+        axial_minecraft::JavaVersion,
+        Option<Arc<super::vanilla::LaunchInputs>>,
+    )> {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                entry.library == pin.library_id()
+                    && entry.generation == pin.generation()
+                    && entry.version.id == version_id
+            })
+            .map(|entry| {
+                let java = axial_minecraft::effective_java_version_for(
+                    base,
+                    &entry.version.kind,
+                    &entry.version.java_version,
+                );
+                (
+                    java,
+                    entry.launch.clone().filter(|_| eligible(&entry.version)),
+                )
+            })
+    }
+
     /// A ready receipt for this exact record under `pin`, when every retained
     /// revision still holds. A failed recheck forgets the entry.
     pub(crate) fn reuse(
@@ -852,6 +918,7 @@ impl InventoryRetention {
                 }),
                 version: retained.version.clone(),
                 objects_only: retained.objects_only.clone(),
+                launch: retained.launch.clone(),
                 exact: retained.exact.clone(),
                 client_jar: retained.client.join_under(&projection),
             };
@@ -872,12 +939,12 @@ impl InventoryRetention {
     /// ceiling. An inventory that cannot fit is not retained.
     pub(crate) fn insert(
         &self,
-        pin: &GenerationPin,
         record: &[u8; 32],
         record_bytes: u64,
-        receipt: &InstalledVersionReceipt,
+        receipt: &mut InstalledVersionReceipt,
     ) {
-        let version_id = receipt.version.id.clone();
+        let pin = &receipt.evidence.pin;
+        let version_id = &receipt.version.id;
         let Ok(client) =
             PortableRelativePath::new_exact(&format!("versions/{version_id}/{version_id}.jar"))
         else {
@@ -887,12 +954,13 @@ impl InventoryRetention {
             .exact
             .get(&format!("versions/{version_id}/{version_id}.json"))
             .map_or(16 << 20, |(_, size)| *size);
-        let Some(bytes) = guard_bytes(&receipt.evidence.guards)
+        let Some(mut bytes) = guard_bytes(&receipt.evidence.guards)
             // The exact map's strings come from the record; its nodes are charged per entry.
             .and_then(|bytes| bytes.checked_add(record_bytes))
             .and_then(|bytes| bytes.checked_add((receipt.exact.len() as u64).checked_mul(128)?))
             // Parsed metadata is charged at twice its verified file size.
             .and_then(|bytes| bytes.checked_add(metadata_bytes.checked_mul(2)?))
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<VersionJson>() as u64 + 16))
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<OnceLock<()>>() as u64))
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<RetainedInventory>() as u64))
         else {
@@ -901,10 +969,24 @@ impl InventoryRetention {
         if bytes > MAX_RETAINED_INVENTORY_BYTES {
             return;
         }
+        receipt.launch = pin.read_projection().ok().and_then(|root| {
+            let inputs = super::vanilla::LaunchInputs::prepare(
+                root,
+                &receipt.version,
+                &receipt.client_jar,
+                &receipt.exact,
+            )?;
+            let size = inputs.retained_bytes();
+            if size > MAX_RETAINED_INVENTORY_BYTES - bytes {
+                return None;
+            }
+            bytes += size;
+            Some(Arc::new(inputs))
+        });
         let retained = Arc::new(RetainedInventory {
+            launch: receipt.launch.clone(),
             library: pin.library_id(),
             generation: pin.generation(),
-            version_id,
             record: *record,
             guards: receipt.evidence.guards.clone(),
             version: receipt.version.clone(),
@@ -915,7 +997,7 @@ impl InventoryRetention {
         });
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|entry| {
-            !(entry.library == retained.library && entry.version_id == retained.version_id)
+            !(entry.library == retained.library && entry.version.id == retained.version.id)
         });
         while entries.len() >= MAX_RETAINED_INVENTORIES
             || entries.iter().map(|entry| entry.bytes).sum::<u64>() + bytes
@@ -1105,7 +1187,8 @@ impl InventoryEvidence {
             }
             Ok(())
         })?;
-        let completed = inventory_ranges(workers, self.guards.len(), self.guards.len(), |range| {
+        let parallelism = verification_workers(self.guards.len());
+        let completed = inventory_ranges(workers, self.guards.len(), parallelism, |range| {
             let started = measured.then(Instant::now);
             let (first, end) = (range.start, range.end);
             observe_inventory(&self.operation, || {
@@ -1142,7 +1225,24 @@ impl InventoryEvidence {
 
 /// Passes observing at least this many files can use parallel workers.
 const PARALLEL_INVENTORY_ENTRIES: usize = 512;
-const MAX_INVENTORY_WORKERS: usize = 4;
+
+fn inventory_workers(observed_entries: usize) -> usize {
+    if observed_entries < PARALLEL_INVENTORY_ENTRIES {
+        1
+    } else {
+        observed_entries.div_ceil(PARALLEL_INVENTORY_ENTRIES / 2)
+    }
+}
+
+// On Apple Silicon more concurrent opens slowed both cold and warm verification.
+fn verification_workers(entries: usize) -> usize {
+    let workers = inventory_workers(entries);
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        workers.min(4)
+    } else {
+        workers
+    }
+}
 
 /// Runs read-only `job` over contiguous ranges of `len` sorted inventory
 /// entries on the caller's admitted workers. The earliest range's refusal is
@@ -1150,14 +1250,9 @@ const MAX_INVENTORY_WORKERS: usize = 4;
 fn inventory_ranges<T: Send>(
     workers: &PhysicalWorkParallelism,
     len: usize,
-    observed_entries: usize,
+    max_workers: usize,
     job: impl Fn(std::ops::Range<usize>) -> Result<T, super::queue::InstallError> + Sync,
 ) -> Result<Vec<T>, super::queue::InstallError> {
-    let max_workers = if observed_entries >= PARALLEL_INVENTORY_ENTRIES {
-        MAX_INVENTORY_WORKERS
-    } else {
-        1
-    };
     workers
         .run_ranges(len, max_workers, job)
         .into_iter()
@@ -1182,9 +1277,10 @@ fn observe_inventory<T>(
 /// Verified installation inputs kept alive until the game and output streams settle.
 pub struct InstalledVersionReceipt {
     evidence: Arc<InventoryEvidence>,
-    version: VersionJson,
+    version: Arc<VersionJson>,
     /// Only a successfully parsed index can rule out both legacy layouts.
     objects_only: Arc<OnceLock<()>>,
+    launch: Option<Arc<super::vanilla::LaunchInputs>>,
     exact: Arc<BTreeMap<String, (String, u64)>>,
     client_jar: PathBuf,
 }
@@ -1239,6 +1335,10 @@ impl InstalledVersionReceipt {
             return Err(super::queue::InstallError::NotReady);
         }
         InventoryEvidence::retain(&mut self.evidence)
+    }
+
+    pub(crate) fn into_version(self) -> Arc<VersionJson> {
+        self.version
     }
 
     pub fn version(&self) -> &VersionJson {
@@ -1409,27 +1509,40 @@ impl InstalledVersionReceipt {
             .map_err(|_| InstallError::AtCapacity)?
     }
 
+    pub(crate) fn launch_inputs(
+        &self,
+        root: &Path,
+        environment: &Environment,
+    ) -> Option<&super::vanilla::LaunchInputs> {
+        self.launch
+            .as_deref()
+            .filter(|inputs| inputs.matches(root, environment))
+    }
+
     pub(crate) async fn prepare_natives(
         &self,
         library: &ManagedLibraryOperation,
         root: &Path,
         environment: &Environment,
         retention: Option<super::vanilla::NativeRetention>,
-        bridge: bool,
+        purpose: super::vanilla::NativeUse,
     ) -> Result<Option<super::vanilla::PreparedNatives>, super::vanilla::NativePreparationError>
     {
         self.evidence
             .operation
             .validate_read_projection(root)
             .map_err(|_| super::vanilla::NativePreparationError::Changed)?;
-        super::vanilla::prepare_natives_with_exact_files(
+        super::vanilla::prepare_natives(
             library,
             root,
-            &self.version,
-            environment,
-            self.exact.clone(),
+            super::vanilla::NativeInputs::select(
+                self.launch_inputs(root, environment),
+                &self.version,
+                environment,
+                &self.exact,
+            ),
             retention,
-            bridge,
+            purpose,
         )
         .await
     }
@@ -1518,6 +1631,7 @@ pub(crate) mod tests {
             temporary,
             library,
             ActivatedVersion {
+                object_index: None,
                 version_id: "1.21.4".into(),
                 contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
                 files,
@@ -1702,9 +1816,38 @@ pub(crate) mod tests {
             });
         }
         let pin = library.admit().unwrap();
+        let reopen = |key| {
+            let mut record = activated.clone();
+            record.object_index = Some(key);
+            let encoded = serde_json::to_string(&record).unwrap();
+            let decoded = DecodedVersion::decode(&encoded).unwrap();
+            admitted(|workers| {
+                decoded.inspect(
+                    pin.clone(),
+                    "1.21.4",
+                    Inspection::Reverified,
+                    false,
+                    None,
+                    workers,
+                )
+            })
+            .unwrap()
+            .into_ready()
+            .unwrap()
+            .objects_only
+            .get()
+            .is_some()
+        };
+        let key = axial_minecraft::known_good::object_index_key(
+            &hex::encode(Sha1::digest(index)),
+            index.len() as u64,
+        );
+        let prepared = reopen(key);
+        let stale_key = reopen([1; 32]);
         let inventory = InventoryRetention::default();
-        let first = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
-        inventory.insert(&pin, &[1; 32], 1024, &first);
+        let mut first = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
+        inventory.insert(&[1; 32], 1024, &mut first);
+        inventory.release_idle();
         let first_result = first.legacy_assets().await;
         let reused = admitted(|workers| inventory.reuse(&pin, "1.21.4", &[1; 32], None, workers))
             .unwrap()
@@ -1716,8 +1859,27 @@ pub(crate) mod tests {
         let changed = admitted(|workers| reused.revalidate(workers));
         drop((pin, first, reused));
         let settled = library.try_preserve();
+        assert!(prepared && !stale_key);
         assert!(cached && matches!(first_result, Ok(None)) && matches!(second_result, Ok(None)));
         assert!(matches!(stale, Ok(None)) && matches!(changed, Err(InstallError::NotReady)));
+        assert!(settled.is_ok());
+    }
+
+    #[test]
+    fn pressure_evicts_only_unused_launch_evidence() {
+        let (_temporary, library, activated) = fixture();
+        let pin = library.admit().unwrap();
+        let inventory = InventoryRetention::default();
+        let mut receipt = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
+        inventory.insert(&[2; 32], 1024, &mut receipt);
+        inventory.release_idle();
+        let shared = inventory.len();
+        drop(receipt);
+        inventory.release_idle();
+        let idle = inventory.len();
+        drop(pin);
+        let settled = library.try_preserve();
+        assert_eq!((shared, idle), (1, 0));
         assert!(settled.is_ok());
     }
 
@@ -1752,6 +1914,7 @@ pub(crate) mod tests {
             panic!("isolated library admission");
         };
         let activated = ActivatedVersion {
+            object_index: None,
             version_id,
             contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
@@ -1805,23 +1968,31 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .run_parallel(move |_, workers| {
-                let observed = activated.files.iter()
+                let observed = activated
+                    .files
+                    .iter()
                     .filter(|file| Inspection::Summary.observes(&file.path))
                     .count();
-                inventory_ranges(&workers, activated.files.len(), observed, |range| {
-                    observe_inventory(&operation, || {
-                        let mut batch = operation.file_batch();
-                        for file in &activated.files[range] {
-                            if Inspection::Summary.observes(&file.path) {
-                                let path = PortableRelativePath::new_exact(&file.path).unwrap();
-                                batch.observe_file(&path)
-                                    .map_err(|_| InstallError::NotReady)?
-                                    .ok_or(InstallError::NotReady)?;
+                inventory_ranges(
+                    &workers,
+                    activated.files.len(),
+                    inventory_workers(observed),
+                    |range| {
+                        observe_inventory(&operation, || {
+                            let mut batch = operation.file_batch();
+                            for file in &activated.files[range] {
+                                if Inspection::Summary.observes(&file.path) {
+                                    let path = PortableRelativePath::new_exact(&file.path).unwrap();
+                                    batch
+                                        .observe_file(&path)
+                                        .map_err(|_| InstallError::NotReady)?
+                                        .ok_or(InstallError::NotReady)?;
+                                }
                             }
-                        }
-                        Ok(observed_work.snapshot(PhysicalWorkClass::Foreground))
-                    })
-                })
+                            Ok(observed_work.snapshot(PhysicalWorkClass::Foreground))
+                        })
+                    },
+                )
             })
             .await;
         let after = work.snapshot(PhysicalWorkClass::Foreground);
@@ -1831,7 +2002,7 @@ pub(crate) mod tests {
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].active_admissions, 1);
         assert_eq!(snapshots[0].running_workers, 1);
-        assert_eq!(snapshots[0].available_workers, 3);
+        assert_eq!(snapshots[0].available_workers, before.available_workers - 1);
         assert_eq!(before, after);
     }
 
@@ -2264,7 +2435,7 @@ pub(crate) mod tests {
                             temporary.path(),
                             &axial_minecraft::default_environment(),
                             None,
-                            false,
+                            crate::install::vanilla::NativeUse::Launch { bridge: false },
                         )
                         .await
                         .unwrap()

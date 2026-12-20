@@ -10,23 +10,29 @@ import org.objectweb.asm.ClassWriter;
 
 /** Only present for a launcher-verified vanilla target. No game classes load in premain. */
 public final class Bridge implements ClassFileTransformer {
-    static long start;
-    static Target game;
+    private final Target game;
     private final Instrumentation instrumentation;
     private final AtomicInteger remaining;
 
     public static void premain(String version, Instrumentation instrumentation) {
-        start = System.nanoTime();
+        long start = System.nanoTime();
         try {
             String java = System.getProperty("java.specification.version");
-            game = Target.select(version, java.equals("1.8") ? 8 : Integer.parseInt(java));
-            if (game != null) instrumentation.addTransformer(new Bridge(instrumentation));
+            Target game = Target.select(version, java.equals("1.8") ? 8 : Integer.parseInt(java));
+            if (game == null) return;
+            Minecraft.client = new Minecraft(game, start);
+            instrumentation.addTransformer(new Bridge(instrumentation, game));
+            if (game.named) {
+                try { Preparation.start(); } catch (RuntimeException | LinkageError ignored) {}
+            }
         } catch (Exception | LinkageError unavailable) {
+            Minecraft.client = null;
             System.err.println("Axial runtime unavailable");
         }
     }
 
-    private Bridge(Instrumentation instrumentation) {
+    private Bridge(Instrumentation instrumentation, Target game) {
+        this.game = game;
         this.instrumentation = instrumentation;
         remaining = new AtomicInteger(game.classes.size());
     }

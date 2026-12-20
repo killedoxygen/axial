@@ -37,18 +37,33 @@ pub(super) const STARTUP_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30)
 /// One accepted attempt spans preparation and its eventual process. Completion
 /// measures startup, not game exit; later stops/crashes cannot duplicate it.
 pub(super) struct LaunchAttemptTelemetry {
+    clock: super::reports::LaunchClock,
     telemetry: Option<Arc<Telemetry>>,
     completed: AtomicBool,
 }
 
 impl LaunchAttemptTelemetry {
+    #[cfg(test)]
     pub(super) fn started(telemetry: Option<Arc<Telemetry>>, loader: &str) -> Arc<Self> {
+        Self::begin(
+            super::reports::LaunchClock::received(None),
+            telemetry,
+            loader,
+        )
+    }
+
+    pub(super) fn begin(
+        clock: super::reports::LaunchClock,
+        telemetry: Option<Arc<Telemetry>>,
+        loader: &str,
+    ) -> Arc<Self> {
         if let Some(telemetry) = &telemetry {
             telemetry.emit(TelemetryEvent::LaunchStarted {
                 loader: TelemetryLoader::from_key(loader),
             });
         }
         Arc::new(Self {
+            clock,
             telemetry,
             completed: AtomicBool::new(false),
         })
@@ -117,6 +132,31 @@ pub struct SessionLogsResponse {
     pub entries: Vec<LogEntry>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMilestone {
+    Title,
+    World,
+    GameplaySampled,
+}
+
+impl RuntimeMilestone {
+    fn observed(stages: &[super::reports::LaunchProofStage], sampled: bool) -> Option<Self> {
+        if stages.iter().any(|stage| stage.stage == "first_world") {
+            Some(if sampled {
+                Self::GameplaySampled
+            } else {
+                Self::World
+            })
+        } else {
+            stages
+                .iter()
+                .any(|stage| stage.stage == "first_title")
+                .then_some(Self::Title)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct SessionSnapshot {
     pub session_id: String,
@@ -133,6 +173,9 @@ pub struct SessionSnapshot {
     pub tree_settled: bool,
     pub output_drained: bool,
     pub boot_observed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runtime_milestone: Option<RuntimeMilestone>,
     pub outcome: Option<SessionOutcome>,
     pub notice: Option<SessionNotice>,
     pub view_model: SessionViewModel,
@@ -154,6 +197,7 @@ impl SessionSnapshot {
             tree_settled: false,
             output_drained: false,
             boot_observed: false,
+            runtime_milestone: None,
             outcome: None,
             notice: None,
             view_model: SessionViewModel {
@@ -181,6 +225,10 @@ impl SessionSnapshot {
         snapshot.tree_settled = true;
         snapshot.output_drained = true;
         snapshot.boot_observed = report.boot_duration_ms.is_some();
+        snapshot.runtime_milestone = RuntimeMilestone::observed(
+            &report.stages,
+            report.frame_p95_us.is_some() && report.tick_p95_us.is_some(),
+        );
         snapshot.outcome = Some(report.session_outcome.clone());
         snapshot.project();
         snapshot
@@ -264,6 +312,9 @@ pub(super) struct EntryState {
     snapshot: SessionSnapshot,
     pub(super) logs: LogCollector,
     report: Option<LaunchProofRecord>,
+    milestones: Vec<super::reports::LaunchProofStage>,
+    frame_p95_us: Option<u64>,
+    tick_p95_us: Option<u64>,
     pub(super) process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
     observation: Option<ObservedSettlement>,
@@ -531,6 +582,9 @@ impl SessionEntry {
                 report.scenario = self.scenario.clone();
                 report.resource_budget = self.resource_budget.clone();
                 report.stages = self.stages.clone();
+                report.stages.extend_from_slice(&state.milestones);
+                report.frame_p95_us = state.frame_p95_us;
+                report.tick_p95_us = state.tick_p95_us;
                 if let Some(budget) = &report.resource_budget {
                     report.device = super::reports::LaunchProofDevice::from_budget(budget);
                 }
@@ -578,6 +632,14 @@ impl SessionEntry {
         }
     }
 
+    pub(super) fn process_started(&self, at: tokio::time::Instant, failed: bool) {
+        let mut state = self.lock();
+        state.process_started = Some(at);
+        if !failed {
+            self.telemetry.clock.record_spawn(&mut state.milestones);
+        }
+    }
+
     pub(super) fn output(&self, stream: LogStream, bytes: Option<&[u8]>) {
         let mut state = self.lock();
         let entries = match bytes {
@@ -585,6 +647,39 @@ impl SessionEntry {
             None => state.logs.finish_stream(stream),
         };
         for entry in entries {
+            if entry.source == LogStream::Stdout
+                && entry.text.starts_with("Axial/1 ")
+                && let Some(started) = state.process_started
+                && self
+                    .preparation
+                    .upgrade()
+                    .is_some_and(|session| session.validated_command().bridge_enabled)
+                && let Some(event) = super::integration::Observation::parse(&entry.text)
+            {
+                use super::integration::Observation;
+                let playable = state
+                    .milestones
+                    .iter()
+                    .any(|stage| stage.stage == "first_world");
+                match event {
+                    Observation::Frame(us) if playable => {
+                        state.frame_p95_us.get_or_insert(us);
+                    }
+                    Observation::Tick(us) if playable => {
+                        state.tick_p95_us.get_or_insert(us);
+                    }
+                    _ => {
+                        if let Some(stage) = super::reports::runtime_stage(event, started.elapsed())
+                            && !state
+                                .milestones
+                                .iter()
+                                .any(|previous| previous.stage == stage.stage)
+                        {
+                            state.milestones.push(stage);
+                        }
+                    }
+                }
+            }
             let _ = self.log_events.send(entry);
         }
         let boot = state.logs.evidence().boot_observed;
@@ -594,9 +689,14 @@ impl SessionEntry {
                 .map(|started| started.elapsed().as_millis().min(u64::MAX as u128) as u64);
         }
         let drained = state.logs.outputs_drained();
+        let milestone = RuntimeMilestone::observed(
+            &state.milestones,
+            state.frame_p95_us.is_some() && state.tick_p95_us.is_some(),
+        );
         drop(state);
         self.publish(|snapshot| {
             snapshot.boot_observed = boot;
+            snapshot.runtime_milestone = milestone;
             snapshot.output_drained = drained;
         });
     }
@@ -701,6 +801,9 @@ impl SessionManager {
                 snapshot: snapshot.clone(),
                 logs: LogCollector::for_version(secrets, prepared.version_id()),
                 report: None,
+                milestones: Vec::new(),
+                frame_p95_us: None,
+                tick_p95_us: None,
                 process_started: None,
                 boot_duration_ms: None,
                 observation: None,
@@ -1005,6 +1108,9 @@ fn entry_for_instance(
             snapshot: snapshot.clone(),
             logs: LogCollector::new(vec!["session-secret".into()]),
             report: None,
+            milestones: Vec::new(),
+            frame_p95_us: None,
+            tick_p95_us: None,
             process_started: None,
             boot_duration_ms: None,
             observation: None,
@@ -1437,7 +1543,7 @@ mod tests {
                 "name": "fixture:native:1",
                 "natives": {"osx":"fixture-native", "linux":"fixture-native", "windows":"fixture-native"},
                 "downloads": {"classifiers":{"fixture-native":{
-                    "path":"fixture/native.jar", "sha1":format!("{:x}", Sha1::digest(&archive)),
+                    "path":"fixture/native.jar", "sha1":hex::encode(Sha1::digest(&archive)),
                     "size":archive.len(), "url":"https://invalid.example/native.jar"
                 }}}
             }]

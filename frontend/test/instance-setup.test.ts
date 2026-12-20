@@ -11,6 +11,7 @@ function response(): CreateInstanceResponse {
       name: 'Fixture pack',
       launchable: false,
       launch_action: {
+        quick_play: false,
         state_id: 'setup_pending',
         label: 'Resume setup',
         tone: 'warn',

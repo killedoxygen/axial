@@ -1697,17 +1697,8 @@ impl CapabilityAuthority {
         if !Arc::ptr_eq(self, &operation.authority) {
             return Err(stale_capability());
         }
-        let state = self.state()?;
-        if state.directory_creations.values().any(|record| {
-            record.parent.inner.identity == parent.inner.identity
-                && leaf_names_equivalent(record.name.as_os_str(), name.as_os_str())
-        }) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "directory name is reserved by an unsettled creation",
-            ));
-        }
-        Ok(())
+        self.state()?
+            .ensure_leaf_not_directory_create_reserved(parent, name)
     }
 
     #[cfg(test)]
@@ -1762,6 +1753,7 @@ impl CapabilityAuthority {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn ensure_leaf_not_transient_reserved(
         self: &Arc<Self>,
         operation: &CapabilityOperation,
@@ -1771,14 +1763,23 @@ impl CapabilityAuthority {
         if !Arc::ptr_eq(self, &operation.authority) {
             return Err(stale_capability());
         }
-        let state = self.state()?;
-        if transient::transient_leaf_is_reserved(&state, parent, name) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "file name is reserved by an unsettled transient effect",
-            ));
+        self.state()?
+            .ensure_leaf_not_transient_reserved(parent, name)
+    }
+
+    pub(crate) fn ensure_leaf_readable(
+        self: &Arc<Self>,
+        operation: &CapabilityOperation,
+        parent: &Directory,
+        name: &LeafName,
+    ) -> io::Result<()> {
+        if !Arc::ptr_eq(self, &operation.authority) {
+            return Err(stale_capability());
         }
-        Ok(())
+        let state = self.state()?;
+        state.ensure_leaf_not_root_control(parent, name)?;
+        state.ensure_leaf_not_directory_create_reserved(parent, name)?;
+        state.ensure_leaf_not_transient_reserved(parent, name)
     }
 
     pub(crate) fn ensure_leaf_not_root_control(
@@ -1790,16 +1791,7 @@ impl CapabilityAuthority {
         if !Arc::ptr_eq(self, &operation.authority) {
             return Err(stale_capability());
         }
-        let state = self.state()?;
-        if parent.inner.identity.physical == state.root_identity
-            && leaf_names_equivalent(name.as_os_str(), OsStr::new(ROOT_LEASE_NAME))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "root recovery control is reserved by the filesystem authority",
-            ));
-        }
-        Ok(())
+        self.state()?.ensure_leaf_not_root_control(parent, name)
     }
 
     pub(crate) fn register_stage_record(
@@ -3579,6 +3571,49 @@ pub(crate) struct OperationState {
 }
 
 impl OperationState {
+    fn ensure_leaf_not_root_control(&self, parent: &Directory, name: &LeafName) -> io::Result<()> {
+        if parent.inner.identity.physical == self.root_identity
+            && leaf_names_equivalent(name.as_os_str(), OsStr::new(ROOT_LEASE_NAME))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "root recovery control is reserved by the filesystem authority",
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_leaf_not_directory_create_reserved(
+        &self,
+        parent: &Directory,
+        name: &LeafName,
+    ) -> io::Result<()> {
+        if self.directory_creations.values().any(|record| {
+            record.parent.inner.identity == parent.inner.identity
+                && leaf_names_equivalent(record.name.as_os_str(), name.as_os_str())
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "directory name is reserved by an unsettled creation",
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_leaf_not_transient_reserved(
+        &self,
+        parent: &Directory,
+        name: &LeafName,
+    ) -> io::Result<()> {
+        if transient::transient_leaf_is_reserved(self, parent, name) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "file name is reserved by an unsettled transient effect",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn directory_create(
         &mut self,
         token: &DirectoryCreateEffectToken,

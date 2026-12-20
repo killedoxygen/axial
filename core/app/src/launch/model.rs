@@ -88,6 +88,7 @@ impl Default for LaunchOptions {
 /// instance lease and its library generation. Paths are projections of those
 /// capabilities, never values deserialized from a launch request.
 pub(crate) struct LaunchPlanRequest {
+    pub quick_play: Option<super::quick_play::Target>,
     pub library_operation: ManagedLibraryOperation,
     pub library_dir: PathBuf,
     pub target_version_id: String,
@@ -106,6 +107,8 @@ pub(crate) struct LaunchPlanRequest {
 /// There is no public constructor, deserializer, or raw command export. The
 /// session retains this object through process and output settlement.
 pub(crate) struct ValidatedLaunchCommand {
+    pub(super) bridge_enabled: bool,
+    pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<OsString, OsString>,

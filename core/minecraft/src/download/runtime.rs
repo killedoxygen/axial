@@ -314,6 +314,9 @@ pub(super) fn runtime_lookup_error_to_download_error(
     error: JavaRuntimeLookupError,
 ) -> DownloadError {
     match error {
+        JavaRuntimeLookupError::StorageFull => {
+            DownloadError::FileOperation(std::io::ErrorKind::StorageFull.into())
+        }
         JavaRuntimeLookupError::UnsupportedPlatform {
             component,
             platform,
@@ -380,7 +383,7 @@ mod tests {
             downloads: Some(ComponentManifestDownloads {
                 raw: Some(ComponentManifestDownload {
                     url,
-                    sha1: Some(format!("{:x}", Sha1::digest(body))),
+                    sha1: Some(hex::encode(Sha1::digest(body))),
                     size: Some(body.len() as u64),
                 }),
                 lzma: None,

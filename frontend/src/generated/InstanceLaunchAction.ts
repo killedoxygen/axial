@@ -2,4 +2,4 @@
 import type { LaunchPrimaryAction } from "./LaunchPrimaryAction";
 import type { Tone } from "./Tone";
 
-export type InstanceLaunchAction = { state_id: string, label: string, tone: Tone, launchable: boolean, primary_action: LaunchPrimaryAction, disabled_reason?: string, };
+export type InstanceLaunchAction = { quick_play: boolean, state_id: string, label: string, tone: Tone, launchable: boolean, primary_action: LaunchPrimaryAction, disabled_reason?: string, };

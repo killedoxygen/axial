@@ -11,12 +11,46 @@ final class Loading extends Adapter {
     }
 
     @Override boolean complete() {
+        if (hook == UNIHEX && game.named) return edits == 2;
+        if (hook == CLIENT || hook == LOAD) {
+            int callbacks = Gameplay.DIAGNOSTICS ? 2 : 1;
+            return edits == callbacks + (hook == LOAD ? 1 : 0);
+        }
         return edits == (hook == ENTRY ? 2 : 1);
     }
 
     @Override public MethodVisitor visitMethod(int flags, String method, String desc,
                                               String signature, String[] errors) {
         MethodVisitor out = super.visitMethod(flags, method, desc, signature, errors);
+        if ((hook == LOAD || hook == CLIENT) && (flags & ACC_STATIC) == 0) {
+            boolean frame = method.equals(game.gameplay.frame) && desc.equals("(Z)V");
+            boolean tick = Gameplay.DIAGNOSTICS && method.equals(game.gameplay.tick) && desc.equals("()V");
+            if (frame || tick) {
+                edits++;
+                return new MethodVisitor(ASM9, out) {
+                    @Override public void visitCode() {
+                        super.visitCode();
+                        if (frame) {
+                            out.visitVarInsn(ALOAD, 0);
+                            out.visitInvokeDynamicInsn("frame", "(Ljava/lang/Object;)V",
+                                new Handle(H_INVOKESTATIC, "axial/Minecraft", "linkFrame",
+                                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;"
+                                    + "Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false));
+                        } else sample(true);
+                    }
+
+                    @Override public void visitInsn(int opcode) {
+                        if (tick && opcode == RETURN) sample(false);
+                        super.visitInsn(opcode);
+                    }
+
+                    private void sample(boolean start) {
+                        out.visitInsn(start ? ICONST_1 : ICONST_0);
+                        out.visitMethodInsn(INVOKESTATIC, "axial/Minecraft", "tick", "(Z)V", false);
+                    }
+                };
+            }
+        }
         if (hook == LOAD && method.equals("<init>")) {
             return new MethodNode(ASM9, flags, method, desc, signature, errors) {
                 @Override public void visitEnd() {
@@ -29,8 +63,9 @@ final class Loading extends Adapter {
         if (hook == ENTRY && method.equals("main") && desc.equals("([Ljava/lang/String;)V")) {
             return new MethodVisitor(ASM9, out) {
                 @Override public void visitMethodInsn(int opcode, String owner, String id, String type, boolean itf) {
-                    if (opcode == INVOKESTATIC && owner.equals("com/mojang/blaze3d/platform/NativeLibrariesBootstrap")
-                        && id.equals("loadLibraries") && type.equals("()V")) {
+                    boolean libraries = owner.equals("com/mojang/blaze3d/platform/NativeLibrariesBootstrap")
+                        && id.equals("loadLibraries");
+                    if (opcode == INVOKESTATIC && type.equals("()V") && libraries) {
                         out.visitLdcInsn(new Handle(H_INVOKESTATIC, owner, id, type, false));
                         out.visitMethodInsn(INVOKESTATIC, "axial/Startup", "load", "(Ljava/lang/invoke/MethodHandle;)V", false);
                         edits++;
@@ -44,6 +79,21 @@ final class Loading extends Adapter {
                         edits++;
                     }
                     super.visitFieldInsn(opcode, owner, id, type);
+                }
+            };
+        }
+        if (hook == UNIHEX && game.named && method.equals("readFromStream")
+                && desc.equals("(Ljava/io/InputStream;L" + name + "$ReaderOutput;)V")) {
+            return new MethodVisitor(ASM9, out) {
+                @Override public void visitCode() {
+                    super.visitCode();
+                    out.visitVarInsn(ALOAD, 0);
+                    out.visitVarInsn(ALOAD, 1);
+                    out.visitLdcInsn(Type.getObjectType(name));
+                    out.visitMethodInsn(INVOKESTATIC, "axial/Glyphs", "read",
+                        "(Ljava/io/InputStream;Ljava/lang/Object;Ljava/lang/Class;)Ljava/io/InputStream;", false);
+                    out.visitVarInsn(ASTORE, 0);
+                    edits++;
                 }
             };
         }
@@ -69,8 +119,10 @@ final class Loading extends Adapter {
             return new MethodVisitor(ASM9, out) {
                 @Override public void visitMethodInsn(int opcode, String owner, String id, String type, boolean itf) {
                     if (opcode == INVOKEINTERFACE && owner.equals("java/util/List") && id.equals("iterator")) {
-                        if (game.fonts.unwrap == null) out.visitInsn(ACONST_NULL);
-                        else out.visitLdcInsn(game.fonts.unwrap);
+                        Fonts fonts = game.fonts;
+                        if (fonts.conditional == null) out.visitInsn(ACONST_NULL);
+                        else out.visitLdcInsn(new Handle(H_INVOKEVIRTUAL, fonts.conditional,
+                            game.named ? "provider" : "a", "()L" + fonts.provider + ";", false));
                         out.visitMethodInsn(INVOKESTATIC, "axial/Fonts", "warmup",
                             "(Ljava/util/List;Ljava/lang/invoke/MethodHandle;)Ljava/util/Iterator;", false);
                         edits++;

@@ -213,6 +213,7 @@ impl PublicError for MutationError {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Integrity | Self::Pack(PackError::Integrity) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::StreamingUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Pack(_) | Self::Content(_) => StatusCode::BAD_REQUEST,
             Self::Files | Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -329,6 +330,7 @@ impl PublicError for InstallError {
             | Self::LibrariesCorrupt
             | Self::AssetIndexMissing
             | Self::AssetIndexCorrupt => StatusCode::CONFLICT,
+            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::AtCapacity => StatusCode::TOO_MANY_REQUESTS,
             Self::ContentUnavailable | Self::LoaderUnavailable | Self::Cancelled | Self::Closed => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -494,6 +496,8 @@ mod tests {
         for (error, status) in [
             (body(InstanceError::SettlementRequired).await, StatusCode::CONFLICT),
             (body(InstallError::NotReady).await, StatusCode::CONFLICT),
+            (body(InstallError::StorageFull).await, StatusCode::INSUFFICIENT_STORAGE),
+            (body(MutationError::StorageFull).await, StatusCode::INSUFFICIENT_STORAGE),
             (body(InstanceError::SetupUnavailable).await, StatusCode::SERVICE_UNAVAILABLE),
             (body(SettingsError::Unavailable).await, StatusCode::SERVICE_UNAVAILABLE),
         ] {

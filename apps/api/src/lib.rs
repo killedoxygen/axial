@@ -556,7 +556,7 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (profile, library, metadata, settings, accounts, consent, identity, inspector_override) = tokio::task::spawn_blocking(move || {
+    let (profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library_id = LibraryId::parse(&profile.id().to_string()).map_err(|_| "The profile identity is invalid.")?;
         let library = match LibraryLifecycle::open_with_id(profile.root(), library_id) {
@@ -595,7 +595,8 @@ async fn start_profile_inner(
         let identity = settings.telemetry_identity().map_err(|error| error.to_string())?;
         let inspector_override = settings.list_flags().map_err(|error| error.to_string())?.flags.iter()
             .any(|flag| flag.key == axial_app::settings::STATE_INSPECTOR_FLAG && flag.enabled != flag.default_enabled);
-        Ok::<_, String>((profile, library, metadata, settings, accounts, consent, identity, inspector_override))
+        let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
+        Ok::<_, String>((profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints))
         })().map_err(|message| StartupError::with_library(message, retained_library))
     }).await.map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
@@ -660,7 +661,10 @@ async fn start_profile_inner(
                 let intents =
                     LaunchIntents::restore(metadata.clone(), reports.clone(), &directories)
                         .map_err(|error| error.to_string())?;
-                let runtime_cache = library.runtime_cache().map_err(|error| error.to_string())?;
+                let runtime_cache = library
+                    .runtime_cache()
+                    .map_err(|error| error.to_string())?
+                    .with_checkpoints(checkpoints);
                 retained_runtime = Some(runtime_cache.clone());
                 let instances = Arc::new(
                     InstanceService::new(directories.clone(), tasks.clone())

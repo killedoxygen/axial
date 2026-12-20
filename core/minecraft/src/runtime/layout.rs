@@ -48,6 +48,7 @@ mod lifetime_tests {
 
 #[derive(Clone)]
 pub struct ManagedRuntimeCache {
+    pub(crate) checkpoints: crate::download::checkpoints::Checkpoints,
     inner: Arc<ManagedRuntimeCacheInner>,
 }
 
@@ -200,6 +201,7 @@ impl ManagedRuntimeCache {
             .map_err(runtime_cache_io)?;
         root.revalidate().map_err(runtime_cache_io)?;
         Ok(Self {
+            checkpoints: Default::default(),
             inner: Arc::new(ManagedRuntimeCacheInner {
                 root_path,
                 root,
@@ -211,8 +213,20 @@ impl ManagedRuntimeCache {
         })
     }
 
+    pub fn with_checkpoints(
+        mut self,
+        checkpoints: crate::download::checkpoints::Checkpoints,
+    ) -> Self {
+        self.checkpoints = checkpoints;
+        self
+    }
+
     pub(super) fn manifest_cache(&self) -> &Mutex<Option<Arc<super::discovery::PreparedManifest>>> {
         &self.inner.manifest
+    }
+
+    pub fn available_bytes(&self) -> Option<u64> {
+        self.inner.root.available_bytes()
     }
 
     pub fn root(&self) -> &Path {
@@ -245,6 +259,7 @@ impl ManagedRuntimeCache {
     /// Call after runtime producers have joined. Retain this cache on failure;
     /// its root still owns the precise unsettled native effects.
     pub fn settle(&self) -> std::io::Result<()> {
+        self.checkpoints.close();
         self.inner.root.settle().map_err(runtime_cache_io)
     }
 
@@ -260,6 +275,7 @@ impl ManagedRuntimeCache {
         let root_path = test_root.path().to_path_buf();
         let root = ManagedDir::open_root(&root_path).map_err(runtime_cache_io)?;
         Ok(Self {
+            checkpoints: Default::default(),
             inner: Arc::new(ManagedRuntimeCacheInner {
                 root_path,
                 root,
@@ -320,6 +336,10 @@ impl ManagedRuntimeComponent {
 }
 
 impl ManagedRuntimeLaunchReceipt {
+    pub fn checkpoints(&self) -> &crate::download::checkpoints::Checkpoints {
+        &self.inner.component.cache.checkpoints
+    }
+
     pub(super) fn new(
         component: ManagedRuntimeComponent,
         java_guard: ManagedExecutableGuard,
@@ -372,6 +392,13 @@ impl ManagedRuntimeLaunchReceipt {
                 "managed runtime launch program does not match its retained receipt",
             ));
         }
+        self.inner.component.root.observe_validated(
+            || self.validate_binding(),
+            runtime_cache_io,
+        )
+    }
+
+    fn validate_binding(&self) -> std::io::Result<()> {
         self.inner.component.validate_projection()?;
         if !self.inner.component.structurally_ready()
             || !matches!(

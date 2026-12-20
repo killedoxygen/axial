@@ -116,7 +116,7 @@ pub fn recognize(version_id: &str, bytes: &[u8]) -> Result<Option<Requirements>,
             .read_to_end(&mut declaration)
             .map_err(|_| invalid())?;
         if declaration.len() != DECLARATION_BYTES
-            || format!("{:x}", Sha256::digest(&declaration)) != DECLARATION_SHA256
+            || hex::encode(Sha256::digest(&declaration)) != DECLARATION_SHA256
         {
             return Err(invalid());
         }

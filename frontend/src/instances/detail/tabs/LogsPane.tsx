@@ -1,3 +1,4 @@
+import { whileVisible } from '../../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Button, Chip, Empty } from '../../../ui/Atoms';
@@ -93,11 +94,16 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
           inFlight = false;
         });
     };
-    load(true);
-    const timer = sessionSelected || isLive ? window.setInterval(() => load(false), LOG_TAIL_POLL_MS) : 0;
+    let first = true;
+    const refresh = (): void => {
+      load(first);
+      first = false;
+    };
+    const stop = sessionSelected || isLive ? whileVisible(refresh, LOG_TAIL_POLL_MS) : undefined;
+    if (!stop) refresh();
     return () => {
       alive = false;
-      if (timer) window.clearInterval(timer);
+      stop?.();
     };
   }, [inst.id, isLive, selected, selectedIsCompressedArchive, refreshRevision, sessionId, sessionSelected]);
 

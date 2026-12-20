@@ -126,6 +126,101 @@ impl StageTimings {
     }
 }
 
+/// Only the UI-to-request interval uses the caller's wall clock. Neither
+/// timestamp influences authorization, session outcomes or retry identity.
+pub(super) struct LaunchClock {
+    received: std::time::Instant,
+    frontend_ms: Option<u64>,
+}
+
+impl LaunchClock {
+    pub fn received(click_ms: Option<i64>) -> Self {
+        let received = std::time::Instant::now();
+        let frontend_ms = click_ms
+            .and_then(|click| epoch_ms().checked_sub(u64::try_from(click).ok()?))
+            .filter(|&elapsed| elapsed <= 300_000);
+        Self {
+            received,
+            frontend_ms,
+        }
+    }
+
+    pub fn record_spawn(&self, stages: &mut Vec<LaunchProofStage>) {
+        let elapsed = self.received.elapsed().as_millis() as u64;
+        let end = epoch_ms();
+        stages.push(observed(
+            "request_to_spawn",
+            "Launch request to Java",
+            end,
+            elapsed,
+        ));
+        if let Some(frontend) = self.frontend_ms {
+            stages.push(observed(
+                "play_to_spawn",
+                "Play to Java",
+                end,
+                frontend + elapsed,
+            ));
+        }
+    }
+}
+
+fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStage {
+    LaunchProofStage {
+        stage: stage.into(),
+        label: label.into(),
+        started_at_ms: end.saturating_sub(elapsed),
+        ended_at_ms: Some(end),
+        duration_ms: Some(elapsed),
+        result: Some("observed".into()),
+        warnings: Vec::new(),
+        fallback_reason: None,
+        evidence: Vec::new(),
+    }
+}
+
+/// Child output is diagnostic only. Measure elapsed time on the launcher
+/// clock and accept only bounded counters, never child-authored report text.
+pub(super) fn runtime_stage(
+    event: super::integration::Observation,
+    elapsed: std::time::Duration,
+) -> Option<LaunchProofStage> {
+    use super::integration::Observation;
+    let duration = u64::try_from(elapsed.as_millis()).ok()?;
+    if duration > 3_600_000 {
+        return None;
+    }
+    let end = epoch_ms();
+    let event = match event {
+        Observation::World(ms) if ms <= duration + 1000 => {
+            return Some(observed(
+                "first_world",
+                "Minecraft world ready",
+                end,
+                duration,
+            ));
+        }
+        Observation::Title(title) if title.agent_ms <= duration + 1000 => title,
+        _ => return None,
+    };
+    Some(LaunchProofStage {
+        evidence: vec![LaunchProofStageEvidence {
+            id: "runtime".into(),
+            system: "Minecraft".into(),
+            summary: format!("First title draw {} ms after agent startup", event.agent_ms),
+            details: if event.registry_ms == 0 {
+                Vec::new()
+            } else {
+                vec![
+                    format!("Registry {} ms", event.registry_ms),
+                    format!("{} checks skipped", event.checks_skipped),
+                ]
+            },
+        }],
+        ..observed("first_title", "Minecraft title screen", end, duration)
+    })
+}
+
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -153,6 +248,12 @@ pub struct LaunchProofRecord {
     pub resource_budget: Option<LaunchProofResourceBudget>,
     pub exit_code: Option<i32>,
     pub boot_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frame_p95_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tick_p95_us: Option<u64>,
     pub crash_evidence: Option<CrashEvidence>,
     pub stages: Vec<LaunchProofStage>,
     pub comparison: Option<LaunchProofComparison>,
@@ -192,6 +293,8 @@ impl LaunchProofRecord {
             resource_budget: None,
             exit_code: input.exit_code,
             boot_duration_ms: input.boot_duration_ms,
+            frame_p95_us: None,
+            tick_p95_us: None,
             crash_evidence: None,
             stages: Vec::new(),
             comparison: None,
@@ -247,7 +350,7 @@ fn stored_report_row(
         .optional()?)
 }
 
-fn decode_stored_report(
+pub(super) fn decode_stored_report(
     session_id: &str,
     instance_id: &str,
     recorded_at: &str,
@@ -470,6 +573,17 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
     report.device.tier =
         safe_token(&report.device.tier, redactor).unwrap_or_else(|| "unknown".into());
     report.stages.truncate(32);
+    if [report.frame_p95_us, report.tick_p95_us]
+        .into_iter()
+        .flatten()
+        .any(|us| !(1..=60_000_000).contains(&us))
+        || ((report.frame_p95_us.is_some() || report.tick_p95_us.is_some())
+            && !report.stages.iter().any(|stage| {
+                stage.stage == "first_world" && stage.result.as_deref() == Some("observed")
+            }))
+    {
+        return Err(ReportError::Invalid);
+    }
     for stage in &mut report.stages {
         stage.stage = safe_token(&stage.stage, redactor).unwrap_or_else(|| "unknown".into());
         stage.label = safe_detail(&stage.label, redactor).unwrap_or_else(|| "Launch stage".into());

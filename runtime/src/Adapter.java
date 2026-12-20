@@ -13,8 +13,12 @@ abstract class Adapter extends ClassVisitor {
 
     static Adapter forClass(ClassWriter output, String name, Target game, Target.Hook hook) {
         switch (hook) {
-            case ENTRY: case LOAD: case FONT: case UNIHEX: case TEXTURE: case RESOURCE:
+            case NEIGHBORS: case REGISTRY: case WALL: case FACE_TEST: case GEOMETRY: case TRANSITIONS:
+                return new Registry(output, name, game, hook);
+            case ENTRY: case LOAD: case CLIENT: case FONT: case UNIHEX: case TEXTURE: case RESOURCE:
                 return new Loading(output, name, game, hook);
+            case PACK: case FACES:
+                return new Resources(output, name, game, hook);
             case BAKERY: case SELECTOR: case ROOTS: case PARENTS: case QUADS:
                 return new Baking(output, name, game, hook);
             default:

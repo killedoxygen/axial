@@ -1,6 +1,7 @@
 # Documentation
 
 - [Architecture](ARCHITECTURE.md)
+- [Runtime architecture decision](RUNTIME.md)
 - [Conventions](CONVENTIONS.md)
 - [Icon and asset rights](ICON-ASSETS.md)
 

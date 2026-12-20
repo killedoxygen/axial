@@ -270,13 +270,15 @@ fn invalid_provider_identity_and_metadata_sources_never_become_descriptors() {
 async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
     let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
-    let (catalog, server) = fixture_catalog(manifest(&[("1.21.11", "release")]), None);
+    let new_release = "99.1";
+    let (catalog, server) = fixture_catalog(manifest(&[(new_release, "release")]), None);
     let snapshot = catalog
         .snapshot(authority.operation(), &CancellationToken::new())
         .await;
     server.join().unwrap();
     assert_eq!(snapshot.catalog_state.state_id, CatalogStateId::Ready);
     assert!(!snapshot.catalog_state.cache_hit);
+    assert_eq!(snapshot.versions[0].id, new_release);
     let restarted = Catalog::new(client());
     let cached = restarted
         .snapshot(authority.operation(), &CancellationToken::new())
@@ -284,10 +286,14 @@ async fn live_manifest_is_persisted_and_reused_by_a_new_catalog_instance() {
     assert!(cached.catalog_state.fresh && cached.catalog_state.cache_hit);
     assert_eq!(cached.versions, snapshot.versions);
     let selected = restarted
-        .resolve_install(authority.operation(), "1.21.11", &CancellationToken::new())
+        .resolve_install(
+            authority.operation(),
+            new_release,
+            &CancellationToken::new(),
+        )
         .await
         .unwrap();
-    assert_eq!(selected.id(), "1.21.11");
+    assert_eq!(selected.id(), new_release);
     assert!(matches!(
         restarted
             .resolve_install(authority.operation(), "absent", &CancellationToken::new())

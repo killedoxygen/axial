@@ -1,3 +1,4 @@
+import { useNowTicker, whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Chip, Empty, IconButton, Notice, Status, Tabs, type TabItem } from '../../ui/Atoms';
@@ -7,7 +8,7 @@ import { contentRevision } from '../../content/activity';
 import { instances, selectInstance } from '../state';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
-import { launchGame, killGame } from '../../launch/controller';
+import { launchGame, killGame, warmGame } from '../../launch/controller';
 import { handleInstallClick } from '../../install/queue';
 import { InstallRecovery } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
@@ -63,12 +64,7 @@ function fmtElapsed(startedAt: string | undefined, now: number): string {
 
 /** How long the game has run. It ticks by itself, so the page around it is not drawn again every second. */
 function PlayClock({ since }: { since?: string }): JSX.Element {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [since]);
+  const now = useNowTicker(true);
   return <span class="cp-instance-clock">{fmtElapsed(since, now)}</span>;
 }
 
@@ -89,6 +85,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     data: lastListing(id, 'resources'),
   }));
   const resourceRequest = useRef(0);
+  const readingResources = useRef(false);
   const session = inst ? launchSessions.value[inst.id] : undefined;
   const sessionActive = Boolean(session);
   const playing = launchSessionIsPlaying(session);
@@ -103,7 +100,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   };
 
   const reloadResources = (quiet = false): void => {
-    if (!inst) return;
+    if (!inst || (quiet && readingResources.current)) return;
+    readingResources.current = true;
     const request = ++resourceRequest.current;
     if (!quiet) {
       setResources((current) => ({ status: 'loading', data: current.data ?? null }));
@@ -125,19 +123,29 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
           data: current.data ?? null,
           error: errMessage(err),
         }));
+      })
+      .finally(() => {
+        if (request === resourceRequest.current) readingResources.current = false;
       });
   };
+
+  const warmId = inst?.launch_action.launchable && !Object.keys(launchSessions.value).length ? inst.id : undefined;
+  useEffect(() => warmGame(warmId), [warmId, inst?.version_id, inst?.revision]);
 
   // Setup and install hold the instance directory, so reread once the launch state settles.
   useEffect(() => {
     if (!inst) return;
     reloadResources();
-    const timer = processLive ? window.setInterval(() => reloadResources(true), LOG_RESOURCE_POLL_MS) : 0;
     return () => {
       resourceRequest.current += 1;
-      if (timer) window.clearInterval(timer);
     };
   }, [inst?.id, processLive, inst?.launch_action.state_id]);
+
+  const currentTab = selectedTabForCurrentInstance ?? defaultTabFor(inst);
+  useEffect(() => {
+    if (!processLive || (currentTab !== 'logs' && currentTab !== 'screenshots' && currentTab !== 'worlds')) return;
+    return whileVisible(() => reloadResources(true), LOG_RESOURCE_POLL_MS);
+  }, [inst?.id, processLive, currentTab]);
 
   // Installs, updates and removals change the instance's files whichever tab is open.
   const revision = contentRevision.value;
@@ -166,7 +174,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   }
 
   const showModsTab = inst.version_display.supports_mods;
-  const currentTab = selectedTabForCurrentInstance ?? defaultTabFor(inst);
   // Mods and shader loaders both need a mod loader; resource packs work everywhere.
   const modTabs: Tab[] = ['mods', 'shaderpacks'];
   const activeTab: Tab = !showModsTab && modTabs.includes(currentTab) ? 'worlds' : currentTab;

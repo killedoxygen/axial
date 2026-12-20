@@ -48,3 +48,21 @@ test('SSE transport mints an exact path ticket without exposing the capability i
   assert.match(url, /[?&]axial_ticket=stream-ticket(?:&|$)/);
   assert.doesNotMatch(url, /frontend-test-capability/);
 });
+
+test('onboarding propagates cancellation and only warns on insufficient storage', async () => {
+  const { prepareDownloads } = await import('../src/create/api');
+  const controller = new AbortController();
+  const observed: Request[] = [];
+  let status = 507;
+  globalThis.fetch = async (input, init) => {
+    observed.push(requestFrom(input, init));
+    return Response.json({ error: 'unavailable' }, { status });
+  };
+  assert.equal(await prepareDownloads('1.21.1', controller.signal), true);
+  assert.equal(await observed[0]!.json(), '1.21.1');
+  assert.match(observed[0]!.url, /\/install\/prepare$/);
+  controller.abort();
+  assert.equal(observed[0]!.signal.aborted, true);
+  status = 503;
+  assert.equal(await prepareDownloads('1.21.1', new AbortController().signal), false);
+});

@@ -37,6 +37,10 @@ struct GuardedExactFile {
 }
 
 impl ManagedComponentExactCache {
+    pub(crate) fn root_missing(&self) -> bool {
+        self.component_root.is_none()
+    }
+
     pub(crate) async fn bind_with_workers(
         operation: &ManagedLibraryOperation,
         component: ManagedComponentKind,

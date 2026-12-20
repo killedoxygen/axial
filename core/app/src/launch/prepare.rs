@@ -32,7 +32,7 @@ pub(super) struct PreparedSession {
     stages: Vec<super::reports::LaunchProofStage>,
     /// This session's host activity and heap reservation, held until the
     /// session actor settles.
-    _activity: axial_resource::ActivityLease,
+    activity: axial_resource::ActivityLease,
 }
 
 impl PreparedSession {
@@ -75,7 +75,7 @@ impl PreparedSession {
             credential_expires_at,
             telemetry,
             stages,
-            _activity: activity,
+            activity,
         };
         // Command construction just validated its retained file evidence.
         // The process actor repeats that proof at the actual spawn boundary.
@@ -110,6 +110,10 @@ impl PreparedSession {
         &self.resource_budget
     }
 
+    pub(super) fn mark_running(&self) {
+        self.activity.mark_running();
+    }
+
     pub(super) fn validated_command(&self) -> &ValidatedLaunchCommand {
         &self.command
     }
@@ -120,7 +124,7 @@ impl PreparedSession {
 
     #[cfg(all(test, unix))]
     pub(super) fn reserved_heap_mib(&self) -> u64 {
-        self._activity.reserved_mib()
+        self.activity.reserved_mib()
     }
 
     pub(super) fn stages(&self) -> &[super::reports::LaunchProofStage] {
@@ -186,6 +190,9 @@ impl PreparedSession {
             .is_some_and(|expires| expires <= now.saturating_add(30))
         {
             return Err(LaunchError::OnlineAccountUnavailable);
+        }
+        if let Some(target) = &self.command.quick_play {
+            target.check_save(self.instance.game_directory())?;
         }
         self.instance
             .validate_current()
@@ -424,6 +431,7 @@ pub(super) mod tests {
             });
         }
         let activated = ActivatedVersion {
+            object_index: None,
             version_id: version_id.into(),
             contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
@@ -473,6 +481,7 @@ pub(super) mod tests {
         .await
         .unwrap();
         let command = plan(super::super::model::LaunchPlanRequest {
+            quick_play: None,
             version_guard: axial_minecraft::VersionBundleReadGuard::acquire(&operation).unwrap(),
             library_operation: operation,
             library_dir,
@@ -521,7 +530,7 @@ pub(super) mod tests {
             credential_expires_at: None,
             telemetry: super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
             stages: Vec::new(),
-            _activity: axial_resource::process_physical_work()
+            activity: axial_resource::process_physical_work()
                 .begin_activity(|_| Ok::<_, ()>(0), ())
                 .unwrap(),
         };
@@ -546,7 +555,7 @@ pub(super) mod tests {
             prepared.credential_expires_at,
             prepared.telemetry,
             prepared.stages,
-            prepared._activity,
+            prepared.activity,
         )
     }
 
@@ -566,7 +575,11 @@ pub(super) mod tests {
         }
         let work = process_physical_work();
         let idle = work.snapshot(PhysicalWorkClass::Foreground);
-        let saturated = PhysicalWorkRequest::foreground_parallel(PhysicalIoClass::Read, 0, 4);
+        let saturated = PhysicalWorkRequest::foreground_parallel(
+            PhysicalIoClass::Read,
+            0,
+            idle.available_workers,
+        );
         let cancellation = crate::tasks::CancellationToken::new();
         let (_cancelled_root, cancelled, _application) = fixture_with_plan(false, false, async |request| {
             let held = work.admit(saturated).await.unwrap();

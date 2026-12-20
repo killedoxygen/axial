@@ -44,6 +44,16 @@ pub(crate) async fn build_admitted(
         })
 }
 
+pub(super) fn environment(custom_resolution: bool) -> axial_minecraft::rules::Environment {
+    let mut environment = default_environment();
+    if custom_resolution {
+        environment
+            .features
+            .insert("has_custom_resolution".into(), true);
+    }
+    environment
+}
+
 pub(crate) fn build(
     request: LaunchPlanRequest,
     workers: &PhysicalWorkParallelism,
@@ -69,21 +79,22 @@ pub(crate) fn build(
     let settings = &request.settings;
     validate_options(settings, &request.target_version_id, &version.kind)?;
     let (maximum, minimum) = heap(settings);
-    let mut environment = default_environment();
-    environment.features.insert(
-        "has_custom_resolution".into(),
-        settings.resolution.is_some(),
-    );
-    let libraries = resolve_libraries(version, &request.library_dir, &environment);
-    if let Some(natives) = &request.prepared_natives {
-        natives
-            .validate_sources(&libraries)
-            .map_err(|_| LaunchPlanError::NativesUnavailable)?;
-    } else if libraries.iter().any(|library| library.is_native) {
-        return Err(LaunchPlanError::NativesUnavailable);
-    }
-    let classpath = build_classpath(&libraries, Some(request.installed.client_jar()))
-        .map_err(|_| LaunchPlanError::InvalidCommand)?;
+    let environment = environment(settings.resolution.is_some());
+    let prepared = request
+        .installed
+        .launch_inputs(&request.library_dir, &environment);
+    let classpath = if let Some(inputs) = prepared {
+        check_natives(
+            request.prepared_natives.as_deref(),
+            inputs.native_libraries(),
+        )?;
+        inputs.classpath.clone()
+    } else {
+        let libraries = resolve_libraries(version, &request.library_dir, &environment);
+        check_natives(request.prepared_natives.as_deref(), libraries.iter())?;
+        build_classpath(&libraries, Some(request.installed.client_jar()))
+            .map_err(|_| LaunchPlanError::InvalidCommand)?
+    };
     let encode_path =
         |path: &Path| java_path_argument(path).map_err(|_| LaunchPlanError::InvalidCommand);
     let natives = request
@@ -92,6 +103,20 @@ pub(crate) fn build(
         .map(|prepared| encode_path(prepared.path()))
         .transpose()?
         .unwrap_or_default();
+    let bridge = super::integration::argument(&request);
+    let linked = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && bridge.is_some()
+        && version.id == "26.4.1"
+        && !natives.contains(':')
+    {
+        request
+            .prepared_natives
+            .as_deref()
+            .and_then(|tree| tree.lwjgl_classpath(&classpath))
+    } else {
+        None
+    };
+    let direct_lwjgl = linked.is_some();
     let (width, height) = settings
         .resolution
         .map(|(w, h)| (w.to_string(), h.to_string()))
@@ -111,7 +136,7 @@ pub(crate) fn build(
         launcher_name: settings.launcher_name.clone(),
         launcher_version: settings.launcher_version.clone(),
         natives_directory: natives.clone(),
-        classpath,
+        classpath: linked.unwrap_or(classpath),
         library_directory: encode_path(&request.library_dir.join("libraries"))?,
         classpath_separator: if cfg!(windows) { ";" } else { ":" }.into(),
         resolution_width: width,
@@ -123,11 +148,18 @@ pub(crate) fn build(
             .transpose()?
             .unwrap_or_default(),
     };
-    let (mut args, game_args) = resolve_arguments(version, &environment, &vars);
+    let (mut args, mut game_args) = match prepared {
+        Some(inputs) => inputs.arguments.resolve(&vars),
+        None => resolve_arguments(version, &environment, &vars),
+    };
     jvm::append_launcher_args(&mut args, settings);
-    args.extend(super::integration::argument(&request));
+    let bridge_enabled = bridge.is_some();
+    args.extend(bridge);
     args.extend([format!("-Xmx{maximum}M"), format!("-Xms{minimum}M")]);
     configure_native_paths(&mut args, &natives);
+    if direct_lwjgl {
+        args.push(format!("-Dorg.lwjgl.librarypath={natives}"));
+    }
     if request.auth.is_offline()
         && matches!(request.target_version_id.as_str(), "1.16.4" | "1.16.5")
     {
@@ -159,6 +191,9 @@ pub(crate) fn build(
         return Err(LaunchPlanError::InvalidCommand);
     }
     args.push(version.main_class.clone());
+    if let Some(target) = &request.quick_play {
+        target.append(&mut game_args, version)?;
+    }
     args.extend(game_args);
     if args.len() > 16_384
         || args.iter().map(String::len).sum::<usize>() > 2 * 1024 * 1024
@@ -169,6 +204,8 @@ pub(crate) fn build(
         return Err(LaunchPlanError::InvalidCommand);
     }
     let command = ValidatedLaunchCommand {
+        bridge_enabled,
+        quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
         env: BTreeMap::new(),
@@ -184,6 +221,21 @@ pub(crate) fn build(
     };
     command.revalidate(workers)?;
     Ok(command)
+}
+
+fn check_natives<'a>(
+    natives: Option<&crate::install::vanilla::PreparedNatives>,
+    mut libraries: impl Iterator<Item = &'a axial_minecraft::ResolvedLibrary>,
+) -> Result<(), LaunchPlanError> {
+    if let Some(natives) = natives {
+        natives
+            .validate_sources(libraries)
+            .map_err(|_| LaunchPlanError::NativesUnavailable)
+    } else if libraries.any(|library| library.is_native) {
+        Err(LaunchPlanError::NativesUnavailable)
+    } else {
+        Ok(())
+    }
 }
 
 fn configure_native_paths(args: &mut Vec<String>, natives: &str) {

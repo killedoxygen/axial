@@ -174,6 +174,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         });
     }
     let version = ActivatedVersion {
+        object_index: None,
         version_id: "1.20.1".into(),
         contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
         files,
@@ -191,6 +192,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
             .unwrap();
     let operation = instance.generation().managed_library().unwrap();
     let request = super::super::model::LaunchPlanRequest {
+        quick_play: None,
         version_guard: axial_minecraft::VersionBundleReadGuard::acquire(&operation).unwrap(),
         library_operation: operation,
         library_dir: instance.generation().read_projection().unwrap(),

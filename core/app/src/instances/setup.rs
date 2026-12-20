@@ -884,12 +884,16 @@ impl SetupService {
                         },
                         detail: None,
                     },
-                    Err(_) => CreateResultView {
+                    Err(error) => CreateResultView {
                         state_id: "created_install_unavailable",
                         tone: Tone::Warn,
                         title: "Instance created",
                         summary: "Instance created. Installation could not be queued.",
-                        detail: Some("Use Install on this instance to try again."),
+                        detail: Some(if *error == InstallError::StorageFull {
+                            "Free up disk space, then use Install on this instance."
+                        } else {
+                            "Use Install on this instance to try again."
+                        }),
                     },
                 };
                 let versions = service.installed().await.unwrap_or_default();
@@ -1198,6 +1202,7 @@ impl SetupService {
             },
             launchable,
             launch_action: InstanceLaunchAction {
+                quick_play: launchable && preflight.quick_play,
                 state_id: match action {
                     _ if setup_attached => "setup_queued",
                     _ if setup_pending => "setup_pending",

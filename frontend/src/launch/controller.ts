@@ -1,5 +1,6 @@
 import { isApiError } from '../platform/transport';
 import { Sound } from '../app/sound';
+import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { Music } from '../music/music';
 import { appendLog } from '../app/log';
 import { errMessage, showError } from '../app/toast';
@@ -24,7 +25,18 @@ import {
   type LaunchStatusUpdate,
 } from './state';
 import { createLaunchNoticeTracker, type LaunchNoticeTracker } from './notices';
-import { launch, launchIntent, launchRefusal, sessionLogs, sessionStatus, stopSession, subscribeSession } from './api';
+import {
+  launch,
+  launchIntent,
+  launchRefusal,
+  sessionLogs,
+  sessionStatus,
+  stopSession,
+  subscribeSession,
+  warmLaunch,
+} from './api';
+import type { EnrichedInstance } from '../generated/EnrichedInstance';
+import type { QuickPlay } from '../generated/QuickPlay';
 import type { LogEntry } from '../generated/LogEntry';
 import type { SessionNotice } from '../generated/SessionNotice';
 import type { SessionOutcome } from '../generated/SessionOutcome';
@@ -47,10 +59,67 @@ function sessionUnknown(error: unknown): boolean {
   return isApiError(error) && error.status === 404 && launchRefusal(error)?.code === 'instance_not_found';
 }
 
-export async function launchGame(instanceId?: string): Promise<void> {
+/** Ignore brief selections and never publish a speculative readiness result. */
+export function warmGame(instanceId?: string): (() => void) | undefined {
+  if (!instanceId) return;
+  let disposed = false;
+  const selectionDelay = 150;
+  let retried = false;
+  const resume = (): void => {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', resume);
+    timer = window.setTimeout(attempt, selectionDelay);
+  };
+  const attempt = async (): Promise<void> => {
+    if (disposed || launchState.value.status === 'preparing' || Object.keys(launchSessions.value).length) return;
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', resume);
+      return;
+    }
+    const delay = await warmLaunch(instanceId).catch(() => null);
+    if (!disposed && !retried && delay !== null) {
+      retried = true;
+      timer = window.setTimeout(attempt, delay);
+    }
+  };
+  let timer = window.setTimeout(attempt, selectionDelay);
+  return () => {
+    disposed = true;
+    document.removeEventListener('visibilitychange', resume);
+    window.clearTimeout(timer);
+  };
+}
+
+export async function quickPlay(instance: EnrichedInstance, target: QuickPlay): Promise<void> {
+  const current = instances.value.find((row) => row.id === instance.id);
+  if (!current || current.version_id !== instance.version_id || current.revision !== instance.revision) {
+    showError('The instance changed. Choose the destination again.');
+    return;
+  }
+  await startGame(instance.id, target);
+}
+
+export function launchGame(instanceId?: string): Promise<void> {
+  return startGame(instanceId);
+}
+
+async function startGame(instanceId?: string, target?: QuickPlay): Promise<void> {
+  const clicked = Date.now();
+  const started = globalThis.performance?.now();
   if (instanceId !== undefined) selectInstance(instanceId);
   const inst = selectedInstance.value;
-  if (!inst?.launch_action?.launchable) return;
+  const action = inst?.launch_action;
+  if (!inst || !action?.launchable || (target && !action.quick_play)) return;
+  const measure = (name: string): void => {
+    if (started === undefined || !globalThis.performance?.measure) return;
+    try {
+      performance.clearMeasures(name);
+      performance.measure(name, { start: started });
+    } catch {
+      // Older webviews may lack the start-time overload.
+    }
+  };
+  measure('axial.play.readiness');
   if (launchSessions.value[inst.id]) return;
   if (launchState.value.status === 'preparing') return;
 
@@ -59,10 +128,12 @@ export async function launchGame(instanceId?: string): Promise<void> {
   const intentKey = crypto.randomUUID();
   const noticeTracker = createLaunchNoticeTracker();
 
-  Sound.init();
-
   clearLaunchNotice(inst.id);
   startLaunch(inst.id);
+  // Measure the first rendering opportunity separately from saving and IPC.
+  if (started !== undefined && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => measure('axial.play.feedback'));
+  }
 
   let launchRequested = false;
 
@@ -104,9 +175,10 @@ export async function launchGame(instanceId?: string): Promise<void> {
     acceptLaunch(
       await launch({
         instance_id: inst.id,
+        ...(target && { quick_play: target, version_id: inst.version_id }),
         username,
         intent_key: intentKey,
-        client_started_at_ms: Date.now(),
+        client_started_at_ms: clicked,
       }),
     );
   } catch (err: unknown) {
@@ -173,6 +245,8 @@ function makeLaunchStatusPoller(
     close(): void {
       stopped = true;
       if (timerId) window.clearInterval(timerId);
+      unsubscribeIdle();
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', watch);
     },
   };
 
@@ -226,10 +300,22 @@ function makeLaunchStatusPoller(
     }
   };
 
-  timerId = window.setInterval(() => {
-    void poll();
-  }, 1000);
-  void poll();
+  let paused: boolean | undefined;
+  const watch = (): void => {
+    const next = typeof document !== 'undefined' && presentationPaused();
+    if (stopped || next === paused) return;
+    if (timerId) window.clearInterval(timerId);
+    timerId = window.setInterval(() => void poll(), next ? 5000 : 1000);
+    const initial = paused === undefined;
+    paused = next;
+    if (initial || !paused) void poll();
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', watch);
+  // An idle subscription can run synchronously. Establish the handle first.
+  const unsubscribeIdle = onGameplayIdle(() => {
+    if (paused !== undefined) watch();
+  });
+  watch();
   return handle;
 }
 

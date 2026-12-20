@@ -28,6 +28,7 @@ use crate::{
 };
 #[cfg(feature = "test-support")]
 pub use axial_minecraft::download::InstallTestEndpoints;
+use axial_minecraft::download::{checkpoints::DownloadDraft, has_install_space};
 use axial_minecraft::known_good::KnownGoodActivationSource;
 use axial_minecraft::loaders::{
     LoaderBuildRecord, LoaderInstallBaseContinuation, LoaderInstallError,
@@ -212,19 +213,29 @@ impl InstallFailureCause for axial_minecraft::LoaderError {
             Self::BaseInstallFailed { error, .. } => error.cause(),
             Self::Cancelled => InstallError::Cancelled,
             Self::ArtifactMissing(_) => InstallError::LoaderUnavailable,
+            Self::Io(error) if axial_minecraft::download::is_storage_full(error.kind()) => {
+                InstallError::StorageFull
+            }
             Self::ProcessorFailed(_) => InstallError::LoaderProcessor,
             _ => InstallError::Failed,
         }
     }
 }
 impl From<StorageError> for InstallError {
-    fn from(_: StorageError) -> Self {
-        Self::Storage
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::Sqlite(error) => error.into(),
+            _ => Self::Storage,
+        }
     }
 }
 impl From<rusqlite::Error> for InstallError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::Storage
+    fn from(error: rusqlite::Error) -> Self {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            Self::StorageFull
+        } else {
+            Self::Storage
+        }
     }
 }
 
@@ -258,7 +269,14 @@ struct Observers {
     closed: bool,
     tasks: JoinSet<()>,
 }
+struct Onboarding {
+    version: String,
+    downloads: std::sync::Weak<DownloadDraft>,
+    _lifetime: tokio::sync::oneshot::Sender<()>,
+}
+
 struct State {
+    draft: Option<Onboarding>,
     epoch: String,
     registry_revision: u64,
     revision: u64,
@@ -269,6 +287,7 @@ struct State {
     closed: bool,
 }
 struct Entry {
+    draft: Option<Arc<DownloadDraft>>,
     request: InstallQueueRequest,
     item: InstallItem,
     status: Status,
@@ -523,6 +542,7 @@ impl InstallQueue {
         runtime: ManagedRuntimeCache,
     ) -> Result<Self, InstallError> {
         let mut state = State {
+            draft: None,
             epoch: uuid::Uuid::new_v4().to_string(),
             registry_revision: 0,
             revision: 1,
@@ -565,6 +585,7 @@ impl InstallQueue {
             state.entries.insert(
                 id,
                 Entry {
+                    draft: None,
                     request,
                     item,
                     status,
@@ -579,6 +600,8 @@ impl InstallQueue {
             );
         }
         let (latest, _) = watch::channel(project(&state));
+        let work = axial_resource::process_physical_work();
+        work.set_host_probe(crate::launch::resources::host_pressure);
         Ok(Self {
             inner: Arc::new(Inner {
                 storage,
@@ -598,7 +621,7 @@ impl InstallQueue {
                 natives: super::vanilla::NativeRetention::default(),
                 inventories: artifacts::InventoryRetention::default(),
             }),
-            work: axial_resource::process_physical_work(),
+            work,
             telemetry: None,
             content: None,
             #[cfg(feature = "test-support")]
@@ -656,9 +679,126 @@ impl InstallQueue {
     pub fn library(&self) -> &LibraryLifecycle {
         &self.inner.library
     }
+    #[cfg(feature = "test-support")]
+    pub fn draft_bytes(&self) -> Option<usize> {
+        let state = self.inner.state.lock().unwrap();
+        Some(state.draft.as_ref()?.downloads.upgrade()?.buffered_bytes())
+    }
+
+    /// The request owns only speculative memory. Dropping it cancels network
+    /// work without touching the durable queue, checkpoints or library.
+    pub async fn prepare_downloads(&self, version: String) -> Result<(), InstallError> {
+        axial_minecraft::portable_path::PortableFileName::new_exact(&version)
+            .map_err(|_| InstallError::InvalidRequest)?;
+        let mut activity = self.work.subscribe_activity();
+        let host = crate::system::capture_host();
+        // Scale the one active draft with free memory, the host limit and spare scratch.
+        let spare = self
+            .work
+            .snapshot(axial_resource::PhysicalWorkClass::Background)
+            .available_scratch_bytes;
+        let memory_mb = host
+            .available_mb
+            .map_or(32, |free| (free / 4).min(free.saturating_sub(512)));
+        let budget_mb = memory_mb.min(host.capacity_mb.unwrap_or(1024) / 32);
+        let budget = (budget_mb << 20).min(spare / 4 * 3);
+        let draft = Arc::new(DownloadDraft::new(budget));
+        let (lifetime, cancelled) = tokio::sync::oneshot::channel();
+        {
+            let mut state = self.inner.state.lock().expect("install queue lock");
+            if state.closed || state.active.is_some() || !state.queued.is_empty() {
+                return Ok(());
+            }
+            state.draft = Some(Onboarding {
+                version: version.clone(),
+                downloads: Arc::downgrade(&draft),
+                _lifetime: lifetime,
+            });
+        }
+        let pin = self
+            .inner
+            .library
+            .admit()
+            .map_err(|_| InstallError::LibraryUnavailable)?;
+        let free = self.check_space(&pin)?;
+        let (installed, fresh) = self.inner.storage.read(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND version_id=?2 AND state='ready'),
+                        NOT EXISTS(SELECT 1 FROM installed_versions WHERE library_id=?1 AND state='ready')",
+                params![pin.library_id().to_string(), version], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))
+            ).map_err(InstallError::from)
+        })?;
+        drop(pin);
+        if installed || self.work.activity().count > 0 || self.work.under_pressure() {
+            return Ok(());
+        }
+        // Never hold the speculative scratch permit across foreground admission.
+        let Ok(Some(_memory)) = self.work.try_reserve_scratch(budget) else {
+            return Ok(());
+        };
+        let prepare = async {
+            let result = axial_minecraft::Downloader::prepare_downloads(
+                &version,
+                &draft,
+                &self.inner.runtime,
+                free,
+                fresh,
+                #[cfg(feature = "test-support")]
+                self.test_endpoints.clone(),
+                #[cfg(all(test, not(feature = "test-support")))]
+                None,
+            )
+            .await;
+            if result.is_err_and(|error| error.cause() == InstallError::StorageFull) {
+                return Err(InstallError::StorageFull);
+            }
+            if draft.buffered_bytes() == 0 {
+                return Ok(());
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => {},
+            _ = activity.changed() => {},
+            _ = async {
+                use axial_resource::HostPressure;
+                // Refresh even when idle. LowReserve already limits the buffer
+                // by available bytes and the OS still reports normal pressure.
+                for _ in 0..45 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    if !matches!(
+                        tokio::task::spawn_blocking(crate::launch::resources::host_pressure).await,
+                        Ok(HostPressure::Normal | HostPressure::LowReserve)
+                    ) {
+                        break;
+                    }
+                }
+            } => {},
+            result = prepare => return result,
+        }
+        Ok(())
+    }
+
+    fn check_space(&self, pin: &GenerationPin) -> Result<Option<u64>, InstallError> {
+        let library = pin
+            .directory()
+            .map_err(|_| InstallError::LibraryUnavailable)?
+            .available_bytes();
+        if [library, self.inner.runtime.available_bytes()]
+            .into_iter()
+            .flatten()
+            .any(|free| !has_install_space(free, 0))
+        {
+            return Err(InstallError::StorageFull);
+        }
+        Ok(library)
+    }
+
     pub fn close_admission(&self) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         state.closed = true;
+        state.draft = None;
         publish(&self.inner, &mut state);
     }
     pub fn has_unsettled_effects(&self) -> bool {
@@ -729,7 +869,7 @@ impl InstallQueue {
         let retained = state
             .entries
             .values_mut()
-            .map(|entry| (entry.pin.take(), entry.setup.take()))
+            .map(|entry| (entry.pin.take(), entry.setup.take(), entry.draft.take()))
             .collect::<Vec<_>>();
         publish(&self.inner, &mut state);
         drop(state);
@@ -777,6 +917,7 @@ impl InstallQueue {
                 (
                     entry.pin.take(),
                     entry.setup.take(),
+                    entry.draft.take(),
                     entry.recovery_lease.take(),
                 )
             })
@@ -822,6 +963,18 @@ impl InstallQueue {
         let state = self.inner.state.lock().expect("install queue lock");
         (project(&state), self.inner.latest.subscribe())
     }
+    /// The public progress projection omits internal history and recovery data.
+    pub fn progress_view(&self, id: &str) -> Result<InstallStartResponse, InstallError> {
+        if !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
+            return Err(InstallError::InvalidRequest);
+        }
+        let status = self.status(id)?;
+        if status.install_id != id || status.queue_id != id {
+            return Err(InstallError::Storage);
+        }
+        Ok(start_response(&status))
+    }
+
     pub fn status(&self, id: &str) -> Result<InstallStatusResponse, InstallError> {
         if let Some(status) = self
             .inner
@@ -1349,9 +1502,21 @@ impl InstallQueue {
         } else {
             state.queued.push_back(id.clone());
         }
+        let draft = state.draft.take().and_then(|draft| {
+            let version = item
+                .loader
+                .as_ref()
+                .map_or(&item.version_id, |loader| &loader.minecraft_version);
+            if item.content.is_none() && *version == draft.version {
+                draft.downloads.upgrade()
+            } else {
+                None
+            }
+        });
         state.entries.insert(
             id.clone(),
             Entry {
+                draft,
                 request,
                 item,
                 status,
@@ -1429,6 +1594,7 @@ impl InstallQueue {
         entry.status = status;
         entry.pin = None;
         entry.setup = None;
+        entry.draft = None;
         state.queued.remove(position);
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
@@ -2225,6 +2391,10 @@ impl InstallQueue {
         .into_ready()
     }
 
+    pub(crate) fn release_idle_preparations(&self) {
+        self.inner.inventories.release_idle();
+    }
+
     /// Verified native directories this queue's library keeps for reuse.
     pub(crate) fn natives(&self) -> super::vanilla::NativeRetention {
         self.inner.natives.clone()
@@ -2267,6 +2437,43 @@ impl InstallQueue {
         }
     }
 
+    pub(crate) async fn warm_version(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+        base: &str,
+        eligible: impl Fn(&axial_minecraft::VersionJson) -> bool,
+    ) -> Option<(
+        axial_minecraft::JavaVersion,
+        Option<InstalledVersionReceipt>,
+    )> {
+        if let Some((java, inputs)) = self
+            .inner
+            .inventories
+            .launch_hint(pin, version_id, base, &eligible)
+            && !inputs.is_some_and(|inputs| self.inner.natives.can_warm(&inputs))
+        {
+            return Some((java, None));
+        }
+        let budget = Arc::new(Mutex::new(artifacts::InventoryBudget::projection()));
+        let installed = self
+            .inspect_version(
+                pin,
+                version_id,
+                artifacts::Inspection::Warm,
+                false,
+                Some(budget),
+            )
+            .await
+            .ok()?
+            .into_ready()
+            .ok()?;
+        let version = installed.version();
+        let java =
+            axial_minecraft::effective_java_version_for(base, &version.kind, &version.java_version);
+        Some((java, eligible(version).then_some(installed)))
+    }
+
     pub(crate) async fn inspect_version(
         &self,
         pin: &GenerationPin,
@@ -2280,7 +2487,8 @@ impl InstallQueue {
         let storage = self.inner.storage.clone();
         let pin = pin.clone();
         let work = self.work.clone();
-        let retention = (inspection == artifacts::Inspection::Reverified)
+        let retention = inspection
+            .reuses_hashes()
             .then(|| self.inner.inventories.clone());
         tokio::task::spawn_blocking(move || {
             let record = storage.read(|db| {
@@ -2303,32 +2511,35 @@ impl InstallQueue {
             })?;
             let (record, scratch) = record.ok_or(InstallError::NotReady)?;
             if record.len() > 128 << 20 { return Err(InstallError::NotReady); }
-            work.try_run_inline_parallel(
-                axial_resource::PhysicalWorkRequest::foreground(axial_resource::PhysicalIoClass::Read, 0),
-                move |workers| {
-                    let retained = retention.map(|cache| (cache, inventory_digest(&record)));
-                    if let Some((cache, digest)) = &retained
-                        && let Some(receipt) = cache.reuse(
-                            &pin, &version_id, digest, budget.as_deref(), workers,
-                        )?
-                    {
-                        return Ok(VersionInspection::Ready(receipt));
-                    }
-                    let record_bytes = record.len() as u64;
-                    let activated = artifacts::DecodedVersion::decode(&record)?;
-                    drop(record);
-                    drop(scratch);
-                    let inspected = activated.inspect(
-                        pin.clone(), &version_id, inspection, diagnostics, budget, workers,
-                    )?;
-                    if let (Some((cache, digest)), VersionInspection::Ready(receipt)) =
-                        (retained, &inspected)
-                    {
-                        cache.insert(&pin, &digest, record_bytes, receipt);
-                    }
-                    Ok(inspected)
-                },
-            ).map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?
+            use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
+            let admission = if inspection == artifacts::Inspection::Warm {
+                work.try_admit_idle_read()
+            } else {
+                work.try_admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+            }.map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?;
+            admission.run_inline(move |workers| {
+                let retained = retention.map(|cache| (cache, inventory_digest(&record)));
+                if let Some((cache, digest)) = &retained
+                    && let Some(receipt) = cache.reuse(
+                        &pin, &version_id, digest, budget.as_deref(), workers,
+                    )?
+                {
+                    return Ok(VersionInspection::Ready(receipt));
+                }
+                let record_bytes = record.len() as u64;
+                let activated = artifacts::DecodedVersion::decode(&record)?;
+                drop(record);
+                drop(scratch);
+                let mut inspected = activated.inspect(
+                    pin, &version_id, inspection, diagnostics, budget, workers,
+                )?;
+                if let (Some((cache, digest)), VersionInspection::Ready(receipt)) =
+                    (retained, &mut inspected)
+                {
+                    cache.insert(&digest, record_bytes, receipt);
+                }
+                Ok(inspected)
+            })
         }).await.map_err(|_| InstallError::NotReady)?
     }
 
@@ -2378,6 +2589,7 @@ impl InstallQueue {
         if persist_status(&self.inner.storage, &id, &request, &entry.status).is_err() {
             return;
         }
+        let draft = entry.draft.take();
         state.active = Some(id.clone());
         state.queued.pop_front();
         let queue = self.clone();
@@ -2395,6 +2607,7 @@ impl InstallQueue {
                         lease,
                         operation,
                         request,
+                        draft,
                         cancel,
                         owner_cancel,
                     )
@@ -2450,9 +2663,11 @@ impl InstallQueue {
         lease: ExclusionLease,
         operation: axial_minecraft::managed_path::ManagedLibraryOperation,
         request: InstallQueueRequest,
+        draft: Option<Arc<DownloadDraft>>,
         cancel: CancellationToken,
         owner_cancel: CancellationToken,
     ) {
+        let runtime = self.inner.runtime.clone().with_draft(draft.as_ref());
         let content_request = matches!(request, InstallQueueRequest::Content { .. });
         if cancel.is_cancelled() || owner_cancel.is_cancelled() {
             if !self.complete(&id, InstallOutcome::Cancelled, None) {
@@ -2489,18 +2704,22 @@ impl InstallQueue {
         let queue = self.clone();
         let progress_id = id.clone();
         let progress = move |event| queue.progress(&progress_id, event);
-        let result = match request {
-            InstallQueueRequest::Vanilla { version_id } => {
-                let cancelled = async {
-                    tokio::select! {
-                        _ = cancel.cancelled() => {},
-                        _ = owner_cancel.cancelled() => {},
-                    }
-                };
+        let cancelled = async {
+            tokio::select! {
+                _ = cancel.cancelled() => {},
+                _ = owner_cancel.cancelled() => {},
+            }
+        };
+        let result = match (self.check_space(&pin).map(drop), request) {
+            (Err(error), _) if content_request => {
+                return self.finish_content(&id, lease, Err(WorkFailure::Failed(error)));
+            }
+            (Err(error), _) => Err(WorkFailure::Failed(error)),
+            (Ok(()), InstallQueueRequest::Vanilla { version_id }) => {
                 #[cfg(feature = "test-support")]
                 let installed = super::vanilla::install_with_test_endpoints(
                     &operation,
-                    self.inner.runtime.clone(),
+                    runtime,
                     &version_id,
                     self.test_endpoints.clone(),
                     progress,
@@ -2508,14 +2727,9 @@ impl InstallQueue {
                 )
                 .await;
                 #[cfg(not(feature = "test-support"))]
-                let installed = super::vanilla::install(
-                    &operation,
-                    self.inner.runtime.clone(),
-                    &version_id,
-                    progress,
-                    cancelled,
-                )
-                .await;
+                let installed =
+                    super::vanilla::install(&operation, runtime, &version_id, progress, cancelled)
+                        .await;
                 match installed {
                     Err(DownloadError::Cancelled) => {
                         Err(WorkFailure::Failed(InstallError::Cancelled))
@@ -2547,16 +2761,14 @@ impl InstallQueue {
                     }
                 }
             }
-            InstallQueueRequest::Loader {
-                component_id,
-                build_id,
-            } => match self
-                .resolve_loader_record(component_id, &build_id, async {
-                    tokio::select! {
-                        _ = cancel.cancelled() => {},
-                        _ = owner_cancel.cancelled() => {},
-                    }
-                })
+            (
+                Ok(()),
+                InstallQueueRequest::Loader {
+                    component_id,
+                    build_id,
+                },
+            ) => match self
+                .resolve_loader_record(component_id, &build_id, cancelled)
                 .await
             {
                 Err(error) => Err(WorkFailure::Failed(error)),
@@ -2566,30 +2778,20 @@ impl InstallQueue {
                     let installed = match self.test_endpoints.clone() {
                         Some(endpoints) => {
                             axial_minecraft::loaders::install_build_with_test_endpoints(
-                                &operation,
-                                self.inner.runtime.clone(),
-                                record,
-                                endpoints,
-                                progress,
+                                &operation, runtime, record, endpoints, progress,
                             )
                             .await
                         }
                         None => {
                             axial_minecraft::loaders::install_build(
-                                &operation,
-                                self.inner.runtime.clone(),
-                                record,
-                                progress,
+                                &operation, runtime, record, progress,
                             )
                             .await
                         }
                     };
                     #[cfg(not(feature = "test-support"))]
                     let installed = axial_minecraft::loaders::install_build(
-                        &operation,
-                        self.inner.runtime.clone(),
-                        record,
-                        progress,
+                        &operation, runtime, record, progress,
                     )
                     .await;
                     match installed {
@@ -2608,11 +2810,14 @@ impl InstallQueue {
                     }
                 }
             },
-            InstallQueueRequest::Content {
-                instance_id,
-                action,
-                ..
-            } => {
+            (
+                Ok(()),
+                InstallQueueRequest::Content {
+                    instance_id,
+                    action,
+                    ..
+                },
+            ) => {
                 let result = self
                     .run_content(&id, &instance_id, action, &owner_cancel)
                     .await;
@@ -3035,7 +3240,7 @@ impl InstallQueue {
                 tracing::warn!(stage = "inventory_encoding", "Installation activation rejected.");
                 InstallError::Storage
             })?;
-            let receipt = activated.verify(pin.clone(), &workers).inspect_err(|error| {
+            let mut receipt = activated.verify(pin, &workers).inspect_err(|error| {
                 tracing::warn!(stage = "inventory", ?error, "Installation activation rejected.");
             })?;
             let checkpoint_json = serde_json::to_string(&checkpoint).map_err(|_| {
@@ -3070,7 +3275,7 @@ impl InstallQueue {
                 tracing::warn!(stage = "metadata_transaction", ?error, "Installation activation rejected.");
             })?;
             // Only a ready row with these exact bytes can reuse the proof after acknowledgement.
-            inventories.insert(&pin, &inventory_digest(&encoded), encoded.len() as u64, &receipt);
+            inventories.insert(&inventory_digest(&encoded), encoded.len() as u64, &mut receipt);
             Ok::<_, InstallError>(())
         }).await.map_err(|_| {
             tracing::warn!(stage = "activation_task", "Installation activation interrupted.");
@@ -3752,6 +3957,7 @@ fn content_failure(error: &MutationError) -> InstallError {
         | MutationError::Content(ContentError::Unavailable | ContentError::Invalid(_)) => {
             InstallError::ContentUnavailable
         }
+        MutationError::StorageFull => InstallError::StorageFull,
         MutationError::Pending => InstallError::SettlementRequired,
         MutationError::Cancelled | MutationError::Pack(PackError::Cancelled) => {
             InstallError::Cancelled
@@ -4014,6 +4220,7 @@ pub(crate) mod tests {
             (MutationError::Required, InstallError::ContentRequired),
             (MutationError::Changed, InstallError::ContentConflict),
             (MutationError::Files, InstallError::ContentFiles),
+            (MutationError::StorageFull, InstallError::StorageFull),
             (MutationError::Integrity, InstallError::ContentIntegrity),
             (MutationError::Capacity, InstallError::ContentTooLarge),
             (
@@ -4540,13 +4747,13 @@ pub(crate) mod tests {
                 "arguments": {"game": [], "jvm": []}, "libraries": [],
                 "downloads": {"client": {
                     "url": format!("{base}/unused-client.jar"),
-                    "size": 7, "sha1": format!("{:x}", Sha1::digest(b"fixture"))
+                    "size": 7, "sha1": hex::encode(Sha1::digest(b"fixture"))
                 }},
                 "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21}
             }))
             .unwrap();
             let metadata = serde_json::to_vec(&version).unwrap();
-            let expected_sha1 = format!("{:x}", Sha1::digest(&metadata));
+            let expected_sha1 = hex::encode(Sha1::digest(&metadata));
             let manifest: axial_minecraft::manifest::VersionManifest =
                 serde_json::from_value(serde_json::json!({
                     "latest": {"release": "1.21.4", "snapshot": "1.21.4"},
@@ -4564,10 +4771,7 @@ pub(crate) mod tests {
             let mut refused_metadata = metadata.clone();
             refused_metadata[0] ^= 1;
             assert_eq!(refused_metadata.len(), metadata.len());
-            assert_ne!(
-                format!("{:x}", Sha1::digest(&refused_metadata)),
-                expected_sha1
-            );
+            assert_ne!(hex::encode(Sha1::digest(&refused_metadata)), expected_sha1);
             let queue = open_queue(
                 storage.clone(),
                 library.clone(),
@@ -7496,10 +7700,30 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn ready_inventory_is_reused_only_while_every_revision_holds() {
-        let (root, _storage, library, _exclusions, owner, queue) = fixture();
+        let (root, storage, library, exclusions, owner, queue) = fixture();
         let version = "retained-inventory-fixture";
         install_ready_fixture(&queue, version).await;
+        let runtime = queue.runtime_cache().clone();
+        queue.shutdown_queued().unwrap();
+        drop(queue);
+        let queue =
+            open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let pin = library.admit().unwrap();
+        let activity = queue.work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        let _ = queue.warm_version(&pin, version, version, |_| true).await;
+        let deferred = queue.inner.inventories.len() == 0;
+        drop(activity);
+        let (_, warmed) = queue
+            .warm_version(&pin, version, version, |_| true)
+            .await
+            .unwrap();
+        let warmed = warmed.unwrap();
+        let hint = queue
+            .inner
+            .inventories
+            .launch_hint(&pin, version, version, |_| true)
+            .is_some();
+        assert!(deferred && hint);
         let mut first = queue.ready_version(&pin, version).await.unwrap();
         assert_eq!(queue.inner.inventories.len(), 1);
         let entries = first.retain_inventory().unwrap().entry_count();
@@ -7522,13 +7746,35 @@ pub(crate) mod tests {
             .unwrap();
         let exhausted = budget.lock().unwrap().reserve_checks(1);
         assert!(matches!(exhausted, Err(InstallError::AtCapacity)));
-        assert_eq!(reused.version(), first.version());
+        assert!(std::ptr::eq(reused.version(), first.version()));
         assert_eq!(reused.client_jar(), first.client_jar());
+        let projection = pin.read_projection().unwrap();
+        let mut env = axial_minecraft::default_environment();
+        let inputs = reused.launch_inputs(&projection, &env).unwrap();
+        assert!(std::ptr::eq(
+            inputs,
+            warmed.launch_inputs(&projection, &env).unwrap()
+        ));
+        assert_eq!(
+            inputs.classpath,
+            axial_minecraft::build_classpath(
+                &axial_minecraft::resolve_libraries(reused.version(), &projection, &env),
+                Some(reused.client_jar())
+            )
+            .unwrap()
+        );
+        assert!(
+            reused
+                .launch_inputs(&projection.join("different"), &env)
+                .is_none()
+        );
+        env.features.insert("has_custom_resolution".into(), true);
+        assert!(reused.launch_inputs(&projection, &env).is_none());
         assert!(
             crate::install::artifacts::tests::admitted(|workers| reused.revalidate(workers))
                 .is_ok()
         );
-        drop((first, reused));
+        drop((warmed, first, reused));
         std::fs::write(
             root.path()
                 .join(format!("versions/{version}/{version}.jar")),
@@ -7584,7 +7830,7 @@ pub(crate) mod tests {
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                 std::fs::write(target, bytes).unwrap();
                 inventory["files"].as_array_mut().unwrap().push(serde_json::json!({
-                    "path": path, "sha1": format!("{:x}", sha1::Sha1::digest(bytes)), "size": bytes.len(),
+                    "path": path, "sha1": hex::encode(sha1::Sha1::digest(bytes)), "size": bytes.len(),
                 }));
             }
             assert_eq!(db.execute(
@@ -7598,7 +7844,9 @@ pub(crate) mod tests {
         let retained = queue.inner.inventories.len();
 
         // The index sorts into the first range and the client into the last.
-        let client = root.path().join(format!("versions/{version}/{version}.jar"));
+        let client = root
+            .path()
+            .join(format!("versions/{version}/{version}.jar"));
         let client_bytes = std::fs::read(&client).unwrap();
         let moved_index = root.path().join("parallel-ranges.json");
         std::fs::rename(root.path().join(index), &moved_index).unwrap();
@@ -7618,7 +7866,10 @@ pub(crate) mod tests {
 
         assert_eq!((warm, retained), (Ok(()), 1));
         assert_eq!(earliest, Err(InstallError::AssetIndexMissing));
-        assert_eq!(forgotten, 0, "a failed warm recheck forgets the retained inventory");
+        assert_eq!(
+            forgotten, 0,
+            "a failed warm recheck forgets the retained inventory"
+        );
         assert_eq!(last, Err(InstallError::ClientJarCorrupt));
         assert_eq!(restored, Ok(()));
         assert_eq!(settled, idle);
@@ -7939,7 +8190,7 @@ pub(crate) mod tests {
                 .files
                 .push(super::super::artifacts::ActivatedFile {
                     path: relative,
-                    sha1: format!("{:x}", sha1::Sha1::digest(b"x")),
+                    sha1: hex::encode(sha1::Sha1::digest(b"x")),
                     size: 1,
                 });
         }

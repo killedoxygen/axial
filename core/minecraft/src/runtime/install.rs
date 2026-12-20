@@ -612,6 +612,7 @@ async fn stage_with_publication_lease(
     if cancellation.is_cancelled() {
         return Ok(None);
     }
+    admission.check_space(cache_root.available_bytes())?;
     let staging_directory = cache_root
         .create_child_new(&staging_name)
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
@@ -623,7 +624,10 @@ async fn stage_with_publication_lease(
         stage.projection(),
         &source,
         observer,
-        admission,
+        RuntimeManifestAdmission {
+            checkpoints: cache.checkpoints.clone(),
+            ..admission
+        },
         cancellation,
     )
     .await;
@@ -1769,6 +1773,7 @@ pub(super) fn trace_ephemeral_processor_runtime_failure(
     error: &JavaRuntimeLookupError,
 ) {
     let category = match error {
+        JavaRuntimeLookupError::StorageFull => "storage_full",
         JavaRuntimeLookupError::NotFound { .. } => "not_found",
         JavaRuntimeLookupError::Install(_) => "install",
         JavaRuntimeLookupError::RuntimeSource(_) => "runtime_source",
@@ -1943,8 +1948,16 @@ pub(super) fn persisted_runtime_manifest_contract_is_valid(
     .is_ok()
 }
 
-#[derive(Clone, Copy)]
+impl RuntimeManifestAdmission {
+    fn check_space(&self, available: Option<u64>) -> Result<(), JavaRuntimeLookupError> {
+        crate::download::space::require(available, self.installed_bytes)
+            .map_err(|_| JavaRuntimeLookupError::StorageFull)
+    }
+}
+
 struct RuntimeManifestAdmission {
+    installed_bytes: u64,
+    checkpoints: crate::download::checkpoints::Checkpoints,
     download_bytes: u64,
     download_concurrency: usize,
 }
@@ -2312,6 +2325,8 @@ fn validate_runtime_manifest_contract(
         ));
     }
     Ok(RuntimeManifestAdmission {
+        installed_bytes: raw_total,
+        checkpoints: Default::default(),
         download_bytes: download_total,
         download_concurrency,
     })
@@ -2425,6 +2440,8 @@ pub(super) async fn install_runtime_manifest_files(
         None,
         observer,
         RuntimeManifestAdmission {
+            installed_bytes: 0,
+            checkpoints: Default::default(),
             download_bytes: admitted_download_bytes,
             download_concurrency: runtime_file_download_concurrency(),
         },
@@ -2445,8 +2462,9 @@ async fn install_runtime_manifest_files_with_concurrency(
 ) -> Result<(), JavaRuntimeLookupError> {
     let mut plan = plan_runtime_manifest_files(files);
     // Keep alphabetical order for ties and start the largest transfers early.
-    plan.file_entries
-        .sort_by_key(|(_, file)| std::cmp::Reverse(download_size(file)));
+    plan.file_entries.sort_by_key(|(_, file)| {
+        std::cmp::Reverse(preferred_download(file).and_then(|download| download.size))
+    });
 
     for (relative_path, file) in plan.directory_entries.into_iter().chain(plan.other_entries) {
         let mut entry_cancellation = RuntimeCancellationSet::single(cancellation.clone());
@@ -2480,6 +2498,7 @@ async fn install_runtime_manifest_files_with_concurrency(
         None
     } else {
         file_download_client(component, plan.file_entries.iter().map(|(_, file)| file))?
+            .map(|client| client.with_checkpoints(admission.checkpoints))
     };
     let mut file_downloads =
         futures_util::stream::iter(plan.file_entries.into_iter().map(|entry| {
@@ -2576,22 +2595,66 @@ async fn install_runtime_manifest_files_with_concurrency(
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))
 }
 
-fn download_size(file: &ComponentManifestFile) -> Option<u64> {
+fn preferred_download(file: &ComponentManifestFile) -> Option<&ComponentManifestDownload> {
     let downloads = file.downloads.as_ref()?;
-    downloads.lzma.as_ref().or(downloads.raw.as_ref())?.size
+    downloads.lzma.as_ref().or(downloads.raw.as_ref())
+}
+
+impl ManagedRuntimeCache {
+    pub(crate) fn needs_runtime_files(&self, java: &crate::launch::JavaVersion) -> bool {
+        let component = super::preferred_runtime_component(java);
+        // Legacy Java comes from an archive that must be expanded to identify its files.
+        java.major_version != 0
+            && component != super::temurin::COMPONENT
+            && matches!(self.observe_missing_component(&component), Ok(Some(_)))
+    }
+}
+
+impl RuntimeSourceReceipt {
+    pub(crate) async fn prefetch_files(
+        &self,
+        cache: &ManagedRuntimeCache,
+        draft: &crate::download::checkpoints::DownloadDraft,
+    ) -> Result<(), JavaRuntimeLookupError> {
+        let admission = validate_managed_runtime_source(self, runtime_file_download_concurrency())?;
+        admission.check_space(cache.available_bytes())?;
+        let files = self.manifest().files.values();
+        let Some(client) = file_download_client(self.component(), files.clone())? else {
+            return Ok(());
+        };
+        let mut jobs = files.filter_map(preferred_download).collect::<Vec<_>>();
+        jobs.sort_unstable_by_key(|file| std::cmp::Reverse(file.size));
+        futures_util::stream::iter(jobs)
+            .for_each_concurrent(admission.download_concurrency, |file| async {
+                if let Some(artifact) =
+                    crate::download::checkpoints::Artifact::exact(file.size, file.sha1.as_deref())
+                    && artifact.size <= 64 << 20
+                {
+                    draft
+                        .collect(&cache.checkpoints, artifact, || {
+                            client.request(&reqwest::Url::parse(&file.url).ok()?)
+                        })
+                        .await;
+                }
+            })
+            .await;
+        Ok(())
+    }
 }
 
 fn runtime_manifest_file_download_bytes(
     component: &RuntimeId,
     file: &ComponentManifestFile,
 ) -> Result<u64, JavaRuntimeLookupError> {
-    download_size(file).ok_or_else(|| {
-        runtime_source_failure(
-            component,
-            RuntimeSourceFailureKind::MetadataInvalid,
-            "runtime file is missing its admitted download size",
-        )
-    })
+    preferred_download(file)
+        .and_then(|download| download.size)
+        .ok_or_else(|| {
+            runtime_source_failure(
+                component,
+                RuntimeSourceFailureKind::MetadataInvalid,
+                "runtime file is missing its admitted download size",
+            )
+        })
 }
 
 #[derive(Debug, Default)]
@@ -2691,7 +2754,7 @@ async fn install_runtime_manifest_file_until_cancelled(
     let destination = component_manifest_destination(component, projection, relative_path)?;
     if file.kind == "directory" {
         temp_dir
-            .open_or_create_relative_directory(&relative)
+            .stage_directory(&relative)
             .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
         if cancellation.is_cancelled() {
             return Err(runtime_materialization_cancelled());
@@ -3024,7 +3087,14 @@ impl RuntimeFileInstall {
             self.root
                 .stage_relative_authenticated(&self.relative, source, self.size, self.sha1)
         };
-        result.map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
+        result.map_err(|error| match error {
+            crate::loaders::LoaderError::Io(error)
+                if crate::download::is_storage_full(error.kind()) =>
+            {
+                JavaRuntimeLookupError::StorageFull
+            }
+            error => JavaRuntimeLookupError::Install(error.to_string()),
+        })?;
         #[cfg(unix)]
         if self.executable && !self.cancellation.is_cancelled() {
             self.root
@@ -3061,7 +3131,7 @@ impl RuntimeFileInstall {
             .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
         let actual = RuntimeDownloadActual {
             size: output.size,
-            sha1: format!("{:x}", output.hasher.finalize()),
+            sha1: hex::encode(output.hasher.finalize()),
         };
         verify_runtime_download(relative, expected, &actual).map_err(|error| {
             runtime_source_failure(
@@ -3346,7 +3416,10 @@ async fn install_runtime_manifest_symlink(
                 ));
             }
             destination_root
-                .create_owned_symlink_relative(&relative, &target)
+                .batch_validated(
+                    || destination_root.create_owned_symlink_relative(&relative, &target),
+                    |error| error,
+                )
                 .map_err(runtime_loader_io)
         })
         .await

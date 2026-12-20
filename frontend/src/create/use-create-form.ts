@@ -12,7 +12,7 @@ import {
   type CreateDraftItem,
 } from '../app/route';
 import { firstTime, habit, noteHabit } from '../app/habits';
-import { loaderBuilds as fetchLoaderBuilds } from './api';
+import { loaderBuilds as fetchLoaderBuilds, prepareDownloads } from './api';
 import { contentCompatibility, planInstanceSetup } from '../content/api';
 import type { CompatCandidate } from '../generated/CompatCandidate';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
@@ -310,6 +310,23 @@ export function useCreateForm() {
 
   const draftReady = picked ? Boolean(packDrops) : !openDraft || draftCandidates !== null;
   const versionReady = (pack ? true : Boolean(selectionId && selectedVersionRow?.createEnabled === true)) && draftReady;
+  const [lowSpace, setLowSpace] = useState(false);
+  const [spaceCheck, setSpaceCheck] = useState(0);
+  const prepareVersion = versionReady && (pack || selectedVersionRow?.downloadState === 'none') ? mcVersionId : null;
+  useEffect(() => {
+    setLowSpace(false);
+    if (!prepareVersion) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const full = await prepareDownloads(prepareVersion, controller.signal);
+      if (!controller.signal.aborted) setLowSpace(full);
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [prepareVersion, spaceCheck]);
+
   const currentLoaderBuilds =
     loaderBuilds?.source_id === sourceId && loaderBuilds.minecraft_version_id === mcVersionId ? loaderBuilds : null;
   const createSelectionId = pack
@@ -486,6 +503,8 @@ export function useCreateForm() {
   return {
     pack,
     draft,
+    lowSpace,
+    recheckSpace: () => setSpaceCheck((n) => n + 1),
     source: {
       id: sourceId,
       key: sourceKey,

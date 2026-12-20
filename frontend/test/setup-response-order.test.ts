@@ -31,6 +31,7 @@ function instance(launchable = false): EnrichedInstance {
     name: 'Fixture pack',
     launchable,
     launch_action: {
+      quick_play: false,
       state_id: launchable ? 'ready' : 'busy',
       label: launchable ? 'Play' : 'Busy',
       tone: launchable ? 'ok' : 'warn',

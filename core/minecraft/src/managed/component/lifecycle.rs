@@ -27,14 +27,15 @@ use crate::managed::component::table::{
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{ManagedDir, ManagedFileIdentity, ManagedPassiveFileRevision};
+use crate::managed::fs::{ManagedPersistentFile, ManagedTreeSnapshot};
 use crate::managed::publication::{
-    ManagedPublicationError, ManagedPublicationLifetimeGuard, ManagedRootPublicationLease,
-    run_publication_blocking,
+    ManagedPublicationError, ManagedRootPublicationLease, run_publication_blocking,
 };
 use crate::portable_path::PortableRelativePath;
 use futures_util::StreamExt as _;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::future::Future;
+use std::io::{Read, Seek};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const COMPONENT_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(25);
@@ -66,12 +67,27 @@ pub(crate) trait RetainedComponentPublicationSource: Send + Sized {
         false
     }
 
+    fn into_reader(self) -> Result<impl Read + Seek, LoaderError>;
+
     fn stage_create_new(
         self,
-        staging_bucket: &ManagedDir,
+        bucket: &ManagedDir,
         slot: &str,
-        lifetime_guard: ManagedPublicationLifetimeGuard,
-    ) -> impl Future<Output = Result<StagedComponentPublicationSource, LoaderError>> + Send;
+    ) -> Result<StagedComponentPublicationSource, LoaderError> {
+        let identity = ComponentPublicationSourceIdentity::new(
+            self.relative_path().clone(),
+            self.kind(),
+            self.observed_size(),
+            self.observed_sha1(),
+        );
+        let file = bucket.import_authenticated_create_new(
+            slot,
+            std::io::BufReader::with_capacity(64 << 10, self.into_reader()?),
+            identity.size,
+            identity.sha1,
+        )?;
+        Ok(StagedComponentPublicationSource::new(identity, file))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -215,6 +231,155 @@ pub(crate) enum ManagedComponentLifecycleOutcome {
 impl ManagedComponentCommittedReceipt {
     pub(crate) fn into_lease(self) -> ManagedRootPublicationLease {
         self.lease
+    }
+}
+
+/// One resumable private tree per library. A cancelled download can leave
+/// authenticated files here, but it never exposes an incomplete assets directory.
+pub(crate) struct AssetStage {
+    pub(crate) parallel: bool,
+    parent: ManagedDir,
+    tree: ManagedDir,
+    objects: ManagedDir,
+    lock: ManagedPersistentFile,
+    resumed: ManagedTreeSnapshot,
+    buckets: Mutex<BTreeMap<String, ManagedDir>>,
+}
+
+impl AssetStage {
+    pub(crate) fn open(
+        root: &ManagedDir,
+        expected: &ManagedTreeSnapshot,
+    ) -> Result<Option<Self>, LoaderError> {
+        if root.has_portably_exact_child_name("assets")? {
+            return Ok(None);
+        }
+        let parent = root.open_or_create_child("cache")?;
+        let lock = parent.open_or_create_persistent_file("assets.lock")?;
+        if !lock.try_lock_exclusive()? {
+            return Ok(None);
+        }
+        let tree = parent.open_or_create_child("assets")?;
+        let resumed = tree.asset_snapshot(expected)?;
+        if !resumed.is_subset_of(expected) {
+            return Ok(None);
+        }
+        // A crash can leave complete bytes in an in-place slot before its barrier.
+        #[cfg(unix)]
+        for path in resumed.files().keys() {
+            tree.sync_staged_file(path)?;
+        }
+        let objects = tree.open_or_create_child("objects")?;
+        Ok(Some(Self {
+            parallel: std::thread::available_parallelism().is_ok_and(|n| n.get() > 4),
+            parent,
+            tree,
+            objects,
+            lock,
+            resumed,
+            buckets: Mutex::default(),
+        }))
+    }
+
+    fn buckets(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ManagedDir>> {
+        self.buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn bucket(&self, prefix: &str) -> Result<ManagedDir, LoaderError> {
+        if let Some(bucket) = self.buckets().get(prefix).cloned() {
+            return Ok(bucket);
+        }
+        let bucket = self.objects.stage_bucket(prefix)?;
+        let mut buckets = self.buckets();
+        if buckets.len() == 8 {
+            buckets.clear();
+        }
+        buckets.insert(prefix.to_owned(), bucket.clone());
+        Ok(bucket)
+    }
+
+    pub(crate) fn available_bytes(&self) -> Option<u64> {
+        self.tree.available_bytes()
+    }
+
+    pub(crate) fn contains(&self, path: &PortableRelativePath) -> bool {
+        self.resumed.files().contains_key(path)
+    }
+
+    pub(crate) fn write(
+        &self,
+        path: &PortableRelativePath,
+        bytes: bytes::Bytes,
+        sha1: [u8; 20],
+    ) -> Result<(), LoaderError> {
+        self.tree.batch_validated(
+            || {
+                let (parent, name) = match path
+                    .as_str()
+                    .strip_prefix("objects/")
+                    .and_then(|path| path.split_once('/'))
+                {
+                    Some((prefix, name)) => (self.bucket(prefix)?, name.to_owned()),
+                    None => self.tree.open_or_create_relative_parent(path)?,
+                };
+                let size = bytes.len() as u64;
+                let source = std::io::Cursor::new(bytes);
+                parent.import_authenticated_create_new(&name, source, size, sha1)?;
+                Ok(())
+            },
+            |error| error,
+        )
+    }
+
+    pub(crate) async fn publish(
+        self: Arc<Self>,
+        lease: ManagedRootPublicationLease,
+        projection: ManagedComponentProjection<'_>,
+    ) -> Result<ManagedComponentLifecycleOutcome, ComponentLifecycleError> {
+        self.buckets().clear();
+        let component = ManagedComponentKind::Assets;
+        let lease = settle_prior_component_transaction(lease, component).await?;
+        let rows = projection_rows(component, &projection)?;
+        let lease = run_publication_blocking(move || {
+            lease.revalidate()?;
+            self.lock.revalidate()?;
+            let expected = ManagedTreeSnapshot::assets(
+                rows.into_iter().map(|row| (row.path, row.size, row.sha1)),
+            )?;
+            if self.tree.asset_snapshot(&expected)? != expected {
+                return Err(PrepareComponentIntentError::CanonicalChanged);
+            }
+            // Flush each containing directory once, after all file writers have joined.
+            for dir in expected.directories().iter().rev() {
+                let parent = match dir.as_str().strip_prefix("objects/") {
+                    Some(prefix) => self.objects.open_child(prefix)?,
+                    None => self.tree.open_child(dir.as_str())?,
+                };
+                parent.sync_with(self.tree.before_sync())?;
+            }
+            self.tree.sync()?;
+            lease.revalidate()?;
+            self.lock.revalidate()?;
+            if lease.root().has_portably_exact_child_name("assets")? {
+                return Err(PrepareComponentIntentError::CanonicalChanged);
+            }
+            let moved = self
+                .parent
+                .move_child_guarded_no_replace("assets", self.tree.clone(), lease.root(), "assets")
+                .map_err(|_| PrepareComponentIntentError::CanonicalChanged)?;
+            if moved.asset_snapshot(&expected)? != expected {
+                return Err(PrepareComponentIntentError::CanonicalChanged);
+            }
+            lease.revalidate()?;
+            Ok::<_, PrepareComponentIntentError>(lease)
+        })
+        .await
+        .map_err(PrepareComponentIntentError::from)??;
+        Ok(ManagedComponentLifecycleOutcome::Committed(
+            ManagedComponentCommittedReceipt { lease },
+        ))
     }
 }
 
@@ -752,48 +917,53 @@ where
         prepared_rows
             .try_reserve_exact(shard_len)
             .map_err(|_| PrepareComponentIntentError::SourceSet)?;
-        let mut stages = Vec::new();
-        stages
-            .try_reserve_exact(shard_len)
-            .map_err(|_| PrepareComponentIntentError::SourceSet)?;
-        for (row_in_shard, row) in shard_rows.iter().enumerate() {
+        let mut batches = Vec::new();
+        let mut batch = Vec::new();
+        let mut bytes = 0;
+        for (index, row) in shard_rows.iter().enumerate() {
             let source = sources.remove(&row.path);
-            let stage = if row.prior_is_final() {
-                if source.is_some() {
-                    dropped_exact_sources += 1;
-                }
-                None
-            } else {
-                let source = source.ok_or(PrepareComponentIntentError::SourceSet)?;
-                Some((
-                    source,
-                    component_slot_name(row_in_shard)?,
-                    lease.lifetime_guard(),
-                ))
-            };
-            stages.push(stage);
+            if row.prior_is_final() {
+                dropped_exact_sources += usize::from(source.is_some());
+                continue;
+            }
+            let source = source.ok_or(PrepareComponentIntentError::SourceSet)?;
+            // Share worker admission for small files. A large file gets its own worker.
+            if !batch.is_empty() && (batch.len() == 8 || bytes + row.final_size > 1 << 20) {
+                batches.push(std::mem::take(&mut batch));
+                bytes = 0;
+            }
+            bytes += row.final_size;
+            batch.push((index, source, component_slot_name(index)?));
         }
-        // Every started stage settles before any failure is reported.
+        if !batch.is_empty() {
+            batches.push(batch);
+        }
+        // Drain all started work before propagating a failure, then restore
+        // the persisted row order by slot index.
         let bucket = buckets.staging();
-        let staged: Vec<_> = futures_util::stream::iter(stages)
-            .map(move |stage| async move {
-                match stage {
-                    Some((source, slot, guard)) => source
-                        .stage_create_new(bucket, &slot, guard)
-                        .await
-                        .map(Some),
-                    None => Ok(None),
-                }
+        let staged: Vec<_> = futures_util::stream::iter(batches)
+            .map(|batch| {
+                bucket.import_batch(lease.lifetime_guard(), move |bucket| {
+                    batch
+                        .into_iter()
+                        .map(|(index, source, slot)| {
+                            Ok((index, source.stage_create_new(bucket, &slot)?))
+                        })
+                        .collect::<Result<Vec<_>, LoaderError>>()
+                })
             })
-            .buffered(staging_workers)
+            .buffer_unordered(staging_workers)
             .collect()
             .await;
         let mut staged_shard = Vec::new();
         staged_shard
             .try_reserve_exact(shard_len)
             .map_err(|_| PrepareComponentIntentError::SourceSet)?;
-        for staged in staged {
-            staged_shard.push(staged?);
+        staged_shard.resize_with(shard_len, || None);
+        for batch in staged {
+            for (index, source) in batch? {
+                staged_shard[index] = Some(source);
+            }
         }
         let bucket = bucket.clone();
         let table = lane.table().clone();
@@ -1217,28 +1387,11 @@ mod tests {
             self.identity.sha1
         }
 
-        async fn stage_create_new(
-            self,
-            staging_bucket: &ManagedDir,
-            slot: &str,
-            lifetime_guard: ManagedPublicationLifetimeGuard,
-        ) -> Result<StagedComponentPublicationSource, LoaderError> {
+        fn into_reader(self) -> Result<impl Read + Seek, LoaderError> {
             if let Some(events) = &self.events {
                 events.staged.fetch_add(1, Ordering::SeqCst);
             }
-            let file = staging_bucket
-                .import_authenticated_create_new(
-                    slot,
-                    std::io::Cursor::new(self.bytes.clone()),
-                    self.identity.size,
-                    self.identity.sha1,
-                    lifetime_guard,
-                )
-                .await?;
-            Ok(StagedComponentPublicationSource::new(
-                self.identity.clone(),
-                file,
-            ))
+            Ok(std::io::Cursor::new(self.bytes.clone()))
         }
     }
 
@@ -1448,6 +1601,65 @@ mod tests {
             publication_entries,
             [std::ffi::OsString::from("publication.lock")]
         );
+    }
+
+    #[tokio::test]
+    async fn asset_tree_resumes_verified_files_and_rejects_late_changes() {
+        use ManagedComponentArtifactKind::{AssetIndex, AssetObject};
+        let sources = [
+            test_source("indexes/sample.json", AssetIndex, b"{}"),
+            test_source("objects/ab/abcd", AssetObject, b"data"),
+        ];
+        let authority = test_authority(ManagedComponentKind::Assets, &sources);
+        let expected = ManagedTreeSnapshot::assets(sources.iter().map(|file| {
+            let id = &file.identity;
+            (id.relative_path.clone(), id.size, id.sha1)
+        }))
+        .unwrap();
+        let write = |tree: &AssetStage, file: &TestSource| {
+            let id = &file.identity;
+            tree.write(&id.relative_path, file.bytes.clone().into(), id.sha1)
+                .unwrap()
+        };
+        for change in ["none", "corrupt", "extra", "destination"] {
+            let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+            let lease = test_lease(&temporary).await;
+            let open = || AssetStage::open(lease.root(), &expected).unwrap();
+            let stage = open().unwrap();
+            assert!(open().is_none());
+            write(&stage, &sources[0]);
+            drop(stage);
+            let stage = open().unwrap();
+            assert!(stage.contains(sources[0].relative_path()));
+            assert!(!stage.contains(sources[1].relative_path()));
+            write(&stage, &sources[1]);
+            let canonical = temporary.path().join("assets");
+            assert!(!canonical.exists());
+            match change {
+                "corrupt" => fs::write(stage.tree.path().join("objects/ab/abcd"), b"evil").unwrap(),
+                "extra" => fs::write(stage.tree.path().join("extra"), b"").unwrap(),
+                "destination" => fs::create_dir(&canonical).unwrap(),
+                _ => {}
+            }
+            let projection = authority
+                .component_projection(ManagedKnownGoodComponent::Assets)
+                .unwrap();
+            let result = Arc::new(stage).publish(lease, projection).await;
+            if change == "none" {
+                assert!(matches!(
+                    result,
+                    Ok(ManagedComponentLifecycleOutcome::Committed(_))
+                ));
+                assert_eq!(
+                    fs::read(canonical.join("objects/ab/abcd")).unwrap(),
+                    b"data"
+                );
+            } else {
+                assert!(result.is_err());
+                assert_eq!(canonical.exists(), change == "destination");
+                assert!(!canonical.join("objects").exists());
+            }
+        }
     }
 
     #[tokio::test]

@@ -1106,6 +1106,7 @@ test('a delayed settings detail cannot replace newer Ready from the download reg
     ...structuredClone(instance),
     launchable: false,
     launch_action: {
+      quick_play: false,
       state_id: 'blocked',
       label: 'Unavailable',
       tone: 'warn',

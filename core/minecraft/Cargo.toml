@@ -19,6 +19,7 @@ hex.workspace = true
 lzma-rs.workspace = true
 libz-sys = { version = "=1.1.33", features = ["static", "stock-zlib"] }
 md5.workspace = true
+memmap2 = "0.9"
 regex.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true

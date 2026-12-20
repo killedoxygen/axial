@@ -1114,6 +1114,10 @@ impl TransientStage {
         self.position
     }
 
+    pub fn available_bytes(&self) -> Option<u64> {
+        self.destination().directory().available_bytes()
+    }
+
     /// Runs `work` in one batch validation window of the stage directory, so
     /// its writes share one ancestry validation. A displacement fails when the
     /// window closes; sealing validates fully afterwards. Linux stages are

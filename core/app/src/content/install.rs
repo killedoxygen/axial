@@ -32,7 +32,8 @@ use axial_minecraft::{
     DownloadProgress,
     download::{
         ExpectedTransferDigests, ManagedTransferAuthority, TransferContract, TransferFailureKind,
-        TransferOrigin, transfer_cancellation_channel,
+        TransferOrigin, WriteBudget, has_install_space, is_storage_full,
+        transfer_cancellation_channel,
     },
     managed_path::*,
     portable_path::{managed_content_name_is_reserved, managed_content_name_key},
@@ -202,6 +203,8 @@ pub enum MutationError {
     Integrity,
     #[error("content files could not be updated")]
     Files,
+    #[error("There is not enough disk space for this content. Free some space and try again.")]
+    StorageFull,
     #[error("safe streaming content publication is unavailable on this filesystem")]
     StreamingUnsupported,
     #[error("content metadata could not be persisted")]
@@ -229,7 +232,7 @@ impl Proof {
     fn bytes(bytes: &[u8]) -> Self {
         Self {
             size: bytes.len() as u64,
-            sha512: format!("{:x}", Sha512::digest(bytes)),
+            sha512: hex::encode(Sha512::digest(bytes)),
         }
     }
     fn entry(entry: &ManifestEntry) -> Result<Self, MutationError> {
@@ -2314,7 +2317,7 @@ fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, Mut
     reader.finish().map_err(|_| MutationError::Changed)?;
     Ok(Some(Proof {
         size,
-        sha512: format!("{:x}", digest.finalize()),
+        sha512: hex::encode(digest.finalize()),
     }))
 }
 
@@ -3102,6 +3105,11 @@ async fn apply_streamed(
     let bytes_total = payload_sizes.values().try_fold(0_u64, |total, size| {
         total.checked_add(*size).ok_or(MutationError::Capacity)
     })?;
+    let available = || instance.game_directory().capability().available_bytes();
+    if bytes_total > 0 && available().is_some_and(|free| !has_install_space(free, bytes_total)) {
+        return Err(MutationError::StorageFull);
+    }
+    let mut writes = WriteBudget::default();
     let mut completed = 0;
     let mut bytes_done = 0;
     let mut transfers = match session.prepare(plan) {
@@ -3149,6 +3157,16 @@ async fn apply_streamed(
                     )
                     .await;
                 };
+                if writes.admit(size, available).is_err() {
+                    return unwind_outcome(
+                        issued.cancel(),
+                        effects,
+                        MutationError::StorageFull,
+                        owner,
+                        receipt,
+                    )
+                    .await;
+                }
                 if completed == 0 {
                     report_progress(
                         progress,
@@ -3253,6 +3271,11 @@ async fn apply_streamed(
                 };
                 let failure = match settlement.failure_report().map(|report| report.last()) {
                     Some(TransferFailureKind::Cancelled) => MutationError::Cancelled,
+                    Some(
+                        TransferFailureKind::StageCreate(kind)
+                        | TransferFailureKind::StageWrite(kind)
+                        | TransferFailureKind::StageSeal(kind),
+                    ) if is_storage_full(kind) => MutationError::StorageFull,
                     Some(TransferFailureKind::StageCreate(io::ErrorKind::Unsupported)) => {
                         MutationError::StreamingUnsupported
                     }

@@ -118,6 +118,7 @@ pub struct InstanceVersionDisplay {
 
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct InstanceLaunchAction {
+    pub quick_play: bool,
     pub state_id: String,
     pub label: String,
     pub tone: Tone,

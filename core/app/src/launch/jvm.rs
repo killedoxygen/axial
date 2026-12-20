@@ -20,22 +20,14 @@ pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 /// Probe one stable set per runtime. MetaspaceSize raises the initial GC
 /// threshold during class loading. It neither preallocates nor caps metadata.
 pub(crate) fn automatic_args(major: u32) -> Vec<String> {
-    let metadata = match major {
-        8 => return vec!["-XX:+UseG1GC".into()],
-        17 => None,
-        21 => Some("-XX:MetaspaceSize=64M"),
-        25 => Some("-XX:MetaspaceSize=128M"),
+    // Compilation thresholds stay at VM defaults throughout gameplay.
+    let flag = match major {
+        8 => "-XX:+UseG1GC",
+        21 => "-XX:MetaspaceSize=64M",
+        25 => "-XX:MetaspaceSize=128M",
         _ => return Vec::new(),
     };
-    // Delay expensive top-tier compilation without capping game threads.
-    let mut args = vec![
-        "-XX:Tier4CompileThreshold=30000".into(),
-        "-XX:Tier4InvocationThreshold=15000".into(),
-        "-XX:Tier4MinInvocationThreshold=1800".into(),
-        "-XX:Tier4BackEdgeThreshold=120000".into(),
-    ];
-    args.extend(metadata.map(String::from));
-    args
+    vec![flag.into()]
 }
 
 pub(crate) async fn proven_launcher_args(
@@ -224,13 +216,12 @@ mod tests {
     fn automatic_tuning_respects_version_and_user_arguments() {
         use super::super::model::LaunchOptions;
         assert_eq!(automatic_args(8), ["-XX:+UseG1GC"]);
-        for major in [16, 22, 26] {
+        for major in [16, 17, 22, 26] {
             assert!(automatic_args(major).is_empty());
         }
         for (major, threshold) in [
-            (17, None),
-            (21, Some("-XX:MetaspaceSize=64M")),
-            (25, Some("-XX:MetaspaceSize=128M")),
+            (21, "-XX:MetaspaceSize=64M"),
+            (25, "-XX:MetaspaceSize=128M"),
         ] {
             let mut options = LaunchOptions {
                 launcher_args: automatic_args(major),
@@ -238,13 +229,11 @@ mod tests {
             };
             let mut args = vec!["-XstartOnFirstThread".into()];
             append_launcher_args(&mut args, &options);
-            assert_eq!(args.len(), 5);
-            assert!(args[1..].iter().all(|arg| arg.starts_with("-XX:Tier4")));
+            assert_eq!(args, ["-XstartOnFirstThread"]);
             options.defer_metadata_gc = true;
             let mut args = Vec::new();
             append_launcher_args(&mut args, &options);
-            assert_eq!(args, options.launcher_args);
-            assert_eq!(args.get(4).map(String::as_str), threshold);
+            assert_eq!(args, [threshold]);
             let mut args = vec!["-XX:-TieredCompilation".into()];
             append_launcher_args(&mut args, &options);
             assert_eq!(args, ["-XX:-TieredCompilation"]);
@@ -258,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_metaspace_policy_keeps_only_the_compiler_tuning() {
+    fn existing_metaspace_policy_takes_precedence() {
         let mut options = super::super::model::LaunchOptions {
             launcher_args: automatic_args(25),
             defer_metadata_gc: true,
@@ -266,12 +255,11 @@ mod tests {
         };
         let mut args = vec!["-XX:MaxMetaspaceSize=64M".into()];
         append_launcher_args(&mut args, &options);
-        assert_eq!(args[0], "-XX:MaxMetaspaceSize=64M");
-        assert_eq!(args[1..], options.launcher_args[..4]);
+        assert_eq!(args, ["-XX:MaxMetaspaceSize=64M"]);
         options.extra_jvm_args.push("-XX:MetaspaceSize=32M".into());
         let mut args = Vec::new();
         append_launcher_args(&mut args, &options);
-        assert_eq!(args, options.launcher_args[..4]);
+        assert!(args.is_empty());
     }
 
     fn info(major: u32) -> JavaRuntimeInfo {

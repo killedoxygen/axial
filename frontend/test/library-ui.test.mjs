@@ -4,7 +4,7 @@ import test from 'node:test';
 /** @typedef {import('../src/generated/EnrichedInstance').EnrichedInstance} LibraryInstance */
 /** @typedef {ReturnType<typeof event>} TestEvent */
 /** @template [P = Record<string, unknown>] @typedef {{ type: unknown, props: P }} ViewNode */
-/** @typedef {{ onClick: (event?: TestEvent) => void, children?: unknown, icon?: string, title?: string, disabled?: boolean, tooltip?: string }} ActionProps */
+/** @typedef {{ onClick: (event?: TestEvent) => void, children?: unknown, icon?: string, title?: string, disabled?: boolean, busy?: boolean, tooltip?: string }} ActionProps */
 /** @typedef {{ inst: LibraryInstance, selected: boolean, onToggleSelect: () => void, onContextMenu: (event: TestEvent) => void }} InstanceCardProps */
 /** @typedef {{ role: string, tabIndex: number, 'aria-label': string, children?: unknown, onKeyDown: (event: TestEvent) => void, onContextMenu: (event: TestEvent) => void }} RowProps */
 /**
@@ -23,7 +23,7 @@ import test from 'node:test';
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
  */
 /** @typedef {{ [K in keyof PartProps]: (props: PartProps[K]) => unknown }} Parts */
-/** @typedef {{ Lead: RowProps, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, SessionChip: PartProps['Chip'] }} OwnComponents */
+/** @typedef {{ Lead: RowProps, PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, SessionChip: PartProps['Chip'] }} OwnComponents */
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
@@ -148,6 +148,7 @@ function instance(id, overrides = {}) {
     },
     ...overrides,
     launch_action: {
+      quick_play: false,
       state_id: 'ready',
       tone: 'ok',
       launchable: true,
@@ -158,8 +159,15 @@ function instance(id, overrides = {}) {
   });
 }
 
-/** @param {LibraryInstance[]} [initialInstances] */
-function libraryHarness(initialInstances = []) {
+/**
+ * @param {LibraryInstance[]} [initialInstances]
+ * @param {import('../src/generated/QuickPlay').QuickPlay[]} [recent]
+ */
+function libraryHarness(initialInstances = [], recent = []) {
+  /** @type {unknown[]} */
+  const targets = [];
+  /** @type {Array<() => unknown>} */
+  const effects = [];
   const store = {
     instances: { value: initialInstances },
     config: { value: { username: 'Offline player', onboarding_done: true } },
@@ -184,6 +192,10 @@ function libraryHarness(initialInstances = []) {
       /** @template T @param {T} initial */
       useRef: (initial) => ({ current: initial }),
       useLayoutEffect() {},
+      /** @param {() => unknown} effect */
+      useEffect(effect) {
+        effects.push(effect);
+      },
       /** @template T @param {T} fn */
       useCallback: (fn) => fn,
       /** @param {unknown} initial @returns {[unknown, (value: unknown) => void]} */
@@ -202,7 +214,13 @@ function libraryHarness(initialInstances = []) {
     'ui/Face': { Face: 'Face' },
     'vista/Vista': { Vista: () => null, warmVistas() {} },
     'instances/state': store,
+    'launch/api': { recentDestinations: async () => recent },
     'launch/controller': {
+      warmGame() {},
+      /** @param {LibraryInstance} inst @param {unknown} target */
+      quickPlay(inst, target) {
+        targets.push([inst.id, target]);
+      },
       /** @param {string} id */
       launchGame(id) {
         launches.selected = id;
@@ -293,7 +311,13 @@ function libraryHarness(initialInstances = []) {
     installs,
     launches,
     selectedIds,
-    home: () => HomeView(),
+    targets,
+    effects,
+    home: () => {
+      stateIndex = 0;
+      effects.length = 0;
+      return HomeView();
+    },
     library: () => {
       stateIndex = 0;
       return InstancesView();
@@ -423,12 +447,49 @@ test('featured action renders the backend install and blocked labels and reasons
   }
 });
 
+test('Home keeps Play and sends confirmed destinations to the same instance', async () => {
+  const h = libraryHarness(
+    [instance('saved', { launch_action: { quick_play: true } })],
+    [
+      { kind: 'world', name: 'Oasis' },
+      { kind: 'server', address: 'example.org' },
+    ],
+  );
+  const lead = () => ownComponent(h.home(), 'Lead');
+  ownComponent(lead(), 'Destinations');
+  for (const effect of h.effects) effect();
+  await Promise.resolve();
+  const buttons = ofType(ownComponent(lead(), 'Destinations'), parts.Button);
+  assert.deepEqual(
+    buttons.map((b) => b.props.title),
+    ['Oasis', 'example.org'],
+  );
+  for (const button of buttons) button.props.onClick();
+  assert.deepEqual(h.targets, [
+    ['saved', { kind: 'world', name: 'Oasis' }],
+    ['saved', { kind: 'server', address: 'example.org' }],
+  ]);
+  const play = ownComponent(lead(), 'PlayButton');
+  assert.equal(play.props.busy, false);
+  play.props.onClick();
+  assert.deepEqual(h.launches, { selected: 'saved', count: 1 });
+  h.store.launchState.value.status = 'preparing';
+  assert.equal(ownComponent(lead(), 'PlayButton').props.busy, true);
+  const destinations = ofType(ownComponent(lead(), 'Destinations'), parts.Button);
+  assert.deepEqual(
+    destinations.map((button) => button.props.disabled),
+    [true, true],
+  );
+});
+
 test('Home and List play the clicked instance while shelf buttons navigate with contextual menus', () => {
   const h = libraryHarness([instance('keyboard'), instance('shelf')]);
   const lead = ownComponent(h.home(), 'Lead');
-  ofType(lead, parts.Button)[0].props.onClick();
+  const play = ownComponent(lead, 'PlayButton');
+  assert.equal(play.type, parts.Button);
+  play.props.onClick();
   assert.deepEqual(h.launches, { selected: 'keyboard', count: 1 });
-  ofType(lead, parts.Button)[1].props.onClick();
+  ofType(lead, parts.Button)[0].props.onClick();
   const shelf = ownComponent(h.home(), 'Shelf');
   const cover = nodes(shelf, (n) => n.type === 'button' && n.props['aria-label'] === 'Open Instance shelf')[0];
   assert.equal(cover.type, 'button');

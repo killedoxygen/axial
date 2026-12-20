@@ -1,25 +1,24 @@
-use super::model::DownloadError;
-use super::model::SelectedDownloadArtifactKind;
+use super::assets::{ASSET_TREE_IO_SCRATCH_BYTES, AssetObjectDownloadJob};
+use super::model::{DownloadError, SelectedDownloadArtifactKind as DownloadKind};
 use super::transfer::AuthenticatedSelectedArtifactSource;
 use crate::known_good::{MAX_TIER2_AGGREGATE_BYTES, MAX_TIER2_ARTIFACT_BYTES};
 use crate::loaders::types::LoaderError;
-use crate::managed::blocking::{ManagedBlockingTaskError, ManagedBlockingWorkers};
-use crate::managed::component::lifecycle::{
-    ComponentPublicationSourceIdentity, RetainedComponentPublicationSource,
-    StagedComponentPublicationSource,
-};
+use crate::managed::blocking::ManagedBlockingWorkers;
+use crate::managed::component::lifecycle::{AssetStage, RetainedComponentPublicationSource};
 use crate::managed::component::source_spool::{
-    RetainedComponentSourceAllocation, RetainedComponentSourceAppendError,
-    RetainedComponentSourceSpool, RetainedComponentSourceSpoolError,
+    RetainedComponentSourceAllocation, RetainedComponentSourceSpool,
 };
-use crate::managed::component::table::ManagedComponentArtifactKind;
-use crate::managed::fs::ManagedDir;
-use crate::managed::publication::ManagedPublicationLifetimeGuard;
+use crate::managed::component::table::{
+    COMPONENT_TABLE_ROWS_PER_SHARD, ManagedComponentArtifactKind as ArtifactKind,
+};
+use crate::managed::fs::{ManagedDir, ManagedTreeSnapshot};
 use crate::portable_path::{PortablePathKey, PortableRelativePath};
-use axial_resource::{PhysicalScratchPermit, process_physical_work};
+use axial_resource::{
+    PhysicalIoClass, PhysicalScratchPermit, PhysicalWorkRequest, process_physical_work,
+};
 #[cfg(test)]
 use sha1::{Digest as _, Sha1};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Cursor};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -30,13 +29,15 @@ const ASSET_SOURCE_BUDGET_UNITS: u32 =
 
 #[derive(Clone)]
 pub(crate) struct AssetSourcePool {
+    pub(super) root: Option<ManagedDir>,
+    pub(super) checkpoints: super::checkpoints::Checkpoints,
     acquisition_permits: Arc<Semaphore>,
     spool: Arc<RetainedComponentSourceSpool>,
     workers: ManagedBlockingWorkers,
 }
 
 pub(super) struct AssetSourceScratchPermit {
-    _local: Option<OwnedSemaphorePermit>,
+    _local: OwnedSemaphorePermit,
     _global: Option<PhysicalScratchPermit>,
 }
 
@@ -45,30 +46,29 @@ pub(crate) struct RetainedAssetComponentSource {
     relative_path: PortableRelativePath,
     observed_size: u64,
     observed_sha1: [u8; 20],
-    kind: ManagedComponentArtifactKind,
+    kind: ArtifactKind,
 }
 
 #[derive(Default)]
 pub(crate) struct RetainedAssetSourceSet {
-    sources: BTreeMap<PortableRelativePath, RetainedAssetComponentSource>,
-    portable_paths: BTreeSet<PortablePathKey>,
+    pub(super) stage: Option<Arc<AssetStage>>,
+    sources: BTreeMap<PortablePathKey, RetainedAssetComponentSource>,
     retained_bytes: u64,
 }
 
 impl AssetSourcePool {
     pub(crate) fn new_with_workers(workers: ManagedBlockingWorkers) -> Result<Self, DownloadError> {
         Ok(Self {
+            root: None,
+            checkpoints: Default::default(),
             acquisition_permits: Arc::new(Semaphore::new(ASSET_SOURCE_BUDGET_UNITS as usize)),
-            spool: RetainedComponentSourceSpool::new(MAX_TIER2_AGGREGATE_BYTES)
-                .map_err(retained_spool_download_error)?,
+            spool: RetainedComponentSourceSpool::new(MAX_TIER2_AGGREGATE_BYTES)?,
             workers,
         })
     }
 
     pub(super) fn ensure_active(&self) -> Result<(), DownloadError> {
-        self.workers
-            .ensure_active()
-            .map_err(managed_blocking_download_error)
+        self.workers.ensure_active().map_err(DownloadError::from)
     }
 
     #[cfg(test)]
@@ -91,12 +91,6 @@ impl AssetSourcePool {
                 "exceeds the bounded scratch limit",
             ));
         }
-        if expected_size == 0 {
-            return Ok(AssetSourceScratchPermit {
-                _local: None,
-                _global: None,
-            });
-        }
         let units = expected_size.div_ceil(ASSET_SOURCE_BUDGET_UNIT_BYTES) as u32;
         let local = Arc::clone(&self.acquisition_permits)
             .acquire_many_owned(units)
@@ -107,52 +101,93 @@ impl AssetSourcePool {
             .await
             .map_err(|_| asset_source_integrity_error("process scratch budget is closed"))?;
         Ok(AssetSourceScratchPermit {
-            _local: Some(local),
+            _local: local,
             _global: global,
         })
     }
 
-    pub(super) async fn retain_index(
+    pub(super) async fn prepare_tree(
         &self,
-        source: &AuthenticatedSelectedArtifactSource,
-        relative_path: PortableRelativePath,
-    ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        if source.kind() != SelectedDownloadArtifactKind::AssetIndex {
-            return Err(asset_source_integrity_error("kind is invalid"));
+        jobs: &[AssetObjectDownloadJob],
+        index_path: &PortableRelativePath,
+        index: &AuthenticatedSelectedArtifactSource,
+    ) -> Result<Option<Arc<AssetStage>>, DownloadError> {
+        let Some(root) = self.root.clone() else {
+            return Ok(None);
+        };
+        if jobs.len() < COMPONENT_TABLE_ROWS_PER_SHARD
+            || jobs.iter().any(|job| {
+                job.expected_size > MAX_TIER2_ARTIFACT_BYTES - ASSET_TREE_IO_SCRATCH_BYTES
+            })
+        {
+            return Ok(None);
         }
-        self.retain_bytes(
-            source.shared_bytes(),
-            source.observed_sha1(),
-            relative_path,
-            ManagedComponentArtifactKind::AssetIndex,
-            AssetSourceScratchPermit {
-                _local: None,
-                _global: None,
-            },
-        )
-        .await
+        let objects = jobs.iter().map(|job| {
+            (
+                job.relative_path.clone(),
+                job.expected_size,
+                job.expected_sha1,
+            )
+        });
+        let index = (
+            index_path.clone(),
+            index.observed_size(),
+            index.observed_sha1(),
+        );
+        let expected = ManagedTreeSnapshot::assets(objects.chain([index]))
+            .map_err(|_| asset_source_integrity_error("invalid layout"))?;
+        // An unavailable or incompatible partial cache falls back to ordinary repair.
+        let open = move |_| AssetStage::open(&root, &expected).ok().flatten();
+        let request =
+            PhysicalWorkRequest::background(PhysicalIoClass::Write, ASSET_TREE_IO_SCRATCH_BYTES);
+        Ok(self
+            .workers
+            .run_physical(request, open)
+            .await?
+            .map(Arc::new))
     }
 
-    pub(super) async fn retain_object(
+    pub(super) async fn retain(
         &self,
-        source: AuthenticatedSelectedArtifactSource,
-        relative_path: PortableRelativePath,
-        permit: AssetSourceScratchPermit,
-    ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        if source.kind() != SelectedDownloadArtifactKind::AssetObject {
-            return Err(asset_source_integrity_error("kind is invalid"));
-        }
+        stage: Option<Arc<AssetStage>>,
+        source: &AuthenticatedSelectedArtifactSource,
+        path: PortableRelativePath,
+        permit: Option<AssetSourceScratchPermit>,
+    ) -> Result<Option<RetainedAssetComponentSource>, DownloadError> {
+        let kind = match (source.kind(), permit.is_some()) {
+            (DownloadKind::AssetIndex, false) => ArtifactKind::AssetIndex,
+            (DownloadKind::AssetObject, true) => ArtifactKind::AssetObject,
+            _ => return Err(asset_source_integrity_error("kind is invalid")),
+        };
         let bytes = source.shared_bytes();
         let digest = source.observed_sha1();
-        drop(source);
-        self.retain_bytes(
-            bytes,
-            digest,
-            relative_path,
-            ManagedComponentArtifactKind::AssetObject,
-            permit,
-        )
-        .await
+        if let Some(stage) = stage {
+            // Object admission reserved its input and import buffer together.
+            let scratch = if permit.is_some() {
+                0
+            } else {
+                ASSET_TREE_IO_SCRATCH_BYTES
+            };
+            let work = process_physical_work();
+            let request = if stage.parallel && !work.under_pressure() && work.activity().count == 0
+            {
+                PhysicalWorkRequest::foreground(PhysicalIoClass::Write, scratch)
+            } else {
+                PhysicalWorkRequest::background(PhysicalIoClass::Write, scratch)
+            };
+            self.workers
+                .run_physical(request, move |cancellation| {
+                    let _permit = permit;
+                    cancellation.check_io()?;
+                    stage.write(&path, bytes, digest)
+                })
+                .await?
+                .map_err(super::assets::managed_asset_error)?;
+            return Ok(None);
+        }
+        self.retain_bytes(bytes, digest, path, kind, permit)
+            .await
+            .map(Some)
     }
 
     async fn retain_bytes(
@@ -160,8 +195,8 @@ impl AssetSourcePool {
         bytes: bytes::Bytes,
         observed_sha1: [u8; 20],
         relative_path: PortableRelativePath,
-        kind: ManagedComponentArtifactKind,
-        permit: AssetSourceScratchPermit,
+        kind: ArtifactKind,
+        permit: Option<AssetSourceScratchPermit>,
     ) -> Result<RetainedAssetComponentSource, DownloadError> {
         let observed_size = bytes.len() as u64;
         let spool = Arc::clone(&self.spool);
@@ -177,19 +212,7 @@ impl AssetSourcePool {
                 drop(permit);
                 allocation
             })
-            .await
-            .map_err(managed_blocking_download_error)?
-            .map_err(|error| match error {
-                RetainedComponentSourceAppendError::Cancelled => {
-                    managed_blocking_download_error(ManagedBlockingTaskError::Cancelled)
-                }
-                RetainedComponentSourceAppendError::SourceRejected => {
-                    asset_source_integrity_error("changed during retained admission")
-                }
-                RetainedComponentSourceAppendError::Spool(error) => {
-                    retained_spool_download_error(error)
-                }
-            })?;
+            .await??;
         Ok(RetainedAssetComponentSource {
             allocation,
             relative_path,
@@ -203,21 +226,24 @@ impl AssetSourcePool {
     pub(crate) async fn retain_authenticated_local_bytes(
         &self,
         relative_path: PortableRelativePath,
-        kind: ManagedComponentArtifactKind,
+        kind: ArtifactKind,
         bytes: Vec<u8>,
     ) -> Result<RetainedAssetComponentSource, DownloadError> {
-        if !matches!(
-            kind,
-            ManagedComponentArtifactKind::AssetIndex | ManagedComponentArtifactKind::AssetObject
-        ) {
+        if !matches!(kind, ArtifactKind::AssetIndex | ArtifactKind::AssetObject) {
             return Err(asset_source_integrity_error("kind is invalid"));
         }
         let observed_size = u64::try_from(bytes.len())
             .map_err(|_| asset_source_integrity_error("size exceeds the platform bound"))?;
         let observed_sha1 = Sha1::digest(&bytes).into();
         let permit = self.reserve(observed_size).await?;
-        self.retain_bytes(bytes.into(), observed_sha1, relative_path, kind, permit)
-            .await
+        self.retain_bytes(
+            bytes.into(),
+            observed_sha1,
+            relative_path,
+            kind,
+            Some(permit),
+        )
+        .await
     }
 }
 
@@ -230,9 +256,8 @@ impl RetainedAssetSourceSet {
         &mut self,
         source: RetainedAssetComponentSource,
     ) -> Result<(), DownloadError> {
-        let path = source.relative_path.clone();
-        let portable = path.key();
-        if self.portable_paths.contains(&portable) {
+        let portable = source.relative_path.key();
+        if self.sources.contains_key(&portable) {
             return Err(asset_source_integrity_error(
                 "duplicates a retained source identity",
             ));
@@ -242,8 +267,7 @@ impl RetainedAssetSourceSet {
             .checked_add(source.observed_size)
             .filter(|bytes| *bytes <= MAX_TIER2_AGGREGATE_BYTES)
             .ok_or_else(|| asset_source_integrity_error("exceeds the retained aggregate limit"))?;
-        self.portable_paths.insert(portable);
-        self.sources.insert(path, source);
+        self.sources.insert(portable, source);
         self.retained_bytes = retained_bytes;
         Ok(())
     }
@@ -253,31 +277,17 @@ impl RetainedAssetSourceSet {
         self.sources.len()
     }
 
-    pub(crate) fn into_sources(self) -> Vec<RetainedAssetComponentSource> {
-        self.sources.into_values().collect()
-    }
-
-    pub(crate) fn retained_replay(&self) -> Self {
-        Self {
-            sources: self
-                .sources
-                .iter()
-                .map(|(path, source)| {
-                    (
-                        path.clone(),
-                        RetainedAssetComponentSource {
-                            allocation: source.allocation.retained_replay(),
-                            relative_path: source.relative_path.clone(),
-                            observed_size: source.observed_size,
-                            observed_sha1: source.observed_sha1,
-                            kind: source.kind,
-                        },
-                    )
-                })
-                .collect(),
-            portable_paths: self.portable_paths.clone(),
-            retained_bytes: self.retained_bytes,
-        }
+    pub(crate) fn retained_replay(&self) -> Vec<RetainedAssetComponentSource> {
+        self.sources
+            .values()
+            .map(|source| RetainedAssetComponentSource {
+                allocation: source.allocation.retained_replay(),
+                relative_path: source.relative_path.clone(),
+                observed_size: source.observed_size,
+                observed_sha1: source.observed_sha1,
+                kind: source.kind,
+            })
+            .collect()
     }
 }
 
@@ -286,7 +296,7 @@ impl RetainedComponentPublicationSource for RetainedAssetComponentSource {
         &self.relative_path
     }
 
-    fn kind(&self) -> ManagedComponentArtifactKind {
+    fn kind(&self) -> ArtifactKind {
         self.kind
     }
 
@@ -298,65 +308,15 @@ impl RetainedComponentPublicationSource for RetainedAssetComponentSource {
         self.observed_sha1
     }
 
-    async fn stage_create_new(
-        self,
-        staging_bucket: &ManagedDir,
-        slot: &str,
-        lifetime_guard: ManagedPublicationLifetimeGuard,
-    ) -> Result<StagedComponentPublicationSource, LoaderError> {
-        let reader = self
-            .allocation
+    fn into_reader(self) -> Result<impl io::Read + io::Seek, LoaderError> {
+        self.allocation
             .into_reader()
-            .map_err(retained_spool_loader_error)?;
-        let file = staging_bucket
-            .import_authenticated_create_new(
-                slot,
-                reader,
-                self.observed_size,
-                self.observed_sha1,
-                lifetime_guard,
-            )
-            .await?;
-        Ok(StagedComponentPublicationSource::new(
-            ComponentPublicationSourceIdentity::new(
-                self.relative_path,
-                self.kind,
-                self.observed_size,
-                self.observed_sha1,
-            ),
-            file,
-        ))
+            .map_err(|error| LoaderError::Io(io::Error::other(error)))
     }
 }
 
 fn asset_source_integrity_error(message: &str) -> DownloadError {
     DownloadError::Integrity(format!("asset source {message}"))
-}
-
-fn managed_blocking_download_error(error: ManagedBlockingTaskError) -> DownloadError {
-    let (kind, message) = match error {
-        ManagedBlockingTaskError::Cancelled => (
-            io::ErrorKind::Interrupted,
-            "retained asset source work was cancelled",
-        ),
-        ManagedBlockingTaskError::TaskStopped => (
-            io::ErrorKind::Other,
-            "retained asset source task stopped unexpectedly",
-        ),
-    };
-    DownloadError::FileOperation(io::Error::new(kind, message))
-}
-
-fn retained_spool_download_error(error: RetainedComponentSourceSpoolError) -> DownloadError {
-    if error.is_capacity_exceeded() {
-        asset_source_integrity_error("exceeds the aggregate retained-source limit")
-    } else {
-        DownloadError::FileOperation(io::Error::other(error.to_string()))
-    }
-}
-
-fn retained_spool_loader_error(error: RetainedComponentSourceSpoolError) -> LoaderError {
-    LoaderError::Io(io::Error::other(error.to_string()))
 }
 
 #[cfg(test)]
@@ -400,7 +360,7 @@ mod tests {
             pool_for_task
                 .retain_authenticated_local_bytes(
                     PortableRelativePath::new("objects/aa/aa01").expect("asset path"),
-                    ManagedComponentArtifactKind::AssetObject,
+                    ArtifactKind::AssetObject,
                     b"blocked asset spool".to_vec(),
                 )
                 .await

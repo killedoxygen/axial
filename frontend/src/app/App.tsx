@@ -1,4 +1,7 @@
 import { h } from 'preact';
+import { computed } from '@preact/signals';
+import { launchSessions, launchState } from '../launch/state';
+import { restDuringGameplay } from '../ui/use-now';
 import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/hooks';
 import { AppFrame } from './shell/AppFrame';
@@ -30,13 +33,20 @@ type DevLabViewComponent = (typeof import('../dev-lab/DevLabView'))['DevLabView'
 
 const deferredViewPreloads: (() => Promise<void>)[] = [];
 
-/* Warm every lazily loaded view during idle time so the first navigation (or
-   first New Instance) renders synchronously instead of hitting a chunk load.
-   Failures are ignored: the lazy path retries on actual navigation. */
+/** Limit speculative imports to one per idle slice. Navigation can always load a skipped view. */
 export function preloadDeferredViews(): void {
-  for (const preload of deferredViewPreloads) {
-    void preload().catch(() => undefined);
-  }
+  let index = 0;
+  const next = (): void => {
+    if (document.hidden || launchState.value.status === 'preparing' || Object.keys(launchSessions.value).length) return;
+    const preload = deferredViewPreloads[index++];
+    if (preload) void preload().then(schedule, schedule);
+  };
+  const schedule = (): void => {
+    if (index >= deferredViewPreloads.length) return;
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(next, { timeout: 3000 });
+    else window.setTimeout(next, index ? 50 : 400);
+  };
+  schedule();
 }
 
 const InstanceDetailRoute = createRouteLoader<{ id: string }>(
@@ -225,8 +235,12 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
   return <>{children}</>;
 }
 
+const playing = computed(() => Object.values(launchSessions.value).some((session) => session.viewModel.playing));
+
 function AppContent(): JSX.Element {
   useShortcuts();
+  const active = playing.value;
+  useEffect(() => (active ? restDuringGameplay() : undefined), [active]);
   return (
     <>
       {bootstrapState.value === 'ready' && (

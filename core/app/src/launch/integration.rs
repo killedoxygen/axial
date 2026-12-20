@@ -63,6 +63,63 @@ pub(super) fn argument(request: &LaunchPlanRequest) -> Option<String> {
     Some(format!("-javaagent:{path}={}", version.id))
 }
 
+/// Child output is diagnostic only. Never accept names, paths or commands.
+pub(super) enum Observation {
+    Title(FirstTitle),
+    World(u64),
+    Frame(u64),
+    Tick(u64),
+}
+
+impl Observation {
+    pub fn parse(line: &str) -> Option<Self> {
+        let (kind, value) = line.strip_prefix("Axial/1 ")?.split_once(' ')?;
+        if kind == "title" {
+            return FirstTitle::parse(line).map(Self::Title);
+        }
+        if !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match (kind, value.parse::<u64>().ok()?) {
+            ("world", ms @ 1..=3_600_000) => Some(Self::World(ms)),
+            ("frame", us @ 1..=60_000_000) => Some(Self::Frame(us)),
+            ("tick", us @ 1..=60_000_000) => Some(Self::Tick(us)),
+            _ => None,
+        }
+    }
+}
+
+/// Untrusted, diagnostic-only event from the bundled Java bridge.
+pub(super) struct FirstTitle {
+    pub agent_ms: u64,
+    pub registry_ms: u64,
+    pub checks_skipped: u32,
+}
+
+impl FirstTitle {
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.strip_prefix("Axial/1 title ")?.split(' ');
+        let mut number = || {
+            let field = fields.next()?;
+            field
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| field.parse::<u64>().ok())?
+        };
+        let agent_ms = number()?;
+        let registry_ms = number()?;
+        let checks_skipped = u32::try_from(number()?).ok()?;
+        if fields.next().is_some() || registry_ms > agent_ms || agent_ms == 0 {
+            return None;
+        }
+        Some(Self {
+            agent_ms,
+            registry_ms,
+            checks_skipped,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +177,17 @@ mod tests {
             version.java_version.major_version += 1;
             assert!(!supports_bridge(base, "vanilla", &version, &settings));
             version.java_version.major_version = major;
+            version.kind = "snapshot".into();
+            assert!(!supports_bridge(base, "vanilla", &version, &settings));
+            version.kind = "release".into();
+            version.id = "99.1".into();
+            assert!(!supports_bridge(
+                &version.id,
+                "vanilla",
+                &version,
+                &settings
+            ));
+            version.id = base.into();
             version.downloads.client.as_mut().unwrap().sha1.clear();
             assert!(!supports_bridge(base, "vanilla", &version, &settings));
         }

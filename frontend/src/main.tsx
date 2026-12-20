@@ -37,7 +37,7 @@ async function init(): Promise<void> {
 
   if (!hasNativeDesktopRuntime()) {
     Sound.enabled = local.sounds;
-    void Sound.warmup();
+    if (Sound.enabled) void Sound.warmup();
     bindButtonSounds();
   }
 
@@ -57,7 +57,7 @@ async function init(): Promise<void> {
   await startApplicationBootstrap();
 
   const activateSound = (): void => {
-    if (hasNativeDesktopRuntime() && !nativePreferencesHydrated()) return;
+    if (!Sound.enabled || (hasNativeDesktopRuntime() && !nativePreferencesHydrated())) return;
     Sound.activate();
   };
   window.addEventListener('pointerdown', activateSound, { once: true, capture: true });

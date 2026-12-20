@@ -159,15 +159,7 @@ pub(super) fn capture_with_disk(
             .process(pid)
             .and_then(|process| positive(process.memory() / MIB))
     });
-    #[cfg(unix)]
-    let loads = {
-        let mut values = [0.0; 3];
-        // The native function writes at most the supplied three elements.
-        let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 3) };
-        observed_loads(values, observed)
-    };
-    #[cfg(not(unix))]
-    let loads = [None; 3];
+    let loads = sample_loads();
     LaunchProofResourceBudget {
         host_total_memory_mb: host.total_mb,
         host_available_memory_mb: host.available_mb,
@@ -253,6 +245,106 @@ fn available_disk_bytes(path: &Path) -> Option<u64> {
         .filter(|value| *value > 0)
         .or_else(|| bytes(&available))
         .or(preferred)
+}
+
+fn sample_loads() -> [Option<u64>; 3] {
+    #[cfg(unix)]
+    let loads = {
+        let mut values = [0.0; 3];
+        // The native function writes at most the supplied three elements.
+        let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 3) };
+        observed_loads(values, observed)
+    };
+    #[cfg(not(unix))]
+    let loads = [None; 3];
+    loads
+}
+
+// This budget covers bounded file work. Starting a JVM still requires
+// separate headroom for its heap, native buffers and deferred collections.
+pub(super) fn preparation_headroom(host: &HostResources) -> Option<bool> {
+    let limit = host.capacity_mb?;
+    let reserve = (limit / 8).clamp(512, 1536);
+    Some(limit >= 2048 && host.available_mb? >= reserve)
+}
+
+pub(crate) fn host_pressure() -> axial_resource::HostPressure {
+    let host = capture_host();
+    #[cfg(windows)]
+    let busy = windows_cpu_busy();
+    #[cfg(not(windows))]
+    let busy = cpu_pressure(host.cpu_threads, 0, sample_loads());
+    #[cfg(target_os = "macos")]
+    let memory_normal = normal_memory_pressure();
+    #[cfg(not(target_os = "macos"))]
+    let memory_normal = None;
+    classify_pressure(&host, busy, memory_normal)
+}
+
+// Compression can drive the available-byte estimate to zero even while
+// macOS reports normal pressure. Never substitute this hint for a byte count.
+#[cfg(target_os = "macos")]
+fn normal_memory_pressure() -> Option<bool> {
+    let mut level = 0u32;
+    let mut size = size_of_val(&level);
+    // XNU returns a dispatch pressure level as a 32-bit integer.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            std::ptr::from_mut(&mut level).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && size == size_of_val(&level)).then_some(level == 1)
+}
+
+fn classify_pressure(
+    host: &HostResources,
+    busy: bool,
+    memory_normal: Option<bool>,
+) -> axial_resource::HostPressure {
+    use axial_resource::HostPressure;
+    if busy || memory_normal == Some(false) {
+        HostPressure::High
+    } else if preparation_headroom(host) != Some(false) {
+        HostPressure::Normal
+    } else if memory_normal == Some(true)
+        && matches!(host.capacity_mb, Some(4096..))
+        && matches!(host.cpu_threads, Some(4..))
+    {
+        HostPressure::LowReserve
+    } else if matches!(host.available_mb, Some(1024..))
+        && matches!(host.capacity_mb, Some(2048..))
+        && matches!(host.cpu_threads, Some(4..))
+    {
+        HostPressure::LimitedMemory
+    } else {
+        HostPressure::High
+    }
+}
+
+#[cfg(windows)]
+fn windows_cpu_busy() -> bool {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+    static LAST: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
+    // All outputs are writable for the call. Kernel time includes idle time.
+    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+        return false;
+    }
+    let idle = ticks(idle);
+    let total = ticks(kernel).saturating_add(ticks(user));
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((old_idle, old_total)) = last.replace((idle, total)) else {
+        return false;
+    };
+    idle >= old_idle && (idle - old_idle).saturating_mul(10) < total.saturating_sub(old_total)
 }
 
 fn cpu_pressure(threads: Option<usize>, sessions: usize, loads: [Option<u64>; 3]) -> bool {
@@ -671,6 +763,54 @@ mod tests {
         assert_eq!(payload["host_cpu_load_1m_x100"], 0);
         assert!(payload.get("host_cpu_load_5m_x100").is_none());
         assert!(payload.get("host_cpu_load_15m_x100").is_none());
+    }
+
+    #[test]
+    fn preparation_scales_to_available_memory_without_relaxing_heap_headroom() {
+        let small = HostResources::sample(4096, 768, 3328, None);
+        assert_eq!(preparation_headroom(&small), Some(true));
+        assert!(!has_startup_headroom(&small, 0, 0));
+        let limited = HostResources::sample(32768, 16384, 16384, Some(1024));
+        assert_eq!(preparation_headroom(&limited), Some(false));
+        let empty = HostResources::sample(8192, 0, 8192, None);
+        assert_eq!(preparation_headroom(&empty), Some(false));
+        let unknown = HostResources::sample(0, 0, 0, None);
+        assert_eq!(preparation_headroom(&unknown), None);
+    }
+
+    #[test]
+    fn limited_memory_defers_preparation_but_keeps_bounded_reads_available() {
+        use axial_resource::HostPressure;
+        let mut host = HostResources::sample(24576, 1473, 0, None);
+        host.cpu_threads = Some(10);
+        assert_eq!(preparation_headroom(&host), Some(false));
+        assert_eq!(
+            classify_pressure(&host, false, None),
+            HostPressure::LimitedMemory
+        );
+        assert_eq!(classify_pressure(&host, true, None), HostPressure::High);
+        host.cpu_threads = Some(2);
+        assert_eq!(classify_pressure(&host, false, None), HostPressure::High);
+        host.cpu_threads = Some(10);
+        host.available_mb = Some(1023);
+        assert_eq!(classify_pressure(&host, false, None), HostPressure::High);
+        host.available_mb = Some(0);
+        assert_eq!(preparation_headroom(&host), Some(false));
+        assert_eq!(
+            classify_pressure(&host, false, Some(true)),
+            HostPressure::LowReserve
+        );
+        assert_eq!(
+            classify_pressure(&host, true, Some(true)),
+            HostPressure::High
+        );
+        assert_eq!(classify_pressure(&host, false, None), HostPressure::High);
+        host.available_mb = Some(1536);
+        assert_eq!(
+            classify_pressure(&host, false, Some(false)),
+            HostPressure::High
+        );
+        assert_eq!(classify_pressure(&host, false, None), HostPressure::Normal);
     }
 
     #[test]

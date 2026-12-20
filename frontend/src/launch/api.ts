@@ -2,6 +2,7 @@ import { subscribeApiEvents } from '../platform/events';
 import { isApiError, request } from '../platform/transport';
 import type { LaunchErrorResponse } from '../generated/LaunchErrorResponse';
 import type { LaunchIntentView } from '../generated/LaunchIntentView';
+import type { QuickPlay } from '../generated/QuickPlay';
 import type { LaunchRequest } from '../generated/LaunchRequest';
 import type { LogEntry } from '../generated/LogEntry';
 import type { SessionLogsResponse } from '../generated/SessionLogsResponse';
@@ -9,6 +10,14 @@ import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import type { SessionsResponse } from '../generated/SessionsResponse';
 
 const session = (id: string): string => `/launch/${encodeURIComponent(id)}`;
+
+export function recentDestinations(id: string, version: string): Promise<QuickPlay[]> {
+  return request('GET', '/launch/' + encodeURIComponent(id) + '/destinations?version=' + encodeURIComponent(version));
+}
+
+export function warmLaunch(id: string): Promise<number | null> {
+  return request('POST', `/launch/prepare/${encodeURIComponent(id)}`);
+}
 
 export function launch(body: LaunchRequest): Promise<SessionSnapshot> {
   return request('POST', '/launch', body);

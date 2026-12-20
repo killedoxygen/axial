@@ -92,7 +92,7 @@ fn assert_external_library(
 }
 
 fn sha1(bytes: &[u8]) -> String {
-    format!("{:x}", Sha1::digest(bytes))
+    hex::encode(Sha1::digest(bytes))
 }
 
 fn archive(name: &str, bytes: &[u8]) -> Vec<u8> {
@@ -459,6 +459,29 @@ struct Provider {
 }
 
 impl Provider {
+    async fn open_profile(&self, profile: &std::path::Path) -> DesktopServices {
+        start_profile_with_test_endpoints(profile.to_owned(), self.endpoints())
+            .await
+            .unwrap()
+    }
+
+    fn seed_catalog(
+        &self,
+        operation: &axial_minecraft::managed_path::ManagedLibraryOperation,
+    ) -> Vec<u8> {
+        // The catalog uses the production URL policy even with a loopback install provider.
+        let mut manifest: Value =
+            serde_json::from_slice(&self.state.routes["GET /version_manifest_v2.json"]).unwrap();
+        manifest["versions"][0]["url"] =
+            json!("https://piston-meta.mojang.com/axial-offline-fixture.json");
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
+            operation, &bytes,
+        )
+        .unwrap();
+        bytes
+    }
+
     async fn start(corrupt_client: bool) -> Self {
         Self::start_with_java_exit(corrupt_client, false).await
     }
@@ -602,6 +625,10 @@ impl Drop for Provider {
     }
 }
 
+fn temporary_profile() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
+}
+
 fn installed_files(root: &std::path::Path, extra: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
     let classifier = if cfg!(target_os = "macos") {
         "natives-macos"
@@ -628,7 +655,9 @@ fn installed_files(root: &std::path::Path, extra: &[&str]) -> Vec<(PathBuf, Vec<
     .collect()
 }
 
-async fn configure_offline(api: &Api, config: Value) -> (Value, Value) {
+async fn configure_offline(api: &Api, mut config: Value) -> (Value, Value) {
+    config["expected_revision"] = json!(0);
+    config["performance_mode"] = json!("vanilla");
     let account = api
         .post(
             "/api/v1/accounts/offline",
@@ -639,6 +668,22 @@ async fn configure_offline(api: &Api, config: Value) -> (Value, Value) {
         .request(reqwest::Method::PUT, "/api/v1/config", Some(config))
         .await;
     (account, config)
+}
+
+async fn preflight_instance(api: &Api, name: &str) -> (Value, Value) {
+    let (_, config) = configure_offline(
+        api,
+        json!({"jvm_preset":"","java_path_override":"","max_memory_mb":2048,"min_memory_mb":1024}),
+    )
+    .await;
+    install_vanilla(api).await;
+    let created = api
+        .post(
+            "/api/v1/instances",
+            json!({"name":name,"selection_id":format!("vanilla|{VERSION}")}),
+        )
+        .await;
+    (created, config)
 }
 
 async fn install_vanilla(api: &Api) -> Value {
@@ -675,6 +720,14 @@ async fn install_terminal(api: &Api, start: &Value) -> Value {
     .expect("install must reach a real settled terminal state");
     assert_eq!(terminal["view_model"]["terminal"], true, "{terminal}");
     assert_eq!(api.install_status(id).await, terminal);
+    let status = api.get(&format!("/api/v1/install/queue/{id}/status")).await;
+    assert_eq!(status["install_id"], id);
+    assert_eq!(
+        status["operation_id"],
+        start["started_install"]["operation_id"]
+    );
+    assert_eq!(status["view_model"], terminal["view_model"]);
+    assert!(status.get("progress").is_none());
     terminal
 }
 
@@ -933,23 +986,16 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let external = existing.then(|| configure_external(&profile));
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     if let Some(selection) = &external {
         assert_external_library(&services, &profile, selection);
     }
     let api = Api::new(&services);
-    configure_offline(
-        &api,
-        json!({"expected_revision":0,"performance_mode":"vanilla","java_path_override":""}),
-    )
-    .await;
+    configure_offline(&api, json!({"java_path_override":""})).await;
     install_vanilla(&api).await;
     let created = api
         .post(
@@ -1273,19 +1319,12 @@ async fn real_observed_settlement_survives_report_failure_and_process_restart() 
     use std::process::Stdio;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
-    configure_offline(
-        &api,
-        json!({"expected_revision":0,"performance_mode":"vanilla","java_path_override":""}),
-    )
-    .await;
+    configure_offline(&api, json!({"java_path_override":""})).await;
     install_vanilla(&api).await;
     let created = api
         .post(
@@ -1438,29 +1477,12 @@ async fn observed_settlement_crash_helper() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn preflight_preserves_safe_memory_override_and_budget_diagnostics() {
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
-    let (_, config) = configure_offline(
-        &api,
-        json!({
-            "expected_revision":0,"performance_mode":"vanilla","jvm_preset":"",
-            "java_path_override":"","max_memory_mb":2048,"min_memory_mb":1024
-        }),
-    )
-    .await;
-    install_vanilla(&api).await;
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":"Preflight diagnostics","selection_id":format!("vanilla|{VERSION}")}),
-        )
-        .await;
+    let (created, config) = preflight_instance(&api, "Preflight diagnostics").await;
     let instance = created["id"].as_str().unwrap();
     let preflight = instance.to_string();
     let reports_before = api.get("/api/v1/launch/reports").await;
@@ -1614,8 +1636,7 @@ fn preflight_reports_publication_contention_without_waiting_or_launching() {
 async fn publication_preflight(retain_runtime: &mut bool) {
     use futures_util::FutureExt;
 
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let mut provider = Provider::start(false).await;
     let services = match start_profile_with_test_endpoints(profile, provider.endpoints()).await {
@@ -1632,11 +1653,7 @@ async fn publication_preflight(retain_runtime: &mut bool) {
     };
     let api = Api::new(&services);
     let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(
-            &api,
-            json!({"expected_revision":0,"performance_mode":"vanilla"}),
-        )
-        .await;
+        configure_offline(&api, json!({})).await;
         install_vanilla(&api).await;
         let created = api
             .post(
@@ -2013,17 +2030,14 @@ async fn unrelated_degraded_versions_neither_block_the_target_nor_get_repaired()
     use futures_util::FutureExt;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile, provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
     let mut processes = BTreeSet::new();
     let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({"expected_revision":0,"performance_mode":"vanilla"})).await;
+        configure_offline(&api, json!({})).await;
         install_vanilla(&api).await;
         let created = api
             .post(
@@ -2217,34 +2231,17 @@ async fn degraded_versions_block_create_view_and_create_without_mutation() {
     use futures_util::FutureExt;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile, provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
     let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({"expected_revision":0,"performance_mode":"vanilla"})).await;
+        configure_offline(&api, json!({})).await;
         let pin = services.library.admit().unwrap();
         let operation = pin.managed_library().unwrap();
         let root = pin.read_projection().unwrap();
-        // Catalog has its own source; install endpoints do not redirect it.
-        let manifest = serde_json::to_vec(&json!({
-            "latest":{"release":VERSION,"snapshot":VERSION},
-            "versions":[{
-                "id":VERSION,"type":"release",
-                "url":"https://piston-meta.mojang.com/axial-offline-fixture.json",
-                "sha1":sha1(&provider.state.routes["GET /versions/fixture.json"]),
-                "time":"2024-01-01T00:00:00Z","releaseTime":"2024-01-01T00:00:00Z"
-            }]
-        })).unwrap();
-        axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-            &operation,
-            &manifest,
-        )
-        .unwrap();
+        let manifest = provider.seed_catalog(&operation);
         let empty_cached =
             axial_minecraft::manifest::read_cached_manifest_bytes(&operation).unwrap();
         let empty_versions = api.get("/api/v1/versions").await;
@@ -2445,42 +2442,20 @@ async fn created_instance_survives_install_queue_refusal_and_reopen() {
     use futures_util::FutureExt;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
     let mut services: Option<DesktopServices> = None;
     let journey =
         std::panic::AssertUnwindSafe(async {
-            services = Some(
-                start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                    .await
-                    .unwrap(),
-            );
+            services = Some(provider.open_profile(&profile).await);
             let initial = services.as_ref().unwrap();
             let api = Api::new(initial);
-            configure_offline(
-                &api,
-                json!({"expected_revision":0,"performance_mode":"vanilla"}),
-            )
-            .await;
+            configure_offline(&api, json!({})).await;
             let pin = initial.library.admit().unwrap();
             let operation = pin.managed_library().unwrap();
             let root = pin.read_projection().unwrap();
-            let manifest = serde_json::to_vec(&json!({
-                "latest":{"release":VERSION,"snapshot":VERSION},
-                "versions":[{
-                    "id":VERSION,"type":"release",
-                    "url":"https://piston-meta.mojang.com/axial-offline-fixture.json",
-                    "sha1":sha1(&provider.state.routes["GET /versions/fixture.json"]),
-                    "time":"2024-01-01T00:00:00Z","releaseTime":"2024-01-01T00:00:00Z"
-                }]
-            }))
-            .unwrap();
-            axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-                &operation, &manifest,
-            )
-            .unwrap();
+            let manifest = provider.seed_catalog(&operation);
             let cached = axial_minecraft::manifest::read_cached_manifest_bytes(&operation).unwrap();
             let target = root.join(format!("versions/{VERSION}"));
             assert!(
@@ -2567,11 +2542,7 @@ async fn created_instance_survives_install_queue_refusal_and_reopen() {
             assert!(initial.server.is_shutdown_settled());
             drop(services.take());
 
-            services = Some(
-                start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                    .await
-                    .unwrap(),
-            );
+            services = Some(provider.open_profile(&profile).await);
             let reopened = services.as_ref().unwrap();
             let restarted_api = Api::new(reopened);
             let capability_changed = restarted_api.capability != api.capability;
@@ -2723,42 +2694,19 @@ fn instance_list_refuses_input_scratch_pressure() {
     }
 
     let cleanup = runtime.block_on(async {
-        let mut temporary = Some(
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap(),
-        );
+        let mut temporary = Some(temporary_profile());
         let profile = temporary.as_ref().unwrap().path().join("profile");
         let mut provider = Provider::start(false).await;
         let mut services: Option<DesktopServices> = None;
         let journey = std::panic::AssertUnwindSafe(async {
-            services = Some(
-                start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                    .await
-                    .unwrap(),
-            );
+            services = Some(provider.open_profile(&profile).await);
             let initial = services.as_ref().unwrap();
             let api = Api::new(initial);
-            configure_offline(
-                &api,
-                json!({"expected_revision":0,"performance_mode":"vanilla"}),
-            )
-            .await;
+            configure_offline(&api, json!({})).await;
             let pin = initial.library.admit().unwrap();
             let operation = pin.managed_library().unwrap();
             let root = pin.read_projection().unwrap();
-            let manifest = serde_json::to_vec(&json!({
-                "latest":{"release":VERSION,"snapshot":VERSION},
-                "versions":[{
-                    "id":VERSION,"type":"release",
-                    "url":"https://piston-meta.mojang.com/axial-offline-fixture.json",
-                    "sha1":sha1(&provider.state.routes["GET /versions/fixture.json"]),
-                    "time":"2024-01-01T00:00:00Z","releaseTime":"2024-01-01T00:00:00Z"
-                }]
-            }))
-            .unwrap();
-            axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-                &operation, &manifest,
-            )
-            .unwrap();
+            provider.seed_catalog(&operation);
             let target = root.join(format!("versions/{VERSION}"));
             let protected: Vec<_> = [
                 profile.join(super::PROFILE_MARKER),
@@ -2958,29 +2906,12 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     use std::os::unix::fs::MetadataExt;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
-    configure_offline(
-        &api,
-        json!({
-            "expected_revision":0,"performance_mode":"vanilla","jvm_preset":"",
-            "java_path_override":"","max_memory_mb":2048,"min_memory_mb":1024
-        }),
-    )
-    .await;
-    install_vanilla(&api).await;
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":"Installed file preflight","selection_id":format!("vanilla|{VERSION}")}),
-        )
-        .await;
+    let (created, _) = preflight_instance(&api, "Installed file preflight").await;
     let instance = created["id"].as_str().unwrap();
     let current = api.get(&format!("/api/v1/instances/{instance}")).await;
     let private_args = "-Dpreflight.private=missing-client-secret";
@@ -3470,8 +3401,7 @@ async fn preflight_reports_missing_java_override_without_launching() {
     use std::os::unix::fs::PermissionsExt;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let missing_java = temporary.path().join("private-missing-java");
     let broken_java = temporary.path().join("private-java-script");
@@ -3486,28 +3416,27 @@ async fn preflight_reports_missing_java_override_without_launching() {
     let canary_bytes = b"preserve unrelated runtime canary";
     std::fs::write(&canary, canary_bytes).unwrap();
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
-    configure_offline(
-        &api,
-        json!({
-            "expected_revision":0,"performance_mode":"vanilla","jvm_preset":"",
-            "java_path_override":"","max_memory_mb":2048,"min_memory_mb":1024
-        }),
-    )
-    .await;
-    install_vanilla(&api).await;
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":"Missing Java preflight","selection_id":format!("vanilla|{VERSION}")}),
-        )
-        .await;
+    let (created, _) = preflight_instance(&api, "Missing Java preflight").await;
     let instance = created["id"].as_str().unwrap();
     let instance_path = format!("/api/v1/instances/{instance}");
     let preflight = instance.to_string();
+    let warmed = api
+        .post(&format!("/api/v1/launch/prepare/{instance}"), json!({}))
+        .await;
+    assert!(warmed.is_null() || warmed == json!(2250));
+    assert_eq!(
+        api.get(&format!(
+            "/api/v1/launch/{instance}/destinations?version={VERSION}"
+        ))
+        .await,
+        json!([])
+    );
+    assert_eq!(
+        api.get("/api/v1/launch/sessions").await,
+        json!({"sessions":[]})
+    );
     let ready = api.preflight(&preflight).await;
     assert_eq!(ready["status"], "ready", "{ready}");
     assert_eq!(ready["launchable"], true, "{ready}");
@@ -3864,26 +3793,17 @@ async fn missing_default_runtime_after_reopen() {
     use futures_util::FutureExt;
     use std::os::unix::fs::MetadataExt;
 
-    let mut temporary =
-        Some(tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap());
+    let mut temporary = Some(temporary_profile());
     let parent = temporary.as_ref().unwrap().path().to_owned();
     let profile = parent.join("profile");
     let provider = Provider::start(false).await;
     let mut services: Option<DesktopServices> = None;
     let mut processes = BTreeSet::new();
     let journey = std::panic::AssertUnwindSafe(async {
-        services = Some(
-            start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                .await
-                .unwrap(),
-        );
+        services = Some(provider.open_profile(&profile).await);
         let initial = services.as_ref().unwrap();
         let api = Api::new(initial);
-        configure_offline(
-            &api,
-            json!({"expected_revision":0,"performance_mode":"vanilla","java_path_override":""}),
-        )
-        .await;
+        configure_offline(&api, json!({"java_path_override":""})).await;
         let install = api
             .post(
                 "/api/v1/install/queue",
@@ -3959,11 +3879,15 @@ async fn missing_default_runtime_after_reopen() {
         std::fs::remove_dir_all(&runtime).unwrap();
         assert!(!runtime.try_exists().unwrap());
 
-        services = Some(
-            start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                .await
-                .unwrap(),
-        );
+        // Preserve the second cached file, but damage the executable block.
+        // Play must authenticate both files against the fresh manifest.
+        let digest: [u8; 20] = Sha1::digest(&runtime_files[0].1).into();
+        let db = axial_app::storage::rusqlite::Connection::open(profile.join("downloads.sqlite")).unwrap();
+        let changed = db.execute("UPDATE blocks SET data=zeroblob(length(data)) WHERE digest=?1 AND offset=0", [digest]).unwrap();
+        drop(db);
+        assert_eq!(changed, 1);
+
+        services = Some(provider.open_profile(&profile).await);
         let reopened = services.as_ref().unwrap();
         let restarted_api = Api::new(reopened);
         let queue_before = restarted_api.get("/api/v1/install/queue").await;
@@ -4016,17 +3940,12 @@ async fn missing_default_runtime_after_reopen() {
             for (path, bytes) in &runtime_files {
                 assert_eq!(std::fs::read(path).unwrap(), *bytes);
             }
-            let requests = provider.state.requests.lock().unwrap();
-            for expected in [
+            let requests = provider.state.requests.lock().unwrap()[request_count..].to_vec();
+            assert_eq!(requests, [
                 "GET /java-runtime/all.json",
                 "GET /java-runtime/component.json",
                 "GET /java-runtime/java",
-                "GET /java-runtime/fake_java.py",
-            ] {
-                assert!(requests[request_count..].iter().any(|request| request == expected),
-                    "Play must reacquire {expected}: {:?}", &requests[request_count..]);
-            }
-            drop(requests);
+            ]);
             let ready = restarted_api.preflight(&preflight).await;
             assert_eq!(ready["status"], "ready", "{ready}");
             assert_eq!(ready["launchable"], true, "{ready}");
@@ -4251,25 +4170,18 @@ async fn missing_default_runtime_after_reopen() {
 async fn offline_vanilla_journey(existing: bool) {
     use futures_util::FutureExt;
 
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let result = std::panic::AssertUnwindSafe(async {
     let external = existing.then(|| configure_external(&profile));
     let provider = Provider::start(false).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     if let Some(selection) = &external {
         assert_external_library(&services, &profile, selection);
     }
     let api = Api::new(&services);
     assert_installed(&api, false).await;
-    let (account, config) = configure_offline(
-        &api,
-        json!({"expected_revision":0,"performance_mode":"vanilla","java_path_override":""}),
-    )
-    .await;
+    let (account, config) = configure_offline(&api, json!({"java_path_override":""})).await;
     assert_eq!(account["selection_revision"], 1);
     assert_eq!(config["launch_auth_mode"], "offline");
     install_vanilla(&api).await;
@@ -4452,8 +4364,7 @@ fn real_playing_instance_edits_preserve_active_command_and_next_launch_settings(
 async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
     use futures_util::FutureExt;
 
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let mut provider = Some(Provider::start(false).await);
     let mut services: Option<DesktopServices> = None;
@@ -4477,11 +4388,7 @@ async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
         );
         let initial = services.as_ref().unwrap();
         let api = Api::new(initial);
-        configure_offline(
-            &api,
-            json!({"expected_revision":0,"performance_mode":"vanilla"}),
-        )
-        .await;
+        configure_offline(&api, json!({})).await;
         install_vanilla(&api).await;
         let created = api
             .post(
@@ -4773,18 +4680,13 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
     use std::io::Read;
 
     let _process_work = PROCESS_WORK.lock().await;
-    let mut temporary =
-        Some(tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap());
+    let mut temporary = Some(temporary_profile());
     let profile = temporary.as_ref().unwrap().path().join("profile");
     let mut provider = Provider::start(false).await;
     provider.state.client_hold.send_replace(true);
     let mut services: Option<DesktopServices> = None;
     let journey = std::panic::AssertUnwindSafe(async {
-        services = Some(
-            start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                .await
-                .unwrap(),
-        );
+        services = Some(provider.open_profile(&profile).await);
         let initial = services.as_ref().unwrap();
         let api = Api::new(initial);
         let pin = initial.library.admit().unwrap();
@@ -4938,11 +4840,7 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
         drop(api);
         drop(services.take());
 
-        services = Some(
-            start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                .await
-                .unwrap(),
-        );
+        services = Some(provider.open_profile(&profile).await);
         let reopened = services.as_ref().unwrap();
         let reopened_api = Api::new(reopened);
         let reopened_status = reopened_api.install_status(&status_path).await;
@@ -5171,15 +5069,12 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
     );
     let (runtime, _diagnostics) = runtime_with_diagnostics(diagnostics);
     let cleanup = runtime.block_on(async {
-        let mut temporary = Some(
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap(),
-        );
+        let mut temporary = Some(temporary_profile());
         let profile = temporary.as_ref().unwrap().path().join("profile");
         let mut provider = Provider::start_with_sources(false, false, true).await;
         let mut services: Option<DesktopServices> = None;
         let journey = std::panic::AssertUnwindSafe(async {
-            services = Some(start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                .await.unwrap());
+            services = Some(provider.open_profile(&profile).await);
             let initial = services.as_ref().unwrap();
             let api = Api::new(initial);
             let pin = initial.library.admit().unwrap();
@@ -5226,8 +5121,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
                     && current.tasks.status().is_idle());
                 drop(services.take());
                 let before_reopen = provider.state.requests.lock().unwrap().clone();
-                services = Some(start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-                    .await.unwrap());
+                services = Some(provider.open_profile(&profile).await);
                 let current = services.as_ref().unwrap();
                 let api = Api::new(current);
                 assert_eq!(api.install_status(&failed_id).await, terminal);
@@ -5392,13 +5286,10 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn corrupted_client_cannot_publish_ready_installation() {
     let _process_work = PROCESS_WORK.lock().await;
-    let temporary =
-        tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let provider = Provider::start(true).await;
-    let services = start_profile_with_test_endpoints(profile.clone(), provider.endpoints())
-        .await
-        .unwrap();
+    let services = provider.open_profile(&profile).await;
     let api = Api::new(&services);
     let start = api
         .post(
@@ -5426,4 +5317,102 @@ async fn corrupted_client_cannot_publish_ready_installation() {
     let reopened = start_in_profile(profile, None).await.unwrap();
     assert_installed(&Api::new(&reopened), false).await;
     reopened.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onboarding_releases_aborted_drafts_and_hands_off_only_on_create() {
+    use futures_util::FutureExt;
+    let _process_work = PROCESS_WORK.lock().await;
+    let temp = temporary_profile();
+    let provider = Provider::start(false).await;
+    let profile = temp.path().join("profile");
+    let services = provider.open_profile(&profile).await;
+    let api = Api::new(&services);
+    let journey = std::panic::AssertUnwindSafe(async {
+        configure_offline(&api, json!({})).await;
+        let pin = services.library.admit().unwrap();
+        provider.seed_catalog(&pin.managed_library().unwrap());
+        let root = pin.read_projection().unwrap();
+        drop(pin);
+        let before = api.get("/api/v1/install/queue").await;
+        let db = profile.join("downloads.sqlite");
+        let checkpoint = std::fs::read(&db).unwrap();
+        let payloads = provider
+            .state
+            .routes
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with("GET /assets/objects/")
+                    || path.ends_with(".jar")
+                    || matches!(
+                        path.as_str(),
+                        "GET /java-runtime/java" | "GET /java-runtime/fake_java.py"
+                    )
+            })
+            .collect::<Vec<_>>();
+        let expected = payloads.iter().map(|(_, bytes)| bytes.len()).sum();
+        let queue = &services.installs;
+        let wait_for = |bytes| async move {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while queue.draft_bytes() != bytes {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        let prepare = || {
+            api.builder(reqwest::Method::POST, "/api/v1/install/prepare")
+                .json(VERSION)
+                .send()
+        };
+        for change in [false, true] {
+            let mut request = Box::pin(prepare());
+            tokio::select! {
+                _ = wait_for(Some(expected)) => {},
+                response = &mut request => panic!("draft ended before handoff: {response:?}"),
+            }
+            if change {
+                api.post("/api/v1/install/prepare", json!("another-version"))
+                    .await;
+                assert!(request.await.unwrap().status().is_success());
+            } else {
+                drop(request);
+            }
+            wait_for(None).await;
+            assert_eq!(api.get("/api/v1/install/queue").await, before);
+            assert_eq!(std::fs::read(&db).unwrap(), checkpoint);
+            assert!(!root.join(format!("versions/{VERSION}")).exists());
+        }
+        let create = async {
+            wait_for(Some(expected)).await;
+            api.post(
+                "/api/v1/instances",
+                json!({"name":"Progressive","selection_id":format!("vanilla|{VERSION}")}),
+            )
+            .await
+        };
+        let (draft, created) = tokio::join!(prepare(), create);
+        let terminal = install_terminal(&api, &created["install_queue"]).await;
+        let requests = provider.state.requests.lock().unwrap().clone();
+        assert!(draft.unwrap().status().is_success());
+        assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
+        // Two cancelled previews and one adopted preview, with no second GET on Create.
+        for (path, _) in payloads {
+            assert_eq!(
+                requests.iter().filter(|seen| *seen == path).count(),
+                3,
+                "{path}"
+            );
+        }
+        assert_eq!(services.installs.draft_bytes(), None);
+    })
+    .catch_unwind()
+    .await;
+    let closed = services.server.shutdown().await;
+    provider.shutdown().await;
+    closed.unwrap();
+    if let Err(panic) = journey {
+        std::panic::resume_unwind(panic);
+    }
 }

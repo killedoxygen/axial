@@ -1856,13 +1856,7 @@ fn observe_row_in_window(
             None
         }
     };
-    let canonical_plan = parents.plan(&row.path).map_err(tx)?;
-    let canonical_observation = if reverify {
-        canonical_plan.reobserve()
-    } else {
-        canonical_plan.observe()
-    };
-    let canonical = match canonical_observation.map_err(tx)? {
+    let canonical = match parents.observe(&row.path, reverify).map_err(tx)? {
         ComponentCanonicalObservation::Absent => None,
         ComponentCanonicalObservation::Regular(file) => Some(file),
     };
@@ -4023,13 +4017,7 @@ fn validate_settlement_canonical_row(
     parents: &mut ComponentCanonicalParents,
     reverify: bool,
 ) -> Result<(), ComponentTransactionError> {
-    let plan = parents.plan(&row.path).map_err(tx)?;
-    let observation = if reverify {
-        plan.reobserve()
-    } else {
-        plan.observe()
-    };
-    let observed = match observation.map_err(tx)? {
+    let observed = match parents.observe(&row.path, reverify).map_err(tx)? {
         ComponentCanonicalObservation::Absent => None,
         ComponentCanonicalObservation::Regular(file) => Some(file),
     };

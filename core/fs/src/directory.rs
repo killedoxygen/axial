@@ -373,7 +373,17 @@ impl AdmittedAbsoluteDirectory {
 
 impl_redacted_debug!(Directory);
 
+/// As for Directory::available_bytes, for an anonymous staging file.
+pub fn file_available_bytes(file: &std::fs::File) -> Option<u64> {
+    platform::available_bytes(file)
+}
+
 impl Directory {
+    /// Caller-available space on this open directory's volume, including quotas.
+    pub fn available_bytes(&self) -> Option<u64> {
+        platform::available_bytes(self.inner.handle())
+    }
+
     /// Replaces one child file through a journaled replacement record. A crash at any point
     /// leaves either the old or the new contents, and the next root acquisition completes it.
     pub fn replace_durable(
@@ -1767,9 +1777,7 @@ impl Directory {
     ) -> io::Result<FileCapability> {
         let authority = &operation.authority;
         self.validate(operation)?;
-        authority.ensure_leaf_not_root_control(operation, self, name)?;
-        authority.ensure_leaf_not_directory_create_reserved(operation, self, name)?;
-        authority.ensure_leaf_not_transient_reserved(operation, self, name)?;
+        authority.ensure_leaf_readable(operation, self, name)?;
         let (handle, identity) =
             platform::open_file_with_identity(self.inner.handle(), name.as_os_str())?;
         Ok(FileCapability::new(
@@ -1890,6 +1898,18 @@ impl Directory {
         name: &LeafName,
         target: &OsStr,
     ) -> io::Result<()> {
+        self.create_owned_symlink_beneath_with_sync(parent, name, target, SyncMode::Full)
+    }
+
+    /// The caller must finish a batched link creation with the named directory's full sync.
+    #[cfg(unix)]
+    pub fn create_owned_symlink_beneath_with_sync(
+        &self,
+        parent: &[LeafName],
+        name: &LeafName,
+        target: &OsStr,
+        sync: SyncMode<'_>,
+    ) -> io::Result<()> {
         let resolved_target = resolve_owned_symlink_target_beneath(parent, target)?;
         self.validate_owned_symlink_target(&resolved_target)?;
         let destination_parent = self.open_owned_directory_path(parent)?;
@@ -1927,7 +1947,7 @@ impl Directory {
                 "owned symlink target changed during creation",
             ));
         }
-        platform::sync_directory(destination_parent.inner.handle())?;
+        sync.sync_directory(&destination_parent)?;
         destination_parent.validate(&operation)?;
         self.validate(&operation)?;
         self.validate_owned_symlink_target(&resolved_target)?;

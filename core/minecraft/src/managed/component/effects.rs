@@ -627,18 +627,13 @@ impl ComponentCanonicalPathPlan {
     }
 
     pub(crate) fn observe(&self) -> Result<ComponentCanonicalObservation, ComponentEffectsError> {
-        self.observe_hashing(false)
-    }
-
-    /// Observes the canonical file, reusing this process's earlier full hash
-    /// while the file keeps its exact hashed revision.
-    pub(crate) fn reobserve(&self) -> Result<ComponentCanonicalObservation, ComponentEffectsError> {
-        self.observe_hashing(true)
+        self.observe_hashing(false, None)
     }
 
     fn observe_hashing(
         &self,
         reverify: bool,
+        leaves: Option<&mut CanonicalSiblings>,
     ) -> Result<ComponentCanonicalObservation, ComponentEffectsError> {
         self.creation_anchor.observe_validated(
             || {
@@ -651,13 +646,20 @@ impl ComponentCanonicalPathPlan {
                     }
                     return Ok(ComponentCanonicalObservation::Absent);
                 }
-                let parent = self.checked_parent()?;
-                let Some((guard, sha1)) = parent.inspect_hashed_file(
+                let parent = &self.creation_anchor;
+                let present = match leaves {
+                    Some(names) => names.contains(parent, &self.file_name)?,
+                    None => parent.has_portably_exact_child_name(&self.file_name)?,
+                };
+                let file = parent.inspect_hashed_file(
                     &self.file_name,
                     MAX_TIER2_ARTIFACT_BYTES,
                     reverify,
-                )?
-                else {
+                )?;
+                if file.is_some() != present {
+                    return Err(ComponentEffectsError::Topology);
+                }
+                let Some((guard, sha1)) = file else {
                     return Ok(ComponentCanonicalObservation::Absent);
                 };
                 let size = guard.size();
@@ -754,6 +756,7 @@ pub(crate) struct ComponentCanonicalParents {
     last: Option<(String, ManagedDir)>,
     missing_root: Option<ManagedDirectoryIdentity>,
     siblings: Option<CanonicalSiblings>,
+    leaves: Option<CanonicalSiblings>,
 }
 
 impl ComponentCanonicalParents {
@@ -764,12 +767,16 @@ impl ComponentCanonicalParents {
             last: None,
             missing_root: None,
             siblings: None,
+            leaves: None,
         }
     }
 
     pub(crate) fn read_only(root: &ManagedDir, component: ManagedComponentKind) -> Self {
         Self {
             siblings: Some(CanonicalSiblings::default()),
+            // Asset shards have many files per parent. Bracket each read-only
+            // group with exact listings, keeping each file's own open and proof.
+            leaves: (component == ManagedComponentKind::Assets).then(CanonicalSiblings::default),
             ..Self::new(root, component)
         }
     }
@@ -791,7 +798,7 @@ impl ComponentCanonicalParents {
             });
         }
         let plan = self.plan(path)?;
-        let observed = plan.observe()?;
+        let observed = plan.observe_hashing(false, self.leaves.as_mut())?;
         let canonical_anchor = plan.creation_anchor.identity()?;
         let (prior, canonical) = match observed {
             ComponentCanonicalObservation::Absent => (None, None),
@@ -816,7 +823,19 @@ impl ComponentCanonicalParents {
         })
     }
 
+    fn observe(
+        &mut self,
+        relative: &PortableRelativePath,
+        reverify: bool,
+    ) -> Result<ComponentCanonicalObservation, ComponentEffectsError> {
+        self.plan(relative)?
+            .observe_hashing(reverify, self.leaves.as_mut())
+    }
+
     pub(crate) fn finish(mut self) -> Result<(), ComponentEffectsError> {
+        if let Some(leaves) = &mut self.leaves {
+            leaves.finish()?;
+        }
         if let Some(siblings) = &mut self.siblings {
             siblings.finish()?;
         }
@@ -3848,6 +3867,21 @@ mod tests {
 
         let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
         assert!(parents.observe_prepared(&second).is_err());
+    }
+
+    #[test]
+    fn asset_leaf_listing_rejects_aliases_at_admission_and_close() {
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let shard = temporary.path().join("assets/objects/aa");
+        fs::create_dir_all(&shard).unwrap();
+        let root = ManagedDir::open_root(temporary.path()).unwrap();
+        let path = PortableRelativePath::new("objects/aa/first").unwrap();
+        let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
+        assert!(parents.observe_prepared(&path).unwrap().prior.is_none());
+        fs::write(shard.join("FIRST"), b"alias").unwrap();
+        assert!(parents.finish().is_err());
+        let mut parents = ComponentCanonicalParents::read_only(&root, ManagedComponentKind::Assets);
+        assert!(parents.observe_prepared(&path).is_err());
     }
 
     #[test]

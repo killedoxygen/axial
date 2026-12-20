@@ -277,6 +277,7 @@ mod tests {
         };
         let pin = library.admit().unwrap();
         let activated = ActivatedVersion {
+            object_index: None,
             version_id: "1.6.4".into(),
             contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,

@@ -980,7 +980,7 @@ pub(super) mod tests {
             .admit(PhysicalWorkRequest::foreground_parallel(
                 PhysicalIoClass::Read,
                 0,
-                4,
+                idle.available_workers,
             ))
             .await
             .unwrap();
@@ -995,7 +995,7 @@ pub(super) mod tests {
             observed.push(
                 work.snapshot(PhysicalWorkClass::Foreground)
                     .available_workers
-                    == 4,
+                    == idle.available_workers,
             );
             drop(scratch);
             let admitted = waiting.as_mut().now_or_never().unwrap().unwrap();

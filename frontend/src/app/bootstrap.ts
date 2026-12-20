@@ -129,7 +129,7 @@ async function runApplicationBootstrap(): Promise<void> {
   Music.applyConfig(configRes);
   bootstrapError.value = null;
   bootstrapState.value = 'ready';
-  scheduleDeferredViewWarmup();
+  preloadDeferredViews();
 
   for (const warning of statusRes.warnings) toast(warning, 'warn');
 
@@ -147,14 +147,5 @@ async function runApplicationBootstrap(): Promise<void> {
     scheduleAutoUpdateCheck();
   } catch (error: unknown) {
     console.error('Failed to schedule update check', error);
-  }
-}
-
-function scheduleDeferredViewWarmup(): void {
-  const warm = (): void => preloadDeferredViews();
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(warm, { timeout: 3000 });
-  } else {
-    window.setTimeout(warm, 400);
   }
 }
