@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **RC 1 is on hold.** The API and desktop share [automatic enrollment](../core/app/src/launch/delivery/enrollment.rs) when built with the [pinned compiler](../runtime/README.md#build-and-test). Default builds omit it. The [M6 measurements](#m6-launcher-qualification) show faster launch and lower sampled allocation alongside worse frame pacing and higher constrained memory use.
+> **RC 1 remains on hold.** The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. [M6b](#m6b-managed-play) recovered constrained memory and frame pacing on one Mac. Long frames, slow ticks and inconsistent reload savings on the expanded packs still block release.
 
 ## Core architecture
 
@@ -77,10 +77,10 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M1 — Clean slate and real-workload baseline.** Commits `ec48db26`, `1c9e21b6` and `56c14d17` retained verified installation, preflight and UI work, retired the bridge and added the [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon). The 2026-12-20 Apple Silicon run covered 78 launches including 24 survival traversals and 12 reopens on vanilla and Fabric and NeoForge packs. Signing work and the phase of the first gameplay GC differed across layouts. The JVM rejected mixed signers in one package. Two trials per layout cannot establish gameplay parity. Keep packaging qualification in M3 and M6.
 - [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
 - [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). M6 adds automatic enrollment to bundled builds.
-- [ ] **M4 — RC 1 initialization and preparation.** [The qualification build](#m4-verification-scope) reaches Options sooner on vanilla and four packs. The three-second target, consistent modpack workload savings and gameplay parity remain open.
-- [ ] **M5 — Profile-proven gameplay subsystems.** [The qualification build](#m5-verification-scope) cuts palette allocation, but frame and server tick regressions remain.
-- [x] **M6 — Launcher integration.** Verified compiler packaging, background preparation, native reuse, fallback, loader coexistence and stock save reopens on Apple Silicon.
-- [ ] **M6 — RC qualification.** The [launcher matrix](#m6-launcher-qualification) failed the gameplay gate. Keep release and legacy expansion paused.
+- [ ] **M4 — Initialization and preparation.** [The launch matrix](#m6b-managed-play) confirms a sub-three-second median on 1.21.1. Expanded modpacks still lack consistent reload savings.
+- [ ] **M5 — Gameplay.** [Palette storage](#m5-verification-scope) cuts sampled allocation where active. Frame and tick parity remain open.
+- [x] **M6 — Launcher integration.** Verified compiler embedding, background preparation, native reuse, fallback, loader coexistence and stock save reopens on Apple Silicon.
+- [ ] **M6 — RC qualification.** The [Managed Play comparison](#m6b-managed-play) missed the gameplay gate. Keep release and legacy expansion paused.
 
 ### M2 verification scope
 
@@ -185,19 +185,29 @@ On 2026-12-20 the local API handled installation and launch through the shared p
 
 **Correctness passed for the seven tested targets.** Vanilla 1.20.1, 1.21.1 and 26.4.1, Quilt 0.30.2 and Forge 47.4.28 on 1.20.1, and Fabric 0.20.1 and NeoForge 21.1.268 on 1.21.1 matched stock under full JVM verification. Checks covered registry transitions, wall and support geometry, occlusion, palette storage, saved sections, network and NBT, resource overrides, model output and forced reload rollback. All seven gameplay profiles reopened and saved in stock. Installed clients, metadata and per-trial mod JAR identities, bytes and timestamps were unchanged. The expanded packs yielded palette storage to an access widener or access transformer. Platform naming tests cover x86-64 and ARM64 on macOS, Windows and Linux. Live native dispatch was tested only on Apple Silicon.
 
-Elapsed times below start at the launch request, in seconds. Each row compares stock → bundled over three interleaved pairs per endpoint. Gameplay used three pairs of 62-second non-flat survival traversals at a 60 FPS cap. Tick p99 and peak RSS are medians, gaps are totals. The ×2 JVM had two visible processors and a 1.5 GiB heap on the same host. Traversal distance varied, particularly on 26.4.1. All runs are retained in the comparison.
+**M6 missed the gameplay gate.** Three interleaved pairs per profile used Vanilla JVM mode on both arms. Constrained 26.4.1 entered two selected worlds at 885–887 MiB of heap capacity. Long frames rose from zero to five on that profile. None coincided with a logged GC pause within 2 ms.
+
+### M6b Managed Play
+
+The same Mac repeated the seven profiles with Managed JVM mode on both arms. The table compares `Optimize automatically` Off → On. Selected launches also logged capability decisions. Reload, Options and playable world times are median seconds from the API request. Tick p99 and peak RSS are medians. Gap counts are totals. Each endpoint used five interleaved pairs per profile, three for Fabric 17 and NeoForge 16. The 62-second non-flat survival traversals used a 60 FPS cap. The ×2 JVM saw two processors and a 1.5 GiB heap on the same host. Every route is included.
 
 | Profile | Reload | Options | World | Tick p99 ms | Gaps >33.33 ms | Peak MiB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1.21.1 | 3.790 → 2.679 | 5.892 → 2.947 | 6.221 → 4.579 | 18.11 → 15.00 | 9 → 5 | 1593 → 1588 |
-| 26.4.1 | 4.721 → 3.329 | 6.947 → 3.906 | 8.231 → 6.050 | 15.73 → 15.58 | 0 → 1 | 1542 → 1425 |
-| 26.4.1 ×2 | 5.354 → 3.682 | 7.558 → 4.239 | 8.913 → 6.492 | 13.44 → 13.44 | 0 → 5 | 1356 → 1542 |
-| Fabric 13 | 5.024 → 4.569 | 7.114 → 4.841 | 7.606 → 6.725 | 16.50 → 17.68 | 11 → 8 | 1764 → 1743 |
-| NeoForge 12 | 5.803 → 5.076 | 7.884 → 5.352 | 8.295 → 7.591 | 17.78 → 18.87 | 7 → 10 | 1866 → 1761 |
-| Fabric 17 | 4.901 → 4.893 | 7.009 → 5.176 | 7.557 → 7.132 | 15.64 → 15.11 | 1 → 0 | 1510 → 1480 |
-| NeoForge 16 | 6.131 → 6.074 | 8.206 → 6.373 | 8.714 → 8.715 | 17.62 → 17.35 | 1 → 4 | 1604 → 1568 |
+|---|---|---|---|---|---|---|
+| 1.21.1 | 3.730 → 2.702 | 5.817 → 2.966 | 6.242 → 4.581 | 17.74 → 16.14 | 10 → 15 | 1811 → 1605 |
+| 26.4.1 | 4.697 → 3.275 | 6.905 → 3.792 | 8.368 → 5.749 | 15.65 → 14.32 | 2 → 3 | 1562 → 1406 |
+| 26.4.1 ×2 | 5.268 → 3.701 | 7.471 → 4.256 | 8.953 → 6.390 | 13.41 → 14.12 | 0 → 0 | 1364 → 1253 |
+| Fabric 13 | 5.234 → 4.667 | 7.334 → 4.939 | 7.673 → 6.662 | 18.75 → 17.00 | 10 → 10 | 1819 → 1719 |
+| NeoForge 12 | 5.839 → 5.168 | 7.928 → 5.441 | 8.298 → 7.603 | 19.05 → 18.76 | 12 → 11 | 1829 → 1747 |
+| Fabric 17 | 5.082 → 5.194 | 7.181 → 5.490 | 7.518 → 6.858 | 15.31 → 15.35 | 1 → 1 | 1503 → 1494 |
+| NeoForge 16 | 6.300 → 6.238 | 8.374 → 6.527 | 8.750 → 8.718 | 16.93 → 17.58 | 1 → 3 | 1636 → 1593 |
 
-**Gameplay failed.** Gaps above 33.33 ms rose from 29 to 33. The only gap above 50 ms occurred with the constrained candidate. Two selected runs entered the world with 885–887 MiB of heap capacity, against 512–553 MiB on stock. The five constrained gaps had no logged GC pause ending in their intervals within 2 ms. The cause remains unresolved. Separate JFR pairs showed lower sampled palette allocation in all five profiles using the replacement. That result cannot establish frame or tick parity. Expanded packs gained most of their visible time after reload. Only vanilla 1.21.1 reached a sub-three-second median from request to Options. The individual times were 3.013, 2.944 and 2.947 seconds. All three reached Options within three seconds of the JVM spawn boundary.
+**JVM policy explains the different metadata collections.** The 26.4.1 artifact matched M5b byte for byte. M5b explicitly set a 128 MiB initial metadata threshold. M6 omitted it. [Managed Play](../core/app/src/launch/jvm.rs) applies it only with sufficient [memory headroom](../core/app/src/launch/resources.rs). The constrained recordings confirmed it on both arms. The full-host recordings omitted it. All five constrained selected runs entered at 512 MiB with one metadata-triggered young collection before entry. Switching back to Vanilla mode reproduced 884 MiB and two long frames once in two controls.
+
+Eight separate runs varied JVM mode and native dispatch. Both native paths recorded five pre-entry metadata collections in Vanilla mode and one in Managed. G1 logged a smaller resize in one control. The original 887 MiB resize reason remains unverified. A control also had a long frame at 512 MiB. No change to JVM overrides, native selection or process supervision was justified.
+
+**Release decision.** The seven equivalence, rollback and stock reopen checks passed again. Vanilla 1.21.1 reached reload in 2.563 s from JVM spawn and 2.702 s from the request. Fabric 17 reached reload 112 ms later from the request despite faster Options. Across the 31 traversal pairs, gaps above 33.33 ms rose from 36 to 43 and server ticks above 50 ms rose from two to six. Constrained tick p99 also rose. The small sample cannot establish the cause or certify parity. Keep M4, M5 and RC qualification open.
+
+**Packaging.** The macOS desktop and API release binaries each contained one exact copy of the pinned JDK 21 bundle. Rebuilding with `AXIAL_RUNTIME_COMPILER` unset omitted it from both. The candidate workflow checks the final executable on each platform. Native Linux, Windows and Intel Mac runs remain unverified.
 
 ## Release gates
 
