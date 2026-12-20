@@ -93,7 +93,14 @@ The wire limit is 6 MiB. The decoded snapshot admits up to 12,000 entries within
 - [Glyphs](support/Glyphs.java) use the digest of the actual Unihex bytes. Pixel propagation uses dimensions and visibility, with colors sampled from the live image. The [winding cache](support/Winding.java) stores permutations for axis-aligned rectangles, preserving each live vertex and its paired UV.
 - With diagnostics enabled, hit and miss counts cover only eligible inputs during the exchange. A linked capability can have no hits, and counts can include same-launch reuse.
 
-## Registry proof
+### Gameplay qualification
+
+[Methods](compiler/Methods.java) binds complete methods using the same logical names and contracts as [Families](compiler/Families.java). Template declarations marked `native` are compile-time signatures. Only implemented methods enter the owner. When a method calls an original fallback, the compiler retains a private copy. The loader checks that live methods and required helpers still match before replacing an owner.
+
+- [Storage](template/Storage.java) publishes palette growth through the existing data binding. Packing translates local IDs in first-use order and emits padded words without expanding the whole section. Foreign storage still supplies its own unpack operation. The game retains the detector, network and codec boundaries, palette implementations and global map.
+- [Queries](template/Queries.java) scans aligned dyadic grids directly. Irregular coordinates, oversized joins and custom operators keep their merger. [Voxel motion](template/VoxelShape.java) resolves coordinates and scans the swept volume. [Traversal](template/Traversal.java) skips provably separated blocks before allocating translated shapes. The three owners link independently. No linked owner requires another to be present.
+
+## Registry and gameplay proof
 
 Use a fresh directory per proof. The first command below runs vanilla. The second runs the existing isolated Apple Silicon fixture for a loader. It accepts `fabric`, `quilt`, `forge` or `neoforge` and requires the corresponding prepared profile and matching archive request. Run these serially.
 
@@ -107,3 +114,5 @@ Each proof compares two independent compiles, regenerates the result with `verif
 The [probe](proof/Registry.java) checks that the intended constructor ran. It compares a length-delimited transcript covering registry IDs and keys, every state and property in order, cycle and all forward and reverse transitions, missing-property errors and fallback, and cached collision boxes using raw coordinate bits. A second digest covers wall outlines, face support flags and the large and full collision shape flags. It replaces only the exact JVM identity suffix of an owner in exception text with a stable class reference. Results are comparable within a target. Different namespaces can legitimately produce different exception text.
 
 The registry tests establish state construction equivalence on those fixtures. See the [delivery matrix](../docs/RUNTIME.md#m3-verification-scope) for live coverage. Sustained gameplay and launch performance have separate gates.
+
+[Gameplay](proof/Gameplay.java) compares storage transitions, packed words, network buffers, NBT output, full-state shape bounds and paired motion queries in each JVM. The optional `--sections` fixture contains consecutive, uncompressed named NBT compounds, each holding one saved section’s `block_states` payload. Use a trusted local fixture from a closed world. Passing it exercises the game’s codec, section and collision iterator on real block data with a deterministic block view. The default proof skips that fixture. Neither mode measures live frame or tick times.

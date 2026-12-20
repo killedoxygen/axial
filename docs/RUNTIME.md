@@ -78,7 +78,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
 - [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). Automatic production enrollment remains disabled.
 - [ ] **M4 — RC 1 initialization and preparation.** [The qualification build](#m4-verification-scope) reaches Options sooner on vanilla and four packs. The three-second target, consistent modpack workload savings and gameplay parity remain open.
-- [ ] **M5 — Profile-proven gameplay subsystems.** Implement and qualify 1–2 whole gameplay subsystems justified by M1's JFR profiles across Vanilla and all four loaders.
+- [ ] **M5 — Profile-proven gameplay subsystems.** [The qualification build](#m5-verification-scope) cuts palette allocation, but frame and server tick regressions remain.
 - [ ] **M6 — Full RC qualification.** Pass every release gate below simultaneously across vanilla and modded profiles before cutting the RC.
 
 ### M2 verification scope
@@ -147,6 +147,28 @@ All seven builds reproduced the same artifacts and receipts. Stock and selected 
 All 21 pairs ran 62-second non-flat survival traversals. All seven optimized saves reopened, saved again and exited under the corresponding stock client. The mod file sets, digests, inodes and modification times stayed unchanged.
 
 **Gameplay does not pass.** Gaps above 33.33 ms rose from 51 to 55 and gaps above 50 ms rose from one to three. On constrained 26.4.1, tick p99 rose from 13.18 to 15.27 ms and cumulative GC pauses from 332 to 382 ms. Both increased in every pair despite a smaller heap at entry. On the full host, median GC pauses were nearly equal but tick p99 rose from 15.77 to 18.96 ms. NeoForge 12 tick p95 increased in two pairs and fell in one. These results leave M4 unqualified for automatic selection.
+
+## M5 verification scope
+
+**M5 remains open. Ordinary Play still uses the installed client.** The compiler can bind four independent gameplay owners. The [method binder](../runtime/compiler/Methods.java) resolves full descriptors and checks invocation kind, access from the destination class, nest membership and required helpers. The [storage writer](../runtime/template/Storage.java) avoids expanding local IDs into a section-sized integer array. The game retains its palette implementations, detector, wire and codec boundaries. [Shape queries](../runtime/template/Queries.java), [voxel motion](../runtime/template/VoxelShape.java) and [block iteration](../runtime/template/Traversal.java) retain separate fallback boundaries. No new launcher selection, VM tuning or direct native-library path was enabled.
+
+The 2026-12-20 qualification used the M4c delivery command and one Apple Silicon host. All seven targets reproduced their artifacts twice and passed the [gameplay proof](../runtime/proof/Gameplay.java), registry and resource comparisons, and forced reload rollback. Each clean loader linked all four owners. Fabric 13 yielded block iteration. Both expanded packs yielded all four owners on structural conflicts. Seven optimized saves reopened and saved in stock clients. A pilot failed on a cross-package protected field access during live play. The compiler now rejects that access, traversal uses public bounds, and the proof includes a mixed partial-block section alongside twelve real section payloads.
+
+Three interleaved pairs per profile used the same non-flat survival fixture and a 62-second route. Numbers are medians, except for cumulative frame counts. The constrained JVM saw two processors and a 1.5 GiB heap. It still shared the host scheduler. Options measures the outer command to an observed screen change. Stock and candidate ran with stable verified native paths. The candidate includes prior startup optimizations.
+
+| Stock → candidate | Warm Options, s | Tick p99, ms | GC pauses, ms | Frames over 33.33 ms | Peak RSS, MiB |
+|---|---|---|---|---|---|
+| 26.4.1 | 6.90 → 3.93 | 16.73 → 17.45 | 172 → 174 | 4 → 0 | 1518 → 1463 |
+| 26.4.1 constrained | 7.53 → 4.35 | 13.67 → 13.81 | 365 → 335 | 1 → 1 | 1362 → 1301 |
+| 1.21.1 | 5.81 → 3.06 | 20.18 → 17.95 | 230 → 197 | 18 → 10 | 1689 → 1609 |
+| Fabric 13 | 7.34 → 5.16 | 17.75 → 20.50 | 221 → 221 | 14 → 17 | 1818 → 1749 |
+| NeoForge 12 | 8.02 → 5.62 | 20.60 → 22.57 | 235 → 248 | 19 → 18 | 1858 → 1769 |
+| Fabric 17 | 7.13 → 5.44 | 18.22 → 17.35 | 181 → 193 | 4 → 4 | 1523 → 1498 |
+| NeoForge 16 | 8.26 → 6.57 | 17.30 → 18.42 | 226 → 219 | 4 → 4 | 1513 → 1533 |
+
+The separate primary gameplay recordings showed 73–80% lower sampled palette allocation on the five profiles where storage linked. Peak RSS fell in all 15 timing pairs on those profiles. Total sampled allocation fell 18.6% on the host and 15.3% constrained. Collision results were mixed. Travel distance varied, particularly in the initial Fabric 13 recording and one constrained timing trial. A second Fabric 13 recording covering 165 blocks on both arms measured 4.7% less total allocation and 69% less palette allocation. A supplemental constrained pair covered 161 → 160 blocks with tick p99 of 15.1 → 12.3 ms. The local report at `.run-logs/m5-gameplay/report.md` retains the primary comparisons and these separate follow-ups. No timing is a production Play measurement.
+
+**Gameplay does not pass.** Fabric 13 tick p99 increased in all three pairs. A constrained candidate frame took 79.99 ms with no nearby JVM stop of at least two milliseconds. The expanded packs retained their own gameplay implementations, yet reload and some gameplay metrics regressed. Five extra Fabric 17 pairs found a median paired reload difference of −15 ms with the exchange enabled. Disabling it would leave the hooks in place and has no demonstrated benefit. Keep automatic selection off until the regressions are resolved and the full release gate passes.
 
 ## Release gates
 
