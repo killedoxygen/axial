@@ -4,6 +4,8 @@ Axial builds a **Minecraft compatibility compiler** that turns write-once subsys
 
 > **RC 1 qualified on Apple Silicon.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Mac. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
+The [mapped release expansion](#m7a-mapped-releases) replaces release-number enrollment with structural checks. Its offline coverage is broader than the live qualification above.
+
 ## Core architecture
 
 Three clean layers separate game algorithms, version translation, and delivery:
@@ -61,7 +63,7 @@ Rust owns installation, authorization, compilation, publication, invalidation, l
 
 - Full terrain/world renderer replacement (Sodium-class or native Rust GL/Vulkan renderer).
 - Coarse-grained native Rust game subsystems behind the same typed contracts.
-- Legacy Minecraft and modloader generations (`1.12.2`–`1.19.4`).
+- Releases before official client mappings and loader layouts without a verified delivery contract.
 
 ### Abandoned — hard guardrails
 
@@ -81,6 +83,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M5 — Gameplay.** [Palette storage](#m5-verification-scope) reduced sampled allocation on the five profiles using it. See [frame and tick results](#m6c-apple-silicon-qualification) for the limits of this finding.
 - [x] **M6 — Launcher integration.** Verified compiler embedding, background preparation, native reuse, fallback, loader coexistence and stock save reopens on Apple Silicon.
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
+- [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 
 ### M2 verification scope
 
@@ -234,6 +237,45 @@ Times below are median seconds from the API request. Tick p99 and peak RSS are m
 Fabric 13 tick p99 rose 0.49 ms this round. Across ten M6b and M6c pairs its median was 17.73 → 17.19 ms. Including three M5b driver pairs gives 18.00 → 17.94 ms, with 40 → 32 long gaps. We judged this consistent with parity. NeoForge 16 merits continued attention. Total process CPU rose in all eight Managed pairs, and its median tick p99 rose from 16.61 to 17.24 ms. Both expanded packs yielded storage. Their qualification covers coexistence and startup, with no demonstrated gameplay gain.
 
 **Reliability.** All 200 games and 22 API sessions exited cleanly. The seven M6 targets matched stock under full JVM verification and recovered from forced reload failures. Stock reopened and saved all seven gameplay profiles. Signed installs and mod files stayed unchanged. Altered output selected the original runtime. After the test removed the conflict, preparation reproduced the exact artifact. Both macOS release executables contained one pinned compiler and the default rebuild contained none. The local report at `.run-logs/m6c-rc-gate/report.md` retains the comparisons and limitations.
+
+### M7a mapped releases
+
+The launcher checks the installed release, entry point, Java target, verified libraries and mapping inputs. A game below Java 17 can use an already installed, independently verified Java 17+ VM for offline compilation. The game keeps its own runtime. Missing hosts, unsupported loader layouts and disabled optimization leave the original launch available. The [compiler](../runtime/README.md) targets Java 8 for embedded helpers and Knot, and Java 17 for the ModLauncher module service.
+
+On 2026-12-20–21, all 46 official releases from 1.14.4 through 26.4.1 produced identical manifests and JARs on repeat compilation. Each emitted 6–26 capabilities. All changed game classes retained their original classfile versions. The target JVMs verified the emitted classes with `-Xverify:all`. These checks used macOS library sets.
+
+Bootstrap, state construction, first-load preparation, splash exit and title handling resolved throughout. Discovery distinguishes six state layouts, including the original factory without codecs, and follows the queued initial reload where the normal full reload runs later. Model recipes emitted on 28 releases, speech on 26 and palette storage on 31. Every capability still needs a matching contract. A loader can yield a contested capability at definition time.
+
+#### Managed Play on Apple Silicon
+
+The table gives median seconds from the local API request to the Options screen after a successful click. Timings include presentation transitions. They measure the complete path and cannot isolate CPU savings. The original client reopened each optimized save. The first enabled launch used the original installation while the launcher prepared the next launch after exit.
+
+| Profile | Pairs | Off | On | Block states compared |
+|---|---:|---:|---:|---:|
+| Vanilla 1.14.4 | 3 | 16.110 | 14.214 | 11,271 |
+| Vanilla 1.16.5 | 3 | 22.063 | 18.799 | 17,112 |
+| Vanilla 1.17.1 | 3 | 18.772 | 14.860 | 20,342 |
+| Vanilla 1.18.2 | 3 | 19.969 | 15.603 | 20,342 |
+| Vanilla 1.19.4 | 3 | 5.457 | 3.024 | 23,725 |
+| Vanilla 1.20.4 | 3 | 5.807 | 2.873 | 26,644 |
+| Vanilla 1.21.1 | 15 | 5.822 | 2.998 | 26,684 |
+| Vanilla 1.21.4 | 3 | 5.883 | 3.003 | 27,866 |
+| Vanilla 26.4.1 | 3 | 6.983 | 3.894 | 37,840 |
+| Fabric 1.16.5 | 3 | 22.298 | 21.126 | 17,112 |
+| Fabric 1.21.1, 13 mods | 3 | 7.215 | 4.872 | 26,684 |
+| NeoForge 1.21.1, 12 mods | 3 | 7.895 | 5.433 | 26,684 |
+
+The 1.21.1 median was 3.028 s in the first three pairs. We added twelve pairs and retained all observations. Eight of fifteen enabled runs finished below three seconds, ranging from 2.976 to 3.428 s. This supports a roughly three-second median. Individual launches can take longer.
+
+The older Intel VMs ran under translation. Managed 1.17.1 used Java 16 as declared in the manifest. In three additional pairs the test driver ran the same classfiles on Java 17, measuring 17.993 → 14.036 s. All 20,342 state IDs matched Java 16 and the original client reopened the save. Removing the prepared client from this fixture triggered a stock launch, a successful rebuild after exit and optimized selection on the next launch.
+
+A standalone cache round trip passed on Java 8, 16, 17, 21 and 25. The test sandbox rejected Java 8 dual-stack loopback in timed runs. A separate Java 8 verification run enabled IPv4 in the test driver. The launcher leaves the game's network settings alone.
+
+All 15 managed profiles passed the final receipt and registry checks, including vanilla, Quilt and Forge 1.20.1. The seven M6 correctness targets passed forced reload recovery. Additional era probes compared block-state order and IDs and tested save reopening. All 30 installed version files retained their identities, modification times and digests.
+
+The compiler passed 115 checks on each of JDK 17 and 21. The Rust workspace and frontend suites passed. Both macOS release executables contained exactly one copy of the pinned compiler. The default local builds omitted it. Windows and Linux packaging checks covered build-script behavior on macOS only.
+
+**Gameplay remains a limited sample.** Three paired 62-second travel runs per vanilla profile gave median world entry of 6.222 → 4.481 s on 1.21.1 and 8.271 → 5.810 s on 26.4.1. Frame gaps above 33.33 ms totaled 8 → 4 and 1 → 2 respectively. One optimized 1.21.1 run had three ticks over 50 ms, versus none in its controls. Fabric and NeoForge had one paired traversal each. These checks cannot establish zero gameplay regressions across the expanded catalog.
 
 ## Release gates
 
