@@ -54,7 +54,7 @@ fn fixture(root: &Path) -> (Build, VersionJson, Vec<String>, Value) {
 fn record(build: &Build, manifest: &Value) -> Vec<u8> {
     serde_json::to_vec(
         &json!({"backend": "vanilla","version":"1.21.1","signed":build.signed.sha256,
-        "classpathLibraries":1,"artifact":sha(JAR),"manifest":manifest}),
+        "classpathLibraries":1,"artifact":sha(JAR),"manifest":manifest,"inputs":[],"revision":null}),
     )
     .unwrap()
 }
@@ -63,14 +63,20 @@ fn with_delivery(test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (build, base, stock, manifest) = fixture(&root);
-    let bytes = record(&build, &manifest);
-    let pin = Some(Sha256::digest(&bytes).into());
     let missing_java = root.join("no-java");
-    {
+    let pin = {
         let op = ManagedLibraryTestAuthority::open(&root).unwrap();
-        op.publish_compiled(JAR, &bytes).unwrap();
-        op.publish_compiled(JAR, &bytes).unwrap();
-    }
+        let (_, proofs) = build.verify_inputs(&op, &root, &base, &[]).unwrap();
+        let publish = |revision: &FileRevisionObservation| {
+            let mut receipt: Receipt = serde_json::from_slice(&record(&build, &manifest))?;
+            receipt.inputs = proofs.clone();
+            receipt.revision = witness(revision);
+            Ok(serde_json::to_vec(&receipt)?)
+        };
+        let (pin, _, _) = op.publish_compiled(JAR, publish).unwrap();
+        assert_eq!(pin, op.publish_compiled(JAR, publish).unwrap().0);
+        Some(pin)
+    };
     let op = ManagedLibraryTestAuthority::open(&root).unwrap();
     assert!(
         build
@@ -80,7 +86,7 @@ fn with_delivery(test: impl FnOnce(&Path, &ManagedLibraryOperation, &Prepared, &
     let prepared = build
         .prepare(&op, &root, &missing_java, &base, pin)
         .unwrap();
-    assert_eq!(prepared.receipt(), sha(&bytes));
+    assert_eq!(prepared.receipt(), hex::encode(pin.unwrap()));
     test(&root, &op, &prepared, &stock);
 }
 
@@ -121,6 +127,45 @@ fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
 }
 
 #[test]
+fn new_artifact_identity_voids_admission_even_with_identical_bytes() {
+    with_delivery(|root, op, prepared, stock| {
+        let selection = prepared.admit(op, root, stock).unwrap();
+        let jar = &prepared.artifact.path;
+        if fs::rename(jar, root.join("prior.jar")).is_err() {
+            assert_eq!(select(Some(&selection), stock).0, "vanilla");
+            return;
+        }
+        fs::write(jar, JAR).unwrap();
+        assert_eq!(select(Some(&selection), stock).0, "original");
+        assert!(prepared.admit(op, root, stock).is_none());
+    });
+}
+
+#[test]
+fn warm_evidence_still_requires_matching_bytes_and_official_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (build, mut base, _, _) = fixture(&root);
+    let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+    let (_, known) = build.verify_inputs(&op, &root, &base, &[]).unwrap();
+    let signed = base.downloads.client.as_mut().unwrap();
+    let sha1 = std::mem::replace(&mut signed.sha1, "0".repeat(40));
+    assert!(build.verify_inputs(&op, &root, &base, &known).is_err());
+    base.downloads.client.as_mut().unwrap().sha1 = sha1;
+    let path = root.join("signed.jar");
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::rename(&path, root.join("prior.jar")).unwrap();
+    fs::write(&path, b"signed.bad").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(build.verify_inputs(&op, &root, &base, &known).is_err());
+}
+
+#[test]
 fn missing_or_changed_artifact_at_spawn_yields_to_the_original() {
     for remove in [false, true] {
         with_delivery(|root, op, prepared, stock| {
@@ -154,7 +199,7 @@ fn interruption_before_receipt_is_recoverable_without_trusting_an_orphan() {
     fs::create_dir_all(&path).unwrap();
     {
         let op = ManagedLibraryTestAuthority::open(&root).unwrap();
-        assert!(op.publish_compiled(JAR, &bytes).is_err());
+        assert!(op.publish_compiled(JAR, |_| Ok(bytes.clone())).is_err());
         assert_eq!(
             fs::read(path.with_file_name(format!("{}.jar", sha(JAR)))).unwrap(),
             JAR
@@ -168,7 +213,7 @@ fn interruption_before_receipt_is_recoverable_without_trusting_an_orphan() {
             .prepare(&op, &root, &root.join("missing"), &base, pin)
             .is_err()
     );
-    op.publish_compiled(JAR, &bytes).unwrap();
+    op.publish_compiled(JAR, |_| Ok(bytes.clone())).unwrap();
     assert!(
         build
             .prepare(&op, &root, &root.join("missing"), &base, pin)

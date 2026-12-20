@@ -37,7 +37,7 @@ pub mod managed_path {
         ManagedContentTransactionRoot, ManagedContentTransactionSession,
         ManagedContentTransferAdvance, ManagedContentTransferBatch,
         ManagedContentTransferSettlement, ManagedContentTransferStep, ManagedContentTransferTask,
-        ManagedLibraryBinding, ManagedLibraryFile, ManagedLibraryFileBatch,
+        ManagedInputRevision, ManagedLibraryBinding, ManagedLibraryFile, ManagedLibraryFileBatch,
         ManagedLibraryOperation, ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
         ManagedNativePublicationFailure, ManagedTreeCopyFailure, ManagedTreeCopyLimits,
         ManagedTreeCopyOutcome, ManagedTreeDirectory, ManagedTreeOperation, ManagedTreeRoot,

@@ -5179,29 +5179,57 @@ impl ManagedLibraryOperation {
 
     /// Publish immutable compiler outputs, committing the receipt last. An
     /// interrupted attempt can only supply an identical blob to a later build.
-    pub fn publish_compiled(&self, jar: &[u8], receipt: &[u8]) -> io::Result<()> {
-        if jar.is_empty() || jar.len() > 96 << 20 || receipt.is_empty() || receipt.len() > 4 << 20 {
-            return Err(io::Error::other("invalid compilation size"));
-        }
+    pub fn publish_compiled(
+        &self,
+        jar: &[u8],
+        receipt: impl FnOnce(&axial_fs::FileRevisionObservation) -> io::Result<Vec<u8>>,
+    ) -> io::Result<(
+        [u8; 32],
+        axial_fs::FileRevisionObservation,
+        axial_fs::FileRevisionObservation,
+    )> {
         let directory = self
             .managed_directory()
             .and_then(|root| root.open_or_create_child("compiled"))
             .map_err(loader_io)?;
-        for (extension, bytes) in [("jar", jar), ("json", receipt)] {
+        let publish = |extension: &str, bytes: &[u8], limit| {
+            if bytes.is_empty() || bytes.len() > limit {
+                return Err(io::Error::other("invalid compilation size"));
+            }
             let expected: [u8; 32] = Sha256::digest(bytes).into();
             let name = format!("{}.{extension}", hex::encode(expected));
-            if let Some(guard) = directory.inspect_regular_file(&name).map_err(loader_io)? {
-                let digest = directory
-                    .sha256_guarded_file_bytes(&name, &guard, bytes.len() as u64)
-                    .map_err(loader_io)?;
-                if guard.size != bytes.len() as u64 || digest != expected {
-                    return Err(io::Error::other("compiled content changed"));
-                }
-            } else {
-                directory.write_new_exact(&name, bytes).map_err(loader_io)?;
-            }
-        }
-        self.revalidate()
+            let guard =
+                if let Some(guard) = directory.inspect_regular_file(&name).map_err(loader_io)? {
+                    let digest = directory
+                        .sha256_guarded_file_bytes(&name, &guard, bytes.len() as u64)
+                        .map_err(loader_io)?;
+                    if guard.size != bytes.len() as u64 || digest != expected {
+                        return Err(io::Error::other("compiled content changed"));
+                    }
+                    guard
+                } else {
+                    directory
+                        .write_new_exact_guarded(&name, bytes)
+                        .map_err(loader_io)?
+                };
+            Ok((
+                expected,
+                ManagedLibraryFile {
+                    operation: self.clone(),
+                    directory: directory.clone(),
+                    name,
+                    guard,
+                },
+            ))
+        };
+        let (_, artifact) = publish("jar", jar, 96 << 20)?;
+        let revision = artifact.revision_observation();
+        let data = receipt(&revision)?;
+        artifact.revalidate()?;
+        let (pin, record) = publish("json", &data, 4 << 20)?;
+        artifact.revalidate()?;
+        record.revalidate()?;
+        Ok((pin, record.revision_observation(), revision))
     }
 
     /// Capture a regular file from this admitted generation without accepting an absolute path.
@@ -5513,7 +5541,71 @@ fn revalidate_batch_child(
     ))
 }
 
+/// A short-lived launch observation. Directory handles have weak authority:
+/// retaining the ancestry does not pin a generation or grant a file lease.
+pub struct ManagedInputRevision {
+    path: PortableRelativePath,
+    revision: axial_fs::FileRevisionObservation,
+    parents: Option<(Directory, Vec<DirectoryRevision>)>,
+}
+
 impl ManagedLibraryFileBatch {
+    pub fn observe_input(
+        &mut self,
+        path: PortableRelativePath,
+        handle_budget: &mut usize,
+    ) -> io::Result<(ManagedLibraryFile, ManagedInputRevision)> {
+        let file = self.observe_file(&path)?.ok_or(io::ErrorKind::NotFound)?;
+        let parent = self.parent.as_ref().expect("observed file parent");
+        let parents = handle_budget
+            .checked_sub(parent.revisions.len())
+            .map(|remaining| {
+                *handle_budget = remaining;
+                (
+                    parent.directory.inner.directory.clone(),
+                    parent
+                        .revisions
+                        .iter()
+                        .map(|(_, revision)| *revision)
+                        .collect(),
+                )
+            });
+        let revision = file.revision_observation();
+        Ok((
+            file,
+            ManagedInputRevision {
+                path,
+                revision,
+                parents,
+            },
+        ))
+    }
+
+    pub fn validate_input(&mut self, input: &ManagedInputRevision) -> io::Result<()> {
+        if let Some((directory, parents)) = &input.parents {
+            let root = &self.operation.authority.root.inner.directory;
+            let unchanged = || {
+                root.parent_revisions_to(directory, axial_fs::MAX_REVISION_DEPTH)
+                    .map(|found| found.as_ref() == Some(parents))
+            };
+            self.operation.revalidate()?;
+            if unchanged()? {
+                let name = input.path.as_str().rsplit('/').next().expect("file name");
+                let namespace = directory.revision()?;
+                directory.validate_file_revision_observation(
+                    &leaf(name).map_err(loader_io)?,
+                    &input.revision,
+                )?;
+                directory.validate_revision(&namespace)?;
+                if unchanged()? {
+                    return self.operation.revalidate();
+                }
+            }
+        }
+        // Re-establish portable name checks on any changed ancestor.
+        self.validate_revision(&input.path, &input.revision)
+    }
+
     pub fn validate_revision(
         &mut self,
         relative: &PortableRelativePath,
@@ -7880,6 +7972,42 @@ mod library_lifecycle_tests {
     }
 
     #[test]
+    fn prepared_inputs_recheck_bindings_with_and_without_retained_parents() {
+        let (temporary, _root, operation) = file_batch_fixture();
+        let capture = |mut budget| {
+            let (_, proof) = operation
+                .file_batch()
+                .observe_input(batch_path("first"), &mut budget)
+                .unwrap();
+            proof
+        };
+        let inputs = [capture(0), capture(3)];
+        assert!(inputs[0].parents.is_none());
+        assert!(inputs[1].parents.is_some());
+        let validate = |input| {
+            operation
+                .observe_validated(|| operation.file_batch().validate_input(input))
+                .unwrap()
+        };
+        for input in &inputs {
+            validate(input).unwrap();
+        }
+        std::fs::write(temporary.path().join("unrelated"), b"new").unwrap();
+        for input in &inputs {
+            validate(input).unwrap();
+        }
+        let fresh = capture(3);
+        std::fs::write(
+            temporary.path().join(batch_path("first").as_str()),
+            b"changed",
+        )
+        .unwrap();
+        for input in inputs.iter().chain([&fresh]) {
+            assert!(validate(input).is_err());
+        }
+    }
+
+    #[test]
     fn file_batch_preserves_artifacts_after_an_unrelated_sibling_is_added() {
         let (temporary, _root, operation) = file_batch_fixture();
         let mut batch = operation.file_batch();
@@ -8090,7 +8218,10 @@ mod library_lifecycle_tests {
     fn file_batch_refresh_refuses_a_distinct_portable_ancestor_alias() {
         let (temporary, _root, operation) = file_batch_fixture();
         let mut batch = operation.file_batch();
-        batch.observe_file(&batch_path("first")).unwrap().unwrap();
+        let mut budget = 3;
+        let (_, proof) = batch
+            .observe_input(batch_path("first"), &mut budget)
+            .unwrap();
         match std::fs::create_dir(temporary.path().join("Assets")) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -8103,6 +8234,7 @@ mod library_lifecycle_tests {
             }
             Err(error) => panic!("create distinct portable alias: {error}"),
         }
+        assert!(operation.file_batch().validate_input(&proof).is_err());
         assert!(batch.observe_file(&batch_path("second")).is_err());
         assert_eq!(
             std::fs::read(temporary.path().join("assets/objects/aa/second")).unwrap(),

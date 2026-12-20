@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +34,38 @@ pub struct Build {
     /// FML resolves additional archives from its library directory outside -cp.
     #[cfg_attr(feature = "test-support", serde(default))]
     loader_libraries: Vec<Input>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    revision: Option<String>,
+    sha256: String,
+    official: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    backend: Backend,
+    version: String,
+    signed: String,
+    classpath_libraries: usize,
+    artifact: String,
+    manifest: Value,
+    inputs: Vec<Evidence>,
+    revision: Option<String>,
+}
+
+fn output(root: &Path, sha256: String, extension: &str) -> Input {
+    Input {
+        path: root.join("compiled").join(format!("{sha256}.{extension}")),
+        sha256,
+    }
+}
+
+fn witness(revision: &FileRevisionObservation) -> Option<String> {
+    revision.witness().ok().map(hex::encode)
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -202,60 +235,97 @@ impl Build {
         Ok(())
     }
 
-    fn outputs(
+    // A pin comes from the launcher. Files in the writable library never authorize themselves.
+    fn receipt(
         &self,
         op: &ManagedLibraryOperation,
         root: &Path,
-        java: &Path,
-        version: &str,
-        inputs: &Revisions,
-        trusted: Option<[u8; 32]>,
-    ) -> io::Result<(Input, Input, bool)> {
-        let cache = |manifest: &Value| {
-            manifest["emitted"].as_object().is_some_and(|classes| {
-                classes
-                    .values()
-                    .any(|entry| entry["owner"] == "preparation_cache")
-            })
-        };
-        let output = |sha256: String, extension: &str| Input {
-            path: root.join("compiled").join(format!("{sha256}.{extension}")),
-            sha256,
-        };
-        // A filename in writable storage never supplies its own authority. Only
-        // an independently retained receipt digest permits skipping compilation.
-        if let Some(pin) = trusted {
-            let record = output(hex::encode(pin), "json");
-            if let Ok(file) = record.open(op, root, MAX_RECORD) {
-                let saved: Value = serde_json::from_slice(&file.read_bounded(MAX_RECORD)?)?;
-                if saved["backend"] == self.backend.key()
-                    && saved["version"] == version
-                    && saved["signed"] == self.signed.sha256
-                    && saved["classpathLibraries"] == self.request.libraries.len()
-                    && self.verify_manifest(&saved["manifest"]).is_ok()
-                {
-                    let sha = saved["artifact"].as_str().ok_or_else(refused)?;
-                    let hash: [u8; 32] = hex::decode(sha)
-                        .map_err(|_| refused())?
-                        .try_into()
-                        .map_err(|_| refused())?;
-                    let jar = output(hex::encode(hash), "jar");
-                    if jar.open(op, root, MAX_JAR).is_ok() {
-                        return Ok((record, jar, cache(&saved["manifest"])));
+        base: &VersionJson,
+        pin: [u8; 32],
+    ) -> io::Result<(Receipt, FileRevisionObservation)> {
+        let path = output(root, hex::encode(pin), "json").relative(root)?;
+        let file = op.observe_file(&path)?.ok_or_else(refused)?;
+        let bytes = file.read_bounded(MAX_RECORD)?;
+        if Sha256::digest(&bytes)[..] != pin {
+            return Err(refused());
+        }
+        let saved: Receipt = serde_json::from_slice(&bytes)?;
+        if saved.backend != self.backend
+            || saved.version != base.id
+            || saved.signed != self.signed.sha256
+            || saved.classpath_libraries != self.request.libraries.len()
+            || saved.artifact.len() != 64
+            || !saved.artifact.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(refused());
+        }
+        self.verify_manifest(&saved.manifest)?;
+        Ok((saved, file.revision_observation()))
+    }
+
+    fn verify_inputs(
+        &self,
+        op: &ManagedLibraryOperation,
+        root: &Path,
+        base: &VersionJson,
+        known: &[Evidence],
+    ) -> io::Result<(Revisions, Vec<Evidence>)> {
+        let q = &self.request;
+        let mut files = self.inputs();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let remaining = AtomicU64::new(1024_u64 << 20);
+        let chunks = inspect(op, files.len(), |range| {
+            let mut batch = op.file_batch();
+            // Count even shared ancestors. Larger sets use the ordinary cursor.
+            let mut handles = 640 * range.len() / files.len();
+            let mut verified = Vec::with_capacity(range.len());
+            for index in range {
+                let input = &files[index];
+                let path = input.relative(root)?;
+                let (file, observed) = batch.observe_input(path, &mut handles)?;
+                remaining
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        n.checked_sub(file.size())
+                    })
+                    .map_err(|_| refused())?;
+                let entry = if input == &self.signed {
+                    Some(base.downloads.client.as_ref().ok_or_else(refused)?)
+                } else if q.official.as_ref() == Some(input) {
+                    Some(
+                        base.downloads
+                            .client_mappings
+                            .as_ref()
+                            .ok_or_else(refused)?,
+                    )
+                } else {
+                    None
+                };
+                let revision = file.revision_observation();
+                let proof = Evidence {
+                    revision: witness(&revision),
+                    sha256: input.sha256.clone(),
+                    official: entry.map(|e| e.sha1.clone()),
+                };
+                if entry.is_some_and(|e| e.size != file.size() as i64) {
+                    return Err(refused());
+                }
+                let prior = known.get(index);
+                if proof.revision.is_none() || prior != Some(&proof) {
+                    if hex::encode(file.sha256_bounded(file.size())?) != input.sha256 {
+                        return Err(refused());
+                    }
+                    if let Some(e) = entry
+                        && hex::encode(file.sha1_bounded(file.size())?) != e.sha1
+                    {
+                        return Err(refused());
                     }
                 }
+                verified.push((observed, proof));
             }
-        }
-        let frame = self.run(java)?;
-        let (manifest, jar) = self.verify(&frame)?;
-        let artifact = output(sha(jar), "jar");
-        let record = serde_json::to_vec(&json!({
-            "version": version, "backend": self.backend, "signed": self.signed.sha256,
-            "classpathLibraries": self.request.libraries.len(), "artifact": artifact.sha256, "manifest": manifest,
-        }))?;
-        unchanged(op, inputs)?;
-        op.publish_compiled(jar, &record)?;
-        Ok((output(sha(&record), "json"), artifact, cache(&manifest)))
+            Ok(verified)
+        })?;
+        let (inputs, proofs): (Vec<_>, Vec<_>) = chunks.into_iter().flatten().unzip();
+        Ok((inputs.into(), proofs))
     }
 
     pub fn prepare(
@@ -279,36 +349,59 @@ impl Build {
         {
             return Err(refused());
         }
-        let inputs = self.inputs();
-        let mut revisions = Vec::with_capacity(inputs.len());
-        let mut budget = 1024_u64 << 20;
-        for input in &inputs {
-            let file = input.open(op, root, budget)?;
-            budget -= file.size();
-            let entry = if input == &self.signed {
-                Some(base.downloads.client.as_ref().ok_or_else(refused)?)
-            } else if q.official.as_ref() == Some(input) {
-                Some(
-                    base.downloads
-                        .client_mappings
-                        .as_ref()
-                        .ok_or_else(refused)?,
-                )
-            } else {
-                None
-            };
-            if let Some(expected) = entry {
-                if expected.size != file.size() as i64
-                    || hex::encode(file.sha1_bounded(file.size())?) != expected.sha1
+        let saved = trusted.and_then(|pin| {
+            op.observe_validated(|| self.receipt(op, root, base, pin))
+                .ok()?
+                .ok()
+                .map(|(r, file)| (pin, r, file))
+        });
+        let (pin, record_revision, artifact_revision, artifact, manifest, inputs) =
+            if let Some((pin, saved, record)) = saved {
+                let artifact = output(root, saved.artifact, "jar");
+                let path = artifact.relative(root)?;
+                let file = op
+                    .observe_validated(|| op.observe_file(&path))??
+                    .ok_or_else(refused)?;
+                let revision = file.revision_observation();
+                if file.size() > MAX_JAR {
+                    return Err(refused());
+                }
+                if (saved.revision.is_none() || witness(&revision) != saved.revision)
+                    && hex::encode(file.sha256_bounded(MAX_JAR)?) != artifact.sha256
                 {
                     return Err(refused());
                 }
-            }
-            revisions.push((input.relative(root)?, file.revision_observation()));
-        }
-        let inputs = revisions.into();
-        let (record, artifact, cache) = self.outputs(op, root, java, &base.id, &inputs, trusted)?;
-        unchanged(op, &inputs)?;
+                // Finish reuse with the same guarded opens as cold verification.
+                // Only a compiler run and publication need further input passes.
+                let (inputs, _) = self.verify_inputs(op, root, base, &saved.inputs)?;
+                (pin, record, revision, artifact, saved.manifest, inputs)
+            } else {
+                let (inputs, proofs) = self.verify_inputs(op, root, base, &[])?;
+                let frame = self.run(java)?;
+                let (manifest, jar) = self.verify(&frame)?;
+                let artifact = output(root, sha(jar), "jar");
+                unchanged(op, &inputs)?;
+                let (pin, record, revision) = op.publish_compiled(jar, |revision| {
+                    Ok(serde_json::to_vec(&Receipt {
+                        version: base.id.clone(),
+                        backend: self.backend,
+                        signed: self.signed.sha256.clone(),
+                        classpath_libraries: q.libraries.len(),
+                        artifact: artifact.sha256.clone(),
+                        manifest: manifest.clone(),
+                        inputs: proofs,
+                        revision: witness(revision),
+                    })?)
+                })?;
+                unchanged(op, &inputs)?;
+                (pin, record, revision, artifact, manifest, inputs)
+            };
+        let cache = manifest["emitted"].as_object().is_some_and(|classes| {
+            classes
+                .values()
+                .any(|entry| entry["owner"] == "preparation_cache")
+        });
+        let record = output(root, hex::encode(pin), "json");
         let classpath = q
             .libraries
             .iter()
@@ -323,7 +416,9 @@ impl Build {
             inputs,
             cache,
             record,
+            record_revision,
             artifact,
+            artifact_revision,
         })
     }
 }

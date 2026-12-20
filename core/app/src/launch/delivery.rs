@@ -1,9 +1,10 @@
 //! Optional delivery. Preparation returns a content pin, never a command or a
 //! cache-controlled instruction to execute. The original plan is always complete.
 
+use axial_fs::FileRevisionObservation;
 use axial_minecraft::{
     launch::java_path_argument,
-    managed_path::{ManagedLibraryFile, ManagedLibraryOperation},
+    managed_path::{ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation},
     portable_path::PortableRelativePath,
 };
 use serde::{Deserialize, Serialize};
@@ -60,26 +61,49 @@ impl Input {
         PortableRelativePath::from_path(path).map_err(|_| refused())
     }
 
-    fn open(
+    fn reopen(
         &self,
         op: &ManagedLibraryOperation,
         root: &Path,
-        limit: u64,
-    ) -> io::Result<ManagedLibraryFile> {
-        let relative = self.relative(root)?;
-        let file = op.observe_file(&relative)?.ok_or_else(refused)?;
-        if hex::encode(file.sha256_bounded(limit)?) != self.sha256 {
-            return Err(refused());
-        }
-        Ok(file)
+        expected: &FileRevisionObservation,
+    ) -> Option<ManagedLibraryFile> {
+        let file = op.observe_file(&self.relative(root).ok()?).ok()??;
+        (file.revision_observation() == *expected).then_some(file)
     }
 }
 
-type Revisions = Arc<[(PortableRelativePath, axial_fs::FileRevisionObservation)]>;
+type Revisions = Arc<[ManagedInputRevision]>;
+
+// Keep sibling checks together and borrow only idle foreground workers.
+// Each range closes its own validation window before returning evidence.
+fn inspect<T: Send>(
+    op: &ManagedLibraryOperation,
+    len: usize,
+    job: impl Fn(std::ops::Range<usize>) -> io::Result<T> + Sync,
+) -> io::Result<Vec<T>> {
+    #[cfg(test)]
+    let owner = axial_resource::PhysicalWorkOwner::isolated_for_test();
+    #[cfg(not(test))]
+    let owner = axial_resource::process_physical_work();
+    owner
+        .try_run_inline_parallel(super::libraries::REVALIDATION, |workers| {
+            workers
+                .run_ranges(len, len.div_ceil(12).min(6), |range| {
+                    op.observe_validated(|| job(range))?
+                })
+                .into_iter()
+                .collect()
+        })
+        .map_err(|_| refused())?
+}
 
 fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()> {
-    op.file_batch()
-        .validate_revisions(inputs.iter().map(|(path, revision)| (path, revision)))
+    op.observe_validated(|| {
+        let mut batch = op.file_batch();
+        inputs
+            .iter()
+            .try_for_each(|input| batch.validate_input(input))
+    })?
 }
 
 /// No generation lease is held between preparation and Play. Admission reacquires
@@ -93,6 +117,8 @@ pub struct Prepared {
     cache: bool,
     record: Input,
     artifact: Input,
+    record_revision: FileRevisionObservation,
+    artifact_revision: FileRevisionObservation,
 }
 
 pub struct Selection {
@@ -102,7 +128,6 @@ pub struct Selection {
     record: ManagedLibraryFile,
     artifact: ManagedLibraryFile,
     snapshot: Option<[u8; 20]>,
-    digest: [u8; 32],
     original: String,
     classpath: usize,
     value: String,
@@ -157,28 +182,30 @@ impl Prepared {
             Backend::Quilt => format!("-Dloader.addMods={path}"),
             Backend::Forge | Backend::Neoforge => format!("{original}{separator}{path}"),
         };
-        unchanged(op, &self.inputs).ok()?;
-        Some(Selection {
-            backend: self.backend,
-            operation: op.clone(),
-            inputs: self.inputs.clone(),
-            original: original.clone(),
-            snapshot: if self.cache {
-                Some(
-                    hex::decode(self.record.sha256.get(..40)?)
-                        .ok()?
-                        .try_into()
-                        .ok()?,
-                )
-            } else {
-                None
-            },
-            record: self.record.open(op, root, MAX_RECORD).ok()?,
-            artifact: self.artifact.open(op, root, MAX_JAR).ok()?,
-            digest: hex::decode(&self.artifact.sha256).ok()?.try_into().ok()?,
-            classpath: index,
-            value,
+        op.observe_validated(|| {
+            unchanged(op, &self.inputs).ok()?;
+            Some(Selection {
+                backend: self.backend,
+                operation: op.clone(),
+                inputs: self.inputs.clone(),
+                original: original.clone(),
+                snapshot: if self.cache {
+                    Some(
+                        hex::decode(self.record.sha256.get(..40)?)
+                            .ok()?
+                            .try_into()
+                            .ok()?,
+                    )
+                } else {
+                    None
+                },
+                record: self.record.reopen(op, root, &self.record_revision)?,
+                artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
+                classpath: index,
+                value,
+            })
         })
+        .ok()?
     }
 
     pub fn matches(&self, enabled: bool, loader: &str, version: &str, major: u32) -> bool {
@@ -188,12 +215,13 @@ impl Prepared {
 
 impl Selection {
     fn valid(&self) -> bool {
-        unchanged(&self.operation, &self.inputs).is_ok()
-            && self.record.revalidate().is_ok()
-            && self
-                .artifact
-                .sha256_bounded(MAX_JAR)
-                .is_ok_and(|hash| hash == self.digest)
+        self.operation
+            .observe_validated(|| {
+                unchanged(&self.operation, &self.inputs).is_ok()
+                    && self.record.revalidate().is_ok()
+                    && self.artifact.revalidate().is_ok()
+            })
+            .unwrap_or(false)
     }
 }
 

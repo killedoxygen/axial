@@ -18,11 +18,13 @@ struct Fixture {
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let config = args.next().expect("fixture");
-    let fixture: Fixture = serde_json::from_reader(std::fs::File::open(config)?)?;
+    let fixture: Fixture =
+        serde_json::from_reader(io::BufReader::new(std::fs::File::open(config)?))?;
     let mode = args.next().expect("mode");
     let stock: Vec<_> = args.collect();
     let op = ManagedLibraryTestAuthority::open(&fixture.root)?;
     let base = &fixture.base;
+    let verification = std::time::Instant::now();
     let prepared = (mode != "off")
         .then(|| {
             fixture
@@ -56,6 +58,7 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("unexpected selection"));
     }
     if mode == "check" {
+        eprintln!("verification_us={}", verification.elapsed().as_micros());
         return Ok(());
     }
     if mode == "off" {
