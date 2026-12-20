@@ -5,6 +5,7 @@ use crate::{
     files::{PortableName, ScopedDirectory},
     install::artifacts::{InstalledVersionReceipt, InventoryEvidence},
     instances::model::Instance,
+    runtime::discovery::RuntimeDiscovery,
     storage::{MetadataStore, Migration, StorageError, rusqlite::OptionalExtension},
     tasks::{CancellationToken, TaskOwner},
 };
@@ -102,7 +103,6 @@ impl Build {
         };
         if version.kind != "release"
             || version.id != instance.version_id
-            || !matches!(game, "1.20.1" | "1.21.1" | "26.4.1")
             || (backend != Backend::Vanilla
                 && (!version.materialized || version.inherits_from != game))
         {
@@ -135,6 +135,9 @@ impl Build {
             official: None,
         };
         let mut loader_libraries = Vec::new();
+        if !(8..=25).contains(&request.java) {
+            return Err(refused());
+        }
         let find = |prefix: &str, suffix: &str| {
             let path = unique(
                 installed_paths
@@ -145,7 +148,7 @@ impl Build {
             Ok::<_, io::Error>(input(root.join(path)))
         };
         match backend {
-            Backend::Fabric | Backend::Quilt => {
+            Backend::Fabric | Backend::Quilt if version.downloads.client_mappings.is_some() => {
                 request.namespace = "intermediary".into();
                 let path = root
                     .join("libraries")
@@ -157,7 +160,19 @@ impl Build {
                 }
                 request.mappings = Some(input(path));
             }
+            Backend::Fabric | Backend::Quilt => {
+                if installed_paths
+                    .iter()
+                    .any(|p| p.starts_with("libraries/net/fabricmc/intermediary/"))
+                {
+                    return Err(refused());
+                }
+            }
             Backend::Forge | Backend::Neoforge => {
+                // This backend requires the module-layer ModLauncher service.
+                if request.java < 17 {
+                    return Err(refused());
+                }
                 let prefix = if backend == Backend::Forge {
                     request.namespace = "srg".into();
                     request.mappings =
@@ -297,6 +312,7 @@ impl Offer {
         gate: &Arc<tokio::sync::Semaphore>,
         installed: &mut InstalledVersionReceipt,
         runtime: &ManagedRuntimeLaunchReceipt,
+        runtimes: &RuntimeDiscovery,
     ) -> &'static str {
         let Some(job) = self.job else {
             return "incompatible";
@@ -308,9 +324,10 @@ impl Offer {
             return "unavailable";
         };
         let runtime = runtime.clone();
+        let runtimes = runtimes.clone();
         if tasks
             .try_spawn(slot, move |cancel| async move {
-                let result = job.prepare(inventory, runtime, cancel).await;
+                let result = job.prepare(inventory, runtime, runtimes, cancel).await;
                 tracing::debug!(prepared = result.is_ok(), "Runtime preparation settled");
             })
             .is_err()
@@ -379,6 +396,7 @@ impl Job {
         self: Box<Self>,
         inventory: Arc<InventoryEvidence>,
         runtime: ManagedRuntimeLaunchReceipt,
+        runtimes: RuntimeDiscovery,
         cancel: CancellationToken,
     ) -> io::Result<()> {
         let work = process_physical_work();
@@ -391,6 +409,14 @@ impl Job {
             }
         }
         if cancel.is_cancelled() || work.under_pressure() {
+            return Err(refused());
+        }
+        let runtime = if self.build.request.java >= 17 {
+            runtime
+        } else {
+            runtimes.compiler_host(&cancel).await.ok_or_else(refused)?
+        };
+        if cancel.is_cancelled() || work.activity().count != 0 || work.under_pressure() {
             return Err(refused());
         }
         let admission = work

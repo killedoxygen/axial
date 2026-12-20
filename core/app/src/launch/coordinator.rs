@@ -636,7 +636,13 @@ impl LaunchCoordinator {
                 options.delivery = offer.ready;
                 "changed"
             } else {
-                offer.schedule(&self.tasks, &self.compiler, &mut installed, managed)
+                offer.schedule(
+                    &self.tasks,
+                    &self.compiler,
+                    &mut installed,
+                    managed,
+                    &self.runtimes,
+                )
             }
         } else {
             "custom_java"

@@ -514,6 +514,29 @@ impl RuntimeDiscovery {
         }
     }
 
+    /// Optional tools may borrow an installed VM. Never provision one or probe a custom path.
+    pub(crate) async fn compiler_host(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Option<ManagedRuntimeLaunchReceipt> {
+        for &(component, major_version) in axial_minecraft::launch::JAVA_RUNTIMES {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if major_version < 17 {
+                continue;
+            }
+            let java = JavaVersion {
+                component: component.into(),
+                major_version,
+            };
+            if let Ok(host) = self.select(&java, "", cancel).await {
+                return host.managed;
+            }
+        }
+        None
+    }
+
     pub(crate) async fn select(
         &self,
         java: &JavaVersion,
@@ -543,8 +566,7 @@ impl RuntimeDiscovery {
                 .admit_component(&component)
                 .map_err(|_| JavaDiscoveryError::Replaced)?
                 .ok_or(JavaDiscoveryError::Missing)?;
-            self.select_managed(admitted, cancellation, scratch)
-                .await?
+            self.select_managed(admitted, cancellation, scratch).await?
         } else {
             let path = Path::new(requested);
             if !path.is_absolute() {
@@ -1060,6 +1082,28 @@ mod proof_tests {
                 .available_scratch_bytes,
             work.scratch_limit_bytes()
         );
+    }
+
+    #[tokio::test]
+    async fn optional_compiler_uses_only_an_existing_verified_host() {
+        let (scratch, cache, tasks, discovery) = fixture();
+        let cancel = CancellationToken::new();
+        let absent = discovery.compiler_host(&cancel).await;
+        cache
+            .write_ready_component_for_test(
+                axial_minecraft::launch::JAVA_RUNTIME_GAMMA,
+                &java(scratch.path(), 3, false),
+            )
+            .unwrap();
+        let host = discovery.compiler_host(&cancel).await;
+        cancel.cancel();
+        let cancelled = discovery.compiler_host(&cancel).await;
+        tasks.shutdown(Duration::from_secs(5)).await.unwrap();
+        assert!(absent.is_none() && cancelled.is_none());
+        let host = host.unwrap();
+        host.validate_program(&host.component().java_executable_path())
+            .unwrap();
+        assert_eq!(discovery.probes.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

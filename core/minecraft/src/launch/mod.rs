@@ -261,7 +261,7 @@ pub const JAVA_RUNTIME_GAMMA: &str = "java-runtime-gamma";
 pub const JAVA_RUNTIME_DELTA: &str = "java-runtime-delta";
 pub const JAVA_RUNTIME_EPSILON: &str = "java-runtime-epsilon";
 
-pub(crate) const JAVA_RUNTIMES: &[(&str, i32)] = &[
+pub const JAVA_RUNTIMES: &[(&str, i32)] = &[
     (JAVA_RUNTIME_EPSILON, 25),
     (JAVA_RUNTIME_DELTA, 21),
     (JAVA_RUNTIME_GAMMA, 17),
