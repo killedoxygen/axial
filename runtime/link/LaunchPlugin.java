@@ -22,21 +22,29 @@ public final class LaunchPlugin implements ILaunchPluginService {
     public String name() { return "axial_runtime"; }
 
     public EnumSet<Phase> handlesClass(Type type, boolean empty) {
-        return guard != null && !empty && guard.owner.equals(type.getInternalName())
+        return guard != null && !empty && guard.owns(type.getInternalName())
             ? EnumSet.of(Phase.AFTER) : EnumSet.noneOf(Phase.class);
     }
 
     public boolean processClass(Phase phase, ClassNode node, Type type, String reason) {
         if (!"classloading".equals(reason)) return false;
-        try {
-            checkTransforms();
-        } catch (Exception | LinkageError unavailable) {
-            guard.reject("unverified-transformers");
-        }
+        checkTransforms();
         return guard.apply(node);
     }
 
-    private void checkTransforms() throws Exception {
+    private boolean checked;
+
+    private synchronized void checkTransforms() {
+        if (checked) return;
+        try {
+            verifyServices();
+        } catch (Exception | LinkageError unavailable) {
+            guard.reject("unverified-transformers");
+        }
+        checked = true;
+    }
+
+    private void verifyServices() throws Exception {
         var layers = Launcher.INSTANCE.findLayerManager().orElseThrow();
         for (var layer : List.of(Layer.BOOT, Layer.SERVICE)) {
             for (var module : layers.getLayer(layer).orElseThrow().configuration().modules()) {

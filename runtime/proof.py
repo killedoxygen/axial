@@ -44,7 +44,7 @@ def prepare(request, output):
     if a.read_bytes() != b.read_bytes():
         raise ValueError("Non-deterministic manifest")
     manifest = json.loads(a.read_bytes())
-    if not manifest["emitted"]:
+    if not any(entry["owner"] == "state_construction" for entry in manifest["emitted"].values()):
         raise ValueError("State construction refused")
     for owner, entry in manifest["emitted"].items():
         name = "classes/" + owner + ".class"
@@ -54,10 +54,8 @@ def prepare(request, output):
             or hashlib.sha256(data).hexdigest() != entry["sha256"]
         ):
             raise ValueError("Non-deterministic class")
-        if (
-            int.from_bytes(data[6:8], "big") != 44 + manifest["javaTarget"]
-            or b"schema/" in data
-        ):
+        target = 17 if entry["owner"] == "runtime" else manifest["javaTarget"]
+        if int.from_bytes(data[6:8], "big") != 44 + target or b"schema/" in data:
             raise ValueError("Bad class version or unresolved symbol")
     with (output / "names.properties").open("xb") as file:
         subprocess.run(
@@ -89,6 +87,10 @@ def fixture(source, target, classes):
                 replaced.add(name)
             else:
                 trial.writestr(item, jar.read(item))
+        for name in sorted(classes.keys() - replaced):
+            if name.startswith("axial/runtime/"):
+                trial.writestr(name, classes[name])
+                replaced.add(name)
     if replaced != classes.keys():
         raise ValueError("Class missing from fixture")
 

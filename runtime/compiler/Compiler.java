@@ -1,7 +1,7 @@
 package axial;
 
 import com.google.gson.*;
-import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -21,6 +21,11 @@ public final class Compiler {
 
     static Map<String, Capability> resolve(Inputs inputs, List<Families.Family> rules,
                                            Map<String, String> observed) {
+        return resolve(inputs, rules, observed, new HashMap<>());
+    }
+
+    private static Map<String, Capability> resolve(Inputs inputs, List<Families.Family> rules,
+                                                   Map<String, String> observed, Map<String, Contracts> scopes) {
         var plans = new LinkedHashMap<String, Capability>();
         var owners = new HashSet<String>();
         var pending = new ArrayList<>(rules);
@@ -46,6 +51,7 @@ public final class Compiler {
                     for (String name : scope.owned)
                         if (owners.contains(name)) throw new Refused(Reason.OUTPUT_CONFLICT, name);
                     owners.addAll(scope.owned);
+                    scopes.put(rule.id(), scope);
                 } catch (Refused rejected) {
                     refusal = rejected.reason;
                 }
@@ -58,14 +64,25 @@ public final class Compiler {
 
     static Result run(Inputs inputs, List<Families.Family> rules, boolean compile,
                       Map<String, String> observed) throws Exception {
-        var plans = resolve(inputs, rules, observed);
+        var scopes = new HashMap<String, Contracts>();
+        var plans = resolve(inputs, rules, observed, scopes);
         var outputs = new TreeMap<String, Output>();
         var classes = new TreeMap<String, byte[]>();
         var packages = new TreeMap<String, List<String>>();
         for (var rule : rules) {
             Capability plan = plans.get(rule.id());
-            if (!compile || plan.refusalReason() != null || rule.emitter() == null) continue;
-            var emitted = rule.emitter().emit(inputs, plan.adapterFamily());
+            if (!compile || plan.refusalReason() != null) continue;
+            var emitted = new TreeMap<String, byte[]>();
+            if (rule.emitter() != null) emitted.putAll(rule.emitter().emit(inputs, plan.adapterFamily()));
+            for (var node : scopes.get(plan.id()).replacements.values()) {
+                var out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                node.accept(out);
+                emitted.put(node.name, out.toByteArray());
+            }
+            if (emitted.isEmpty() && rule.emitter() == null) {
+                plans.put(plan.id(), plan.analyzed());
+                continue;
+            }
             if (!emitted.keySet().equals(plan.ownedClasses())) throw new IOException("INCOMPLETE_OWNERSHIP");
             for (var entry : emitted.entrySet()) {
                 String name = entry.getKey();
@@ -79,8 +96,34 @@ public final class Compiler {
                     inputs.types().stream().filter(n -> packageOf(n).equals(pkg)).toList());
             }
         }
-        return new Result(new Manifest(1, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
+        if (!classes.isEmpty()) helpers(inputs, classes, outputs);
+        return new Result(new Manifest(2, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
             List.copyOf(plans.values()), outputs, packages), classes);
+    }
+
+    // Include exactly the transitive closure of Axial helper classes
+    // of references from accepted implementations, under a reserved package.
+    private static void helpers(Inputs inputs, Map<String, byte[]> classes, Map<String, Output> outputs) throws IOException {
+        var pending = new ArrayDeque<byte[]>(classes.values());
+        while (!pending.isEmpty()) {
+            var reader = new ClassReader(pending.remove());
+            var buffer = new char[reader.getMaxStringLength()];
+            for (int i = 1; i < reader.getItemCount(); i++) {
+                int offset = reader.getItem(i);
+                if (offset == 0 || reader.readByte(offset - 1) != 7) continue;
+                String name = reader.readUTF8(offset, buffer);
+                if (!name.startsWith("axial/runtime/") || classes.containsKey(name)) continue;
+                if (inputs.definition(name) != null) throw new IOException("HELPER_CONFLICT");
+                try (var source = Compiler.class.getResourceAsStream("/" + name + ".class")) {
+                    if (source == null) throw new IOException("MISSING_HELPER");
+                    byte[] data = source.readAllBytes();
+                    if (!new ClassReader(data).getClassName().equals(name)) throw new IOException("INVALID_HELPER");
+                    classes.put(name, data);
+                    outputs.put(name, new Output("runtime", Inputs.digest(data), data.length));
+                    pending.add(data);
+                }
+            }
+        }
     }
 
     private static String packageOf(String name) { return name.substring(0, name.lastIndexOf('/') + 1); }

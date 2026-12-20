@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Current status.** The [offline compiler](../runtime/README.md) resolves five capability families and emits state construction. Explicit qualification builds can select local vanilla composition or loader-native linking. Normal Play uses the installed client and loader until the performance and compatibility gates pass.
+> **Current status.** The [offline compiler](../runtime/README.md) emits independent state, initialization, resource and preparation capabilities. Explicit qualification builds can select local vanilla composition or loader-native linking. Normal Play uses the installed client and loader until the performance and compatibility gates pass.
 
 ## Core architecture
 
@@ -77,7 +77,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M1 — Clean slate and real-workload baseline.** Commits `ec48db26`, `1c9e21b6` and `56c14d17` retained verified installation, preflight and UI work, retired the bridge and added the [game benchmark](../acceptance/bench/README.md#minecraft-baseline-on-apple-silicon). The 2026-12-20 Apple Silicon run covered 78 launches including 24 survival traversals and 12 reopens on vanilla and Fabric and NeoForge packs. Signing work and the phase of the first gameplay GC differed across layouts. The JVM rejected mixed signers in one package. Two trials per layout cannot establish gameplay parity. Keep packaging qualification in M3 and M6.
 - [x] **M2 — Compatibility compiler core.** On 2026-12-20, all five [contracts](../runtime/compiler/Families.java) resolved on each of seven inputs. The [state implementation](../runtime/template/StateSpace.java) produced identical class and manifest bytes on repeat compilation per input. The [registry probe](../runtime/proof/Registry.java) matched stock under `-Xverify:all` on each target JVM. See the [reproduction steps](../runtime/README.md#registry-proof) and coverage below.
 - [x] **M3 — Delivery backends and launcher adoption for qualification.** The [delivery owner](../core/app/src/launch/delivery.rs) checks pinned receipts, revalidates input bindings and falls back before spawn. Seven targets reproduced byte-for-byte, and 13 isolated world launches saved and exited cleanly. See [verified coverage and limitations](#m3-verification-scope). Automatic production enrollment remains disabled.
-- [ ] **M4 — RC 1 initialization & preparation subsystems.** Implement and qualify the whole startup/registry/state, resource/model/preparation cache, and generalized LWJGL native-reuse subsystems across Vanilla and all four loaders.
+- [ ] **M4 — RC 1 initialization and preparation.** [The qualification build](#m4-verification-scope) improves vanilla startup. All four packs launched more slowly through the release driver. Gameplay parity remains unproven.
 - [ ] **M5 — Profile-proven gameplay subsystems.** Implement and qualify 1–2 whole gameplay subsystems justified by M1's JFR profiles across Vanilla and all four loaders.
 - [ ] **M6 — Full RC qualification.** Pass every release gate below simultaneously across vanilla and modded profiles before cutting the RC.
 
@@ -91,7 +91,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 
 Counts are per profile. Vanilla used isolated registry bootstrap. Each loader ran its own startup through the title screen with an empty mod folder. The compiler replaces state enumeration, creation and transition wiring. Minecraft owns property codecs, state accessors and collision-cache initialization. The probe compares registry order and IDs, property domains, transition identity, missing-property behavior and raw collision-box coordinates. It normalizes the per-process object identity embedded in fluid exception text.
 
-Only state construction emits bytecode. The other four families resolve contracts. The M2 refusal cases used observed class differences as compiler inputs.
+At M2 only state construction emitted bytecode. The other four families resolved contracts. The M2 refusal cases used observed class differences as compiler inputs.
 
 ### M3 verification scope
 
@@ -113,6 +113,51 @@ The 2026-12-20 Apple Silicon checks used the M2 profiles. Two preparations per t
 Both expanded packs added Sodium, Lithium, FerriteCore and ModernFix. A yield records the first observed conflict in the coupled state contract. It does not identify a responsible mod. The loader adapters depend on access to loader and Mixin metadata. Unreadable metadata declines the capability. No mod names enter that decision.
 
 The live checks cover world entry, save and normal exit. The 1.21.1 and 26.4.1 profiles used disposable survival saves. Quilt and Forge used existing 1.20.1 test worlds with a registry transcript comparison. These checks cover one host and the listed loader builds. Desktop Play timing, unknown transformer pipelines, sustained gameplay, GC behaviour and performance across devices remain open.
+
+### M4 verification scope
+
+**Qualification failed on modpack launch time. Gameplay parity remains open.** The compiler emits independent initialization capabilities. The loader [guard](../runtime/link/Guard.java) checks the active definition and its binary dependencies. A conflict excludes that capability and its dependents. Vanilla can compose several owners together. A loader that offers one definition at a time declines a coupled multi-owner replacement.
+
+- The state grid now builds table transitions directly. Indexed states share transition rows. Table layouts share immutable key indices and keep separate mutable cells. Minecraft retains its wall and collision caches. The compiler has no general proof that modded shape functions are pure.
+- [Initialization](../runtime/compiler/InitialReload.java) preserves the narration and error branches. Native and data-fixer overlap requires the explicit native bootstrap boundary. It was present on 26.4.1. No fade durations changed.
+- [Resource](../runtime/compiler/Resources.java) and [model](../runtime/compiler/Models.java) implementations bind separately. Older mipmap and model layouts keep their original code where the newer contracts do not match. ZIP enumeration reuses the listing of an open archive. It does not index a modloader's virtual filesystem.
+- [Preparation](../runtime/README.md#first-reload) uses a receipt-scoped, bounded first-reload exchange. Built-in paths, ordered model trees, glyph rows, visibility masks and winding permutations are disposable. Live objects, registry references, dynamic suppliers and atlas binding stay with the game. A loader conflict can disable the exchange while other operations remain linked.
+
+The Fabric API block-state Mixin targeted a domain class the old constructor contract did not need. The 13-mod profile now links state construction. The 17-mod profile modifies the actual definition and yields. Both NeoForge profiles yield archive enumeration to an access transformer. The 12-mod profile permits state construction. The 16-mod profile yields it.
+
+On 2026-12-20, two compilations per target produced identical artifacts and receipts. Stock and selected runs under `-Xverify:all` matched on all seven M2 targets. The checks covered registry order, transitions, errors, cached collision boxes, six mip levels, Unihex samples and multibyte reader behavior. A model override changed the baked output, removal reversed the change and restoration reproduced it. All three vanilla versions repeated the comparison with warm snapshots.
+
+| Game | Clean loaders checked alongside vanilla | Block states | Quads per pass |
+| --- | --- | ---: | ---: |
+| 26.4.1 | — | 37,840 | 974,644 |
+| 1.21.1 | Fabric, NeoForge | 26,684 | 641,890 |
+| 1.20.1 | Quilt, Forge | 24,135 | 590,222 |
+
+These are output comparisons. A link can yield or an input can use the original path. In particular, clean Fabric and Quilt load the model owner before its reader prerequisite. Both retained the original model parser. The content and coexistence packs have separate launch and survival checks.
+
+#### Apple Silicon observations
+
+The table compares M1 stock with the final M4 release driver. Each cell gives stock → M4 median milliseconds to the Options screen after a title click, across two warm launches per arm. The command column includes driver startup and receipt verification. The JVM column uses the first GC timestamp minus JVM uptime as the origin. Desktop Play remains unmeasured.
+
+| Profile | From command | From JVM | Command time change |
+| --- | ---: | ---: | ---: |
+| 26.4.1 host | 8462 → 7709 | 8448 → 7319 | −8.9% |
+| 26.4.1 constrained | 8670 → 8176 | 8656 → 7782 | −5.7% |
+| 1.21.1 | 6525 → 6045 | 6511 → 5720 | −7.4% |
+| Fabric 13 | 7910 → 8232 | 7896 → 7884 | +4.1% |
+| Fabric 17 | 7760 → 8202 | 7746 → 7842 | +5.7% |
+| NeoForge 12 | 8504 → 8936 | 8490 → 8438 | +5.1% |
+| NeoForge 16 | 8836 → 9546 | 8821 → 9048 | +8.0% |
+
+Verification and process setup took 326–499 ms before the JVM started. None of the four packs admitted initial reload overlap or model recipes. The preparation exchange linked on NeoForge 12 alone among the packs. Even excluding the driver, the modded gains were small or negative.
+
+Separate JFR recordings estimated 16.1–34.7% lower startup allocation on vanilla. The Fabric and NeoForge content packs allocated 9.2% and 11.5% less. The coexistence packs changed by +1.7% on Fabric and −2.6% on NeoForge. Each estimate uses a single recording per arm. On the 26.4.1 host, median response to the injected Options click increased from 35 to 64 ms.
+
+The survival comparison uses one final M4 traversal and two historical stock traversals per profile on the same Mac. Each route covers 62 seconds on non-flat terrain at a 60 FPS cap. The constrained profile limits Java to two processors and 1,536 MiB. This does not reproduce physical low-end hardware.
+
+On 26.4.1, the host recorded two early frame intervals above 50 ms against none in stock. The constrained profile had no intervals above 33.33 ms but its tick p99 rose from 14.7 to 16.0 ms. One run cannot establish causation or certify parity. Direct LWJGL reuse had mixed results in separate trials and remains disabled.
+
+All seven saves reopened, saved again and exited normally with the original client and corresponding mod set. The benchmark checked mod files by digest, inode and modification time. NeoForge 16 also recorded a late frame gap and a server tick above 50 ms. Both measures remained below 50 ms in its stock controls. Keep automatic adoption off until real packs show repeatable launch gains and the gameplay and compatibility gates pass together.
 
 ## Release gates
 

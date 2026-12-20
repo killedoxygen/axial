@@ -9,40 +9,78 @@ import org.objectweb.asm.tree.*;
 import org.spongepowered.asm.mixin.Mixins;
 import org.spongepowered.asm.mixin.transformer.ClassInfo;
 
-/** One decision for the entire state graph, before the loader defines its owner. */
+/** Decisions are made at the definition boundary. A refused prerequisite is terminal. */
 final class Guard {
-    private final Map<String, String> required = new TreeMap<>();
+    private static final class Group {
+        final String id;
+        final List<Group> requires = new ArrayList<>();
+        final Map<String, String> outputs;
+        final Map<String, String> required;
+        String refusal;
+        boolean linked;
+
+        Group(DataInputStream in, Map<String, Group> prior) throws IOException {
+            id = in.readUTF();
+            for (int i = count(in, 64); i > 0; i--)
+                requires.add(Objects.requireNonNull(prior.get(in.readUTF())));
+            outputs = entries(in);
+            required = entries(in);
+            if (outputs.isEmpty() || !required.keySet().containsAll(outputs.keySet())) throw new IOException();
+            // The loader exposes one final definition at a time. Never install half a coupled group.
+            if (outputs.size() != 1) reject("non-atomic");
+        }
+
+        void reject(String reason) {
+            if (refusal == null && !linked) refusal = reason;
+        }
+    }
+
+    private static int count(DataInputStream in, int bound) throws IOException {
+        int n = in.readInt();
+        if (n < 0 || n > bound) throw new IOException();
+        return n;
+    }
+
+    private static Map<String, String> entries(DataInputStream in) throws IOException {
+        var entries = new TreeMap<String, String>();
+        for (int i = count(in, 256); i > 0; i--)
+            if (entries.put(in.readUTF(), in.readUTF()) != null) throw new IOException();
+        return entries;
+    }
+
+    private final Map<String, Group> owners = new HashMap<>();
     private final Set<String> libraries = new HashSet<>();
-    private final String output;
     final String backend;
-    final String owner;
-    private String refusal;
-    private boolean decided;
     private int accessBudget = 4 << 20;
     private int libraryBudget = 64 << 20;
 
     Guard() throws IOException {
         try (var in = new DataInputStream(Guard.class.getResourceAsStream("contract.bin"))) {
             backend = in.readUTF();
-            owner = in.readUTF();
-            output = in.readUTF();
-            int count = in.readInt();
-            if (count < 0 || count > 512) throw new IOException();
-            while (count-- > 0) libraries.add(in.readUTF());
-            int size = in.readInt();
-            if (size < 1 || size > 256) throw new IOException();
-            while (size-- > 0) required.put(in.readUTF(), in.readUTF());
-            if (!required.containsKey(owner) || in.read() != -1) throw new IOException();
+            for (int i = count(in, 512); i > 0; i--) libraries.add(in.readUTF());
+            var groups = new HashMap<String, Group>();
+            for (int i = count(in, 64); i > 0; i--) {
+                Group group = new Group(in, groups);
+                if (groups.put(group.id, group) != null) throw new IOException();
+                for (String name : group.outputs.keySet())
+                    if (owners.put(name, group) != null) throw new IOException();
+            }
+            if (owners.isEmpty() || in.read() != -1) throw new IOException();
         }
     }
 
-    void reject(String reason) {
-        if (refusal == null) refusal = reason;
+    boolean owns(String name) { return owners.containsKey(name); }
+
+    synchronized void reject(String reason) {
+        for (Group group : owners.values()) group.reject(reason);
     }
 
-    void targets(Collection<String> names, String reason) {
-        for (String name : names)
-            if (required.containsKey(name.replace('.', '/'))) reject(reason);
+    synchronized void targets(Collection<String> names, String reason) {
+        for (String target : names) {
+            String name = target.replace('.', '/');
+            for (Group group : owners.values())
+                if (group.required.containsKey(name)) group.reject(reason + ":" + name);
+        }
     }
 
     void access(Path path, boolean widener) throws IOException {
@@ -97,50 +135,53 @@ final class Guard {
         return node;
     }
 
-    private void verify(ClassNode target) throws Exception {
+    private void verify(Group group, ClassNode target) throws Exception {
         var loader = Thread.currentThread().getContextClassLoader();
-        for (var entry : required.entrySet()) {
+        for (var entry : group.required.entrySet()) {
             String name = entry.getKey();
             for (var mixin : Mixins.getMixinsForClass(name))
-                if (!mixin.getClassName().equals("axial.boundary.States")) reject("mixin");
+                if (!mixin.getClassName().equals("axial.boundary.Bindings")) group.reject("mixin:" + name);
             // ModLauncher does not call acceptTargets. Applied mixins alone omit pending helpers.
             if (backend.endsWith("forge")) {
                 var info = ClassInfo.fromCache(name);
                 if (info != null) {
                     var pending = ClassInfo.class.getDeclaredField("mixins");
-                    if (!pending.trySetAccessible()) reject("unverified-mixins");
-                    else if (!((Set<?>) pending.get(info)).isEmpty()) reject("mixin");
+                    if (!pending.trySetAccessible()) group.reject("unverified-mixins");
+                    else if (!((Set<?>) pending.get(info)).isEmpty()) group.reject("mixin:" + name);
                 }
             }
-            if (refusal != null) return;
+            if (group.refusal != null) return;
             var bytes = read(loader.getResourceAsStream(name + ".class"), entry.getValue());
             if (bytes == null) {
-                reject("input-drift");
+                group.reject("input-drift:" + name);
                 return;
             }
-            if (name.equals(owner) && !Arrays.equals(shape(target), shape(decode(bytes))))
-                reject("changed-owner");
+            if (name.equals(target.name) && !Arrays.equals(shape(target), shape(decode(bytes))))
+                group.reject("changed-owner");
         }
     }
 
     synchronized boolean apply(ClassNode target) {
-        if (decided) return false;
-        decided = true;
+        Group group = owners.get(target.name);
+        if (group == null || group.linked) return false;
         try {
-            if (refusal == null) verify(target);
-            if (refusal == null) {
-                byte[] bytes = read(Guard.class.getResourceAsStream("state.bin"), output);
+            for (Group prerequisite : group.requires)
+                if (!prerequisite.linked) group.reject("prerequisite:" + prerequisite.id);
+            if (group.refusal == null) verify(group, target);
+            if (group.refusal == null) {
+                var bytes = read(Guard.class.getResourceAsStream(target.name + ".bin"), group.outputs.get(target.name));
                 if (bytes == null) throw new IOException();
                 var linked = decode(bytes);
-                if (!target.name.equals(owner) || !linked.name.equals(owner) || linked.version != target.version)
-                    throw new IOException();
+                if (!linked.name.equals(target.name) || linked.version != target.version) throw new IOException();
+                target.fields = linked.fields;
                 target.methods = linked.methods;
+                group.linked = true;
             }
         } catch (Exception | LinkageError failure) {
-            reject("unverified-" + failure.getClass().getSimpleName());
+            group.reject("unverified-" + failure.getClass().getSimpleName());
         }
         if (Boolean.getBoolean("axial.diagnostics"))
-            System.err.println("Axial runtime state_construction " + (refusal == null ? "linked" : "yielded:" + refusal));
-        return refusal == null;
+            System.err.println("Axial runtime " + group.id + " " + (group.linked ? "linked" : "yielded:" + group.refusal));
+        return group.linked;
     }
 }

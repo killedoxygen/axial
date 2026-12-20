@@ -25,12 +25,18 @@ final class Contracts {
     record Edge(String from, String to, int opcode) {}
     record Capability(String id, List<String> requires, String adapterFamily, Set<String> ownedClasses,
                       Set<String> dependencyClasses, Map<String, Boundary> conflictContracts,
-                      Set<Edge> relationships, String status, Refusal refusalReason) {}
+                      Set<Edge> relationships, String status, Refusal refusalReason) {
+        Capability analyzed() {
+            return new Capability(id, requires, adapterFamily, ownedClasses, dependencyClasses,
+                conflictContracts, relationships, "analyzed", null);
+        }
+    }
 
     private static final int ACCESS = ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED | ACC_STATIC | ACC_ABSTRACT;
     final Inputs inputs;
     final Names names;
     final Map<String, Boundary> contracts = new TreeMap<>();
+    final Map<String, ClassNode> replacements = new TreeMap<>();
     final Set<String> owned = new TreeSet<>();
     final Set<Edge> relationships = new LinkedHashSet<>();
 
@@ -46,6 +52,14 @@ final class Contracts {
         if ((type.access & ~ACC_SUPER) != flags) throw new Refused(Reason.ACCESS, logical);
         owned.add(type.name);
         return type;
+    }
+
+    ClassNode replace(String logical) {
+        ClassNode base = type(logical);
+        if (base.version != inputs.java + 44 || base.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
+            throw new Refused(Reason.OWNERSHIP_CONFLICT, logical);
+        owned.add(base.name);
+        return replacements.computeIfAbsent(base.name, name -> inputs.definition(name).parse());
     }
 
     ClassNode type(String logical) { return physical(names.type(logical)); }

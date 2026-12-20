@@ -173,6 +173,13 @@ public final class TestCompiler {
         check(Compiler.run(inputs, rules, false, Map.of()).classes().isEmpty());
         check(Compiler.run(inputs, rules, true, Map.of("a/Helper", "modified")).classes().isEmpty());
         check(Compiler.run(inputs, rules, true, Map.of(MAIN, "modified")).classes().size() == 1);
+        var independent = new Family("separate", List.of(), OTHER.resolver(),
+            (i, adapter) -> Map.of(MAIN, type(MAIN, "")));
+        var combined = List.of(emitting, NEXT, independent);
+        check(Compiler.run(inputs, combined, true, Map.of()).classes().size() == 2);
+        var conflict = Compiler.run(inputs, combined, true, Map.of("a/Helper", "modified"));
+        check(conflict.classes().keySet().equals(Set.of(MAIN)));
+        check(conflict.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
         var partial = new Family("read", List.of(), ROOT.resolver(), (i, adapter) -> Map.of());
         invalid("INCOMPLETE_OWNERSHIP", () -> Compiler.run(inputs, List.of(partial), true, Map.of()));
         var wrong = new Family("read", List.of(), ROOT.resolver(),
@@ -192,7 +199,8 @@ public final class TestCompiler {
         System.out.println("Compiler checks passed: " + checks);
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) throws Throwable {
+        axial.runtime.TestPreparation.verify();
         new TestCompiler(Path.of(args[0])).test();
     }
 }

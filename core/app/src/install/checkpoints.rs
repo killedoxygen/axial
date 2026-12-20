@@ -32,6 +32,11 @@ pub fn open(
     .unwrap_or_default()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture(path: &Path) -> Option<Checkpoints> {
+    Store::open(path, || Some(1 << 30)).map(Checkpoints::new)
+}
+
 enum Command {
     Load([u8; 20], oneshot::Sender<Vec<u8>>),
     Publish([u8; 20], Vec<u8>),

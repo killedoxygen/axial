@@ -17,12 +17,12 @@ final class Indexed {
     }
 
     static State axial$create(Object owner, Factory factory, Property[] keys, Comparable<?>[] values,
-                              Codec codec, Map<Map<Property, Comparable<?>>, State> index) {
+                              Codec codec) {
         return (State) factory.create(owner, keys, values);
     }
 
     // States differing only on one axis share that axis's entire transition row.
-    static void axial$connect(List<State> states, Map<Map<Property, Comparable<?>>, State> index,
+    static void axial$connect(List<State> states, Property[] keys,
                                int[] stride, Comparable<?>[][] domains) {
         State[][][] rows = new State[states.size()][stride.length][];
         for (int i = 0; i < states.size(); i++) {

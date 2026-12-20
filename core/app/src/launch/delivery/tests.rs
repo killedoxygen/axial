@@ -28,9 +28,10 @@ fn fixture(root: &Path) -> (Build, VersionJson, Vec<String>, Value) {
     }))
     .unwrap();
     let manifest = json!({
-        "format":1, "compilerDigest":compiler.sha256, "namespace":"named", "javaTarget":21,
+        "format":2, "compilerDigest":compiler.sha256, "namespace":"named", "javaTarget":21,
         "inputs":{"client": signed.sha256, "patches":[], "libraries":[library.sha256],"official":null,"mappings":null},
-        "emitted":{"test/State":{"owner":"state_construction"}}
+        "capabilities":[{"id":"state_construction","status":"resolved","requires":[],"ownedClasses":["test/State"]}],
+        "emitted":{"test/State":{"owner":"state_construction","sha256":sha(b"state"),"length":5}}
     });
     let build = Build {
         backend: Backend::Vanilla,
@@ -195,4 +196,29 @@ fn manifest_is_bound_to_the_compiler_and_every_input() {
         *changed.pointer_mut(field).unwrap() = json!("different");
         assert!(build.verify_manifest(&changed).is_err(), "{field}");
     }
+}
+
+#[test]
+fn validates_each_active_owner_and_its_prerequisites() {
+    let dir = tempfile::tempdir().unwrap();
+    let (build, _, _, mut manifest) = fixture(&dir.path().canonicalize().unwrap());
+    manifest["capabilities"].as_array_mut().unwrap().push(json!({
+        "id":"dependent","requires":["state_construction"],"status":"resolved","ownedClasses":["test/Other"]
+    }));
+    assert!(build.verify_manifest(&manifest).is_err());
+    manifest["emitted"]["test/Other"] =
+        json!({"owner":"dependent","sha256":sha(b"class"),"length":5});
+    manifest["emitted"]["axial/runtime/Input"] =
+        json!({"owner":"runtime","sha256":sha(b"input"),"length":5});
+    build.verify_manifest(&manifest).unwrap();
+    manifest["capabilities"][0]["status"] = json!("refused");
+    manifest["emitted"]
+        .as_object_mut()
+        .unwrap()
+        .remove("test/State");
+    assert!(build.verify_manifest(&manifest).is_err());
+    manifest["capabilities"][1]["requires"] = json!([]);
+    build.verify_manifest(&manifest).unwrap();
+    manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("dependent");
+    assert!(build.verify_manifest(&manifest).is_err());
 }

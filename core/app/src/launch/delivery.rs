@@ -15,6 +15,7 @@ use std::{
 };
 
 mod compiler;
+pub mod preparation;
 pub use compiler::Build;
 
 const MAX_JAR: u64 = 96 << 20;
@@ -89,6 +90,7 @@ pub struct Prepared {
     java: u32,
     classpath: Vec<String>,
     inputs: Revisions,
+    cache: bool,
     record: Input,
     artifact: Input,
 }
@@ -99,6 +101,7 @@ pub struct Selection {
     inputs: Revisions,
     record: ManagedLibraryFile,
     artifact: ManagedLibraryFile,
+    snapshot: Option<[u8; 20]>,
     digest: [u8; 32],
     original: String,
     classpath: usize,
@@ -160,6 +163,16 @@ impl Prepared {
             operation: op.clone(),
             inputs: self.inputs.clone(),
             original: original.clone(),
+            snapshot: if self.cache {
+                Some(
+                    hex::decode(self.record.sha256.get(..40)?)
+                        .ok()?
+                        .try_into()
+                        .ok()?,
+                )
+            } else {
+                None
+            },
             record: self.record.open(op, root, MAX_RECORD).ok()?,
             artifact: self.artifact.open(op, root, MAX_JAR).ok()?,
             digest: hex::decode(&self.artifact.sha256).ok()?.try_into().ok()?,

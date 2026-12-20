@@ -20,6 +20,9 @@ final class StateLink {
     private static final String FROZEN = "com/google/common/collect/ImmutableList";
     private static final String IMMUTABLE = "com/google/common/collect/ImmutableMap";
     private static final String IDENTITY = "it/unimi/dsi/fastutil/objects/Reference2ObjectArrayMap";
+    private static final String GRID = "com/google/common/collect/ArrayTable";
+    private static final String TABLE = "com/google/common/collect/Table";
+    private static final String BUILDER = IMMUTABLE + "$Builder";
     private static final String DFU = "com/mojang/serialization/";
     private static final String CODEC = DFU + "MapCodec";
     private static final String OBJECT = "Ljava/lang/Object;", MAP = "Ljava/util/Map;";
@@ -47,7 +50,6 @@ final class StateLink {
         c.calls(DEFINITION, ctor, SORTED, sort);
         c.method(FROZEN, "copyOf", PUBLIC | STATIC, "(Ljava/util/Collection;)" + ref(FROZEN));
         c.type(CODEC);
-        c.type(DEFINITION + "$Builder");
         c.method(DEFINITION, "appendPropertyCodec", ACC_PRIVATE | STATIC,
             "(" + ref(CODEC) + "Ljava/util/function/Supplier;Ljava/lang/String;" + ref(PROPERTY) + ")" + ref(CODEC));
 
@@ -77,32 +79,32 @@ final class StateLink {
         } else {
             c.field(HOLDER, "values", FINAL, ref(identity ? IDENTITY : IMMUTABLE));
             var neighbors = c.field(HOLDER, "neighbours", ACC_PRIVATE, "Lcom/google/common/collect/Table;");
+            c.method(HOLDER, "getValues", PUBLIC, "()" + (identity ? MAP : ref(IMMUTABLE)));
             var populate = c.method(HOLDER, "populateNeighbours", PUBLIC, "(" + MAP + ")V");
             c.writes(HOLDER, populate, neighbors);
             c.type(DFU + "MapDecoder");
             c.type(DFU + "MapEncoder");
             if (identity) c.method(IDENTITY, "<init>", PUBLIC, "(I)V");
-            else c.method(IMMUTABLE, "copyOf", PUBLIC | STATIC, "(" + MAP + ")" + ref(IMMUTABLE));
+            else {
+                c.method(IMMUTABLE, "builderWithExpectedSize", PUBLIC | STATIC, "(I)" + ref(BUILDER));
+                c.method(BUILDER, "put", PUBLIC, "(" + OBJECT + OBJECT + ")" + ref(BUILDER));
+                c.method(BUILDER, "build", PUBLIC, "()" + ref(IMMUTABLE));
+            }
+            c.method(GRID, "create", PUBLIC | STATIC, "(Ljava/lang/Iterable;Ljava/lang/Iterable;)" + ref(GRID));
+            c.method(GRID, "create", PUBLIC | STATIC, "(" + ref(TABLE) + ")" + ref(GRID));
+            c.method(GRID, "set", PUBLIC, "(II" + OBJECT + ")" + OBJECT);
+            c.method(TABLE, "get", PUBLIC | ACC_ABSTRACT, "(" + OBJECT + OBJECT + ")" + OBJECT);
             c.method(DFU + "Encoder", "empty", PUBLIC | STATIC, "()" + ref(DFU + "MapEncoder"));
             c.method(DFU + "Decoder", "unit", PUBLIC | STATIC, "(Ljava/util/function/Supplier;)" + ref(DFU + "MapDecoder"));
             c.method(CODEC, "of", PUBLIC | STATIC, "(" + ref(DFU + "MapEncoder") + ref(DFU + "MapDecoder") + ")" + ref(CODEC));
         }
-        String base = BASE + "BlockBehaviour$BlockStateBase", cache = base + "$Cache";
-        var init = c.method(base, "initCache", PUBLIC, "()V");
-        c.writes(base, init, c.field(base, "cache", indexed ? ACC_PRIVATE : ACC_PROTECTED, ref(cache)));
-        c.type("net/minecraft/world/phys/shapes/VoxelShape");
-        c.field(cache, "collisionShape", (indexed ? PUBLIC : ACC_PROTECTED) | ACC_FINAL,
-            "Lnet/minecraft/world/phys/shapes/VoxelShape;");
-        for (String kind : List.of("Boolean", "Integer", "Enum")) c.type(BASE + "properties/" + kind + "Property");
-        c.type(BASE + "BlockState");
-        c.type("net/minecraft/world/level/material/FluidState");
         return indexed ? "indexed" : identity ? "identity_table" : "value_table";
     }
 
     static Map<String, byte[]> emit(Inputs inputs, String adapter) throws IOException {
         boolean indexed = adapter.equals("indexed");
         ClassNode output = inputs.definition(inputs.names.type(DEFINITION)).parse();
-        var bindings = new TemplateNames(inputs.names, indexed);
+        var bindings = new TemplateNames(inputs.names, adapter);
         List<MethodNode> methods = bindings.methods(indexed ? List.of("Indexed", "StateSpace")
             : List.of("Tables", "StateSpace", adapter.equals("identity_table") ? "ByIdentity" : "ByValue"));
         MethodNode ctor = output.methods.stream().filter(m -> m.name.equals("<init>") &&
@@ -149,7 +151,7 @@ final class StateLink {
         final Names names;
         final Remapper logical;
 
-        TemplateNames(Names names, boolean indexed) {
+        TemplateNames(Names names, String adapter) {
             super(ASM9);
             this.names = names;
             logical = new Remapper(ASM9) {
@@ -159,11 +161,15 @@ final class StateLink {
                         case "Bindings", "Indexed", "Tables", "ByIdentity", "ByValue", "StateSpace" -> DEFINITION;
                         case "Factory" -> FACTORY;
                         case "Property" -> PROPERTY;
-                        case "Domain" -> indexed ? "java/util/List" : "java/util/Collection";
+                        case "Values" -> adapter.equals("identity_table") ? "java/util/Map" : IMMUTABLE;
+                        case "Domain" -> adapter.equals("indexed") ? "java/util/List" : "java/util/Collection";
                         case "State" -> HOLDER;
                         case "Sorted" -> SORTED;
                         case "Frozen" -> FROZEN;
                         case "Immutable" -> IMMUTABLE;
+                        case "Builder" -> BUILDER;
+                        case "Grid" -> GRID;
+                        case "Table" -> TABLE;
                         case "Identity" -> IDENTITY;
                         case "Codec" -> CODEC;
                         case "Encoder", "Decoder", "MapEncoder", "MapDecoder" -> DFU + type.substring(7);
@@ -171,6 +177,12 @@ final class StateLink {
                     };
                 }
             };
+        }
+
+        @Override public Object mapValue(Object value) {
+            if ("neighbours".equals(value)) return names.symbol(HOLDER, "neighbours", ref(TABLE)).name();
+            if ("populateNeighbours".equals(value)) return names.symbol(HOLDER, "populateNeighbours", "(" + MAP + ")V").name();
+            return super.mapValue(value);
         }
 
         @Override public String map(String type) { return names.type(logical.map(type)); }

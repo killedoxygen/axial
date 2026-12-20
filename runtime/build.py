@@ -92,9 +92,10 @@ def build(libs, test):
                 check=True,
             )
 
-        compile_sources("compiler", 17, classes, libs)
+        compile_sources("support", 17, classes, libs)
+        compile_sources("compiler", 17, classes, [*libs, str(classes)])
         compile_sources("link", 17, classes / "adapters", [*libs, *loader_apis()])
-        compile_sources("template", 17, classes / "templates", [tmp])
+        compile_sources("template", 17, classes / "templates", [str(classes)])
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
             archive.writestr(
@@ -152,6 +153,7 @@ if __name__ == "__main__":
             *ROOT.glob("compiler/*.java"),
             *ROOT.glob("template/*.java"),
             *ROOT.glob("link/*.java"),
+            *ROOT.glob("support/*.java"),
         ]
         if not jar.exists() or any(
             p.stat().st_mtime_ns > jar.stat().st_mtime_ns for p in sources

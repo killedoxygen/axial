@@ -19,14 +19,13 @@ final class StateSpace {
         }
 
         List<State> states = new ArrayList<>(size);
-        Map<Map<Property, Comparable<?>>, State> index = new HashMap<>();
         for (int i = 0; i < size; i++) {
             Comparable<?>[] values = new Comparable<?>[keys.length];
             for (int d = 0; d < keys.length; d++)
                 values[d] = domains[d][i / stride[d] % domains[d].length];
-            states.add(Bindings.axial$create(owner, factory, keys, values, codec, index));
+            states.add(Bindings.axial$create(owner, factory, keys, values, codec));
         }
-        Bindings.axial$connect(states, index, stride, domains);
+        Bindings.axial$connect(states, keys, stride, domains);
         return Frozen.copyOf(states);
     }
 }

@@ -138,7 +138,7 @@ impl Build {
             .map(|f| &f.sha256)
             .collect();
         let output = manifest["emitted"].as_object().ok_or_else(refused)?;
-        if manifest["format"] != 1
+        if manifest["format"] != 2
             || manifest["javaTarget"] != q.java
             || manifest["namespace"] != q.namespace
             || manifest["compilerDigest"] != self.compiler.sha256
@@ -148,11 +148,55 @@ impl Build {
                     "libraries": libraries, "official": q.official.as_ref().map(|f| &f.sha256),
                     "mappings": q.mappings.as_ref().map(|f| &f.sha256)
                 })
-            || output.len() != 1
-            || output
-                .values()
-                .any(|entry| entry["owner"] != "state_construction")
+            || output.is_empty()
+            || output.len() > 256
         {
+            return Err(refused());
+        }
+        let mut active = std::collections::BTreeSet::new();
+        let mut owners = std::collections::BTreeMap::new();
+        for plan in manifest["capabilities"].as_array().ok_or_else(refused)? {
+            let id = plan["id"].as_str().ok_or_else(refused)?;
+            let classes = plan["ownedClasses"].as_array().ok_or_else(refused)?;
+            if plan["status"] != "resolved" || classes.is_empty() {
+                continue;
+            }
+            if plan["requires"]
+                .as_array()
+                .ok_or_else(refused)?
+                .iter()
+                .any(|dep| dep.as_str().is_none_or(|key| !active.contains(key)))
+                || id == "runtime"
+                || !active.insert(id)
+            {
+                return Err(refused());
+            }
+            for class in classes {
+                let name = class.as_str().ok_or_else(refused)?;
+                if name.starts_with("axial/") || owners.insert(name, id).is_some() {
+                    return Err(refused());
+                }
+            }
+        }
+        if owners.is_empty() {
+            return Err(refused());
+        }
+        for (name, entry) in output {
+            let owner = if name.starts_with("axial/runtime/") {
+                "runtime"
+            } else {
+                owners.remove(name.as_str()).ok_or_else(refused)?
+            };
+            if entry["owner"] != owner
+                || !matches!(entry["length"].as_u64(), Some(1..=8_388_608))
+                || entry["sha256"]
+                    .as_str()
+                    .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(refused());
+            }
+        }
+        if !owners.is_empty() {
             return Err(refused());
         }
         Ok(())
@@ -166,7 +210,14 @@ impl Build {
         version: &str,
         inputs: &Revisions,
         trusted: Option<[u8; 32]>,
-    ) -> io::Result<(Input, Input)> {
+    ) -> io::Result<(Input, Input, bool)> {
+        let cache = |manifest: &Value| {
+            manifest["emitted"].as_object().is_some_and(|classes| {
+                classes
+                    .values()
+                    .any(|entry| entry["owner"] == "preparation_cache")
+            })
+        };
         let output = |sha256: String, extension: &str| Input {
             path: root.join("compiled").join(format!("{sha256}.{extension}")),
             sha256,
@@ -190,7 +241,7 @@ impl Build {
                         .map_err(|_| refused())?;
                     let jar = output(hex::encode(hash), "jar");
                     if jar.open(op, root, MAX_JAR).is_ok() {
-                        return Ok((record, jar));
+                        return Ok((record, jar, cache(&saved["manifest"])));
                     }
                 }
             }
@@ -204,7 +255,7 @@ impl Build {
         }))?;
         unchanged(op, inputs)?;
         op.publish_compiled(jar, &record)?;
-        Ok((output(sha(&record), "json"), artifact))
+        Ok((output(sha(&record), "json"), artifact, cache(&manifest)))
     }
 
     pub fn prepare(
@@ -256,7 +307,7 @@ impl Build {
             revisions.push((input.relative(root)?, file.revision_observation()));
         }
         let inputs = revisions.into();
-        let (record, artifact) = self.outputs(op, root, java, &base.id, &inputs, trusted)?;
+        let (record, artifact, cache) = self.outputs(op, root, java, &base.id, &inputs, trusted)?;
         unchanged(op, &inputs)?;
         let classpath = q
             .libraries
@@ -270,6 +321,7 @@ impl Build {
             java: q.java,
             classpath,
             inputs,
+            cache,
             record,
             artifact,
         })

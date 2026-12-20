@@ -2,6 +2,8 @@ package axial;
 
 import java.io.IOException;
 import java.util.*;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.tree.*;
 import java.util.function.Function;
 import static org.objectweb.asm.Opcodes.*;
 
@@ -36,8 +38,23 @@ final class Families {
 
     static final List<Family> ALL = List.of(
         new Family("entry_bootstrap", List.of(), Families::entry),
+        new Family("initial_reload", List.of(), InitialReload::resolve),
         new Family("state_construction", List.of(), StateLink::resolve, StateLink::emit),
-        new Family("resources_and_models", List.of("entry_bootstrap"), Families::resources),
+        new Family("resources_and_models", List.of(), Families::resources),
+        new Family("preparation_cache", List.of(), Recipes::reload),
+        new Family("pack_paths", List.of(), Recipes::paths),
+        new Family("resource_readers", List.of(), Resources::reader),
+        new Family("archive_index", List.of(), Resources::archives),
+        new Family("texture_io", List.of(), Resources::textures),
+        new Family("cutout_coverage", List.of(), Resources::cutout),
+        new Family("glyph_warmup", List.of(), Resources::fonts),
+        new Family("unihex", List.of(), Resources::glyphs),
+        new Family("model_recipes", List.of("resource_readers", "pack_paths", "preparation_cache"), Recipes::models),
+        new Family("multipart_predicates", List.of(), Models::multipart),
+        new Family("face_winding", List.of("preparation_cache"), Recipes::winding),
+        new Family("model_roots", List.of(), Models::roots),
+        new Family("parent_chains", List.of(), Models::parents),
+        new Family("culled_faces", List.of(), Models::faces),
         new Family("palette_storage", List.of(), Families::palettes),
         new Family("collision_queries", List.of(), Families::collisions)
     );
@@ -45,24 +62,35 @@ final class Families {
     static String ref(String name) { return "L" + name + ";"; }
 
     private static String entry(Contracts c) {
-        String main = CLIENT + "main/Main", client = CLIENT + "Minecraft", boot = MC + "server/Bootstrap";
-        c.owner(main);
-        c.owner(boot);
+        String main = CLIENT + "main/Main", boot = MC + "server/Bootstrap";
         c.hierarchy(main, "java/lang/Object");
-        c.hierarchy(boot, "java/lang/Object");
         var entry = c.method(main, "main", PUBLIC | STATIC, "([Ljava/lang/String;)V");
-        var bootstrap = c.method(boot, "bootStrap", PUBLIC | STATIC, "()V");
-        c.calls(main, entry, boot, bootstrap);
-        c.method(client, "<init>", PUBLIC, "(" + ref(CLIENT + "main/GameConfig") + ")V");
-        c.method(client, "run", PUBLIC, "()V");
-        c.method(client, "reloadResourcePacks", PUBLIC, "()" + FUTURE);
-        c.method(RELOAD + "ReloadableResourceManager", "createReload", PUBLIC,
-            "(" + EXEC + EXEC + FUTURE + "Ljava/util/List;)" + ref(RELOAD + "ReloadInstance"));
-        String util = c.inputs.definition(c.names.type(UTIL + "Util")) == null ? MC + "Util" : UTIL + "Util";
-        var executor = c.method(util, "backgroundExecutor", PUBLIC | STATIC, "()" + CONCURRENT + "ExecutorService;",
-            "()" + ref(MC + "TracingExecutor"));
-        c.method(UTIL + "datafix/DataFixers", "getDataFixer", PUBLIC | STATIC, "()Lcom/mojang/datafixers/DataFixer;");
-        return executor.descriptor().endsWith("ExecutorService;") ? "executor_service" : "tracing_executor";
+        c.calls(main, entry, boot, c.method(boot, "bootStrap", PUBLIC | STATIC, "()V"));
+        String nativeBoot = "com/mojang/blaze3d/platform/NativeLibrariesBootstrap";
+        var load = c.method(nativeBoot, "loadLibraries", PUBLIC | STATIC, "()V");
+        c.calls(main, entry, nativeBoot, load);
+        String types = UTIL + "datafix/DataFixTypes";
+        var field = c.field(types, "TYPES_FOR_LEVEL_LIST", PUBLIC | STATIC | ACC_FINAL, "Ljava/util/Set;");
+        c.reads(main, entry, types, field);
+        String fixers = UTIL + "datafix/DataFixers";
+        c.calls(main, entry, fixers, c.method(fixers, "optimize", PUBLIC | STATIC, "(Ljava/util/Set;)" + FUTURE));
+        var code = Resources.method(c.replace(main), entry).instructions;
+        int stage = 0;
+        for (var node : code.toArray()) {
+            if (node instanceof MethodInsnNode call && call.owner.equals(nativeBoot)
+                    && call.name.equals(load.name()) && call.desc.equals(load.descriptor())) {
+                Resources.expect(stage++ == 0, main);
+                code.insertBefore(call, new LdcInsnNode(new Handle(
+                    H_INVOKESTATIC, call.owner, call.name, call.desc, false)));
+                code.set(call, Resources.helper("Startup", "load", "(" + Resources.HANDLE + ")V"));
+            }
+            if (node instanceof FieldInsnNode f && f.owner.equals(types) && f.name.equals(field.name())) {
+                Resources.expect(stage++ == 1, main);
+                code.insertBefore(f, Resources.helper("Startup", "check", "()V"));
+            }
+        }
+        Resources.expect(stage == 2, main);
+        return "native_overlap";
     }
 
     private static String resources(Contracts c) {
@@ -72,7 +100,7 @@ final class Families {
         String barrier = ref(listener + "$PreparationBarrier");
         String profiler = ref(UTIL + "profiling/ProfilerFiller");
         String image = "[Lcom/mojang/blaze3d/platform/NativeImage;";
-        for (String owner : List.of(manager, bakery, mip, font)) c.owner(owner);
+        for (String owner : List.of(manager, bakery, mip, font)) c.type(owner);
         c.hierarchy(bakery, "java/lang/Object");
         c.hierarchy(mip, "java/lang/Object");
         c.hierarchy(font, "java/lang/Object", "com/mojang/blaze3d/font/GlyphProvider");

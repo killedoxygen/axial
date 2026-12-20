@@ -17,7 +17,7 @@ public final class Knot implements IMixinConfigPlugin {
     public String getRefMapperConfig() { return null; }
     public List<String> getMixins() { return List.of(); }
     public boolean shouldApplyMixin(String target, String mixin) {
-        return guard != null && target.replace('.', '/').equals(guard.owner);
+        return guard != null && guard.owns(target.replace('.', '/'));
     }
 
     public void acceptTargets(Set<String> own, Set<String> others) {
@@ -25,6 +25,15 @@ public final class Knot implements IMixinConfigPlugin {
     }
 
     public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+        checkAccess();
+        guard.apply(node);
+    }
+
+    private boolean checked;
+
+    private synchronized void checkAccess() {
+        if (checked) return;
+        checked = true;
         try {
             if (guard.backend.equals("fabric")) {
                 var api = Class.forName("net.fabricmc.loader.impl.FabricLoaderImpl");
@@ -45,7 +54,6 @@ public final class Knot implements IMixinConfigPlugin {
         } catch (Exception | LinkageError failure) {
             guard.reject("unverified-access");
         }
-        guard.apply(node);
     }
 
     public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}

@@ -1,0 +1,132 @@
+package axial.runtime;
+
+import java.io.*;
+import java.lang.invoke.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class TestPreparation {
+    private static Preparation read(byte[] wire) throws IOException {
+        return Preparation.receive(new DataInputStream(new ByteArrayInputStream(wire)), wire.length);
+    }
+
+    private static void exchange() throws IOException {
+        var key = new Preparation.Key(Preparation.Kind.FONT, new byte[]{1, 2});
+        var cache = new Preparation();
+        byte[] glyph = {1, 2, 3};
+        cache.put(key, glyph);
+        byte[] wire = cache.encode();
+        var copy = read(wire);
+        assert Arrays.equals(copy.get(key), glyph);
+        assert copy.encode().length == 0;
+        assert copy.get(new Preparation.Key(Preparation.Kind.PACK, new byte[]{1, 2})) == null;
+        assert copy.get(new Preparation.Key(Preparation.Kind.FONT, new byte[]{2, 1})) == null;
+        for (int i = 0; i < wire.length; i++) {
+            byte[] damaged = wire.clone();
+            damaged[i] ^= 1;
+            byte[] result = read(damaged).get(key);
+            assert result == null || Arrays.equals(result, glyph);
+            assert read(Arrays.copyOf(wire, i)).get(key) == null;
+        }
+        byte[] tooLarge = new byte[Preparation.LIMIT];
+        copy.replace(key, tooLarge);
+        assert Arrays.equals(copy.get(key), glyph);
+    }
+
+    private static byte[] parse(String hex) {
+        byte[] bytes = hex.getBytes(StandardCharsets.US_ASCII);
+        return Glyphs.parse(bytes, bytes.length);
+    }
+
+    private static void glyphs() {
+        for (int i = 0; i < 256; i++)
+            assert Resources.digit((byte)i) == "0123456789ABCDEF".indexOf(i);
+        for (int n : new int[]{16, 32, 48, 64}) {
+            String row = "10FFFF:" + "AD".repeat(n);
+            byte[] glyph = parse(row + "\n");
+            assert glyph != null && Glyphs.valid(glyph) && glyph.length == n + 4;
+            assert !Glyphs.valid(Arrays.copyOf(glyph, glyph.length - 1));
+            assert parse(row) == null && parse(row + "0\n") == null;
+        }
+        for (String code : List.of("A", "XYZ1", "00aa", "110000", "0000001"))
+            assert parse(code + ":" + "03".repeat(16) + "\n") == null;
+    }
+
+    private static void masks() throws IOException {
+        var random = new Random(42);
+        int[] pixels = new int[32 * 33], queue = new int[pixels.length];
+        for (int i = 0; i < pixels.length; i++)
+            pixels[i] = random.nextBoolean() ? 0 : random.nextInt() | 0xff000000;
+        Preparation.active = new Preparation();
+        int seeds = Resources.propagate(pixels.clone(), 32, queue);
+        var cache = read(Preparation.active.encode());
+        // The visibility mask is shared. Every colour comes from the current input.
+        for (int i = 0; i < pixels.length; i++) pixels[i] ^= 0xabcdef;
+        int[] fresh = pixels.clone(), cached = pixels.clone();
+        Preparation.active = null;
+        assert Resources.propagate(fresh, 32, queue) == seeds;
+        Preparation.active = cache;
+        assert Resources.propagate(cached, 32, queue) == seeds;
+        assert cache.encode().length == 0 && Arrays.equals(cached, fresh);
+        for (int i = seeds; i < pixels.length; i++) assert pixels[queue[i]] >>> 24 == 0;
+        Preparation.active = null;
+        assert Winding.rectangle(0, 1, 3) >= 0;
+        assert Winding.rectangle(0, 1, 2) < 0;
+        assert Winding.extent(Float.NaN, 1, 2, 3) < 0;
+        assert ModelRecipe.decode(new byte[]{'o', 0, 1}) == null;
+    }
+
+    private static void readers() throws Throwable {
+        // The resource name alone cannot authorize a recipe. A freshly opened
+        // override must reach the original parser with its own reader intact.
+        var cache = new Preparation();
+        Preparation.active = cache;
+        var source = new StringReader("override");
+        var parser = MethodHandles.dropArguments(MethodHandles.identity(Reader.class), 0, Object.class);
+        parser = MethodHandles.dropArguments(parser, 2, Class.class);
+        assert ModelRecipe.read(null, source, String.class, parser) == source;
+        assert source.read() == 'o';
+        Preparation.active = null;
+    }
+
+    private static void providers() throws Throwable {
+        var eager = List.of(1, 2, 3);
+        assert Resources.eager(eager, null, Integer.class, Byte.class, Long.class, Double.class);
+        assert !Resources.eager(List.of(1, "custom"), null, Integer.class, Byte.class, Long.class, Double.class);
+    }
+
+    private static void failNative() throws IOException { throw new IOException("native"); }
+
+    private static void overlap() throws Throwable {
+        var fail = MethodHandles.lookup().findStatic(TestPreparation.class, "failNative", MethodType.methodType(void.class));
+        var joined = new AtomicBoolean();
+        try {
+            Startup.overlap(fail, () -> {
+                joined.set(true);
+                throw new IllegalStateException();
+            });
+            throw new AssertionError();
+        } catch (IOException expected) {
+            assert joined.get() && expected.getMessage().equals("native");
+        }
+        Startup.check();
+        Startup.overlap(MethodHandles.empty(MethodType.methodType(void.class)), () -> { throw new EOFException(); });
+        try {
+            Startup.check();
+            throw new AssertionError();
+        } catch (EOFException expected) {
+            Startup.check();
+        }
+    }
+
+    public static void verify() throws Throwable {
+        exchange();
+        glyphs();
+        masks();
+        readers();
+        providers();
+        overlap();
+        System.out.println("Preparation checks passed");
+    }
+}

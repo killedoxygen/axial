@@ -1,6 +1,6 @@
 //! Offline acceptance driver for a disposable, managed test library.
 //! The parent supplies fixture JVM arguments and owns the game process group.
-use axial_app::launch::delivery::{self, Build};
+use axial_app::launch::delivery::{self, Build, preparation};
 use axial_minecraft::{VersionJson, managed_path::ManagedLibraryTestAuthority};
 use serde::Deserialize;
 use std::{io, path::PathBuf, process::Command};
@@ -65,7 +65,29 @@ fn main() -> io::Result<()> {
     let cp = args.iter().position(|v| v == "-cp").unwrap() + 1;
     args[cp].push(if cfg!(windows) { ';' } else { ':' });
     args[cp].push_str(&std::env::var("TEST_DRIVER").expect("observer path"));
+    if let Some(cache) = std::env::var_os("TEST_PREPARATION") {
+        let checkpoints = axial_app::install::checkpoints::fixture(std::path::Path::new(&cache))
+            .ok_or_else(|| io::Error::other("fixture cache"))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return runtime.block_on(async {
+            let exchange = candidate
+                .as_ref()
+                .and_then(|s| preparation::Exchange::open(s, &checkpoints));
+            let mut game = tokio::process::Command::new(fixture.java);
+            game.args(args);
+            preparation::configure(&mut game, exchange.as_ref());
+            let mut child = game.spawn()?;
+            if preparation::during(exchange, child.wait()).await?.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("game failed"))
+            }
+        });
+    }
     let mut game = Command::new(fixture.java);
+    game.env_remove("AXIAL_PREPARATION");
     game.args(args);
     #[cfg(unix)]
     {

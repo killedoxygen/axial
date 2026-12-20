@@ -14,12 +14,10 @@ import static org.objectweb.asm.Opcodes.*;
 /** No filesystem writes. The parent owns publication and revalidation of the framed result. */
 final class Delivery {
     static void send(String backend, Inputs.Request request, Compiler.Result result, byte[] manifest) throws Exception {
-        var plan = result.manifest().capabilities().stream().filter(c -> c.id().equals("state_construction"))
-            .findFirst().orElseThrow();
-        if (plan.refusalReason() != null || result.classes().size() != 1) throw new IOException("UNAVAILABLE");
+        if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
         byte[] jar = switch (backend) {
             case "vanilla" -> compose(request, result);
-            case "fabric", "quilt", "forge", "neoforge" -> companion(backend, plan, result, manifest);
+            case "fabric", "quilt", "forge", "neoforge" -> companion(backend, result, manifest);
             default -> throw new IOException("UNKNOWN_LOADER");
         };
         var out = new DataOutputStream(System.out);
@@ -47,7 +45,7 @@ final class Delivery {
         }
         if (!Inputs.digest(source).equals(request.client().sha256())) throw new IOException("DIGEST_MISMATCH");
         var bytes = new ByteArrayOutputStream();
-        var remaining = new HashSet<>(result.classes().keySet());
+        var remaining = new TreeSet<>(result.classes().keySet());
         int count = 0;
         java.security.CodeSigner[] signers = null;
         try (var input = new JarInputStream(new ByteArrayInputStream(source), true);
@@ -76,8 +74,13 @@ final class Delivery {
                 }
                 write(zip, name, data);
             }
+            for (String name : remaining) {
+                if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
+                write(zip, name + ".class", result.classes().get(name));
+                count++;
+            }
         }
-        if (!remaining.isEmpty() || count == 0) throw new IOException("MISSING_OUTPUT");
+        if (count == 0) throw new IOException("MISSING_OUTPUT");
         byte[] jar = bytes.toByteArray();
         try (var verify = new ZipInputStream(new ByteArrayInputStream(jar))) {
             for (ZipEntry e; (e = verify.getNextEntry()) != null;) {
@@ -92,31 +95,46 @@ final class Delivery {
         return jar;
     }
 
-    private static byte[] companion(String backend, Contracts.Capability plan, Compiler.Result result,
+    private static byte[] companion(String backend, Compiler.Result result,
                                     byte[] manifest) throws IOException {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
-        String owner = plan.ownedClasses().iterator().next();
+        var plans = result.manifest().capabilities().stream()
+            .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
+                && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", knot ? "Knot" : "LaunchPlugin")) {
+        for (String type : List.of("Guard", "Guard$Group", knot ? "Knot" : "LaunchPlugin")) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());
             }
         }
         content.put("axial/link/manifest.json", manifest);
-        content.put("axial/link/state.bin", result.classes().get(owner));
+        for (var entry : result.classes().entrySet()) {
+            String name = entry.getKey();
+            content.put(name.startsWith("axial/runtime/") ? name + ".class" : "axial/link/" + name + ".bin",
+                entry.getValue());
+        }
         var contract = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(contract)) {
             out.writeUTF(backend);
-            out.writeUTF(owner);
-            out.writeUTF(result.manifest().emitted().get(owner).sha256());
             var libraries = result.manifest().inputs().libraries();
             out.writeInt(libraries.size());
             for (String library : libraries) out.writeUTF(library);
-            out.writeInt(plan.conflictContracts().size());
-            for (var entry : plan.conflictContracts().entrySet()) {
-                out.writeUTF(entry.getKey());
-                out.writeUTF(entry.getValue().sha256());
+            out.writeInt(plans.size());
+            for (var plan : plans) {
+                out.writeUTF(plan.id());
+                out.writeInt(plan.requires().size());
+                for (String id : plan.requires()) out.writeUTF(id);
+                out.writeInt(plan.ownedClasses().size());
+                for (String owner : plan.ownedClasses()) {
+                    out.writeUTF(owner);
+                    out.writeUTF(result.manifest().emitted().get(owner).sha256());
+                }
+                out.writeInt(plan.conflictContracts().size());
+                for (var entry : plan.conflictContracts().entrySet()) {
+                    out.writeUTF(entry.getKey());
+                    out.writeUTF(entry.getValue().sha256());
+                }
             }
         }
         content.put("axial/link/contract.bin", contract.toByteArray());
@@ -126,18 +144,19 @@ final class Delivery {
                 """.getBytes(StandardCharsets.UTF_8));
             content.put("axial.mixins.json", """
                 {"required":false,"minVersion":"0.8","package":"axial.boundary","plugin":"axial.link.Knot",
-                 "compatibilityLevel":"JAVA_17","mixins":["States"]}
+                 "compatibilityLevel":"JAVA_17","mixins":["Bindings"]}
                 """.getBytes(StandardCharsets.UTF_8));
             var writer = new ClassWriter(0);
-            writer.visit(V17, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/States", null, "java/lang/Object", null);
+            writer.visit(V17, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/Bindings", null, "java/lang/Object", null);
             var mixin = writer.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false);
             var targets = mixin.visitArray("value");
-            targets.visit(null, Type.getObjectType(owner));
+            for (var plan : plans)
+                for (String owner : plan.ownedClasses()) targets.visit(null, Type.getObjectType(owner));
             targets.visitEnd();
             mixin.visit("remap", false);
             mixin.visitEnd();
             writer.visitEnd();
-            content.put("axial/boundary/States.class", writer.toByteArray());
+            content.put("axial/boundary/Bindings.class", writer.toByteArray());
         } else {
             content.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nAutomatic-Module-Name: axial.runtime\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             content.put("META-INF/services/cpw.mods.modlauncher.serviceapi.ILaunchPluginService",
