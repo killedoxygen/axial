@@ -29,9 +29,16 @@ final class Delivery {
         out.flush();
     }
 
-    private static void write(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
+    private static void write(ZipOutputStream zip, String name, byte[] bytes, boolean stored) throws IOException {
         var entry = new ZipEntry(name);
         entry.setTimeLocal(LocalDateTime.of(2000, 1, 1, 0, 0));
+        if (stored) {
+            var crc = new CRC32();
+            crc.update(bytes);
+            entry.setMethod(ZipEntry.STORED);
+            entry.setSize(bytes.length);
+            entry.setCrc(crc.getValue());
+        }
         zip.putNextEntry(entry);
         zip.write(bytes);
         zip.closeEntry();
@@ -59,7 +66,7 @@ final class Delivery {
             clean.getMainAttributes().putAll(attributes);
             var header = new ByteArrayOutputStream();
             clean.write(header);
-            write(zip, JarFile.MANIFEST_NAME, header.toByteArray());
+            write(zip, JarFile.MANIFEST_NAME, header.toByteArray(), false);
             for (JarEntry e; (e = input.getNextJarEntry()) != null;) {
                 String name = e.getName();
                 byte[] data = input.readAllBytes();
@@ -72,11 +79,11 @@ final class Delivery {
                     String owner = name.substring(0, name.length() - 6);
                     if (remaining.remove(owner)) data = result.classes().get(owner);
                 }
-                write(zip, name, data);
+                write(zip, name, data, name.endsWith(".class"));
             }
             for (String name : remaining) {
                 if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
-                write(zip, name + ".class", result.classes().get(name));
+                write(zip, name + ".class", result.classes().get(name), true);
                 count++;
             }
         }
@@ -177,7 +184,7 @@ final class Delivery {
         }
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes)) {
-            for (var entry : content.entrySet()) write(zip, entry.getKey(), entry.getValue());
+            for (var entry : content.entrySet()) write(zip, entry.getKey(), entry.getValue(), false);
         }
         return bytes.toByteArray();
     }
