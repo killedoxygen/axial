@@ -365,7 +365,6 @@ impl PhysicalWorkOwner {
         ledger.count += 1;
         ledger.reserved_mib = total_mib;
         ledger.revision = revision;
-        let revision = ledger.revision;
         drop(ledger);
         self.inner.activity_changed.send_replace(revision);
         Ok(ActivityLease {
