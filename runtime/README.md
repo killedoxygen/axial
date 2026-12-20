@@ -1,6 +1,6 @@
 # Offline compatibility compiler
 
-The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. See [launcher qualification](../docs/RUNTIME.md#m6-launcher-qualification) for tested targets and release blockers.
+The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. See [launcher qualification](../docs/RUNTIME.md#m6-launcher-qualification) for tested targets and remaining limits.
 
 ## Build and test
 
@@ -83,6 +83,8 @@ The compiler resolves prerequisites before delivery. The [guard](link/Guard.java
 The [member check](link/Members.java) compares each changed method and its same-owner helpers against the compiler input before making any change. Widened visibility, removed final flags and unrelated injected code survive. Incompatible layouts, changed bodies in that dependency set or a collision with a generated member decline the replacement.
 
 For dependencies the [conflict check](link/Conflicts.java) compares the compiler's required members with pending and applied Mixin targets in the loader namespace. Unknown selectors, opaque plugins and unreadable targets cause that capability to yield. Enable `-Daxial.diagnostics=true` to see the decision for each encountered owner.
+
+Conflict checks read declarations and Mixin annotations. Only the merge needs full method bodies and expanded frames. The guard keeps up to eight verified inputs of at most 32 KiB each while another undecided group needs them. It reopens each resource and checks exact byte equality before reusing its digest and declarations. Access changes and Mixins are checked again at each definition. The last decision for an input releases it.
 
 ### Isolated delivery driver
 

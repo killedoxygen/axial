@@ -109,7 +109,8 @@ final class Delivery {
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", "Conflicts", "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
+        for (String type : List.of("Guard", "Guard$Group", "Guard$Input", "Conflicts",
+                "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());

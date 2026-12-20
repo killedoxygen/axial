@@ -68,6 +68,7 @@ final class Guard {
     }
 
     private final Map<String, Group> owners = new HashMap<>();
+    private final Map<String, Input> shared = new HashMap<>();
     private final Set<String> libraries = new HashSet<>();
     private final Set<String> announced = new HashSet<>();
     final String backend;
@@ -75,7 +76,11 @@ final class Guard {
     private int libraryBudget = 64 << 20;
 
     Guard() throws IOException {
-        try (var in = new DataInputStream(Guard.class.getResourceAsStream("contract.bin"))) {
+        this(Guard.class.getResourceAsStream("contract.bin"));
+    }
+
+    Guard(InputStream contract) throws IOException {
+        try (var in = new DataInputStream(contract)) {
             backend = in.readUTF();
             for (int i = count(in, 512); i > 0; i--) libraries.add(in.readUTF());
             var groups = new HashMap<String, Group>();
@@ -93,6 +98,7 @@ final class Guard {
 
     synchronized void reject(String reason) {
         for (Group group : owners.values()) group.reject(reason);
+        shared.clear();
     }
 
     synchronized void mixins(Set<String> names) {
@@ -120,7 +126,7 @@ final class Guard {
         }
     }
 
-    void access(Path path, boolean widener) throws IOException {
+    synchronized void access(Path path, boolean widener) throws IOException {
         try (var in = Files.newInputStream(path)) {
             byte[] data = in.readNBytes(accessBudget + 1);
             if ((accessBudget -= data.length) < 0) throw new IOException();
@@ -134,6 +140,8 @@ final class Guard {
                 if (!widener && backend.equals("neoforge") && words.length == 3) selector = words[2];
                 access(words[index].replace('.', '/'), selector, widener ? "access-widener" : "access-transformer");
             }
+        } finally {
+            releaseInputs();
         }
     }
 
@@ -149,13 +157,79 @@ final class Guard {
         }
     }
 
+    // Retain only the declarations used by Conflicts. A class can carry large
+    // annotation graphs and attributes even when method code is skipped.
+    static final class Input extends ClassVisitor {
+        final String digest;
+        final byte[] bytes;
+        private ClassNode header;
+
+        Input(String digest, byte[] bytes) {
+            super(Opcodes.ASM9);
+            this.digest = digest;
+            this.bytes = bytes;
+        }
+
+        ClassNode header() {
+            if (header != null) return header;
+            header = new ClassNode();
+            boolean retain = false;
+            try {
+                new ClassReader(bytes).accept(this, Conflicts.HEADERS);
+                retain = header.fields.size() + header.methods.size() + header.interfaces.size() <= 256;
+                return header;
+            } finally {
+                if (!retain) header = null;
+            }
+        }
+
+        @Override public void visit(int version, int access, String name, String signature, String parent, String[] interfaces) {
+            header.visit(version, access, name, null, parent, interfaces);
+        }
+
+        @Override public FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
+            header.visitField(access, name, desc, null, null);
+            return null;
+        }
+
+        @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+            header.visitMethod(access, name, desc, null, null);
+            return null;
+        }
+    }
+
     private static byte[] read(InputStream source, String expected) throws Exception {
-        if (source == null) return null;
-        try (source) {
-            byte[] data = source.readNBytes((8 << 20) + 1);
-            if (data.length > 8 << 20) return null;
-            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-            return expected.equals(digest) ? data : null;
+        byte[] data = source.readNBytes((8 << 20) + 1);
+        if (data.length > 8 << 20) return null;
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        return expected.equals(digest) ? data : null;
+    }
+
+    private boolean pending(String name, Group except) {
+        for (Group group : owners.values())
+            if (group != except && !group.linked && group.refusal == null && group.required.containsKey(name))
+                return true;
+        return false;
+    }
+
+    private void releaseInputs() {
+        shared.keySet().removeIf(name -> !pending(name, null));
+    }
+
+    private Input input(Group group, String name, String expected, ClassLoader loader) throws Exception {
+        try (var source = loader.getResourceAsStream(name + ".class")) {
+            if (source == null) return null;
+            var prior = shared.get(name);
+            // A loader can serve different bytes at the next definition boundary.
+            if (prior != null && prior.digest.equals(expected))
+                return Arrays.equals(prior.bytes, source.readNBytes(prior.bytes.length + 1)) ? prior : null;
+            byte[] bytes = read(source, expected);
+            if (bytes == null) return null;
+            if (bytes.length > (32 << 10) || shared.size() >= 8 || !pending(name, group))
+                return new Input(expected, bytes);
+            var input = new Input(expected, bytes.clone());
+            shared.put(name, input);
+            return input;
         }
     }
 
@@ -167,22 +241,22 @@ final class Guard {
 
     private ClassNode verify(Group group, ClassNode target) throws Exception {
         var loader = Thread.currentThread().getContextClassLoader();
-        ClassNode source = null;
+        Input source = null;
         for (var entry : group.required.entrySet()) {
             String name = entry.getKey();
-            byte[] bytes = read(loader.getResourceAsStream(name + ".class"), entry.getValue());
-            if (bytes == null) {
+            Input input = input(group, name, entry.getValue(), loader);
+            if (input == null) {
                 group.reject("input-drift:" + name);
                 return null;
             }
             if (name.equals(target.name)) {
-                source = decode(bytes);
+                source = input;
                 continue;
             }
             if (widened.contains(name) && !group.publicApi.contains(name)) {
                 var changed = new ClassNode();
-                new ClassReader(bytes).accept(tweak.apply(changed), ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-                if (Conflicts.widened(decode(bytes), changed, group.members.get(name))) {
+                new ClassReader(input.bytes).accept(tweak.apply(changed), Conflicts.HEADERS);
+                if (Conflicts.widened(input.header(), changed, group.members.get(name))) {
                     group.reject("access-widener:" + name);
                     return null;
                 }
@@ -197,11 +271,11 @@ final class Guard {
             }
             mixins.removeIf(m -> m.getClassName().equals("axial.boundary.Bindings"));
             if (mixins.isEmpty() && announced.contains(name)) group.reject("unknown-mixin:" + name);
-            if (!mixins.isEmpty() && Conflicts.any(mixins, decode(bytes), group.members.get(name)))
+            if (!mixins.isEmpty() && Conflicts.any(mixins, input.header(), group.members.get(name)))
                 group.reject("mixin:" + name);
             if (group.refusal != null) return null;
         }
-        return source;
+        return decode(source.bytes);
     }
 
     synchronized boolean apply(ClassNode target) {
@@ -210,7 +284,11 @@ final class Guard {
         try {
             ClassNode source = group.refused() ? null : verify(group, target);
             if (group.refusal == null) {
-                var bytes = read(Guard.class.getResourceAsStream(target.name + ".bin"), group.outputs.get(target.name));
+                byte[] bytes;
+                try (var stream = Guard.class.getResourceAsStream(target.name + ".bin")) {
+                    if (stream == null) throw new IOException();
+                    bytes = read(stream, group.outputs.get(target.name));
+                }
                 if (bytes == null) throw new IOException();
                 String reason = Members.merge(target, source, decode(bytes));
                 if (reason == null) group.linked = true;
@@ -218,6 +296,8 @@ final class Guard {
             }
         } catch (Exception | LinkageError failure) {
             group.reject("unverified-" + failure.getClass().getSimpleName());
+        } finally {
+            releaseInputs();
         }
         if (Boolean.getBoolean("axial.diagnostics"))
             System.err.println("Axial runtime " + group.id + " " + (group.linked ? "linked" : "yielded:" + group.refusal));

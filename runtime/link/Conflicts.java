@@ -2,6 +2,7 @@ package axial.link;
 
 import java.util.*;
 import java.util.function.UnaryOperator;
+import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.*;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import org.spongepowered.asm.mixin.refmap.IReferenceMapper;
@@ -9,6 +10,7 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** Only a fully resolved, disjoint edit can share a helper. Owners still require a live bytecode match. */
 final class Conflicts {
+    static final int HEADERS = ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES;
     private static final String MIXIN = "Lorg/spongepowered/asm/mixin/";
     private static final Set<String> INJECTIONS = Set.of("Inject", "Redirect", "ModifyArg", "ModifyArgs",
         "ModifyConstant", "ModifyVariable");
@@ -33,10 +35,19 @@ final class Conflicts {
             var get = config.getClass().getMethod("getReferenceMapper");
             if (!get.trySetAccessible()) return true;
             var mapper = (IReferenceMapper) get.invoke(config);
-            if (touches(mixin.getClassNode(0), source, members, key -> mapper.remap(mixin.getClassRef(), key)))
+            if (touches(header(mixin), source, members, key -> mapper.remap(mixin.getClassRef(), key)))
                 return true;
         }
         return false;
+    }
+
+    static ClassNode header(IMixinInfo mixin) {
+        try {
+            return mixin.getClassNode(HEADERS);
+        } catch (RuntimeException | LinkageError unsupported) {
+            // Some providers only accept the default reader mode.
+            return mixin.getClassNode(0);
+        }
     }
 
     private static List<AnnotationNode> annotations(List<AnnotationNode> visible, List<AnnotationNode> invisible) {
