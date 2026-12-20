@@ -45,6 +45,8 @@ pub trait CheckpointStore: Send + Sync {
 /// One bounded, disposable set of untrusted prefixes. Publication always
 /// uses the foreground install's own manifest, size and digest.
 pub struct DownloadDraft {
+    #[cfg(feature = "test-support")]
+    pub(super) test_endpoints: Option<super::InstallTestEndpoints>,
     limit: u64,
     buffers: Mutex<Buffers>,
 }
@@ -61,9 +63,17 @@ struct Buffers {
 impl DownloadDraft {
     pub fn new(limit: u64) -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            test_endpoints: None,
             buffers: Mutex::default(),
             limit: limit.min(isize::MAX as u64),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_test_endpoints(mut self, endpoints: Option<super::InstallTestEndpoints>) -> Self {
+        self.test_endpoints = endpoints;
+        self
     }
 
     pub fn buffered_bytes(&self) -> usize {

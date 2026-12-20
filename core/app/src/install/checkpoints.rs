@@ -340,13 +340,6 @@ fn serve(
 }
 
 #[cfg(test)]
-pub(crate) fn open_fixture(profile: &crate::profile::Profile) -> Checkpoints {
-    Checkpoints::new(
-        Store::open(&profile.root().join("downloads.sqlite"), || Some(u64::MAX)).unwrap(),
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use axial_minecraft::http::{Expected, loopback_client};

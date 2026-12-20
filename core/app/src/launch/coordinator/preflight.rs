@@ -318,22 +318,9 @@ impl LaunchCoordinator {
             let Ok(settings) = instance.settings.effective(&global) else {
                 return;
             };
-            let supports_bridge = |version: &axial_minecraft::VersionJson| {
-                crate::launch::integration::supports_bridge(
-                    &instance.minecraft_version,
-                    &instance.loader_key,
-                    version,
-                    &settings,
-                )
-            };
             let Some((required, eligible)) = coordinator
                 .installs
-                .warm_version(
-                    pin,
-                    &instance.version_id,
-                    &instance.minecraft_version,
-                    supports_bridge,
-                )
+                .warm_version(pin, &instance.version_id, &instance.minecraft_version)
                 .await
             else {
                 return;
@@ -367,7 +354,7 @@ impl LaunchCoordinator {
                                 &root,
                                 &environment,
                                 Some(retention),
-                                crate::install::vanilla::NativeUse::WarmBridge,
+                                crate::install::vanilla::NativeUse::Warm,
                             )
                             .await
                         {
@@ -854,10 +841,7 @@ impl LaunchCoordinator {
                             }
                         }
                         let target = &admitted.record().instance;
-                        let required = crate::launch::integration::java_for(
-                            &target.minecraft_version,
-                            version,
-                        );
+                        let required = version.java_for(&target.minecraft_version);
                         let runtime = match coordinator
                             .runtime_discovery(&settings, &required)
                             .observe_for_preflight(&runtimes, &required, &settings.java_path, &cancel)

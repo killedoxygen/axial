@@ -16,13 +16,9 @@ parser.add_argument("--profile", default="local", help="Stable physical machine 
 parser.add_argument("--case", default="repeat", help="Workload and fixture ID, identical across builds")
 parser.add_argument("--install", metavar="VERSION", help="Enqueue one installation on this explicit test profile")
 parser.add_argument("--world", help="Quick Play an existing save in the specified instance")
-parser.add_argument("--diagnostics", action="store_true", help="Require a launcher started with AXIAL_GAMEPLAY_DIAGNOSTICS=1")
-parser.add_argument("--launcher-pid", type=int, help="Local API process to sample during gameplay, requires psutil")
-parser.add_argument("--idle-seconds", type=float, default=5, help="Quiet gameplay observation interval")
+parser.add_argument("--launcher-pid", type=int, help="Local API process to sample after the observation delay, requires psutil")
+parser.add_argument("--idle-seconds", type=float, default=5, help="Launcher CPU sampling interval")
 args = parser.parse_args()
-if args.diagnostics and not args.world:
-    parser.error("--diagnostics requires --world")
-milestone = "gameplay_sampled" if args.diagnostics else "world"
 lost_response = (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeError)
 launcher = None
 if args.launcher_pid is not None:
@@ -134,7 +130,7 @@ with args.output.open("a", buffering=1) as output:
         record("launch_request", index, 0, {"intent_key": intent_key, "instance_id": args.instance,
             "immediate": args.immediate, "world_requested": bool(args.world),
             "world_id": hashlib.sha256(args.world.encode()).hexdigest() if args.world else None,
-            "diagnostics": args.diagnostics, "idle_seconds": args.idle_seconds if launcher else None}, 0)
+            "settle_seconds": args.settle_seconds, "idle_seconds": args.idle_seconds if launcher else None}, 0)
         reconciled = False
 
         def session_status():
@@ -181,37 +177,25 @@ with args.output.open("a", buffering=1) as output:
             if not state.get("boot_observed") or not state.get("process_alive"):
                 raise RuntimeError("game exited before boot was observed")
             record("boot_observed_not_title_ready", index, 200, state, 0)
-            if args.world:
-                while state.get("runtime_milestone") != milestone:
-                    if (time.monotonic() >= deadline or state["view_model"]["terminal"]
-                            or state.get("runtime_milestone") in ("title", "gameplay_sampled")):
-                        raise RuntimeError(f"expected {milestone} observation unavailable")
-                    time.sleep(.25)
-                    state = session_status()
-                if state["process_alive"] is not True:
-                    raise RuntimeError("game exited before gameplay sampling")
-                record(milestone, index, 200, state, 0)
-                if launcher:
-                    if not state["process_alive"] or not launcher.is_running():
-                        raise RuntimeError("game or launcher exited before observation")
-                    start = time.monotonic()
-                    before = launcher.cpu_times()
-                    time.sleep(args.idle_seconds)
-                    after = launcher.cpu_times()
-                    elapsed = time.monotonic() - start
-                    rss = launcher.memory_info().rss
-                    state = session_status()
-                    if (not launcher.is_running() or not state["process_alive"]
-                            or state.get("runtime_milestone") != milestone):
-                        raise RuntimeError("game or launcher changed during observation")
-                    cpu = (after.user - before.user) + (after.system - before.system)
-                    record("launcher_idle", index, 200, {"session_id": session,
-                        "window_seconds": args.idle_seconds, "rss_bytes": rss,
-                        "cpu_ms": cpu * 1000}, elapsed * 1000)
-            else:
-                time.sleep(args.settle_seconds)
-                if session_status().get("process_alive") is not True:
-                    raise RuntimeError("game exited during observation")
+            time.sleep(args.settle_seconds)
+            if session_status().get("process_alive") is not True:
+                raise RuntimeError("game exited during observation")
+            if launcher:
+                if not state["process_alive"] or not launcher.is_running():
+                    raise RuntimeError("game or launcher exited before observation")
+                start = time.monotonic()
+                before = launcher.cpu_times()
+                time.sleep(args.idle_seconds)
+                after = launcher.cpu_times()
+                elapsed = time.monotonic() - start
+                rss = launcher.memory_info().rss
+                state = session_status()
+                if not launcher.is_running() or not state["process_alive"]:
+                    raise RuntimeError("game or launcher changed during observation")
+                cpu = (after.user - before.user) + (after.system - before.system)
+                record("launcher_idle", index, 200, {"session_id": session,
+                    "window_seconds": args.idle_seconds, "rss_bytes": rss,
+                    "cpu_ms": cpu * 1000}, elapsed * 1000)
         finally:
             if session:
                 try:
@@ -239,9 +223,6 @@ with args.output.open("a", buffering=1) as output:
                     raise RuntimeError("launch report unavailable or from another session")
                 if reports.get("outcome") not in ("exited", "stopped"):
                     raise RuntimeError("game session failed")
-                if args.world and any(stage["stage"] == "first_title" for stage in reports["stages"]):
-                    raise RuntimeError("direct launch reached the menu")
-
 # Validate only after the final owner and output file have settled.
 if args.baseline:
     compare(args.baseline, args.output, .10)

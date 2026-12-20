@@ -165,7 +165,7 @@ impl LaunchClock {
     }
 }
 
-fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStage {
+pub(super) fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStage {
     LaunchProofStage {
         stage: stage.into(),
         label: label.into(),
@@ -177,48 +177,6 @@ fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStag
         fallback_reason: None,
         evidence: Vec::new(),
     }
-}
-
-/// Child output is diagnostic only. Measure elapsed time on the launcher
-/// clock and accept only bounded counters, never child-authored report text.
-pub(super) fn runtime_stage(
-    event: super::integration::Observation,
-    elapsed: std::time::Duration,
-) -> Option<LaunchProofStage> {
-    use super::integration::Observation;
-    let duration = u64::try_from(elapsed.as_millis()).ok()?;
-    if duration > 3_600_000 {
-        return None;
-    }
-    let end = epoch_ms();
-    let event = match event {
-        Observation::World(ms) if ms <= duration + 1000 => {
-            return Some(observed(
-                "first_world",
-                "Minecraft world ready",
-                end,
-                duration,
-            ));
-        }
-        Observation::Title(title) if title.agent_ms <= duration + 1000 => title,
-        _ => return None,
-    };
-    Some(LaunchProofStage {
-        evidence: vec![LaunchProofStageEvidence {
-            id: "runtime".into(),
-            system: "Minecraft".into(),
-            summary: format!("First title draw {} ms after agent startup", event.agent_ms),
-            details: if event.registry_ms == 0 {
-                Vec::new()
-            } else {
-                vec![
-                    format!("Registry {} ms", event.registry_ms),
-                    format!("{} checks skipped", event.checks_skipped),
-                ]
-            },
-        }],
-        ..observed("first_title", "Minecraft title screen", end, duration)
-    })
 }
 
 fn epoch_ms() -> u64 {

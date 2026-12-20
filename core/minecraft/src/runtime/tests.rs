@@ -2330,7 +2330,6 @@ fn managed_runtime_launch_receipt_rejects_program_and_executable_replacement() {
     let component = admit_runtime_component(&cache, "java-runtime-delta");
     let java = component.java_executable_path();
     let receipt = component.launch_receipt().expect("launch receipt");
-    assert!(!receipt.instrumentation_available());
 
     receipt
         .validate_program(&java)

@@ -313,8 +313,6 @@ pub(super) struct EntryState {
     pub(super) logs: LogCollector,
     report: Option<LaunchProofRecord>,
     milestones: Vec<super::reports::LaunchProofStage>,
-    frame_p95_us: Option<u64>,
-    tick_p95_us: Option<u64>,
     pub(super) process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
     observation: Option<ObservedSettlement>,
@@ -583,8 +581,6 @@ impl SessionEntry {
                 report.resource_budget = self.resource_budget.clone();
                 report.stages = self.stages.clone();
                 report.stages.extend_from_slice(&state.milestones);
-                report.frame_p95_us = state.frame_p95_us;
-                report.tick_p95_us = state.tick_p95_us;
                 if let Some(budget) = &report.resource_budget {
                     report.device = super::reports::LaunchProofDevice::from_budget(budget);
                 }
@@ -647,39 +643,6 @@ impl SessionEntry {
             None => state.logs.finish_stream(stream),
         };
         for entry in entries {
-            if entry.source == LogStream::Stdout
-                && entry.text.starts_with("Axial/1 ")
-                && let Some(started) = state.process_started
-                && self
-                    .preparation
-                    .upgrade()
-                    .is_some_and(|session| session.validated_command().bridge_enabled)
-                && let Some(event) = super::integration::Observation::parse(&entry.text)
-            {
-                use super::integration::Observation;
-                let playable = state
-                    .milestones
-                    .iter()
-                    .any(|stage| stage.stage == "first_world");
-                match event {
-                    Observation::Frame(us) if playable => {
-                        state.frame_p95_us.get_or_insert(us);
-                    }
-                    Observation::Tick(us) if playable => {
-                        state.tick_p95_us.get_or_insert(us);
-                    }
-                    _ => {
-                        if let Some(stage) = super::reports::runtime_stage(event, started.elapsed())
-                            && !state
-                                .milestones
-                                .iter()
-                                .any(|previous| previous.stage == stage.stage)
-                        {
-                            state.milestones.push(stage);
-                        }
-                    }
-                }
-            }
             let _ = self.log_events.send(entry);
         }
         let boot = state.logs.evidence().boot_observed;
@@ -689,14 +652,9 @@ impl SessionEntry {
                 .map(|started| started.elapsed().as_millis().min(u64::MAX as u128) as u64);
         }
         let drained = state.logs.outputs_drained();
-        let milestone = RuntimeMilestone::observed(
-            &state.milestones,
-            state.frame_p95_us.is_some() && state.tick_p95_us.is_some(),
-        );
         drop(state);
         self.publish(|snapshot| {
             snapshot.boot_observed = boot;
-            snapshot.runtime_milestone = milestone;
             snapshot.output_drained = drained;
         });
     }
@@ -802,8 +760,6 @@ impl SessionManager {
                 logs: LogCollector::for_version(secrets, prepared.version_id()),
                 report: None,
                 milestones: Vec::new(),
-                frame_p95_us: None,
-                tick_p95_us: None,
                 process_started: None,
                 boot_duration_ms: None,
                 observation: None,
@@ -1109,8 +1065,6 @@ fn entry_for_instance(
             logs: LogCollector::new(vec!["session-secret".into()]),
             report: None,
             milestones: Vec::new(),
-            frame_p95_us: None,
-            tick_p95_us: None,
             process_started: None,
             boot_duration_ms: None,
             observation: None,
@@ -1555,7 +1509,6 @@ mod tests {
             &axial_minecraft::default_environment(),
             Arc::default(),
             None,
-            false,
         )
         .await
         .unwrap()

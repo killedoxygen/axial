@@ -358,33 +358,6 @@ impl ManagedRuntimeLaunchReceipt {
         &self.inner.component
     }
 
-    /// Optional javaagents must never be requested from a stripped runtime.
-    pub fn instrumentation_available(&self) -> bool {
-        let paths: &[&str] = if cfg!(windows) {
-            &["bin/instrument.dll"]
-        } else if cfg!(target_os = "macos") {
-            &["jre.bundle/Contents/Home/lib/libinstrument.dylib"]
-        } else if self.component().component() == crate::launch::JAVA_RUNTIME_LEGACY {
-            // Linux Java 8 keeps native VM libraries under an architecture directory.
-            &[
-                "lib/amd64/libinstrument.so",
-                "lib/i386/libinstrument.so",
-                "lib/aarch64/libinstrument.so",
-            ]
-        } else {
-            &["lib/libinstrument.so"]
-        };
-        paths.iter().any(|path| {
-            let Ok(relative) = PortableRelativePath::new_exact(*path) else {
-                return false;
-            };
-            matches!(
-                self.component().root.inspect_relative_regular_file(&relative),
-                Ok(Some(file)) if file.size() > 0
-            )
-        })
-    }
-
     pub fn validate_program(&self, program: &Path) -> std::io::Result<()> {
         if program != self.inner.program_path {
             return Err(std::io::Error::new(
@@ -392,10 +365,10 @@ impl ManagedRuntimeLaunchReceipt {
                 "managed runtime launch program does not match its retained receipt",
             ));
         }
-        self.inner.component.root.observe_validated(
-            || self.validate_binding(),
-            runtime_cache_io,
-        )
+        self.inner
+            .component
+            .root
+            .observe_validated(|| self.validate_binding(), runtime_cache_io)
     }
 
     fn validate_binding(&self) -> std::io::Result<()> {

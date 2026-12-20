@@ -702,7 +702,10 @@ impl InstallQueue {
             .map_or(32, |free| (free / 4).min(free.saturating_sub(512)));
         let budget_mb = memory_mb.min(host.capacity_mb.unwrap_or(1024) / 32);
         let budget = (budget_mb << 20).min(spare / 4 * 3);
-        let draft = Arc::new(DownloadDraft::new(budget));
+        let draft = DownloadDraft::new(budget);
+        #[cfg(feature = "test-support")]
+        let draft = draft.with_test_endpoints(self.test_endpoints.clone());
+        let draft = Arc::new(draft);
         let (lifetime, cancelled) = tokio::sync::oneshot::channel();
         {
             let mut state = self.inner.state.lock().expect("install queue lock");
@@ -743,10 +746,6 @@ impl InstallQueue {
                 &self.inner.runtime,
                 free,
                 fresh,
-                #[cfg(feature = "test-support")]
-                self.test_endpoints.clone(),
-                #[cfg(all(test, not(feature = "test-support")))]
-                None,
             )
             .await;
             if result.is_err_and(|error| error.cause() == InstallError::StorageFull) {
@@ -2442,15 +2441,11 @@ impl InstallQueue {
         pin: &GenerationPin,
         version_id: &str,
         base: &str,
-        eligible: impl Fn(&axial_minecraft::VersionJson) -> bool,
     ) -> Option<(
         axial_minecraft::JavaVersion,
         Option<InstalledVersionReceipt>,
     )> {
-        if let Some((java, inputs)) = self
-            .inner
-            .inventories
-            .launch_hint(pin, version_id, base, &eligible)
+        if let Some((java, inputs)) = self.inner.inventories.launch_hint(pin, version_id, base)
             && !inputs.is_some_and(|inputs| self.inner.natives.can_warm(&inputs))
         {
             return Some((java, None));
@@ -2468,10 +2463,7 @@ impl InstallQueue {
             .ok()?
             .into_ready()
             .ok()?;
-        let version = installed.version();
-        let java =
-            axial_minecraft::effective_java_version_for(base, &version.kind, &version.java_version);
-        Some((java, eligible(version).then_some(installed)))
+        Some((installed.version().java_for(base), Some(installed)))
     }
 
     pub(crate) async fn inspect_version(
@@ -7710,18 +7702,15 @@ pub(crate) mod tests {
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let pin = library.admit().unwrap();
         let activity = queue.work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
-        let _ = queue.warm_version(&pin, version, version, |_| true).await;
+        let _ = queue.warm_version(&pin, version, version).await;
         let deferred = queue.inner.inventories.len() == 0;
         drop(activity);
-        let (_, warmed) = queue
-            .warm_version(&pin, version, version, |_| true)
-            .await
-            .unwrap();
+        let (_, warmed) = queue.warm_version(&pin, version, version).await.unwrap();
         let warmed = warmed.unwrap();
         let hint = queue
             .inner
             .inventories
-            .launch_hint(&pin, version, version, |_| true)
+            .launch_hint(&pin, version, version)
             .is_some();
         assert!(deferred && hint);
         let mut first = queue.ready_version(&pin, version).await.unwrap();

@@ -481,13 +481,7 @@ impl LaunchCoordinator {
                 .await
                 .map_err(game_libraries_error)?;
             let version = installed.version();
-            let required = super::integration::java_for(&instance.minecraft_version, version);
-            let bridge = super::integration::supports_bridge(
-                &instance.minecraft_version,
-                &instance.loader_key,
-                version,
-                &effective,
-            );
+            let required = version.java_for(&instance.minecraft_version);
             let environment = super::plan::environment(options.resolution.is_some());
             let (composition, runtime, files, natives) = tokio::join!(
                 stages.time("composition", "Managed files", async {
@@ -560,7 +554,7 @@ impl LaunchCoordinator {
                             &library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            crate::install::vanilla::NativeUse::Launch { bridge },
+                            crate::install::vanilla::NativeUse::Launch,
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?

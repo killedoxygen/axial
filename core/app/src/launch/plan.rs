@@ -63,7 +63,7 @@ pub(crate) fn build(
         .validate_read_projection(&request.library_dir)
         .map_err(|_| LaunchPlanError::LibraryChanged)?;
     let version = request.installed.version();
-    let java = super::integration::java_for(&request.target_version_id, version);
+    let java = version.java_for(&request.target_version_id);
     JavaRequirement::for_game(&java)
         .and_then(|requirement| {
             requirement.validate(request.runtime.info(), request.runtime.architecture())
@@ -103,20 +103,6 @@ pub(crate) fn build(
         .map(|prepared| encode_path(prepared.path()))
         .transpose()?
         .unwrap_or_default();
-    let bridge = super::integration::argument(&request);
-    let linked = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && bridge.is_some()
-        && version.id == "26.4.1"
-        && !natives.contains(':')
-    {
-        request
-            .prepared_natives
-            .as_deref()
-            .and_then(|tree| tree.lwjgl_classpath(&classpath))
-    } else {
-        None
-    };
-    let direct_lwjgl = linked.is_some();
     let (width, height) = settings
         .resolution
         .map(|(w, h)| (w.to_string(), h.to_string()))
@@ -136,7 +122,7 @@ pub(crate) fn build(
         launcher_name: settings.launcher_name.clone(),
         launcher_version: settings.launcher_version.clone(),
         natives_directory: natives.clone(),
-        classpath: linked.unwrap_or(classpath),
+        classpath,
         library_directory: encode_path(&request.library_dir.join("libraries"))?,
         classpath_separator: if cfg!(windows) { ";" } else { ":" }.into(),
         resolution_width: width,
@@ -153,13 +139,8 @@ pub(crate) fn build(
         None => resolve_arguments(version, &environment, &vars),
     };
     jvm::append_launcher_args(&mut args, settings);
-    let bridge_enabled = bridge.is_some();
-    args.extend(bridge);
     args.extend([format!("-Xmx{maximum}M"), format!("-Xms{minimum}M")]);
     configure_native_paths(&mut args, &natives);
-    if direct_lwjgl {
-        args.push(format!("-Dorg.lwjgl.librarypath={natives}"));
-    }
     if request.auth.is_offline()
         && matches!(request.target_version_id.as_str(), "1.16.4" | "1.16.5")
     {
@@ -204,7 +185,6 @@ pub(crate) fn build(
         return Err(LaunchPlanError::InvalidCommand);
     }
     let command = ValidatedLaunchCommand {
-        bridge_enabled,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
@@ -570,10 +550,7 @@ mod tests {
             "@args",
             "Main",
         ] {
-            assert!(
-                validate_extra_args(&[arg.into()]).is_err(),
-                "{arg}"
-            );
+            assert!(validate_extra_args(&[arg.into()]).is_err(), "{arg}");
         }
         for key in [
             "java.io.tmpdir",
@@ -607,12 +584,10 @@ mod tests {
             Err(LaunchPlanError::InvalidJvmArguments)
         );
         assert_eq!(
-            validate_extra_args(
-                &[
-                    "-XX:G1NewSizePercent=20".into(),
-                    "-XX:+UnlockExperimentalVMOptions".into()
-                ],
-            ),
+            validate_extra_args(&[
+                "-XX:G1NewSizePercent=20".into(),
+                "-XX:+UnlockExperimentalVMOptions".into()
+            ],),
             Err(LaunchPlanError::JvmOptionOrdering)
         );
     }

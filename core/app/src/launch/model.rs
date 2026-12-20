@@ -107,7 +107,6 @@ pub(crate) struct LaunchPlanRequest {
 /// There is no public constructor, deserializer, or raw command export. The
 /// session retains this object through process and output settlement.
 pub(crate) struct ValidatedLaunchCommand {
-    pub(super) bridge_enabled: bool,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,

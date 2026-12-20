@@ -1129,12 +1129,11 @@ impl Downloader {
         cache: &ManagedRuntimeCache,
         free: Option<u64>,
         fresh: bool,
-        #[cfg(feature = "test-support")] endpoints: Option<super::InstallTestEndpoints>,
     ) -> Result<(), DownloadError> {
         validate_install_version_id(version_id)?;
         let source = Self::source_only();
         #[cfg(feature = "test-support")]
-        let source = match endpoints {
+        let source = match draft.test_endpoints.clone() {
             Some(endpoints) => source.with_test_endpoints(endpoints),
             None => source,
         };

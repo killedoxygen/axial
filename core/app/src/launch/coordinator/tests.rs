@@ -565,7 +565,7 @@ async fn historical_fml_client_requires_install_before_launch() {
                 root.path(),
                 &axial_minecraft::default_environment(),
                 None,
-                crate::install::vanilla::NativeUse::Launch { bridge: false },
+                crate::install::vanilla::NativeUse::Launch,
             )
             .await
             .unwrap()
@@ -2725,18 +2725,13 @@ fn shortcuts_require_acknowledged_direct_world_entry_and_the_original_directory(
         report.session_outcome.reason = SessionExitReason::CleanExit;
         report.session_outcome.summary = "Game closed".into();
         report.exit_code = Some(0);
-        let event = if n == 2 {
-            "Axial/1 title 100 0 0"
-        } else {
-            "Axial/1 world 100"
-        };
-        report.stages.push(
-            crate::launch::reports::runtime_stage(
-                crate::launch::integration::Observation::parse(event).unwrap(),
-                std::time::Duration::from_millis(150),
-            )
-            .unwrap(),
-        );
+        let stage = if n == 2 { "first_title" } else { "first_world" };
+        report.stages.push(crate::launch::reports::observed(
+            stage,
+            "Minecraft",
+            200,
+            150,
+        ));
         intents
             .reports
             .as_ref()

@@ -853,7 +853,6 @@ impl InventoryRetention {
         pin: &GenerationPin,
         version_id: &str,
         base: &str,
-        eligible: impl FnOnce(&VersionJson) -> bool,
     ) -> Option<(
         axial_minecraft::JavaVersion,
         Option<Arc<super::vanilla::LaunchInputs>>,
@@ -867,17 +866,7 @@ impl InventoryRetention {
                     && entry.generation == pin.generation()
                     && entry.version.id == version_id
             })
-            .map(|entry| {
-                let java = axial_minecraft::effective_java_version_for(
-                    base,
-                    &entry.version.kind,
-                    &entry.version.java_version,
-                );
-                (
-                    java,
-                    entry.launch.clone().filter(|_| eligible(&entry.version)),
-                )
-            })
+            .map(|entry| (entry.version.java_for(base), entry.launch.clone()))
     }
 
     /// A ready receipt for this exact record under `pin`, when every retained
@@ -2435,7 +2424,7 @@ pub(crate) mod tests {
                             temporary.path(),
                             &axial_minecraft::default_environment(),
                             None,
-                            crate::install::vanilla::NativeUse::Launch { bridge: false },
+                            crate::install::vanilla::NativeUse::Launch,
                         )
                         .await
                         .unwrap()

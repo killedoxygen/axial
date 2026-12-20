@@ -56,6 +56,10 @@ pub struct VersionJson {
 pub const MACOS_GLFW_SHA1: &str = "87bbcaded8ba9821991bd096d43f55e6626f1e17";
 
 impl VersionJson {
+    pub fn java_for(&self, base: &str) -> JavaVersion {
+        effective_java_version_for(base, &self.kind, &self.java_version)
+    }
+
     /// Derive the launch inputs from the original metadata. Any substituted
     /// artifact must also be present in the activated inventory on reopen.
     pub fn apply_launch_defaults(&mut self, os: &str) -> Option<&LibraryArtifact> {

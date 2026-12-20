@@ -487,46 +487,6 @@ fn session_report_retry_rejects_misindexed_or_noncanonical_storage() {
 }
 
 #[test]
-fn title_uses_launcher_elapsed_and_accepts_only_consistent_counters() {
-    let elapsed = std::time::Duration::from_millis(3137);
-    use crate::launch::integration::Observation;
-    let stage = |line| runtime_stage(Observation::parse(line)?, elapsed);
-    let observed = stage("Axial/1 title 2950 801 7400").unwrap();
-    assert_eq!(stage("Axial/1 world 2999").unwrap().stage, "first_world");
-    assert!(matches!(
-        Observation::parse("Axial/1 frame 5340"),
-        Some(Observation::Frame(5340))
-    ));
-    assert!(matches!(
-        Observation::parse("Axial/1 tick 800"),
-        Some(Observation::Tick(800))
-    ));
-    for line in [
-        "Axial/1 tick 0",
-        "Axial/1 frame 60000001",
-        "Axial/1 world -1",
-        "Axial/1 world 5 more",
-    ] {
-        assert!(Observation::parse(line).is_none());
-    }
-    assert_eq!(observed.duration_ms, Some(3137));
-    assert_eq!(
-        observed.evidence[0].details,
-        ["Registry 801 ms", "7400 checks skipped"]
-    );
-    for line in [
-        "Axial/1 title 0 0 0",
-        "Axial/1 title 1800 1801 1",
-        "Axial/1 title 9000 1 1",
-        "Axial/1 title 10 1 0 extra",
-        "Axial/2 title 1000 100 0",
-        "Axial/1 title 1000 100 -1",
-    ] {
-        assert!(stage(line).is_none());
-    }
-}
-
-#[test]
 fn spawn_timings_keep_invalid_clicks_out_of_the_monotonic_measurement() {
     for click in [None, Some(i64::MAX), Some(-1), Some(1)] {
         let mut stages = Vec::new();

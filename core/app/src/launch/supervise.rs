@@ -65,7 +65,6 @@ pub(super) async fn run(
     }
     // The composition and command proofs share this admission beside spawn.
     let work = axial_resource::process_physical_work();
-    let exchange = super::preparation::Exchange::open(prepared.validated_command());
     let mut stopping = stop.clone();
     let admission = tokio::select! {
         biased;
@@ -125,7 +124,6 @@ pub(super) async fn run(
         ] {
             command.env_remove(key);
         }
-        super::preparation::configure(&mut command, exchange.as_ref());
         Start::Spawned(OwnedProcess::spawn(command))
     });
     let (process, output, spawn_failed) = match start {
@@ -163,7 +161,7 @@ pub(super) async fn run(
         }
     };
     prepared.mark_running();
-    let supervision = supervise(
+    supervise(
         process,
         output,
         spawn_failed,
@@ -172,17 +170,8 @@ pub(super) async fn run(
         stop,
         prepared.natives(),
         Some(prepared.instance().clone()),
-    );
-    tokio::pin!(supervision);
-    if let Some(exchange) = exchange {
-        tokio::select! {
-            biased;
-            () = &mut supervision => {}
-            _ = tokio::time::timeout(Duration::from_secs(90), exchange.transfer()) => supervision.await,
-        }
-    } else {
-        supervision.await;
-    }
+    )
+    .await;
     sentinel.settled = true;
 }
 

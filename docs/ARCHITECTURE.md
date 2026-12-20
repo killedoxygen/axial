@@ -23,12 +23,8 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 ## Game integration
 
-The [launch selector](../core/app/src/launch/integration.rs) admits exact vanilla releases with managed Java, automatic JVM settings and instance optimization enabled. A loader or custom runtime keeps its own launch path. The installer publishes the bundled bridge with the verified native files. Plain and enhanced launches have separate cache entries and the session retains the same directory receipt through exit.
+The launcher starts the installed Minecraft client or its configured loader. The [launch coordinator](../core/app/src/launch/coordinator.rs) owns admission, prepares verified native libraries and revalidates the launch receipt immediately before spawn. Preflight can warm the same native files under the background work budget. A running session retains its receipts through process and output settlement.
 
-The selector and the [Java adapter](../runtime/src/Target.java) share one [release table](../runtime/releases.tsv). The launcher checks the client, entry point and Java generation. The [build compiler](../runtime/compiler/Client.java) generates menu drawing adapters from this table. It can rediscover the drawing bindings from verified clients without loading game code. The bridge still connects the game's callbacks at runtime, checking each class against its loader, digest and expected edits. See the [runtime decision](RUNTIME.md) for the remaining migration.
+[Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Existing confirmed destinations remain readable. Ordinary launches supply no in-game timing or world-entry signal.
 
-The bridge shortens the initial exit animation after resource loading completes. Only releases that build block-face caches at startup get the registry optimization. Its temporary cache is released before play. The menu draws without taking input.
-
-Minecraft owns resource discovery, decoding, reload scheduling and publication. The bridge sizes read buffers, skips redundant font lookups for known preloaded providers and reduces repeated work when generating cutout mipmaps.
-
-The [model adapter](../runtime/src/Baking.java) binds version-specific registration, dependency traversal and face collection to the current reload. Shared unbaked roots are identified by object identity. Each block state keeps its own binding and Minecraft owns the final baked objects. The bridge holds no global resource cache. See [building and verifying the bridge](../runtime/README.md).
+The [runtime design](RUNTIME.md) describes the planned compiler. The optimization preference is stored independently of catalog availability. Until a compiled implementation qualifies, both settings use the original game path. Download checkpoints and bounded preparation storage remain available without a connection to the game.
