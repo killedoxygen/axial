@@ -234,7 +234,14 @@ public final class Play {
 
     private static long frames() throws Exception {
         long end = (long) get(client, "Minecraft.lastNanoTime");
-        if (lastFrame == 0) firstFrame = lastFrame = end;
+        if (lastFrame == 0) {
+            // The game has its own clock. Place its first frame on the wall clock used by the GC log.
+            long age = (long) call(null, "Util.getNanos") - end;
+            long nanos = System.nanoTime(), wall = System.currentTimeMillis();
+            firstFrame = lastFrame = end;
+            trace.append("first_frame_ms\t").append(wall - Math.round(age / 1e6)).append('\n');
+            trace.append("first_frame_nanos\t").append(nanos - age).append('\n');
+        }
         Object log = get(call(client, "Minecraft.getDebugOverlay"), "DebugScreenOverlay.frameTimeLogger");
         long[][] samples = (long[][]) get(log, "LocalSampleLogger.samples");
         int start = (int) get(log, "LocalSampleLogger.start");
@@ -255,7 +262,11 @@ public final class Play {
     private static void ticks(Object server) throws Exception {
         int count = (int) call(server, "MinecraftServer.getTickCount");
         long[] ring = (long[]) call(server, "MinecraftServer.getTickTimesNanos");
-        if (nextTick == 0) nextTick = count + 1;
+        if (nextTick == 0) {
+            // A slow overlay delays this first count. Recover the join burst from the ring.
+            trace.append("first_count\t").append(count).append('\n');
+            nextTick = Math.max(1, count - ring.length + 2);
+        }
         if (count - nextTick >= ring.length - 1) throw new IOException("Incomplete tick history");
         while (nextTick < count) {
             trace.append("tick\t").append(nextTick).append('\t').append(ring[nextTick % ring.length]).append('\n');

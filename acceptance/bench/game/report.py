@@ -12,6 +12,50 @@ from zipfile import ZipFile
 from play import LAB, LIBS, SOURCE, require
 
 
+def worst(frames, begin, end):
+    """The longest frame that overlaps an interval."""
+    return max((ms for t, ms in frames if t > begin and t - ms < end), default=0)
+
+
+def crossings(frames, positions):
+    # The position is sampled every 100 ms. The longest frame can come before the first
+    # sample beyond a chunk border, and up to 100 ms after it.
+    peaks = [
+        worst(frames, t, u + 100)
+        for (t, before), (u, after) in zip(positions, positions[1:])
+        if before != after
+    ]
+    out = {"crossings": len(peaks)}
+    if peaks:
+        out["crossing_peak"] = sum(peaks) / len(peaks)
+    return out
+
+
+def stalls(wd, record, frames, pauses):
+    """Attribute frames to collections and to stalls of the whole host."""
+    out = {}
+    first = record.get("first_frame_ms")
+    if first is not None:
+        # The log records the end of each pause.
+        stopped = [(t - first - ms, t - first) for t, ms, *_ in pauses]
+        out["frame_33_gc"] = sum(
+            ms > 33.33 and any(t > a and t - ms < b for a, b in stopped)
+            for t, ms in frames
+        )
+        out["entry_delay"] = first - record["world"]
+    source = wd / "supervisor.json"
+    if source.is_file():
+        origin = record["world"] if first is None else first
+        times = [row[0] for row in json.loads(source.read_text())] + [record["pause"]]
+        out["host_gaps"] = [
+            [a - origin, b - a, worst(frames, a - origin, b - origin)]
+            for a, b in zip(times, times[1:])
+            if b - a >= 40 and b > origin and a < record["pause"]
+        ]
+        out["host_holes"] = len(out["host_gaps"])
+    return out
+
+
 def summary(wd):
     record = json.loads((wd / "result.json").read_text())
     out = {
@@ -97,20 +141,36 @@ def summary(wd):
         entry_capacity=next(v[4] for v in reversed(young) if v[0] < end),
     )
     samples = defaultdict(list)
+    frames, ticks, positions = [], [], []
     for line in (wd / "trace.tsv").read_text().splitlines():
-        if line.startswith(("frame\t", "tick\t")):
-            key, t, n = line.split("\t")
-            samples[key].append(int(n) / 1e6)
-            if key == "frame":
-                samples["early" if int(t) <= 8_000_000_000 else "late"].append(
-                    int(n) / 1e6
-                )
-                if int(t) <= 35_000_000_000:
-                    samples["approach"].append(int(n) / 1e6)
+        kind, *values = line.split("\t")
+        if kind == "frame":
+            t, ms = (int(v) / 1e6 for v in values)
+            frames.append((t, ms))
+            samples["frame"].append(ms)
+            samples["early" if t <= 8_000 else "late"].append(ms)
+            if t <= 35_000:
+                samples["approach"].append(ms)
+        elif kind == "tick":
+            ticks.append((int(values[0]), int(values[1]) / 1e6))
+        elif kind == "position":
+            t, x, z = map(float, values)
+            positions.append((t / 1e6, (x // 16, z // 16)))
+    # The first count depends on how long the overlay stayed up. The ring also holds
+    # the ticks before it, so the join burst covers the same ticks in every arm.
+    for n, ms in ticks:
+        if n > record.get("first_count", 0):
+            samples["tick"].append(ms)
+        if n < 30 and ticks[0][0] == 1:
+            samples["join"].append(ms)
+        if 30 <= n < 1230:
+            samples["sustained"].append(ms)
     if record["mode"] == "world":
         require(samples["frame"] and samples["tick"], "missing samples")
         require(sum(samples["frame"]) >= 60_000, "short traversal")
         out["fps"] = len(samples["frame"]) * 1000 / sum(samples["frame"])
+        out.update(crossings(frames, positions))
+        out.update(stalls(wd, record, frames, young + remarks))
     for key, values in samples.items():
         values.sort()
         require(min(values) > 0, "zero duration")
@@ -326,5 +386,12 @@ if __name__ == "__main__":
             for field in sorted(fields)
             if all(isinstance(data[field], (int, float)) for _, data in runs)
         }
-        timings[key] = {"trials": [name for name, _ in runs], "medians": grouped}
+        timings[key] = {
+            "trials": [name for name, _ in runs],
+            "medians": grouped,
+            # Start, length and longest frame in ms. These trials still count above.
+            "host_gaps": {
+                name: data["host_gaps"] for name, data in runs if data.get("host_gaps")
+            },
+        }
     (LAB / "timings.json").write_text(json.dumps(timings, indent=2))
