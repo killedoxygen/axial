@@ -1352,7 +1352,7 @@ mod settlement_tests {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::launch::supervise::{finish_without_process, supervise as supervise_process};
     use crate::tasks::CancellationToken;
@@ -1499,7 +1499,7 @@ mod tests {
         loan.validate_current().unwrap();
     }
 
-    async fn native_fixture() -> (
+    pub(in crate::launch) async fn native_fixture() -> (
         tempfile::TempDir,
         axial_minecraft::managed_path::ManagedLibraryTestAuthority,
         Arc<crate::install::vanilla::PreparedNatives>,

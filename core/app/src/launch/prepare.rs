@@ -682,6 +682,24 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn changed_staged_native_is_rejected_before_runtime_selection() {
+        let (_root, mut prepared, _application) = fixture().await;
+        let (_staging, _authority, natives) = super::super::session::tests::native_fixture().await;
+        let path = natives.path().join("fixture-native.bin");
+        prepared.command.prepared_natives = Some(natives);
+        let prepared = construct(prepared).unwrap();
+        validate_before_spawn(&prepared).await.unwrap();
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+        assert!(matches!(
+            validate_before_spawn(&prepared).await,
+            Err(LaunchError::PlanRejected)
+        ));
+    }
+
+    #[tokio::test]
     async fn construction_still_rejects_changed_account_and_settings_context() {
         for change_account in [true, false] {
             let (_root, prepared, _application) = fixture().await;
