@@ -13,7 +13,7 @@ use axial_minecraft::managed_path::{
 };
 use axial_minecraft::portable_path::{PortableFileName, PortableRelativePath};
 use axial_minecraft::rules::Environment;
-use axial_minecraft::runtime::ManagedRuntimeCache;
+use axial_minecraft::runtime::{JavaArchitecture, JavaRequirement, ManagedRuntimeCache};
 use axial_minecraft::{
     DownloadError, DownloadProgress, Downloader, KnownGoodInstallReceipt, ResolvedLibrary,
     VersionJson,
@@ -32,7 +32,7 @@ const MAX_NATIVE_ENTRIES: usize = 16_384;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct NativePaths {
-    pub jna: bool,
+    pub jna: Option<JavaArchitecture>,
     pub lwjgl: bool,
 }
 
@@ -487,7 +487,7 @@ impl PreparedNatives {
         libraries: impl Iterator<Item = &'a ResolvedLibrary>,
     ) -> Result<(), NativePreparationError> {
         let selected = libraries
-            .filter(|library| library.is_native || self.tree.paths.jna && jna(library))
+            .filter(|library| library.is_native || self.tree.paths.jna.is_some() && jna(library))
             .map(|library| (&library.abs_path, &library.name))
             .collect::<BTreeSet<_>>();
         let prepared = self
@@ -790,7 +790,11 @@ pub(super) async fn prepare_natives(
             else {
                 return Ok(NativePreparation::Skipped);
             };
-            let published = if extraction.paths.jna { key } else { base };
+            let published = if extraction.paths.jna.is_some() {
+                key
+            } else {
+                base
+            };
             if published != key
                 && let Some(tree) = retention.as_ref().and_then(|owner| owner.reuse(&published))
             {
@@ -891,24 +895,33 @@ impl NativePreparation {
 }
 
 pub(super) struct SelectedNative {
-    dispatch: Option<&'static str>,
+    dispatch: Option<Dispatch>,
     library: ResolvedLibrary,
     relative: PortableRelativePath,
     expected: ExpectedIntegrity,
 }
 
-fn dispatch_entry(environment: &Environment) -> Option<&'static str> {
-    Some(
-        match (environment.os_name.as_str(), environment.os_arch.as_str()) {
-            ("osx", "arm64") => "com/sun/jna/darwin-aarch64/libjnidispatch.jnilib",
-            ("osx", "x86_64") => "com/sun/jna/darwin-x86-64/libjnidispatch.jnilib",
-            ("linux", "arm64") => "com/sun/jna/linux-aarch64/libjnidispatch.so",
-            ("linux", "x86_64") => "com/sun/jna/linux-x86-64/libjnidispatch.so",
-            ("windows", "arm64") => "com/sun/jna/win32-aarch64/jnidispatch.dll",
-            ("windows", "x86_64") => "com/sun/jna/win32-x86-64/jnidispatch.dll",
-            _ => return None,
-        },
-    )
+#[derive(Clone, Copy)]
+struct Dispatch {
+    architecture: JavaArchitecture,
+    entry: &'static str,
+}
+
+fn dispatch_entry(os: &str, architecture: JavaArchitecture) -> Option<Dispatch> {
+    use JavaArchitecture::{Aarch64, X86_64};
+    let entry = match (os, architecture) {
+        ("osx", Aarch64) => "com/sun/jna/darwin-aarch64/libjnidispatch.jnilib",
+        ("osx", X86_64) => "com/sun/jna/darwin-x86-64/libjnidispatch.jnilib",
+        ("linux", Aarch64) => "com/sun/jna/linux-aarch64/libjnidispatch.so",
+        ("linux", X86_64) => "com/sun/jna/linux-x86-64/libjnidispatch.so",
+        ("windows", Aarch64) => "com/sun/jna/win32-aarch64/jnidispatch.dll",
+        ("windows", X86_64) => "com/sun/jna/win32-x86-64/jnidispatch.dll",
+        _ => return None,
+    };
+    Some(Dispatch {
+        architecture,
+        entry,
+    })
 }
 
 fn split_sources(sources: &[SelectedNative]) -> (&[SelectedNative], Option<&SelectedNative>) {
@@ -938,7 +951,11 @@ fn select_native_sources(
     exact: &BTreeMap<String, (String, u64)>,
     libraries: Vec<ResolvedLibrary>,
 ) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
-    let dispatch = dispatch_entry(environment);
+    // This runs alongside discovery. Plan construction checks the prepared
+    // architecture against the actual probe before using the shortcut.
+    let dispatch = JavaRequirement::for_game(&version.java_for(&version.id))
+        .ok()
+        .and_then(|java| dispatch_entry(&environment.os_name, java.architecture));
     let mut candidates = libraries.iter().filter(|lib| jna(lib));
     let optional = dispatch
         .and_then(|_| candidates.next())
@@ -1010,7 +1027,7 @@ fn native_key(selected: &[SelectedNative]) -> [u8; 32] {
                 source.expected.sha1.as_deref().unwrap_or_default(),
                 source.expected.size.unwrap_or_default(),
                 source.library.name.as_str(),
-                source.dispatch.unwrap_or_default(),
+                source.dispatch.map_or("", |dispatch| dispatch.entry),
             )
         })
         .collect::<Vec<_>>();
@@ -1134,7 +1151,7 @@ fn plan_native_extraction(
     if let Some(input) = dispatch
         && let Ok((source, manifest)) = payload.dispatch(library, input, archive_bytes)
     {
-        paths.jna = true;
+        paths.jna = input.dispatch.map(|dispatch| dispatch.architecture);
         manifest_sources.push(manifest);
         sources.push(source);
     }
@@ -1212,7 +1229,7 @@ impl<'a> NativePayload<'a> {
         input: &SelectedNative,
         compressed: u64,
     ) -> Result<(NativeSource, NativeManifestSource), NativePreparationError> {
-        let path = input.dispatch.ok_or(NativePreparationError::Archive)?;
+        let path = input.dispatch.ok_or(NativePreparationError::Archive)?.entry;
         let file = library
             .observe_file(&input.relative)
             .map_err(|_| NativePreparationError::Changed)?
@@ -1561,35 +1578,39 @@ mod tests {
 
     #[test]
     fn dispatch_selects_only_the_matching_platform() {
-        let mut env = axial_minecraft::default_environment();
+        use JavaArchitecture::{Aarch64, X86_64};
         for (os, arch, directory, file) in [
-            ("osx", "arm64", "darwin-aarch64", "libjnidispatch.jnilib"),
-            ("osx", "x86_64", "darwin-x86-64", "libjnidispatch.jnilib"),
-            ("linux", "arm64", "linux-aarch64", "libjnidispatch.so"),
-            ("linux", "x86_64", "linux-x86-64", "libjnidispatch.so"),
-            ("windows", "arm64", "win32-aarch64", "jnidispatch.dll"),
-            ("windows", "x86_64", "win32-x86-64", "jnidispatch.dll"),
+            ("osx", Aarch64, "darwin-aarch64", "libjnidispatch.jnilib"),
+            ("osx", X86_64, "darwin-x86-64", "libjnidispatch.jnilib"),
+            ("linux", Aarch64, "linux-aarch64", "libjnidispatch.so"),
+            ("linux", X86_64, "linux-x86-64", "libjnidispatch.so"),
+            ("windows", Aarch64, "win32-aarch64", "jnidispatch.dll"),
+            ("windows", X86_64, "win32-x86-64", "jnidispatch.dll"),
         ] {
-            env.os_name = os.into();
-            env.os_arch = arch.into();
             assert_eq!(
-                dispatch_entry(&env).unwrap(),
+                dispatch_entry(os, arch).unwrap().entry,
                 format!("com/sun/jna/{directory}/{file}")
             );
         }
-        env.os_arch = "unknown".into();
-        assert_eq!(dispatch_entry(&env), None);
+        assert!(dispatch_entry("osx", JavaArchitecture::Unknown).is_none());
     }
 
     #[tokio::test]
     async fn dispatch_is_optional_and_bound_to_the_source_archive() {
         use std::io::Write;
         let env = axial_minecraft::default_environment();
-        let Some(entry) = dispatch_entry(&env) else {
-            return;
-        };
         let fixture = NativeFixture::new();
         let mut version = fixture.version(1);
+        version.java_version = axial_minecraft::JavaVersion {
+            component: "java-runtime-beta".into(),
+            major_version: 17,
+        };
+        let arch = JavaRequirement::for_game(&version.java_version)
+            .unwrap()
+            .architecture;
+        let Some(Dispatch { entry, .. }) = dispatch_entry(&env.os_name, arch) else {
+            return;
+        };
         let mut add = |name: &str, file: &str| {
             let path = axial_minecraft::launch::maven_to_path(name);
             let absolute = fixture.root.path().join("libraries").join(&path);
@@ -1615,9 +1636,9 @@ mod tests {
         } else {
             &env.os_name
         };
-        let arch = if env.os_arch == "arm64" { "-arm64" } else { "" };
+        let suffix = if env.os_arch == "arm64" { "-arm64" } else { "" };
         add(
-            &format!("org.lwjgl:lwjgl:3.3.3:natives-{platform}{arch}"),
+            &format!("org.lwjgl:lwjgl:3.3.3:natives-{platform}{suffix}"),
             &format!(
                 "{}lwjgl{}",
                 std::env::consts::DLL_PREFIX,
@@ -1646,7 +1667,7 @@ mod tests {
         };
         let first = prepare(&version).await;
         let path = first.path().to_owned();
-        let direct = first.paths().jna
+        let direct = first.paths().jna == Some(arch)
             && first.paths().lwjgl
             && std::fs::read(path.join(entry.rsplit('/').next().unwrap())).unwrap() == b"payload";
         first.settle().unwrap();
@@ -1656,15 +1677,15 @@ mod tests {
         let valid = next.revalidate().is_ok();
         next.settle().unwrap();
         let stock = fixture.prepare(&version).await;
-        let ordinary = !stock.paths().jna && stock.paths().lwjgl && stock.path() != path;
+        let ordinary = stock.paths().jna.is_none() && stock.paths().lwjgl && stock.path() != path;
         let ordinary_path = stock.path().to_owned();
         stock.settle().unwrap();
         let fallback = prepare(&Arc::new(missing)).await;
-        let shared = !fallback.paths().jna && fallback.path() == ordinary_path;
+        let shared = fallback.paths().jna.is_none() && fallback.path() == ordinary_path;
         fallback.settle().unwrap();
         if changed {
             let fallback = prepare(&version).await;
-            let skipped = !fallback.paths().jna && fallback.path() == ordinary_path;
+            let skipped = fallback.paths().jna.is_none() && fallback.path() == ordinary_path;
             fallback.settle().unwrap();
             assert!(skipped);
         }

@@ -9,7 +9,10 @@ use super::{
     jvm,
     model::{LaunchOptions, LaunchPlanError, LaunchPlanRequest, ValidatedLaunchCommand},
 };
-use crate::{runtime::model::JavaRequirement, tasks::CancellationToken};
+use crate::{
+    runtime::model::{JavaArchitecture, JavaRequirement},
+    tasks::CancellationToken,
+};
 use axial_minecraft::{
     LaunchVars, build_classpath, default_environment, launch::java_path_argument,
     resolve_arguments, resolve_libraries,
@@ -175,7 +178,12 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|tree| tree.paths())
                 .unwrap_or_default();
-            selection.with_properties(native_properties(&args, &natives, paths))
+            selection.with_properties(native_properties(
+                &args,
+                &natives,
+                paths,
+                request.runtime.architecture(),
+            ))
         });
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
@@ -238,14 +246,14 @@ fn native_properties(
     args: &[String],
     path: &str,
     paths: crate::install::vanilla::NativePaths,
+    architecture: JavaArchitecture,
 ) -> Vec<String> {
     let mut properties = Vec::new();
     if path.is_empty() || path.contains(if cfg!(windows) { ';' } else { ':' }) {
         return properties;
     }
-    if paths.jna && !args.iter().any(|arg| arg.starts_with("-Djna.")) {
+    if paths.jna == Some(architecture) && !args.iter().any(|arg| arg.starts_with("-Djna.")) {
         properties.push(format!("-Djna.boot.library.path={path}"));
-        properties.push("-Djna.nounpack=true".into());
     }
     if paths.lwjgl
         && !args
@@ -394,6 +402,23 @@ fn validate_extra_args(args: &[String]) -> Result<(), LaunchPlanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jna_boot_path_requires_the_probed_jvm_architecture_and_allows_extraction() {
+        use JavaArchitecture::{Aarch64, X86_64};
+        let paths = crate::install::vanilla::NativePaths {
+            jna: Some(X86_64),
+            lwjgl: false,
+        };
+        assert_eq!(
+            native_properties(&[], "verified", paths, X86_64),
+            ["-Djna.boot.library.path=verified"]
+        );
+        assert!(native_properties(&[], "verified", paths, Aarch64).is_empty());
+        assert!(
+            native_properties(&["-Djna.nosys=true".into()], "verified", paths, X86_64).is_empty()
+        );
+    }
 
     #[test]
     fn legacy_presets_admit_historical_versions_using_their_manifest_kind() {
