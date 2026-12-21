@@ -38,6 +38,13 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass TEXTURE_IO = movable("texture_io", EACH, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
 
+    /** Files that the game finds beside its own classes, by a name that it puts together. */
+    static final Pass ASSET_LOOKUP = movable("asset_lookup", EACH, Edges::assets,
+        (site, e) -> site.points().forEach(point -> {
+            var call = (MethodInsnNode) point.at();
+            e.replace(point, Edit.helper("Assets", call.name, call.desc.replace("(", "(L" + call.owner + ";")));
+        }));
+
     /** Symbols: the immutable shader source and the allocator that owns every returned buffer. */
     static final Pass SHADER_STAGES = movable("shader_stages", ONE, Edges::stages, (site, e) -> e.wrap(site.points().get(0), "Shaders", "compile",
         Type.getObjectType(site.symbols().get(0).owner()), Edit.handle(e.call(site.symbols().get(1)))));
@@ -103,11 +110,24 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     }
 
     // Later clients decode their textures natively and rarely need ImageIO. The oldest packs read their own icon
-    // in the class that already carries the archive edit.
+    // in a class that already carries the edit of its archive or its lookups.
     private static List<Site> images(Program p) {
         if (!p.facts().users("org/lwjgl/stb/STBImage", "stbi_load_from_memory").isEmpty()) return List.of();
-        var packs = p.facts().users(ZIP, "<init>");
+        var packs = new HashSet<>(p.facts().users(ZIP, "<init>"));
+        assets(p).forEach(site -> packs.add(site.owner()));
         return grouped(p.facts().calls(IMAGE, "read", READ).stream().filter(call -> !packs.contains(call.owner())).toList());
+    }
+
+    // Only the loader of Java 8 needs help. Some clients also check the path that it returns. The oldest ones keep
+    // their files in other places.
+    private static List<Site> assets(Program p) {
+        if (Stream.of("/assets/", "assets").allMatch(name -> p.facts().literal(name).isEmpty())) return List.of();
+        var lookups = Stream.concat(p.facts().calls("java/lang/Class", "getResource", "(Ljava/lang/String;)Ljava/net/URL;").stream(),
+            p.facts().calls("java/lang/Class", "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;").stream())
+            .filter(call -> !(p.flow(call).definition(call.at(), 1) instanceof LdcInsnNode));
+        var checks = p.facts().calls("java/io/File", "getCanonicalPath", "()Ljava/lang/String;").stream()
+            .filter(call -> (call.method().access & ACC_STATIC) != 0 && call.method().desc.equals("(Ljava/io/File;Ljava/lang/String;)Z"));
+        return grouped(Stream.concat(lookups, checks).filter(call -> p.code(call.owner()).version < V9).toList());
     }
 
     // The compiler returns a buffer that its caller frees. A record of texts answers every request the same way.

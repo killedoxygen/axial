@@ -30,6 +30,7 @@ final class Families {
         edge(Speech.DEVICE),
         edge(Speech.SCREEN, "speech"),
         edge(Edges.ARCHIVE_INDEX),
+        edge(Edges.ASSET_LOOKUP),
         shared(Edges.TEXTURE_IO, Edges.MIPMAP_GAMMA),
         edge(Edges.AUDIO_INIT),
         edge(Edges.WINDOW_ICON),
