@@ -21,7 +21,7 @@ final class Speech {
         @Override public void rewrite(Site site, Edit e) {
             var device = site.points().get(0);
             if (site.symbols().isEmpty()) e.replace(device, Edit.helper("Speech", "create", "()" + VOICE));
-            else e.replace(device, e.handle(site.symbols().get(0)), e.read(site.symbols().get(1)),
+            else e.replace(device, e.handle(site.symbols().get(0)), e.get(site.symbols().get(1)),
                 Edit.helper("Speech", "create", "(" + Edit.HANDLE + OBJECT + ")" + VOICE));
             if (site.points().size() == 1) return;
             var query = site.points().get(1);

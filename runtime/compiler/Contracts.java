@@ -60,7 +60,7 @@ final class Contracts {
     /** Record the matched members as the contract that a loader must find unchanged. */
     Edit edit(Pass.Site site) {
         var edit = edits.computeIfAbsent(claim(site.owner()), n ->
-            new Edit(program.code(n), inputs.definition(n).bytes()));
+            new Edit(program, program.code(n), inputs.definition(n).bytes()));
         replacements.put(site.owner(), edit.type);
         for (var point : site.points())
             record(point.owner(), point.method().name, point.method().desc, point.method().access);

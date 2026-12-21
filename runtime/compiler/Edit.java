@@ -12,8 +12,10 @@ final class Edit {
     private static final String OBJECT = "Ljava/lang/Object;", HELPERS = "axial/runtime/";
     final ClassNode type = new ClassNode();
     private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
+    private final Program program;
 
-    Edit(ClassNode pristine, byte[] bytes) {
+    Edit(Program program, ClassNode pristine, byte[] bytes) {
+        this.program = program;
         new ClassReader(bytes).accept(type, ClassReader.SKIP_FRAMES);
         for (int i = 0; i < pristine.methods.size(); i++)
             copies.put(pristine.methods.get(i), type.methods.get(i).instructions.toArray());
@@ -87,8 +89,32 @@ final class Edit {
         throw new IllegalArgumentException("UNKNOWN_METHOD");
     }
 
-    FieldInsnNode read(Names.Symbol constant) {
-        return new FieldInsnNode(GETSTATIC, constant.owner(), constant.name(), constant.descriptor());
+    /** Add state that only this edit uses. */
+    Names.Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
+    Names.Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
+
+    private Names.Symbol field(int access, String name, String desc) {
+        type.fields.add(new FieldNode(access, name, desc, null, null));
+        return new Names.Symbol(type.name, name, desc);
+    }
+
+    FieldInsnNode get(Names.Symbol field) { return access(field, GETSTATIC, GETFIELD); }
+    FieldInsnNode put(Names.Symbol field) { return access(field, PUTSTATIC, PUTFIELD); }
+
+    private FieldInsnNode access(Names.Symbol field, int shared, int instance) {
+        var declared = field.owner().equals(type.name) ? type : program.code(field.owner());
+        boolean constant = declared.fields.stream().anyMatch(f -> (f.access & ACC_STATIC) != 0
+            && f.name.equals(field.name()) && f.desc.equals(field.descriptor()));
+        return new FieldInsnNode(constant ? shared : instance, field.owner(), field.name(), field.descriptor());
+    }
+
+    /** Call a pristine method the way its declaration requires. */
+    MethodInsnNode call(Names.Symbol method) {
+        int access = program.method(method).access;
+        boolean api = program.type(method.owner()).isInterface();
+        int opcode = (access & ACC_STATIC) != 0 ? INVOKESTATIC : (access & ACC_PRIVATE) != 0 || method.name().equals("<init>")
+            ? INVOKESPECIAL : api ? INVOKEINTERFACE : INVOKEVIRTUAL;
+        return new MethodInsnNode(opcode, method.owner(), method.name(), method.descriptor(), api);
     }
 
     static MethodInsnNode helper(String owner, String name, String desc) {

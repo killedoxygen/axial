@@ -14,7 +14,7 @@ final class Startup {
     private static final int SETTLED = 4;
 
     static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
-        new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, first(method))), List.of())).toList(),
+        new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
         (site, e) -> e.before(site.points().get(0), Edit.helper("Startup", "define", "()V")));
 
     /** Shape caches only live while the registries start. */
@@ -34,12 +34,6 @@ final class Startup {
 
     private static Optional<MethodNode> entry(Program p) {
         return p.contains(MAIN) ? p.code(MAIN).methods.stream().filter(m -> (m.name + m.desc).equals(ENTRY)).findFirst() : Optional.empty();
-    }
-
-    private static AbstractInsnNode first(MethodNode method) {
-        var node = method.instructions.getFirst();
-        while (node.getOpcode() < 0) node = node.getNext();
-        return node;
     }
 
     private static List<Pass.Site> registries(Program p) {

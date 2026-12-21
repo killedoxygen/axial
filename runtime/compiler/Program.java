@@ -2,6 +2,7 @@ package axial;
 
 import java.io.*;
 import java.util.*;
+import java.util.function.Function;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -24,6 +25,7 @@ final class Program {
     private final Map<String, Type> types = new HashMap<>();
     private final Map<String, ClassNode> code = new HashMap<>();
     private final Map<MethodNode, Flow> flows = new IdentityHashMap<>();
+    private final Map<Class<?>, Object> roles = new HashMap<>();
     private Facts facts;
 
     Program(Inputs inputs) { this.inputs = inputs; }
@@ -42,6 +44,24 @@ final class Program {
             new ClassReader(definition.bytes()).accept(node, ClassReader.SKIP_FRAMES);
             return node;
         });
+    }
+
+    /** One structural answer serves every pass that asks for it. */
+    <T> T role(Class<T> type, Function<Program, T> match) {
+        var known = roles.get(type);
+        if (known == null) roles.put(type, known = match.apply(this));
+        return type.cast(known);
+    }
+
+    MethodNode method(Names.Symbol symbol) {
+        for (var method : code(symbol.owner()).methods)
+            if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor())) return method;
+        throw new Refused(Reason.MISSING_MEMBER, symbol.owner() + "." + symbol.name());
+    }
+
+    /** Whether a class carries its own code for a method. */
+    boolean declares(String type, String name, String desc) {
+        return code(type).methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc) && (m.access & ACC_ABSTRACT) == 0);
     }
 
     Flow flow(String owner, MethodNode method) {

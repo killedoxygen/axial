@@ -43,6 +43,13 @@ final class Flow {
             uses.computeIfAbsent(source, s -> identity()).add(use))));
     }
 
+    /** The first instruction that does something. */
+    static AbstractInsnNode entry(MethodNode method) {
+        var node = method.instructions.getFirst();
+        while (node.getOpcode() < 0) node = node.getNext();
+        return node;
+    }
+
     private void edge(int from, int to) {
         successors.get(from).set(to);
         predecessors.get(to).set(from);
