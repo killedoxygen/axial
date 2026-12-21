@@ -33,11 +33,12 @@ const AUTOMATIC_HEAP_UNKNOWN_HOST_MB: i32 = 2048;
 const AUTOMATIC_HEADROOM_MB: u64 = 1536;
 const HEAP_GRANULE_MB: u64 = 256;
 
-/// Deferring GC can leave more objects resident during startup. Check free
-/// memory for this game and the effective limit for all reserved heaps.
-pub(super) fn has_startup_headroom(host: &HostResources, heap_mb: u64, reserved_mb: u64) -> bool {
+/// MetaspaceSize changes a collection threshold without committing memory.
+/// Keep a free-memory cushion for transient objects and account for all
+/// maximum heaps, including this launch, against the effective limit once.
+pub(super) fn has_startup_headroom(host: &HostResources, reserved_mb: u64) -> bool {
     host.available_mb
-        .is_some_and(|free| free.saturating_sub(heap_mb) >= MEMORY_HEADROOM_MB)
+        .is_some_and(|free| free >= MEMORY_HEADROOM_MB)
         && host
             .capacity_mb
             .is_some_and(|limit| limit.saturating_sub(reserved_mb) >= MEMORY_HEADROOM_MB)
@@ -694,14 +695,11 @@ mod tests {
     #[test]
     fn startup_headroom_requires_both_free_memory_and_unreserved_capacity() {
         let room = |total, free, limit, reserved| {
-            has_startup_headroom(
-                &HostResources::sample(total, free, 0, limit),
-                4096,
-                reserved,
-            )
+            has_startup_headroom(&HostResources::sample(total, free, 0, limit), reserved)
         };
-        assert!(room(16384, 6144, Some(10240), 8192));
-        assert!(!room(16384, 6143, None, 4096));
+        assert!(room(16384, 2048, Some(10240), 8192));
+        assert!(!room(16384, 2047, None, 4096));
+        assert!(!room(16384, 0, None, 4096));
         assert!(!room(16384, 12288, Some(10239), 8192));
         assert!(!room(16384, 12288, None, 16384));
         assert!(!room(0, 0, Some(16384), 4096));
@@ -769,7 +767,7 @@ mod tests {
     fn preparation_scales_to_available_memory_without_relaxing_heap_headroom() {
         let small = HostResources::sample(4096, 768, 3328, None);
         assert_eq!(preparation_headroom(&small), Some(true));
-        assert!(!has_startup_headroom(&small, 0, 0));
+        assert!(!has_startup_headroom(&small, 0));
         let limited = HostResources::sample(32768, 16384, 16384, Some(1024));
         assert_eq!(preparation_headroom(&limited), Some(false));
         let empty = HostResources::sample(8192, 0, 8192, None);

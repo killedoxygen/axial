@@ -636,6 +636,9 @@ impl LaunchCoordinator {
         ) = installation?;
         let (selection, auth, secrets, credential_expires_at) = account?;
         let (runtime, launcher_args) = runtime;
+        options.launcher_args = launcher_args;
+        options.defer_metadata_gc = instance.loader_key == "vanilla"
+            && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
         let fallback = if !effective.auto_optimize {
             "disabled"
         } else if let Some(managed) = runtime.managed.as_ref() {
@@ -661,13 +664,6 @@ impl LaunchCoordinator {
         } else {
             "custom_java"
         };
-        options.launcher_args = launcher_args;
-        options.defer_metadata_gc = instance.loader_key == "vanilla"
-            && super::resources::has_startup_headroom(
-                &host,
-                activity.reserved_mib(),
-                work.activity().reserved_mib,
-            );
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }

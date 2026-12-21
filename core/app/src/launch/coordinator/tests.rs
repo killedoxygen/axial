@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_setting() {
+    use crate::launch::{jvm, resources};
+    use crate::settings::InstanceSettings;
+
+    let host = resources::HostResources::sample(16384, 3800, 12584, None);
+    for auto_optimize in [false, true] {
+        let settings = InstanceSettings {
+            auto_optimize,
+            ..Default::default()
+        }
+        .effective(&Default::default())
+        .unwrap();
+        let mut options = launch_options(&settings, 4096, 512).unwrap();
+        options.defer_metadata_gc = resources::has_startup_headroom(&host, 4096);
+        for (major, size) in [(21, 64), (25, 128)] {
+            options.launcher_args = jvm::automatic_args(major);
+            let mut args = Vec::new();
+            jvm::append_launcher_args(&mut args, &options);
+            assert_eq!(args, [format!("-XX:MetaspaceSize={size}M")]);
+        }
+    }
+}
+
 #[cfg(unix)]
 async fn preflight_fixture() -> (tempfile::TempDir, LaunchCoordinator, InstanceId) {
     preflight_fixture_with_credentials(Arc::new(
