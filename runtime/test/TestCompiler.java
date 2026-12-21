@@ -191,6 +191,21 @@ public final class TestCompiler {
             check(result.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
         }
 
+        // A loader can repeat straight-line code at the start of a method. A branch belongs to the method it was written for.
+        for (boolean branch : List.of(false, true)) {
+            var entry = new Family("entry", List.of(), List.of(new Edges("entry", ONE, p -> {
+                var method = p.code("a/Owner").methods.get(0);
+                return List.of(new Pass.Site("a/Owner", List.of(new Program.Point("a/Owner", method, Flow.entry(method))), List.of()));
+            }, (site, e) -> {
+                var rest = new LabelNode();
+                var begin = Edit.helper("Startup", "begin", "()V");
+                if (branch) e.enter(site.points().get(0), new InsnNode(ICONST_0), new JumpInsnNode(IFEQ, rest), begin, rest);
+                else e.enter(site.points().get(0), begin);
+            })));
+            var plan = Compiler.resolve(inputs, List.of(entry), Map.of()).plans().get("entry");
+            check(plan.refusalReason() == null && plan.movable().get("a/Owner").isEmpty() == branch);
+        }
+
         var competing = family("second", "a/Owner", List.of(), e -> {});
         check(Compiler.resolve(inputs, List.of(ROOT, competing), Map.of()).plans().get("second").refusalReason().code()
              == Reason.OUTPUT_CONFLICT);
