@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **RC 1 qualified on Apple Silicon.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Mac. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the newer compiler. Its gameplay gate remains open. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) now resolves from the structure of the client. Call edits survive unrelated Mixins, and startup classes load ahead of use. Offline checks pass on all 105 releases. Live launches remain.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Live checks](#m83-managed-play) cover 15 profiles. Repeat the catalog checks on the corrected pin and qualify gameplay.
 
 ### M2 verification scope
 
@@ -379,7 +379,7 @@ The previous guard could link `speech` on Fabric or Quilt while silently removin
 
 #### Offline checks
 
-These checks passed on 2026-12-21 against the packaged compiler with macOS libraries. No game ran.
+These checks passed on 2026-12-21 against compiler `805fc9b1` with macOS libraries. The offline verifier checked frames and class loading. The first live launch exposed a method descriptor that the JVM only resolves when the call executes.
 
 - **Names cannot influence a match.** 24 passes read the 46 mapped releases without mappings and named 804 sites. Every site agreed with an answer key built from Mojang's names. The seven 26.x clients carry no mappings, so their names were scrambled first. The key has no entry for texture reads, mipmap blending or the 1.13 trigger, because no mapped release contains them.
 - **Output verified on the game's own Java.** Repeat compilation was identical for all 105 releases. Java 8, 16, 17, 21 and 25 accepted all 2,498 emitted classes with `-Xverify:all`. The 26 clients without a verified signer stay on the original path, so their classes were checked in a disposable unsigned copy.
@@ -411,10 +411,40 @@ An old-world conversion before the warmup finishes costs about the same as stock
 
 Only path listings still persist between launches. They save about 14 ms of CPU on 1.21.1 and 26.4.1, so removing the whole exchange is worth considering.
 
+#### M8.3 Managed Play
+
+The first 1.21.1 launch failed when a model helper returned `Predicate` and the generated caller expected `Object`. The same rule affected shader calls returning `ByteBuffer`. Compiler `b7eef487` keeps Java return descriptors and checks public static helper signatures before publication. The [regression tests](../runtime/test/TestPasses.java) execute a compiled selector.
+
+On 2026-12-21 one Apple Silicon Mac completed 59 warm pairs across ten vanilla releases and five modded profiles. The offline driver measured the Play API request to the first observed reload completion and to the Options screen after a menu click. Drivers through 1.13.2 observe only the menu endpoint. Each profile also saved a disposable world and reopened it with optimization off.
+
+| Client | Pairs | Reload off → on, ms | Options off → on, ms |
+|---|---:|---:|---:|
+| 1.21.1 | 5 | 3,737 → 2,461 | 5,824 → 2,726 |
+| 26.4.1 | 5 | 4,686 → 3,223 | 6,900 → 3,739 |
+| 1.18.2, Intel → ARM | 5 | 17,616 → 2,375 | 20,011 → 2,662 |
+| Fabric 13 | 5 | 5,139 → 4,644 | 7,238 → 4,920 |
+| Fabric 17 | 5 | 5,002 → 4,883 | 7,092 → 5,160 |
+| NeoForge 12 | 5 | 5,814 → 5,105 | 7,894 → 5,377 |
+| NeoForge 16 | 5 | 6,108 → 6,164 | 8,196 → 6,456 |
+| Forge 1.20.1 with five mods | 3 | 5,653 → 5,618 | 7,730 → 5,924 |
+| 1.17.1 | 3 | 16,531 → 7,914 | 18,749 → 8,237 |
+| 1.16.5 | 3 | 19,305 → 7,750 | 21,450 → 8,086 |
+| 1.14.4 | 3 | 13,693 → 7,677 | 15,791 → 7,967 |
+| 1.13.2 | 3 | — | 10,237 → 7,512 |
+| 1.12.2 | 3 | — | 6,630 → 4,868 |
+| 1.8.9 | 3 | — | 4,475 → 3,744 |
+| 1.7.10 | 3 | — | 2,490 → 1,798 |
+
+The table gives medians. Another 15 pairs overlapped monitored activity and were repeated in the same order. Counting every pair gives 2,762 ms for optimized 1.21.1 and 3,764 ms for optimized 26.4.1. The filter can also catch Metal compiler processes serving the game.
+
+Fabric and NeoForge ran 1.21.1. Adding Sodium, Lithium, FerriteCore and ModernFix to each base pack let the guard exercise its conflict checks. Both larger packs linked screen narration and yielded the changed speech call. Without an Axial narrator, the [screen helper](../runtime/support/Speech.java) invokes the original operation. Forge also yielded the speech call. The guard declined contested model, state and palette changes on all three packs. NeoForge 16 completed reload 56 ms later at the median. Its earlier Options screen came from presentation.
+
+**Isolated ARM diagnostic.** On macOS with Mojang ARM64 Java 17 and LWJGL 3.3.1, calling `glfwSetWindowIcon` with the error callback temporarily detached produced GLFW 65548 on 1.17.1, 1.16.5, 1.14.4 and 1.13.2. Cocoa rejects icons on regular windows. Skipping that call in the test driver allowed three warm launches per client to reach Options in median times of 2,628, 2,281, 2,069 and 2,752 ms respectively. The original Intel clients reopened all four saves. These results include a platform change. Earlier clients still use their original platform in production.
+
 #### Remaining gaps
 
-- Live launches, audio output, frame pacing and real saves are untested. The under-3 s targets for 26.4.1 and under-2.5 s for 1.21.1 are unproven.
-- Forge and NeoForge companions compile and repeat, but no offline run covered their guard with real mods.
+- Repeat the full catalog checks on the corrected compiler. The live checks cover short sessions only. Audio output, frame pacing, sustained gameplay, multiplayer and save parity remain unverified on this pin.
+- The median exceeded three seconds on 26.4.1 and 2.5 seconds on 1.21.1. Reduced presentation time counts only toward the menu endpoint.
 - The data-fixer warmup can still overlap an early world load.
 - From 26.2, a signed-in player on a slow network may wait for account properties before the first reload. The removed reload start may have hidden that wait.
 
