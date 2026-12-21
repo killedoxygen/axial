@@ -121,6 +121,7 @@ pub struct Prepared {
     classpath: Vec<String>,
     inputs: Revisions,
     cache: bool,
+    window_icon: bool,
     record: Input,
     artifact: Input,
     record_revision: FileRevisionObservation,
@@ -296,10 +297,10 @@ pub fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Exec
     }
     args.splice(0..0, selection.properties.iter().cloned());
     let program = selection.platform.as_ref().map(|platform| {
-        // Only remove the stock native path in the JVM portion. Gamma
-        // loads its platform-specific classifiers from the classpath.
+        // Gamma uses its own GC defaults and finds macOS natives on the classpath.
+        // Explicit JVM arguments and presets exclude this path at admission.
         for i in (0..selection.jvm_args).rev() {
-            if args[i].starts_with("-Djava.library.path=") {
+            if args[i].starts_with("-Djava.library.path=") || args[i] == "-XX:+UseG1GC" {
                 args.remove(i);
             }
         }

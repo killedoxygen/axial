@@ -296,15 +296,17 @@ fn manifest_is_bound_to_the_compiler_and_every_input() {
 fn validates_each_active_owner_and_its_prerequisites() {
     let dir = tempfile::tempdir().unwrap();
     let (build, _, _, mut manifest) = fixture(&dir.path().canonicalize().unwrap());
+    assert!(!emits(&manifest, "window_icon"));
     manifest["capabilities"].as_array_mut().unwrap().push(json!({
-        "id":"dependent","requires":["state_construction"],"status":"resolved","ownedClasses":["test/Other"]
+        "id":"window_icon","requires":["state_construction"],"status":"resolved","ownedClasses":["test/Other"]
     }));
     assert!(build.verify_manifest(&manifest).is_err());
     manifest["emitted"]["test/Other"] =
-        json!({"owner":"dependent","sha256":sha(b"class"),"length":5});
+        json!({"owner":"window_icon","sha256":sha(b"class"),"length":5});
     manifest["emitted"]["axial/runtime/Input"] =
         json!({"owner":"runtime","sha256":sha(b"input"),"length":5});
     build.verify_manifest(&manifest).unwrap();
+    assert!(emits(&manifest, "window_icon"));
     manifest["capabilities"][0]["status"] = json!("refused");
     manifest["emitted"]
         .as_object_mut()
@@ -313,7 +315,7 @@ fn validates_each_active_owner_and_its_prerequisites() {
     assert!(build.verify_manifest(&manifest).is_err());
     manifest["capabilities"][1]["requires"] = json!([]);
     build.verify_manifest(&manifest).unwrap();
-    manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("dependent");
+    manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("window_icon");
     assert!(build.verify_manifest(&manifest).is_err());
 }
 

@@ -62,6 +62,12 @@ struct Receipt {
     revision: Option<String>,
 }
 
+fn emits(manifest: &Value, owner: &str) -> bool {
+    manifest["emitted"]
+        .as_object()
+        .is_some_and(|classes| classes.values().any(|entry| entry["owner"] == owner))
+}
+
 fn output(root: &Path, sha256: String, extension: &str) -> Input {
     Input {
         path: root.join("compiled").join(format!("{sha256}.{extension}")),
@@ -458,11 +464,6 @@ impl Build {
                 unchanged(op, &inputs)?;
                 (pin, record, revision, artifact, manifest, inputs)
             };
-        let cache = manifest["emitted"].as_object().is_some_and(|classes| {
-            classes
-                .values()
-                .any(|entry| entry["owner"] == "preparation_cache")
-        });
         let record = output(root, hex::encode(pin), "json");
         let classpath = q
             .libraries
@@ -478,7 +479,8 @@ impl Build {
             java: q.java,
             classpath,
             inputs,
-            cache,
+            cache: emits(&manifest, "preparation_cache"),
+            window_icon: emits(&manifest, "window_icon"),
             record,
             record_revision,
             artifact,

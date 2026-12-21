@@ -279,6 +279,7 @@ impl Offer {
             let platform = native.and_then(|runtime| {
                 Platform::bind(
                     runtime,
+                    &base,
                     &root,
                     &op,
                     &mut build.request.libraries,
@@ -376,6 +377,9 @@ impl Job {
                 self.build
                     .prepare(&self.op, &self.root, Path::new(""), &self.base, Some(pin))
         {
+            if platform.is_some() && !Platform::compatible(prepared.java, prepared.window_icon) {
+                return None;
+            }
             prepared.platform = platform.map(Arc::new);
             prepared.mods = self.mods;
             return Some(Offer {
