@@ -60,6 +60,14 @@ final class Names {
 
     String type(String name) { return canonicalClasses ? name : runtime.map(official.map(name)); }
 
+    void bind(String logical, String actual) {
+        unique(official.classes, logical, actual);
+    }
+
+    void bind(String owner, String name, String descriptor, String actual) {
+        official.member(owner, name, descriptor, actual);
+    }
+
     String descriptor(String desc) {
         if (canonicalClasses) return desc;
         return translate(runtime, translate(official, desc));

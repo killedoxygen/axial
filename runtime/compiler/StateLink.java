@@ -7,6 +7,7 @@ import org.objectweb.asm.commons.*;
 import org.objectweb.asm.tree.*;
 
 import static axial.Contracts.*;
+import static axial.Discovery.unique;
 import static axial.Families.ref;
 import static org.objectweb.asm.Opcodes.*;
 
@@ -31,6 +32,94 @@ final class StateLink {
     private static final String SIMPLE = "(" + OBJECT + ref(FACTORY) + MAP + ")V";
     private static final String CTOR = "(Ljava/util/function/Function;" + OBJECT + ref(FACTORY) + MAP + ")V";
     private static final int FINAL = ACC_PRIVATE | ACC_FINAL, PUBLIC = ACC_PUBLIC, STATIC = ACC_STATIC;
+
+    // Infer only the names used by the shared state templates. Normal contract
+    // resolution below still verifies the references against the installed types.
+    static String discover(Contracts c, ClassNode owner) {
+        Names names = c.names;
+        names.bind(DEFINITION, owner.name);
+        var ctor = unique(owner.methods, m -> m.name.equals("<init>"), DEFINITION);
+        var args = Type.getArgumentTypes(ctor.desc);
+        boolean factory = args.length == 3 && args[0].getDescriptor().equals(OBJECT)
+            && args[1].getSort() == Type.OBJECT && args[2].getDescriptor().equals(MAP);
+        Resources.expect(factory || args.length == 2 && args[0].getSort() == Type.OBJECT
+            && args[1].getSort() == Type.ARRAY && args[1].getDimensions() == 1
+            && args[1].getElementType().getSort() == Type.OBJECT, DEFINITION);
+        var populate = unique(Arrays.asList(ctor.instructions.toArray()), n -> n instanceof MethodInsnNode m
+            && m.getOpcode() == INVOKEVIRTUAL && m.desc.equals("(" + MAP + ")V"), ABSTRACT_STATE);
+        var state = c.physical(((MethodInsnNode) populate).owner);
+        names.bind(ABSTRACT_STATE, state.name);
+        var properties = new TreeSet<String>();
+        for (var method : owner.methods) for (var node : method.instructions)
+            if (node instanceof MethodInsnNode m && m.getOpcode() == INVOKEINTERFACE
+                    && m.desc.equals("()Ljava/util/Collection;")) properties.add(m.owner);
+        String property = unique(properties, p -> !p.startsWith("java/"), PROPERTY);
+        names.bind(PROPERTY, property);
+        var domain = unique(c.type(PROPERTY).methods, m -> m.desc.equals("()Ljava/util/Collection;"), PROPERTY);
+        names.bind(PROPERTY, "getPossibleValues", domain.desc, domain.name);
+        var values = unique(state.methods, m -> m.desc.equals("()" + ref(IMMUTABLE)), ABSTRACT_STATE);
+        names.bind(ABSTRACT_STATE, "getValues", values.desc, values.name);
+        names.bind(ABSTRACT_STATE, "populateNeighbours", "(" + MAP + ")V", ((MethodInsnNode) populate).name);
+        names.bind(ABSTRACT_STATE, "values", ref(IMMUTABLE), field(state, ref(IMMUTABLE)).name);
+        if (factory) {
+            names.bind(FACTORY, args[1].getInternalName());
+            names.bind(HOLDER, unique(state.interfaces, s -> true, HOLDER));
+            names.bind(ABSTRACT_STATE, "neighbours", ref(TABLE), field(state, ref(TABLE)).name);
+            names.bind(DEFINITION, "owner", OBJECT, field(owner, OBJECT).name);
+            names.bind(DEFINITION, "propertiesByName", ref(SORTED), field(owner, ref(SORTED)).name);
+            names.bind(DEFINITION, "states", ref(FROZEN), field(owner, ref(FROZEN)).name);
+            var getter = unique(owner.methods, m -> m.desc.equals("()" + ref(FROZEN)), DEFINITION);
+            names.bind(DEFINITION, "getPossibleStates", getter.desc, getter.name);
+            var create = unique(c.type(FACTORY).methods, m -> (m.access & ACC_ABSTRACT) != 0, FACTORY);
+            names.bind(FACTORY, "create", "(" + OBJECT + ref(IMMUTABLE) + ")" + ref(ABSTRACT_STATE), create.name);
+            return resolve(c);
+        }
+        names.bind(FACTORY, "java/lang/Object");
+        c.owner(DEFINITION);
+        c.hierarchy(DEFINITION, "java/lang/Object");
+        Resources.expect(args[1].getElementType().getInternalName().equals(property)
+            && (c.type(PROPERTY).access & ACC_INTERFACE) != 0 && ctor.tryCatchBlocks.isEmpty()
+            && owner.methods.stream().noneMatch(m -> m.name.startsWith("axial$")), DEFINITION);
+        c.method(PROPERTY, "getPossibleValues", PUBLIC | ACC_ABSTRACT, domain.desc);
+        var init = c.method(DEFINITION, "<init>", PUBLIC, ctor.desc);
+        String table = ref("com/google/common/collect/ImmutableTable");
+        names.bind(ABSTRACT_STATE, "neighbours", table, field(state, table).name);
+        var connect = neighbours(c, ABSTRACT_STATE, false, table);
+        c.calls(DEFINITION, init, ABSTRACT_STATE, connect);
+        c.method(FROZEN, "copyOf", PUBLIC | STATIC, "(Ljava/util/Collection;)" + ref(FROZEN));
+        builder(c, false);
+        var parts = fields(ctor, owner.name);
+        var propertiesField = parts.get(1);
+        boolean list = propertiesField.desc.equals(ref(FROZEN));
+        Resources.expect(parts.get(0).desc.equals(args[0].getDescriptor())
+            && (list || propertiesField.desc.equals(ref(SORTED))) && parts.get(2).desc.equals(ref(FROZEN))
+            && propertiesField.getNext() instanceof MethodInsnNode m
+            && m.owner.equals("com/google/common/collect/Maps") && m.name.equals("newLinkedHashMap"), DEFINITION);
+        for (var part : parts) c.field(DEFINITION, part.name, FINAL, part.desc);
+        var construct = construction(ctor, state.name);
+        Type[] params = Type.getArgumentTypes(construct.desc);
+        Resources.expect(params.length == 3 && params[0].equals(args[0]) && params[1].getDescriptor().equals(ref(IMMUTABLE))
+            && params[2].getSort() == Type.OBJECT && construct.getPrevious().getOpcode() == ACONST_NULL, ABSTRACT_STATE);
+        c.method(ABSTRACT_STATE, "<init>", 0, construct.desc);
+        return list ? "property_list" : "property_map";
+    }
+
+    private static FieldNode field(ClassNode type, String desc) {
+        return unique(type.fields, f -> (f.access & STATIC) == 0 && f.desc.equals(desc), type.name);
+    }
+
+    private static List<FieldInsnNode> fields(MethodNode ctor, String owner) {
+        var writes = new ArrayList<FieldInsnNode>();
+        for (var n : ctor.instructions)
+            if (n instanceof FieldInsnNode f && f.getOpcode() == PUTFIELD && f.owner.equals(owner)) writes.add(f);
+        Resources.expect(writes.size() == 3, owner);
+        return writes;
+    }
+
+    private static MethodInsnNode construction(MethodNode ctor, String state) {
+        return (MethodInsnNode) unique(Arrays.asList(ctor.instructions.toArray()), n -> n instanceof MethodInsnNode m
+            && m.name.equals("<init>") && m.owner.equals(state), state);
+    }
 
     static String resolve(Contracts c) {
         ClassNode owner = c.owner(DEFINITION);
@@ -134,9 +223,72 @@ final class StateLink {
         c.method(BUILDER, "build", PUBLIC, "()" + ref(IMMUTABLE));
     }
 
+    // Keep Minecraft's property validation and ordering. The old layout constructs
+    // states directly through a synthetic constructor instead of calling a factory.
+    private static void classic(ClassNode owner, TemplateNames bindings, boolean list) throws IOException {
+        var init = unique(owner.methods, m -> m.name.equals("<init>"), owner.name);
+        var parts = fields(init, owner.name);
+        var properties = parts.get(1);
+        var states = parts.get(2);
+        String state = bindings.names.type(ABSTRACT_STATE);
+        var ctor = construction(init, state);
+        String block = Type.getArgumentTypes(ctor.desc)[0].getInternalName();
+        var methods = bindings.methods(List.of("StateSpace", "Lookup", "ImmutableValues"));
+        var build = unique(methods, m -> m.name.equals("axial$build"), owner.name);
+        if (list) {
+            // The input is already the ordered collection returned by Map.values().
+            var direct = new MethodNode(ASM9);
+            direct.name = build.name;
+            direct.desc = build.desc.replace(MAP, "Ljava/util/Collection;");
+            build.accept(new MethodRemapper(direct, new Remapper(ASM9) {
+                @Override public String map(String type) {
+                    return type.equals("java/util/Map") ? "java/util/Collection" : type;
+                }
+            }));
+            direct.instructions.remove(unique(Arrays.asList(direct.instructions.toArray()),
+                n -> n instanceof MethodInsnNode call && call.name.equals("values"), DEFINITION));
+            methods.remove(build);
+            methods.add(build = direct);
+        }
+        var values = unique(methods, m -> m.name.equals("axial$values"), owner.name);
+        var factory = (MethodInsnNode) unique(Arrays.asList(build.instructions.toArray()),
+            n -> n instanceof MethodInsnNode call && call.name.equals("axial$create"), owner.name);
+        var create = new MethodNode(ACC_STATIC, factory.name, factory.desc, null, null);
+        create.visitTypeInsn(NEW, state);
+        create.visitInsn(DUP);
+        create.visitVarInsn(ALOAD, 0);
+        create.visitTypeInsn(CHECKCAST, block);
+        create.visitVarInsn(ALOAD, 2);
+        create.visitVarInsn(ALOAD, 3);
+        create.visitMethodInsn(INVOKESTATIC, owner.name, values.name, values.desc, false);
+        create.visitInsn(ACONST_NULL);
+        create.visitMethodInsn(INVOKESPECIAL, state, "<init>", ctor.desc, false);
+        create.visitInsn(ARETURN);
+        methods.add(create);
+        for (var method : methods) method.access = ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC;
+        owner.methods.addAll(methods);
+
+        while (init.instructions.getLast() != properties) init.instructions.remove(init.instructions.getLast());
+        init.visitVarInsn(ALOAD, 0);
+        init.visitVarInsn(ALOAD, 1);
+        init.visitInsn(ACONST_NULL);
+        init.visitVarInsn(ALOAD, 0);
+        init.visitFieldInsn(GETFIELD, owner.name, properties.name, properties.desc);
+        init.visitInsn(ACONST_NULL);
+        init.visitMethodInsn(INVOKESTATIC, owner.name, build.name, build.desc, false);
+        init.visitFieldInsn(PUTFIELD, owner.name, states.name, states.desc);
+        init.visitInsn(RETURN);
+    }
+
     static Map<String, byte[]> emit(Inputs inputs, String adapter) throws IOException {
         ClassNode output = inputs.definition(inputs.names.type(DEFINITION)).parse();
         var bindings = new TemplateNames(inputs.names, adapter);
+        if (adapter.equals("property_list") || adapter.equals("property_map")) {
+            classic(output, bindings, adapter.equals("property_list"));
+            var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            output.accept(writer);
+            return Map.of(output.name, writer.toByteArray());
+        }
         List<MethodNode> methods = bindings.methods(switch (adapter) {
             case "indexed" -> List.of("Indexed", "StateSpace");
             case "plain" -> List.of("Plain", "StateSpace", "Lookup", "ImmutableValues");
@@ -194,7 +346,7 @@ final class StateLink {
         TemplateNames(Names names, String adapter) {
             super(ASM9);
             this.names = names;
-            plain = adapter.equals("plain");
+            plain = adapter.equals("plain") || adapter.startsWith("property_");
             logical = new Remapper(ASM9) {
                 @Override public String map(String type) {
                     if (!type.startsWith("schema/")) return type;

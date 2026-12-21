@@ -35,6 +35,10 @@ final class Families {
         }
     }
 
+    static List<Family> forClient(Inputs inputs) {
+        return inputs.discovery == null ? ALL : inputs.discovery.families();
+    }
+
     static final List<Family> ALL = List.of(
         new Family("entry_bootstrap", List.of(), Families::entry),
         new Family("state_geometry", List.of(), Geometry::cache),

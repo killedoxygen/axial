@@ -143,8 +143,8 @@ public final class Compiler {
             if (data.length > 1 << 20) throw new IOException("DOCUMENT_LIMIT");
             var spec = JSON.fromJson(new String(data, java.nio.charset.StandardCharsets.UTF_8), Inputs.Request.class);
             var inputs = new Inputs(Path.of(""), spec);
-            var result = run(inputs, Families.ALL, true, Map.of());
-            Delivery.send(args[1], spec, result, (JSON.toJson(result.manifest) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var result = run(inputs, Families.forClient(inputs), true, Map.of());
+            Delivery.send(args[1], spec, inputs, result, (JSON.toJson(result.manifest) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
         if (args.length < 2 || !Set.of("inspect", "compile", "verify").contains(args[0]))
@@ -161,7 +161,7 @@ public final class Compiler {
             for (var e : changes.entrySet())
                 observed.put(e.getKey(), e.getValue().isJsonNull() ? null : e.getValue().getAsString());
         }
-        Result result = run(inputs, Families.ALL, !inspect, observed);
+        Result result = run(inputs, Families.forClient(inputs), !inspect, observed);
         String json = JSON.toJson(result.manifest) + "\n";
         if (inspect) {
             System.out.print(json);

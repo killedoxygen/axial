@@ -13,10 +13,11 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** No filesystem writes. The parent owns publication and revalidation of the framed result. */
 final class Delivery {
-    static void send(String backend, Inputs.Request request, Compiler.Result result, byte[] manifest) throws Exception {
+    static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result, byte[] manifest) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
+        if (inputs.discovery != null && !backend.equals("vanilla")) throw new IOException("UNKNOWN_LOADER");
         byte[] jar = switch (backend) {
-            case "vanilla" -> compose(request, result);
+            case "vanilla" -> compose(request, inputs, result);
             case "fabric", "quilt", "forge", "neoforge" -> companion(backend, result, manifest);
             default -> throw new IOException("UNKNOWN_LOADER");
         };
@@ -44,7 +45,7 @@ final class Delivery {
         zip.closeEntry();
     }
 
-    private static byte[] compose(Inputs.Request request, Compiler.Result result) throws IOException {
+    static byte[] compose(Inputs.Request request, Inputs inputs, Compiler.Result result) throws IOException {
         if (!request.patches().isEmpty()) throw new IOException("UNEXPECTED_OVERLAY");
         byte[] source;
         try (var stream = Files.newInputStream(Path.of(request.client().path()))) {
@@ -54,11 +55,16 @@ final class Delivery {
         var bytes = new ByteArrayOutputStream();
         var remaining = new TreeSet<>(result.classes().keySet());
         int count = 0;
-        java.security.CodeSigner[] signers = null;
+        java.security.CodeSigner signer = null;
+        String signature = null, block = null;
+        boolean unsigned = false;
         try (var input = new JarInputStream(new ByteArrayInputStream(source), true);
              var zip = new ZipOutputStream(bytes)) {
             var signed = input.getManifest();
-            if (signed == null) throw new IOException("UNSIGNED");
+            if (signed == null) {
+                signed = new Manifest();
+                signed.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+            }
             var attributes = signed.getMainAttributes();
             if (attributes.getValue("Class-Path") != null || Boolean.parseBoolean(attributes.getValue("Multi-Release")))
                 throw new IOException("UNSUPPORTED_LAYOUT");
@@ -70,17 +76,35 @@ final class Delivery {
             for (JarEntry e; (e = input.getNextJarEntry()) != null;) {
                 String name = e.getName();
                 byte[] data = input.readAllBytes();
-                if (name.matches("(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)")) continue;
+                if (name.matches("(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)")) {
+                    int dot = name.lastIndexOf('.');
+                    String id = name.substring(0, dot).toUpperCase(Locale.ROOT);
+                    if (name.substring(dot).equalsIgnoreCase(".SF")) {
+                        if (signature != null) throw new IOException("MIXED_SIGNERS");
+                        signature = id;
+                    } else {
+                        if (block != null) throw new IOException("MIXED_SIGNERS");
+                        block = id;
+                    }
+                    continue;
+                }
                 if (name.endsWith(".class")) {
-                    if (e.getCodeSigners() == null) throw new IOException("UNSIGNED_CLASS");
-                    if (signers == null) signers = e.getCodeSigners();
-                    else if (!Arrays.equals(signers, e.getCodeSigners())) throw new IOException("MIXED_SIGNERS");
+                    var signers = e.getCodeSigners();
+                    if (signers == null) unsigned = true;
+                    else if (signers.length != 1 || signer != null && !signer.equals(signers[0]))
+                        throw new IOException("MIXED_SIGNERS");
+                    else signer = signers[0];
                     count++;
                     String owner = name.substring(0, name.length() - 6);
                     if (remaining.remove(owner)) data = result.classes().get(owner);
                 }
                 write(zip, name, data, name.endsWith(".class"));
             }
+            // The launcher authenticates the complete installed client. A disabled or
+            // incomplete signature must never be treated as an unsigned archive.
+            if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
+            if (unsigned && (signature != null || signer != null || inputs.discovery == null || inputs.java != 8))
+                throw new IOException("UNSIGNED_CLASS");
             for (String name : remaining) {
                 if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
                 write(zip, name + ".class", result.classes().get(name), true);

@@ -67,6 +67,18 @@ final class Speech {
         var type = new ClassNode();
         new ClassReader(bytes).accept(type, 0);
         var api = inputs.node(API);
+        if (inputs.discovery != null && api.methods.stream().anyMatch(m ->
+                m.name.equals("say") && m.desc.equals("(Ljava/lang/String;)V"))) {
+            var say = Discovery.unique(type.methods, m -> m.name.equals("say")
+                && m.desc.equals("(Ljava/lang/String;Z)V"), API);
+            say.desc = "(Ljava/lang/String;)V";
+            for (var node : say.instructions.toArray()) {
+                if (node.getOpcode() == ILOAD) say.instructions.remove(node);
+                if (node instanceof MethodInsnNode call && call.owner.equals(API) && call.name.equals("say"))
+                    call.desc = say.desc;
+            }
+            type.methods.removeIf(m -> m.name.equals("destroy"));
+        }
         type.methods.removeIf(m -> m.name.equals("say") && api.methods.stream()
             .noneMatch(a -> a.name.equals(m.name) && a.desc.equals(m.desc)));
         var writer = new ClassWriter(0);

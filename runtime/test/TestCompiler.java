@@ -147,6 +147,7 @@ public final class TestCompiler {
 
     private void test() throws Exception {
         mappings();
+        TestDiscovery.verify(folder);
         var base = jar("", MAIN, "a/Owner");
         var helper = List.of(jar("", "a/Helper"));
         var inputs = index(21, base, List.of(), helper);

@@ -37,6 +37,7 @@ final class Inputs {
     private final Set<String> duplicates = new HashSet<>();
     final Digests digests;
     final Names names;
+    final Discovery discovery;
     final int java;
     final String namespace;
 
@@ -50,12 +51,15 @@ final class Inputs {
         String pg = mapping(root, request.official);
         String secondary = mapping(root, request.mappings);
         names = Names.read(namespace, pg, secondary, classes.keySet());
+        discovery = namespace.equals("named") && pg == null && secondary == null && request.patches.isEmpty()
+            && Discovery.unmapped(classes.keySet()) ? new Discovery(this) : null;
         if (namespace.equals("intermediary") && names.needsIntermediary(classes.keySet()))
             intermediary(root, request.client, secondary);
         for (FileSpec patch : request.patches) overlays.add(index(root, patch, Layer.PATCH));
         for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
         digests = new Digests(client, overlays, dependencies, digestOf(request.official), digestOf(request.mappings));
         Definition main = classes.get(names.type("net/minecraft/client/main/Main"));
+        if (main == null && discovery != null) main = classes.get("net/minecraft/client/Minecraft");
         if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) > java + 44)
             throw new IOException("JAVA_TARGET");
     }
