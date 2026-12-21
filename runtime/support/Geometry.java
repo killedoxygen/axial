@@ -13,7 +13,7 @@ public final class Geometry {
     private static volatile Geometry active;
     private final Thread owner = Thread.currentThread();
     private final Map<Box, Object> boxes = new HashMap<>();
-    private final Map<Object, Object> rotations = new IdentityHashMap<>();
+    private final Map<Object, Map<?, ?>> rotations = new IdentityHashMap<>();
     private final Map<Object, IdentityHashMap<Object, Object>> unions = new IdentityHashMap<>();
     private final List<Face> faces = new ArrayList<>(2);
     private int count;
@@ -76,11 +76,11 @@ public final class Geometry {
         return result;
     }
 
-    public static Object rotate(Object shape, MethodHandle original) throws Throwable {
+    public static Map<?, ?> rotate(Object shape, MethodHandle original) throws Throwable {
         Geometry cache = current();
-        if (cache == null || cache.rotations.size() >= 16) return original.invoke(shape);
-        Object result = cache.rotations.get(shape);
-        if (result == null) cache.rotations.put(shape, result = original.invoke(shape));
+        if (cache == null || cache.rotations.size() >= 16) return (Map<?, ?>) original.invoke(shape);
+        Map<?, ?> result = cache.rotations.get(shape);
+        if (result == null) cache.rotations.put(shape, result = (Map<?, ?>) original.invoke(shape));
         return result;
     }
 
