@@ -2,6 +2,7 @@ package axial.runtime;
 
 import java.io.*;
 import java.lang.invoke.MethodHandle;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
@@ -90,6 +91,39 @@ public final class Startup {
                 failure = failed;
             }
         }
+    }
+
+    private static Worker bridge;
+
+    /** Load the library behind the window bridge while the game starts. The entry thread sends every message itself. */
+    public static void bridge(String shared, String type) {
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 2) return;
+        Worker worker = new Worker("Prepare window bridge", type, null);
+        worker.setDaemon(true);
+        try {
+            initialize(shared);
+            worker.start();
+        } catch (ClassNotFoundException | LinkageError failed) {
+            worker.failure = failed;
+        } catch (SecurityException | OutOfMemoryError unavailable) {
+            return;
+        }
+        bridge = worker;
+    }
+
+    /**
+     * The game is about to use the bridge, so an error appears here. The window has replaced the native
+     * exception handler that the bridge installs. Set it up again, as loading it here would have done.
+     */
+    public static void bridged() throws Throwable {
+        Worker worker = bridge;
+        if (worker == null) return;
+        bridge = null;
+        join(worker);
+        if (worker.failure != null) throw worker.failure;
+        Method setup = Class.forName(worker.types).getDeclaredMethod("init");
+        setup.setAccessible(true);
+        setup.invoke(null);
     }
 
     private static void join(Worker worker) {

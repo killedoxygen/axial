@@ -539,6 +539,22 @@ The host monitor flagged 24 of 43 pairs, mainly during Spotlight activity. The 1
 - The data-fixer warmup can still overlap an early world load.
 - From 26.2, a signed-in player on a slow network may wait for account properties before the first reload. The removed reload start may have hidden that wait.
 
+#### M8.6 startup and legacy states
+
+No game was launched for this stage. Every time below is headless.
+
+##### Window bridge on macOS
+
+The 31 releases from 1.19 to 26.4.1 set the window icon or the window menu through `java-objc-bridge` 1.1. Its first use extracts and loads a native library on the entry thread. `Startup.bridge` moves only the initializer of `ca.weblite.objc.RuntimeUtils` to another thread, for these reasons:
+
+- **It cannot deadlock or race.** Once JNA and `ca.weblite.objc.Runtime` have started on the entry thread, `Overlap.isolated` finds that this initializer starts no other initializer, reads only final fields, writes no field outside its own class and reaches no game class. Failure paths are included. It holds on all 31 releases.
+- **It sends nothing to AppKit.** All 31 use one archive, SHA-256 `77e34a13bccffc6c8b1a0e3ed46ddb0ea7dd56f2104ecdfacaaec9e4054ac332`. Its native library has no static initializer, no Objective-C `+load` and no `JNI_OnLoad`. Its setup stores the JVM pointer and calls `NSSetUncaughtExceptionHandler`, nothing else. The pass accepts no other archive.
+- **It ends as before.** AppKit replaces that handler when it creates the application, so the game's first use of the library runs the setup again on the entry thread. The JVM initializes the class once, and an early use waits for it. A failure appears at the first use with its original error.
+
+A native check compared the original order with the moved one on GLFW 3.3.1, 3.3.3 and 3.4.1 (1.19, 1.20.1, 1.21.1, 1.21.11, 26.1) and SDL 3.4.3 (26.3, 26.4.1). It opened a hidden window and repeated the game's icon or menu messages. The icon, menu items, activation policy, exception handler, number of loaded copies and error output were identical. That also held when the window opened at once and when the library could not be extracted. The console was locked, so nobody saw these windows. Apple's Main Thread Checker was not available.
+
+A client that uses the library only for fullscreen (1.17–1.18.2) keeps its order, and so does every modded profile.
+
 ## Release gates
 
 Compare stock against candidate with matched JVM settings, visuals, packs, hardware, and input probes.

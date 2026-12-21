@@ -79,6 +79,9 @@ final class Facts {
     /** Classes that refer to any overload of a method. */
     Set<String> users(String owner, String name) { return union(users, key(owner, name, "(")); }
 
+    /** Classes that refer to any member of these classes. */
+    Set<String> users(String owners) { return union(users, owners); }
+
     private static <V> Set<V> union(NavigableMap<String, List<V>> index, String prefix) {
         var found = new LinkedHashSet<V>();
         for (var entry : index.tailMap(prefix, true).entrySet()) {

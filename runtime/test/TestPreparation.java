@@ -148,6 +148,42 @@ public final class TestPreparation {
         }
     }
 
+    private static final List<String> setups = new CopyOnWriteArrayList<>();
+
+    static final class Bridge {
+        static { init(); }
+        private static void init() { setups.add(Thread.currentThread().getName()); }
+    }
+
+    static final class Unbridged {
+        static { init(); }
+        private static void init() { throw new UncheckedIOException(new IOException("bridge")); }
+    }
+
+    // The native setup also runs where the game first needs it. An error keeps its original form and place.
+    private static void bridge() throws Throwable {
+        String self = TestPreparation.class.getName() + "$", entry = Thread.currentThread().getName();
+        Startup.bridged();
+        Startup.bridge("", self + "Bridge");
+        Startup.bridged();
+        assert setups.equals(List.of("Prepare window bridge", entry));
+        Startup.bridged();
+        assert setups.size() == 2;
+        for (var types : List.of(List.of("", self + "Unbridged"), List.of(self + "Broken", self + "Bridge"))) {
+            Startup.bridge(types.get(0), types.get(1));
+            try {
+                Startup.bridged();
+                throw new AssertionError();
+            } catch (ExceptionInInitializerError expected) {
+                assert types.get(0).isEmpty() && expected.getCause().getCause().getMessage().equals("bridge");
+            } catch (NoClassDefFoundError expected) {
+                assert !types.get(0).isEmpty();
+            }
+            Startup.bridged();
+        }
+        assert setups.size() == 2;
+    }
+
     private static final CyclicBarrier together = new CyclicBarrier(2);
 
     static final class Meeting { static { meet(); } }
@@ -348,6 +384,7 @@ public final class TestPreparation {
         images();
         roots();
         overlap();
+        bridge();
         assets();
         atlas();
         device();

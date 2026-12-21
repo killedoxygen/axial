@@ -23,6 +23,20 @@ final class Startup {
     static final Pass REGISTRIES = Edges.movable("registries", EACH, Startup::registries,
         (site, e) -> site.points().forEach(point -> e.wrap(point, "Geometry", "bootstrap")));
 
+    private static final String BRIDGE_PACKAGE = "ca/weblite/objc/", MESSAGES = BRIDGE_PACKAGE + "Runtime", LOADER = BRIDGE_PACKAGE + "RuntimeUtils";
+
+    /** Native code is outside every proof here. This archive was read: loading it sends no message to AppKit. */
+    static final Pass BRIDGE = bridge("77e34a13bccffc6c8b1a0e3ed46ddb0ea7dd56f2104ecdfacaaec9e4054ac332");
+
+    /** The library that a macOS window needs loads beside the registries. Every message stays where the game sends it. */
+    static Pass bridge(String reviewed) {
+        return Edges.movable("window_bridge", EACH, p -> bridge(p, reviewed), (site, e) -> site.points().forEach(point -> {
+            if (site.owner().equals(MAIN)) e.before(point, new LdcInsnNode(MESSAGES.replace('/', '.')), new LdcInsnNode(LOADER.replace('/', '.')),
+                Edit.helper("Startup", "bridge", "(Ljava/lang/String;Ljava/lang/String;)V"));
+            else e.before(point, Edit.helper("Startup", "bridged", "()V"));
+        }));
+    }
+
     /** The proof covers the installed classes. Under a loader both helpers only repeat the original order, so they can move. */
     static final Pass LIBRARIES = Edges.movable("libraries", ONE, Startup::libraries, (site, e) -> {
         var symbols = site.symbols();
@@ -73,6 +87,28 @@ final class Startup {
                 if (call.owner().equals(MAIN) || games.contains(call.owner()))
                     calls.computeIfAbsent(call.owner(), n -> new ArrayList<>()).add(call);
             calls.forEach((owner, points) -> sites.add(new Pass.Site(owner, points, List.of())));
+        }
+        return sites;
+    }
+
+    /**
+     * Only a client that uses the bridge for every window gains from loading it early. The library that sends
+     * messages starts on the entry thread, because its own initializers form cycles. What is left must wait for nothing.
+     */
+    private static List<Pass.Site> bridge(Program p, String reviewed) {
+        if (!reviewed.equals(p.archive(LOADER)) || p.facts().users(BRIDGE_PACKAGE + "Client", "getInstance").isEmpty()) return List.of();
+        var start = registries(p).stream().filter(site -> site.owner().equals(MAIN) && site.points().size() == 1).findFirst();
+        var overlap = new Overlap(p);
+        if (start.isEmpty() || overlap.settle(List.of(MESSAGES), new Overlap.Method(LOADER, "<clinit>()V")).isEmpty()
+                || !overlap.isolated(LOADER)) return List.of();
+        var sites = new ArrayList<>(List.of(start.get()));
+        for (String owner : p.facts().users(BRIDGE_PACKAGE)) {
+            // An object of the bridge comes from its constructor or from one of these calls.
+            var uses = new ArrayList<Program.Point>();
+            for (var method : p.code(owner).methods) for (var node : method.instructions)
+                if (node instanceof MethodInsnNode call && call.owner.startsWith(BRIDGE_PACKAGE)
+                        && (call.getOpcode() == INVOKESTATIC || call.name.equals("<init>"))) uses.add(new Program.Point(owner, method, call));
+            if (!uses.isEmpty()) sites.add(new Pass.Site(owner, uses, List.of()));
         }
         return sites;
     }
