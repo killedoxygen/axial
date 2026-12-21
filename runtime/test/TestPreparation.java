@@ -6,7 +6,7 @@ import java.lang.invoke.*;
 import java.net.*;
 import java.nio.*;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.zip.*;
@@ -105,26 +105,58 @@ public final class TestPreparation {
         var last = MethodHandles.lookup().findStatic(TestPreparation.class, "report", MethodType.methodType(void.class));
         var idle = MethodHandles.empty(MethodType.methodType(void.class));
         Startup.load("", "", last, idle);
-        assert reports.equals(List.of("Prepare data fixers"));
+        assert reports.equals(List.of("Prepare crash reports"));
         Startup.check();
         Startup.report(last);
         Startup.report(last);
-        assert reports.equals(List.of("Prepare data fixers", Thread.currentThread().getName()));
-        // An initializer that failed ends the original start before its report.
+        assert reports.equals(List.of("Prepare crash reports", Thread.currentThread().getName()));
+        // The native call fails first, then an initializer and then the report, whichever thread finished first.
+        try {
+            Startup.load("", broken, last, fail);
+            throw new AssertionError();
+        } catch (IOException expected) {
+            assert reports.size() == 3;
+        }
+        Startup.check();
+        Startup.report(last);
+        assert reports.size() == 4 && reports.get(3).equals(Thread.currentThread().getName());
         Startup.load("", broken, last, idle);
         try {
             Startup.check();
             throw new AssertionError();
         } catch (LinkageError expected) {
-            assert reports.size() == 2;
+            assert reports.size() == 5;
         }
+        try {
+            Startup.load("", broken, fail, idle);
+            Startup.check();
+            throw new AssertionError();
+        } catch (LinkageError expected) {
+            assert expected instanceof NoClassDefFoundError;
+        }
+        Startup.load("", TestPreparation.class.getName() + "$Meeting", MethodHandles.lookup().findStatic(TestPreparation.class,
+            "meet", MethodType.methodType(void.class)), idle);
+        Startup.check();
+        Startup.report(fail);
         Startup.load("", "", fail, idle);
         Startup.check();
         try {
             Startup.report(last);
             throw new AssertionError();
         } catch (IOException expected) {
-            assert reports.size() == 2;
+            assert reports.size() == 5;
+        }
+    }
+
+    private static final CyclicBarrier together = new CyclicBarrier(2);
+
+    static final class Meeting { static { meet(); } }
+
+    private static void meet() {
+        try {
+            together.await(10, TimeUnit.SECONDS);
+        } catch (Exception alone) {
+            throw new IllegalStateException(alone);
         }
     }
 

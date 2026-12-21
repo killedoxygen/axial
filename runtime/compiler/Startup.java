@@ -80,7 +80,7 @@ final class Startup {
     /**
      * The client loads its native libraries before it first touches the data fixers. Their initializers
      * move to another thread only when the two regions can neither block nor observe each other. The
-     * unused crash report that loads the reporting classes can follow them there under the same rule.
+     * unused crash report that loads the reporting classes gets a third thread when it shares nothing with either.
      */
     private static List<Pass.Site> libraries(Program p) {
         var entry = entry(p).orElse(null);
@@ -121,9 +121,8 @@ final class Startup {
         }
         var points = new ArrayList<>(List.of(new Program.Point(MAIN, entry, load), new Program.Point(MAIN, entry, types)));
         if (report != null) {
-            var all = Arrays.copyOf(fixers, 3);
-            all[2] = new Overlap.Method(report.owner, report.name + report.desc);
-            if (overlap.conflict(libraries, all).isEmpty()) {
+            var reporting = new Overlap.Method(report.owner, report.name + report.desc);
+            if (overlap.conflict(libraries, reporting).isEmpty() && overlap.conflict(reporting, fixers).isEmpty()) {
                 points.add(new Program.Point(MAIN, entry, report));
                 symbols.add(new Names.Symbol(report.owner, report.name, report.desc));
             }
