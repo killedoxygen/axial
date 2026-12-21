@@ -1,6 +1,7 @@
 package axial;
 
 import java.util.*;
+import java.util.stream.Stream;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -13,10 +14,14 @@ import static org.objectweb.asm.Opcodes.*;
 final class Overlap {
     record Method(String owner, String key) {
         static Method of(String owner, MethodNode method) { return new Method(owner, method.name + method.desc); }
+        static Method of(MethodInsnNode call) { return new Method(call.owner, call.name + call.desc); }
     }
 
     // A lambda runs where its interface is called. A JDK interface can run it anywhere.
     private record Function(String api, String key, Handle body) {}
+
+    /** A call that the object decides. Every caller shares its targets. */
+    private record Dispatch(Method declared) {}
 
     private static final class Body {
         final Set<String> starts = new LinkedHashSet<>(), creates = new LinkedHashSet<>();
@@ -31,8 +36,12 @@ final class Overlap {
     private static final Method START = new Method(null, "<clinit>()V");
     private final Program program;
     private final Set<String> ready = new HashSet<>();
+    /** Every class that an answer depends on. */
+    final Set<String> types = new TreeSet<>();
+    private final Set<MethodNode> ran = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, Map<String, MethodNode>> methods = new HashMap<>();
     private final Map<Method, Body> normal = new HashMap<>(), complete = new HashMap<>();
+    private final Map<Object, Body> made = new HashMap<>();
     private final Map<String, Set<String>> supertypes = new HashMap<>();
 
     Overlap(Program program) { this.program = program; }
@@ -40,32 +49,38 @@ final class Overlap {
     /** Mark every class that this method certainly initializes before it reaches an instruction. */
     void after(String owner, MethodNode method, AbstractInsnNode end) {
         start(owner);
-        run(owner, method, end, new HashSet<>());
+        run(owner, method, end);
     }
 
     private void start(String type) {
         if (external(type) || !ready.add(type)) return;
         String parent = program.type(type).parent();
         if (!program.type(type).isInterface()) start(parent);
-        var initializer = methods(type).get(START.key);
-        if (initializer != null) run(type, initializer, null, new HashSet<>());
+        run(new Method(type, START.key));
     }
 
-    private void run(String owner, MethodNode method, AbstractInsnNode end, Set<MethodNode> active) {
-        if (!active.add(method)) return;
-        for (var node : method.instructions) {
-            // Code after a branch can be conditional.
-            if (node == end || node instanceof JumpInsnNode || node instanceof TableSwitchInsnNode
-                    || node instanceof LookupSwitchInsnNode || node.getOpcode() == ATHROW) return;
+    private void run(Method method) {
+        var body = method == null ? null : methods(method.owner).get(method.key);
+        if (body != null && ran.add(body)) run(method.owner, body, null);
+    }
+
+    // What every path passes also ran to its end, unless a handler of this method can continue behind an error.
+    private void run(String owner, MethodNode method, AbstractInsnNode end) {
+        var code = method.instructions;
+        if (code.size() == 0) return;
+        var graph = Graph.paths(method, end, true);
+        var caught = new BitSet();
+        for (var block : method.tryCatchBlocks)
+            if (graph.reached(code.indexOf(block.handler)).get(code.size())) caught.set(code.indexOf(block.start), code.indexOf(block.end));
+        for (int at : graph.required()) {
+            var node = code.get(at);
+            if (node == end || caught.get(at)) continue;
             if (node.getOpcode() == NEW) start(((TypeInsnNode) node).desc);
             if (node.getOpcode() == GETSTATIC || node.getOpcode() == PUTSTATIC) start(field((FieldInsnNode) node).owner);
             if (!(node instanceof MethodInsnNode call)) continue;
             if (call.getOpcode() == INVOKESTATIC) start(call.owner);
-            if (call.getOpcode() != INVOKESTATIC && call.getOpcode() != INVOKESPECIAL) continue;
-            var target = resolve(call.owner, call.name + call.desc);
-            if (target != null) run(target.owner, methods(target.owner).get(target.key), null, active);
+            if (call.getOpcode() == INVOKESTATIC || call.getOpcode() == INVOKESPECIAL) run(resolve(call.owner, call.name + call.desc));
         }
-        active.remove(method);
     }
 
     /** Initialize one of the candidates now when these roots certainly do so. */
@@ -74,8 +89,9 @@ final class Overlap {
         certain.ready.addAll(ready);
         for (var root : roots) {
             certain.start(root.owner);
-            certain.run(root.owner, methods(root.owner).get(root.key), null, new HashSet<>());
+            certain.run(root);
         }
+        types.addAll(certain.types);
         var found = candidates.stream().filter(type -> certain.ready.contains(type)).findFirst();
         found.ifPresent(this::start);
         return found;
@@ -93,12 +109,14 @@ final class Overlap {
     /**
      * Whether an initializer can run beside anything. It then waits for no other initializer, reads no
      * field that can change and leaves its results in its own class, whatever every other thread does.
+     * Someone has to read what it does with the objects that other classes hand to it.
      */
     boolean isolated(String type) {
-        var region = region(Failures.ALL, new Method(type, START.key));
+        var region = new Region(Failures.ALL, false);
+        region.start(null, type);
+        region.trace();
         return region.initializers().equals(Set.of(type)) && region.writes.isEmpty()
-            && region.edges.keySet().stream().noneMatch(node -> program.game(node instanceof Method method ? method.owner : (String) node))
-            && region.reads.stream().noneMatch(this::changes);
+            && region.owners().noneMatch(program::game) && region.reads.stream().noneMatch(this::changes);
     }
 
     // The platform declares constants, apart from the standard streams.
@@ -112,7 +130,7 @@ final class Overlap {
      * Libraries fail through their own checks, so a pair of regions only needs the game's failure paths.
      */
     private Region region(Failures failures, Method... roots) {
-        var region = new Region(failures);
+        var region = new Region(failures, true);
         for (var root : roots) {
             region.start(null, root.owner);
             if (!root.key.equals(START.key)) region.call(null, resolve(root.owner, root.key));
@@ -123,14 +141,18 @@ final class Overlap {
 
     private final class Region {
         private final Failures failures;
+        private final boolean handed;
         private final Map<Object, Set<Object>> edges = new LinkedHashMap<>();
         private final Deque<Object> pending = new ArrayDeque<>();
-        private final Set<String> created = new LinkedHashSet<>();
-        private final Set<Function> functions = new LinkedHashSet<>();
-        private final Map<String, Map<String, Set<Object>>> dispatched = new HashMap<>();
+        private final Set<Object> created = new HashSet<>();
+        private final Map<String, List<String>> objects = new HashMap<>();
+        private final Map<Method, List<Function>> functions = new HashMap<>();
         private final Set<Method> reads = new HashSet<>(), writes = new HashSet<>();
 
-        private Region(Failures failures) { this.failures = failures; }
+        private Region(Failures failures, boolean handed) {
+            this.failures = failures;
+            this.handed = handed;
+        }
 
         private void edge(Object from, Object to) {
             if (from != null) edges.get(from).add(to);
@@ -145,42 +167,41 @@ final class Overlap {
             if (target != null) edge(from, target);
         }
 
-        private void virtual(Object from, Method target) {
-            if (!dispatched.computeIfAbsent(target.key, k -> new HashMap<>())
-                    .computeIfAbsent(target.owner, k -> new LinkedHashSet<>()).add(from)) return;
-            for (var type : List.copyOf(created))
-                if (supertypes(type).contains(target.owner)) call(from, resolve(type, target.key));
-            for (var function : List.copyOf(functions))
-                if (function.key.equals(target.key) && supertypes(function.api).contains(target.owner)) apply(from, function);
-        }
-
         private void create(Object from, String type) {
             if (external(type) || !created.add(type)) return;
             for (String parent : supertypes(type)) {
-                if (external(parent)) {
-                    // Libraries outside the program can call every method they declare.
-                    for (String key : declared(parent)) call(from, resolve(type, key));
-                } else for (String key : methods(parent).keySet())
-                    for (var caller : callers(key, parent)) call(caller, resolve(type, key));
+                objects.computeIfAbsent(parent, p -> new ArrayList<>()).add(type);
+                // Libraries outside the program can call every method they declare.
+                boolean outside = external(parent);
+                for (String key : outside ? declared(parent) : methods(parent).keySet()) {
+                    var call = new Dispatch(new Method(parent, key));
+                    if (outside || edges.containsKey(call)) call(outside ? from : call, resolve(type, key));
+                }
             }
         }
 
         private void function(Object from, Function function) {
-            if (!functions.add(function)) return;
-            if (external(function.api)) apply(from, function);
-            else for (String parent : supertypes(function.api))
-                for (var caller : callers(function.key, parent)) apply(caller, function);
+            if (!created.add(function)) return;
+            boolean outside = external(function.api);
+            for (String parent : supertypes(function.api)) {
+                var call = new Dispatch(new Method(parent, function.key));
+                functions.computeIfAbsent(call.declared, c -> new ArrayList<>()).add(function);
+                if (!outside && edges.containsKey(call)) apply(call, function);
+            }
+            if (outside) apply(from, function);
         }
 
-        private List<Object> callers(String key, String owner) {
-            return List.copyOf(dispatched.getOrDefault(key, Map.of()).getOrDefault(owner, Set.of()));
+        private void dispatch(Dispatch call) {
+            var target = call.declared;
+            for (String type : objects.getOrDefault(target.owner, List.of())) call(call, resolve(type, target.key));
+            for (var function : functions.getOrDefault(target, List.of())) apply(call, function);
         }
 
         private void apply(Object from, Function function) {
             var body = function.body;
             var target = new Method(body.getOwner(), body.getName() + body.getDesc());
             if (body.getTag() == H_INVOKEVIRTUAL || body.getTag() == H_INVOKEINTERFACE) {
-                virtual(from, target);
+                edge(from, new Dispatch(target));
                 return;
             }
             if (body.getTag() == H_NEWINVOKESPECIAL) create(from, body.getOwner());
@@ -202,33 +223,44 @@ final class Overlap {
                     if (methods(type).containsKey(START.key)) call(type, new Method(type, START.key));
                     continue;
                 }
+                if (next instanceof Dispatch call) {
+                    dispatch(call);
+                    continue;
+                }
                 var method = (Method) next;
                 var body = body(method, failures);
-                boolean initializer = method.key.equals(START.key);
                 for (String type : body.starts) start(method, type);
                 for (String type : body.creates) create(method, type);
                 for (var function : body.functions) function(method, function);
                 for (var call : body.exact) call(method, resolve(call.owner, call.key));
-                for (var call : body.virtual) virtual(method, call);
+                for (var call : body.virtual) edge(method, new Dispatch(call));
                 for (var field : body.reads) {
                     start(method, field.owner);
-                    if (!initializer || !field.owner.equals(method.owner)) reads.add(field);
+                    if (shared(method, field)) reads.add(field);
                     // The value can come from an initializer that already ran.
                     if (ready.contains(field.owner)) contribute(method, field.owner);
                 }
                 for (var field : body.writes) {
                     start(method, field.owner);
-                    if (!initializer || !field.owner.equals(method.owner)) writes.add(field);
+                    if (shared(method, field)) writes.add(field);
                 }
             }
         }
 
+        private boolean shared(Method from, Method field) {
+            return !from.key.equals(START.key) || !field.owner.equals(from.owner);
+        }
+
         private void contribute(Object from, String type) {
-            var initializer = methods(type).get(START.key);
-            if (initializer == null) return;
-            var body = body(new Method(type, START.key), failures);
-            for (String made : body.creates) create(from, made);
-            for (var function : body.functions) function(from, function);
+            if (!methods(type).containsKey(START.key)) return;
+            var made = handed ? made(type, failures) : body(new Method(type, START.key), failures);
+            for (String object : made.creates) create(from, object);
+            for (var function : made.functions) function(from, function);
+        }
+
+        private Stream<String> owners() {
+            return edges.keySet().stream().filter(node -> !(node instanceof Dispatch))
+                .map(node -> node instanceof Method method ? method.owner : (String) node);
         }
 
         private Set<String> initializers() {
@@ -265,8 +297,10 @@ final class Overlap {
 
     // Logging starts through reflection and serves every thread from the first message on.
     private boolean external(String type) {
-        return type.startsWith("[") || type.startsWith("org/slf4j/") || type.startsWith("org/apache/logging/")
-            || !program.contains(type);
+        if (type.startsWith("[") || type.startsWith("org/slf4j/") || type.startsWith("org/apache/logging/")
+            || !program.contains(type)) return true;
+        types.add(type);
+        return false;
     }
 
     private Map<String, MethodNode> methods(String type) {
@@ -281,6 +315,7 @@ final class Overlap {
         var known = supertypes.get(type);
         if (known != null) return known;
         var found = new LinkedHashSet<>(Set.of(type));
+        if (program.contains(type)) types.add(type);
         if (program.known(type)) {
             var declaration = program.type(type);
             if (declaration.parent() != null) found.addAll(supertypes(declaration.parent()));
@@ -324,11 +359,35 @@ final class Overlap {
     private Body body(Method method, Failures failing) {
         boolean failures = failing == Failures.ALL || failing == Failures.GAME && program.game(method.owner);
         return (failures ? complete : normal).computeIfAbsent(method, key -> {
-            var code = methods(key.owner).get(key.key).instructions;
-            var body = new Body();
-            var reached = failures ? null : normal(code);
-            for (int i = 0; i < code.size(); i++) if (reached == null || reached.get(i)) add(body, code.get(i), failures);
-            return body;
+            var node = methods(key.owner).get(key.key);
+            return body(node.instructions, failures ? null : Graph.paths(node, null, false).passed(), failures);
+        });
+    }
+
+    private Body body(InsnList code, BitSet part, boolean failures) {
+        var body = new Body();
+        for (int i = 0; i < code.size(); i++) if (part == null || part.get(i)) add(body, code.get(i), failures);
+        return body;
+    }
+
+    // A value of a class that already started comes from its initializer or from what that calls by name.
+    private Body made(String type, Failures failing) {
+        return made.computeIfAbsent(List.of(type, failing), key -> {
+            var all = new Body();
+            var seen = new HashSet<Method>();
+            var next = new ArrayDeque<>(List.of(new Method(type, START.key)));
+            while (!next.isEmpty()) {
+                var method = next.remove();
+                if (!seen.add(method)) continue;
+                var body = body(method, failing);
+                all.creates.addAll(body.creates);
+                all.functions.addAll(body.functions);
+                for (var call : body.exact) {
+                    var target = resolve(call.owner, call.key);
+                    if (target != null) next.add(target);
+                }
+            }
+            return all;
         });
     }
 
@@ -364,48 +423,5 @@ final class Overlap {
             }
             default -> {}
         }
-    }
-
-    // Instructions on some path from the entry to a return. A loop that never returns keeps its whole body.
-    private static BitSet normal(InsnList code) {
-        int size = code.size();
-        var next = new ArrayList<BitSet>();
-        var previous = new ArrayList<BitSet>();
-        for (int i = 0; i < size; i++) {
-            next.add(new BitSet());
-            previous.add(new BitSet());
-        }
-        var ends = new BitSet();
-        for (int i = 0; i < size; i++) {
-            var node = code.get(i);
-            int op = node.getOpcode();
-            var targets = new ArrayList<LabelNode>();
-            if (node instanceof JumpInsnNode jump) targets.add(jump.label);
-            if (node instanceof TableSwitchInsnNode table) { targets.addAll(table.labels); targets.add(table.dflt); }
-            if (node instanceof LookupSwitchInsnNode table) { targets.addAll(table.labels); targets.add(table.dflt); }
-            for (var label : targets) next.get(i).set(code.indexOf(label));
-            if (op >= IRETURN && op <= RETURN) ends.set(i);
-            else if (op != ATHROW && op != GOTO && op != TABLESWITCH && op != LOOKUPSWITCH && i + 1 < size) next.get(i).set(i + 1);
-        }
-        for (int i = 0; i < size; i++) {
-            int from = i;
-            next.get(i).stream().forEach(to -> previous.get(to).set(from));
-        }
-        var start = new BitSet();
-        if (size > 0) start.set(0);
-        var forward = reach(start, next);
-        ends.and(forward);
-        if (ends.isEmpty()) return forward;
-        forward.and(reach(ends, previous));
-        return forward;
-    }
-
-    private static BitSet reach(BitSet from, List<BitSet> edges) {
-        var found = (BitSet) from.clone();
-        var pending = new ArrayDeque<Integer>();
-        from.stream().forEach(pending::add);
-        while (!pending.isEmpty())
-            edges.get(pending.remove()).stream().filter(i -> !found.get(i)).forEach(i -> { found.set(i); pending.add(i); });
-        return found;
     }
 }
