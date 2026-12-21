@@ -15,7 +15,7 @@ import static org.objectweb.asm.Opcodes.*;
 final class Delivery {
     static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result, byte[] manifest) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
-        if (inputs.discovery != null && !backend.equals("vanilla")) throw new IOException("UNKNOWN_LOADER");
+        if (!inputs.labelled && !backend.equals("vanilla")) throw new IOException("UNKNOWN_LOADER");
         byte[] jar = switch (backend) {
             case "vanilla" -> compose(request, inputs, result);
             case "fabric", "quilt", "forge", "neoforge" -> companion(backend, result, manifest);
@@ -103,7 +103,7 @@ final class Delivery {
             // The launcher authenticates the complete installed client. A disabled or
             // incomplete signature must never be treated as an unsigned archive.
             if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
-            if (unsigned && (signature != null || signer != null || inputs.discovery == null || inputs.java != 8))
+            if (unsigned && (signature != null || signer != null || inputs.labelled || inputs.java != 8))
                 throw new IOException("UNSIGNED_CLASS");
             for (String name : remaining) {
                 if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");

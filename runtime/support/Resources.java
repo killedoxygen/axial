@@ -3,7 +3,7 @@ package axial.runtime;
 import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.util.*;
-import java.util.zip.*;
+import java.util.zip.InflaterInputStream;
 
 /** The game retains its stream ownership, iteration order and provider dispatch. */
 public final class Resources {
@@ -37,11 +37,6 @@ public final class Resources {
             if (type != missing && type != bitmap && type != space && type != unihex) return false;
         }
         return true;
-    }
-
-    public static Enumeration<? extends ZipEntry> entries(ZipFile file) {
-        Preparation reload = Preparation.active;
-        return reload == null ? file.entries() : reload.packs.entries(file);
     }
 
     // Column-major seeds and FIFO expansion reproduce the game's nearest-colour tie break.

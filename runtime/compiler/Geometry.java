@@ -11,19 +11,6 @@ final class Geometry {
     private static final String BLOCKS = "net/minecraft/world/level/block/";
     private static final String SHAPES = "net/minecraft/world/phys/shapes/";
     private static final String SHAPE = "L" + SHAPES + "VoxelShape;";
-    private static final String OBJECT = "Ljava/lang/Object;";
-
-    static void wrap(InsnList code, MethodInsnNode call, String helper, String arguments) {
-        code.insertBefore(call, new LdcInsnNode(handle(call)));
-        Type result = Type.getReturnType(call.desc);
-        boolean returns = result.getSort() != Type.VOID;
-        if (returns) code.insert(call, new TypeInsnNode(CHECKCAST, result.getInternalName()));
-        code.set(call, helper("Geometry", helper, "(" + arguments + HANDLE + ")" + (returns ? OBJECT : "V")));
-    }
-
-    private static Handle handle(MethodInsnNode call) {
-        return new Handle(H_INVOKESTATIC, call.owner, call.name, call.desc, false);
-    }
 
     // The cache already takes the enum length in <clinit>. Keep that exact
     // order for its private read-only loop instead of cloning it for each face.
@@ -101,20 +88,20 @@ final class Geometry {
             for (var node : code.toArray()) {
                 if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC) continue;
                 if (method == factory && matches(c, call, block, "box", "(DDDDDD)" + SHAPE)) {
-                    wrap(code, call, "box", "DDDDDD");
+                    Edit.wrap(code, call, "Geometry", "box");
                     boxes++;
                 } else if (method == factory && rotated && matches(c, call, block, "boxZ", "(DDDDD)" + SHAPE)) {
-                    wrap(code, call, "side", "DDDDD");
+                    Edit.wrap(code, call, "Geometry", "side");
                     boxes++;
                 } else if (method == factory && rotated && matches(c, call, block, "column", "(DDD)" + SHAPE)) {
-                    wrap(code, call, "post", "DDD");
+                    Edit.wrap(code, call, "Geometry", "post");
                     boxes++;
                 } else if (method == factory && rotated && matches(c, call, shapes, "rotateHorizontal",
                         "(" + SHAPE + ")Ljava/util/Map;")) {
-                    wrap(code, call, "rotate", OBJECT);
+                    Edit.wrap(code, call, "Geometry", "rotate");
                     turns++;
                 } else if (matches(c, call, shapes, "or", "(" + SHAPE + SHAPE + ")" + SHAPE)) {
-                    wrap(code, call, "union", OBJECT + OBJECT);
+                    Edit.wrap(code, call, "Geometry", "union");
                     joins++;
                 }
             }
@@ -142,7 +129,7 @@ final class Geometry {
                 if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC
                         || !matches(c, call, SHAPES + "Shapes", "joinIsNotEmpty",
                             "(" + SHAPE + SHAPE + "L" + SHAPES + "BooleanOp;)Z")) continue;
-                method.instructions.set(call, new InvokeDynamicInsnNode("support", call.desc, link, handle(call)));
+                method.instructions.set(call, new InvokeDynamicInsnNode("support", call.desc, link, Edit.handle(call)));
                 tests++;
             }
         }

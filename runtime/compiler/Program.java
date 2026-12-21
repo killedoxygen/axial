@@ -1,0 +1,94 @@
+package axial;
+
+import java.io.*;
+import java.util.*;
+import org.objectweb.asm.*;
+import org.objectweb.asm.tree.*;
+
+import static axial.Contracts.*;
+import static org.objectweb.asm.Opcodes.*;
+
+/** Every definition visible to the game, read without defining any of them. */
+final class Program {
+    /** One instruction in the pristine program. */
+    record Point(String owner, MethodNode method, AbstractInsnNode at) {
+        @Override public String toString() { return owner + "." + method.name + method.desc; }
+    }
+
+    record Type(String parent, List<String> interfaces, int access) {
+        boolean isInterface() { return (access & ACC_INTERFACE) != 0; }
+    }
+
+    private static final String OBJECT = "java/lang/Object";
+    private final Inputs inputs;
+    private final Map<String, Type> types = new HashMap<>();
+    private final Map<String, ClassNode> code = new HashMap<>();
+    private final Map<MethodNode, Flow> flows = new IdentityHashMap<>();
+    private Facts facts;
+
+    Program(Inputs inputs) { this.inputs = inputs; }
+
+    Facts facts() {
+        if (facts == null) facts = new Facts(this, inputs);
+        return facts;
+    }
+
+    /** Pristine instructions with their line numbers. Callers never mutate this tree. */
+    ClassNode code(String name) {
+        return code.computeIfAbsent(name, key -> {
+            var definition = inputs.definition(key);
+            if (definition == null) throw new Refused(Reason.MISSING_CLASS, key);
+            var node = new ClassNode();
+            new ClassReader(definition.bytes()).accept(node, ClassReader.SKIP_FRAMES);
+            return node;
+        });
+    }
+
+    Flow flow(String owner, MethodNode method) {
+        return flows.computeIfAbsent(method, body -> new Flow(owner, body));
+    }
+
+    Flow flow(Point point) { return flow(point.owner, point.method); }
+
+    boolean game(String name) {
+        var definition = inputs.definition(name);
+        return definition != null && definition.game();
+    }
+
+    Type type(String name) {
+        Type known = types.get(name);
+        if (known != null) return known;
+        var definition = inputs.definition(name);
+        try (var source = definition != null ? new ByteArrayInputStream(definition.bytes()) : platform(name)) {
+            if (source == null) throw new Refused(Reason.MISSING_CLASS, name);
+            var reader = new ClassReader(source);
+            known = new Type(reader.getSuperName(), List.of(reader.getInterfaces()), reader.getAccess());
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+        types.put(name, known);
+        return known;
+    }
+
+    // The compiler's own platform supplies JDK hierarchies as bytes. Helpers come
+    // from this bundle. Any other name is unknown and refuses the edit.
+    private static InputStream platform(String name) {
+        return name.startsWith("axial/runtime/") ? Program.class.getResourceAsStream("/" + name + ".class")
+            : ClassLoader.getPlatformClassLoader().getResourceAsStream(name + ".class");
+    }
+
+    /** The verifier treats every interface as Object. */
+    boolean assignable(String target, String source) {
+        if (target.equals(source) || target.equals(OBJECT) || type(target).isInterface()) return true;
+        for (String next = source; next != null; next = type(next).parent)
+            if (next.equals(target)) return true;
+        return false;
+    }
+
+    String common(String a, String b) {
+        if (a.equals(b)) return a;
+        if (type(a).isInterface() || type(b).isInterface()) return OBJECT;
+        while (!assignable(a, b)) a = type(a).parent;
+        return a;
+    }
+}

@@ -171,27 +171,6 @@ public final class TestPreparation {
         assert Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate) == first;
     }
 
-    private static void listings() throws IOException {
-        var path = java.nio.file.Files.createTempFile("pack", ".zip");
-        try {
-            try (var zip = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(path))) {
-                zip.putNextEntry(new java.util.zip.ZipEntry("model"));
-            }
-            try (var file = new java.util.zip.ZipFile(path.toFile())) {
-                Preparation.active = new Preparation();
-                var first = Resources.entries(file).nextElement();
-                assert first == Resources.entries(file).nextElement();
-                Preparation.active = new Preparation();
-                assert first != Resources.entries(file).nextElement();
-                Preparation.active = null;
-                assert first != Resources.entries(file).nextElement();
-            }
-        } finally {
-            Preparation.active = null;
-            java.nio.file.Files.delete(path);
-        }
-    }
-
     private static void predicates() throws Throwable {
         class Condition {
             int calls;
@@ -231,7 +210,6 @@ public final class TestPreparation {
     }
 
     public static void verify() throws Throwable {
-        listings();
         predicates();
         narration();
         exchange();
