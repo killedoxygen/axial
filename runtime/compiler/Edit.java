@@ -53,15 +53,19 @@ final class Edit {
         else ((MethodInsnNode) node).owner = HELPERS + helper;
     }
 
-    void wrap(Program.Point point, String helper, String name) {
-        wrap(code(point), (MethodInsnNode) copy(point), helper, name);
+    void wrap(Program.Point point, String helper, String name, String... constants) {
+        wrap(code(point), (MethodInsnNode) copy(point), helper, name, constants);
     }
 
-    /** The helper receives the original operands and a handle to the original call. */
-    static void wrap(InsnList code, MethodInsnNode call, String helper, String name) {
+    /** The helper receives the original operands, any constants and a handle to the original call. */
+    static void wrap(InsnList code, MethodInsnNode call, String helper, String name, String... constants) {
         var arguments = new StringBuilder("(");
         if (call.getOpcode() != INVOKESTATIC) arguments.append(erase(Type.getObjectType(call.owner)));
         for (var argument : Type.getArgumentTypes(call.desc)) arguments.append(erase(argument));
+        for (String constant : constants) {
+            arguments.append("Ljava/lang/String;");
+            code.insertBefore(call, new LdcInsnNode(constant));
+        }
         Type result = Type.getReturnType(call.desc);
         boolean object = result.getSort() >= Type.ARRAY;
         code.insertBefore(call, new LdcInsnNode(handle(call)));

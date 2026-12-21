@@ -86,6 +86,11 @@ final class Facts {
         return found;
     }
 
+    static boolean mentions(MethodNode method, String text) {
+        for (var node : method.instructions) if (node instanceof LdcInsnNode constant && text.equals(constant.cst)) return true;
+        return false;
+    }
+
     static boolean is(AbstractInsnNode node, String owner, String name, String desc) {
         return node instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(name)
             && call.desc.equals(desc);

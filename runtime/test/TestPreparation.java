@@ -100,25 +100,31 @@ public final class TestPreparation {
 
     private static void failNative() throws IOException { throw new IOException("native"); }
 
+    private static final AtomicBoolean joined = new AtomicBoolean();
+
+    static final class Broken {
+        static { joined.set(true); if (joined.get()) throw new IllegalStateException("broken"); }
+    }
+
+    // The original call fails first. An initializer's own error waits for the place that needed it.
     private static void overlap() throws Throwable {
         var fail = MethodHandles.lookup().findStatic(TestPreparation.class, "failNative", MethodType.methodType(void.class));
-        var joined = new AtomicBoolean();
+        String broken = TestPreparation.class.getName() + "$Broken";
         try {
-            Startup.overlap(fail, () -> {
-                joined.set(true);
-                throw new IllegalStateException();
-            });
+            Startup.load("", broken, fail);
             throw new AssertionError();
         } catch (IOException expected) {
             assert joined.get() && expected.getMessage().equals("native");
         }
         Startup.check();
-        Startup.overlap(MethodHandles.empty(MethodType.methodType(void.class)), () -> { throw new EOFException(); });
-        try {
-            Startup.check();
-            throw new AssertionError();
-        } catch (EOFException expected) {
-            Startup.check();
+        for (var types : List.of(List.of("", broken), List.of(broken, ""))) {
+            Startup.load(types.get(0), types.get(1), MethodHandles.empty(MethodType.methodType(void.class)));
+            try {
+                Startup.check();
+                throw new AssertionError();
+            } catch (LinkageError expected) {
+                Startup.check();
+            }
         }
     }
 

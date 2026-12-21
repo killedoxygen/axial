@@ -50,6 +50,31 @@ final class Program {
 
     Flow flow(Point point) { return flow(point.owner, point.method); }
 
+    boolean contains(String name) { return inputs.definition(name) != null; }
+
+    /** Whether the program, the helpers or the platform declare a type. */
+    boolean known(String name) {
+        try {
+            type(name);
+            return true;
+        } catch (Refused missing) {
+            return false;
+        }
+    }
+
+    /** Declared methods without their code. */
+    List<MethodNode> members(String name) {
+        var definition = inputs.definition(name);
+        try (var source = definition != null ? new ByteArrayInputStream(definition.bytes()) : platform(name)) {
+            if (source == null) throw new Refused(Reason.MISSING_CLASS, name);
+            var node = new ClassNode();
+            new ClassReader(source).accept(node, ClassReader.SKIP_CODE);
+            return node.methods;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
     boolean game(String name) {
         var definition = inputs.definition(name);
         return definition != null && definition.game();

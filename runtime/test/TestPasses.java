@@ -93,9 +93,35 @@ final class TestPasses {
         public long open() { return Device.alcOpenDevice(null); }
     }
 
+    public static class Library { public static void initialize() {} }
+
+    public static class Kinds { public static final Set<String> ALL = Set.of("level"); }
+
+    public static class Natives {
+        public static Thread loaded;
+        public static void load() {
+            Library.initialize();
+            loaded = Thread.currentThread();
+        }
+    }
+
+    public static class Schemas {
+        public static final Thread started = Thread.currentThread();
+        private static final Rules rules = new Rules();
+        public static Object optimize(Set<String> kinds) { return kinds; }
+    }
+
+    public static class Main {
+        public static void main(String[] args) {
+            Natives.load();
+            Schemas.optimize(Kinds.ALL);
+        }
+    }
+
     private static final Map<Class<?>, String> LIBRARY = Map.of(Voice.class, "com/mojang/text2speech/Narrator",
         Engine.class, "com/mojang/text2speech/Engine", Rules.class, "com/mojang/datafixers/DataFixerBuilder",
-        Fixer.class, "com/mojang/datafixers/DataFixer", Device.class, "org/lwjgl/openal/ALC10");
+        Fixer.class, "com/mojang/datafixers/DataFixer", Device.class, "org/lwjgl/openal/ALC10",
+        Library.class, "org/lwjgl/system/Library");
 
     private static byte[] type(Class<?> source, String name) throws IOException {
         var out = new ClassWriter(0);
@@ -135,7 +161,8 @@ final class TestPasses {
             super(ClassLoader.getPlatformClassLoader());
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
-            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class))
+            game.put(Startup.MAIN, type(Main.class, Startup.MAIN));
+            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class, Kinds.class, Natives.class, Schemas.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
@@ -198,6 +225,14 @@ final class TestPasses {
         assert (threads.get(0) == threads.get(1)) == Runtime.getRuntime().availableProcessors() < 2;
     }
 
+    // The library stays on the entry thread while the initializers take another one.
+    private static void startup(Client client) throws Exception {
+        client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
+        assert client.loadClass("game.Natives").getField("loaded").get(null) == Thread.currentThread();
+        assert (client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread())
+            == Runtime.getRuntime().availableProcessors() < 2;
+    }
+
     static void verify(Path root) throws Exception {
         for (int i = 0; i < 256; i++) {
             double channel = i / 255f;
@@ -212,6 +247,7 @@ final class TestPasses {
             "/axial/runtime/Presentation.class").readAllBytes());
         fixers(client);
         audio(client);
+        startup(client);
         assert client.refusal("archive_index") == Reason.MISSING;
         speech(new Client(root, Counting.class), false);
         var copies = new Client(root, Speaker.class, "Speaker", "Data", "Sound");

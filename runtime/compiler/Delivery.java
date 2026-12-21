@@ -105,6 +105,9 @@ final class Delivery {
             if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
             if (unsigned && (signature != null || signer != null || inputs.labelled || inputs.java != 8))
                 throw new IOException("UNSIGNED_CLASS");
+            if (result.classes().containsKey(Startup.MAIN))
+                write(zip, Startup.CLASSES, String.join("\n", ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY)).replace('/', '.')
+                    .getBytes(StandardCharsets.UTF_8), false);
             for (String name : remaining) {
                 if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
                 write(zip, name + ".class", result.classes().get(name), true);
