@@ -30,7 +30,7 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass ARCHIVE_INDEX = movable("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
 
-    /** A launcher keeps the listing for the next start. The helper needs the class whose archive it may index. */
+    /** The first reload lists each folder once. The helper needs the class whose archive it may index. */
     static final Pass PACK_LISTING = movable("preparation_cache", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
         new LdcInsnNode(Type.getObjectType(site.owner())),
         Edit.helper("PackIndex", "find", LIST.replace(")", "Ljava/lang/Class;)"))));

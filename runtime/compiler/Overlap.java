@@ -25,6 +25,9 @@ final class Overlap {
         final Set<Method> reads = new LinkedHashSet<>(), writes = new LinkedHashSet<>();
     }
 
+    /** Whose code takes part when it only runs on the way to an exception. */
+    private enum Failures { NONE, GAME, ALL }
+
     private static final Method START = new Method(null, "<clinit>()V");
     private final Program program;
     private final Set<String> ready = new HashSet<>();
@@ -83,15 +86,32 @@ final class Overlap {
      * to stay clear of the other when it fails.
      */
     Optional<List<String>> conflict(Method first, Method... second) {
-        var found = region(true, first).conflict(region(false, second));
-        return found.isPresent() ? found : region(true, second).conflict(region(false, first));
+        var found = region(Failures.GAME, first).conflict(region(Failures.NONE, second));
+        return found.isPresent() ? found : region(Failures.GAME, second).conflict(region(Failures.NONE, first));
+    }
+
+    /**
+     * Whether an initializer can run beside anything. It then waits for no other initializer, reads no
+     * field that can change and leaves its results in its own class, whatever every other thread does.
+     */
+    boolean isolated(String type) {
+        var region = region(Failures.ALL, new Method(type, START.key));
+        return region.initializers().equals(Set.of(type)) && region.writes.isEmpty()
+            && region.edges.keySet().stream().noneMatch(node -> program.game(node instanceof Method method ? method.owner : (String) node))
+            && region.reads.stream().noneMatch(this::changes);
+    }
+
+    // The platform declares constants, apart from the standard streams.
+    private boolean changes(Method field) {
+        if (!program.contains(field.owner)) return field.owner.equals("java/lang/System");
+        return program.code(field.owner).fields.stream().anyMatch(f -> field.key.equals(f.name + f.desc) && (f.access & ACC_FINAL) == 0);
     }
 
     /**
      * Everything one region can start. Code that only runs on the way to an exception takes part on request.
-     * Libraries fail through their own checks, so only the game's failure paths matter.
+     * Libraries fail through their own checks, so a pair of regions only needs the game's failure paths.
      */
-    private Region region(boolean failures, Method... roots) {
+    private Region region(Failures failures, Method... roots) {
         var region = new Region(failures);
         for (var root : roots) {
             region.start(null, root.owner);
@@ -102,7 +122,7 @@ final class Overlap {
     }
 
     private final class Region {
-        private final boolean failures;
+        private final Failures failures;
         private final Map<Object, Set<Object>> edges = new LinkedHashMap<>();
         private final Deque<Object> pending = new ArrayDeque<>();
         private final Set<String> created = new LinkedHashSet<>();
@@ -110,7 +130,7 @@ final class Overlap {
         private final Map<String, Map<String, Set<Object>>> dispatched = new HashMap<>();
         private final Set<Method> reads = new HashSet<>(), writes = new HashSet<>();
 
-        private Region(boolean failures) { this.failures = failures; }
+        private Region(Failures failures) { this.failures = failures; }
 
         private void edge(Object from, Object to) {
             if (from != null) edges.get(from).add(to);
@@ -301,8 +321,8 @@ final class Overlap {
         return new Method(use.owner, use.name + use.desc);
     }
 
-    private Body body(Method method, boolean failing) {
-        boolean failures = failing && program.game(method.owner);
+    private Body body(Method method, Failures failing) {
+        boolean failures = failing == Failures.ALL || failing == Failures.GAME && program.game(method.owner);
         return (failures ? complete : normal).computeIfAbsent(method, key -> {
             var code = methods(key.owner).get(key.key).instructions;
             var body = new Body();

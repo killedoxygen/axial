@@ -1,5 +1,6 @@
 package schema;
 
+import axial.runtime.Neighbours;
 import java.util.*;
 import java.util.function.*;
 
@@ -8,6 +9,7 @@ interface Domain extends Collection<Comparable<?>> {}
 abstract class Property { abstract Domain getPossibleValues(); }
 interface Values {}
 class State {
+    Neighbours axial$neighbours;
     native Values getValues();
     native void populateNeighbours(Map<?, State> states);
     native void initializeNeighbors(Object[][] transitions);

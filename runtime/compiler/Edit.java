@@ -217,8 +217,16 @@ final class Edit {
             type.name, method.name, method.desc, false));
     }
 
+    /** Drop a member that the match proved unused after this edit. */
+    void remove(Names.Symbol member) {
+        type.fields.removeIf(f -> f.name.equals(member.name()) && f.desc.equals(member.descriptor()));
+        type.methods.removeIf(m -> m.name.equals(member.name()) && m.desc.equals(member.descriptor()));
+    }
+
     /** Add state that only this edit uses. */
     Names.Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
+    /** Add state that another class of the same capability fills. */
+    Names.Symbol shared(String name, String desc) { return field(ACC_SYNTHETIC, name, desc); }
     Names.Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
 
     private Names.Symbol field(int access, String name, String desc) {

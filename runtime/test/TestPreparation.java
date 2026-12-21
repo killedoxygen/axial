@@ -6,40 +6,34 @@ import java.lang.invoke.*;
 import java.net.*;
 import java.nio.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.zip.*;
 import javax.imageio.ImageIO;
 
 public final class TestPreparation {
-    private static List<String> received(byte[] wire) {
-        var reload = new Preparation();
-        reload.receive(wire);
-        return reload.listing("textures");
-    }
-
-    private static void exchange() throws IOException {
-        var reload = new Preparation();
+    // Every lookup of one reload shares its results. The next reload starts without them.
+    private static void lifetime() {
+        Preparation.start();
+        var first = Preparation.active;
         var names = List.of("block/stone.png", "item/stick.png");
-        reload.keep("textures", names);
-        reload.keep("models", List.of("../outside"));
-        byte[] wire = reload.encode();
-        assert received(wire).equals(names) && reload.listing("models") == null;
-        var next = new Preparation();
-        next.receive(wire);
-        assert next.encode().length == 0;
-        for (int i = 0; i < wire.length; i++) {
-            byte[] damaged = wire.clone();
-            damaged[i] ^= 1;
-            var result = received(damaged);
-            assert result == null || result.equals(names);
-            assert received(Arrays.copyOf(wire, i)) == null;
-        }
-        // The reload does not wait for a snapshot. Its own listing is as good.
-        var late = new Preparation();
-        late.keep("textures", List.of("block/dirt.png"));
-        late.receive(wire);
-        assert late.listing("textures").size() == 1;
+        first.keep("textures", names);
+        first.keep("textures", List.of("block/dirt.png"));
+        first.keep("models", Collections.nCopies(48000, "stone.json"));
+        assert first.listing("textures") == names && first.listing("models") == null;
+        Preparation.start();
+        assert Preparation.active == first;
+        var reload = new CompletableFuture<Void>();
+        var next = new CompletableFuture<Void>();
+        Preparation.finishWith(reload);
+        assert Preparation.active == first;
+        reload.completeExceptionally(new IOException("reload"));
+        assert Preparation.active == null;
+        Preparation.start();
+        Preparation.finishWith(next);
+        next.complete(null);
+        assert Preparation.active == null;
     }
 
     // The direct decoder must build what ImageIO builds and leave every other file to it.
@@ -71,6 +65,22 @@ public final class TestPreparation {
         assert !Glyphs.loaded(List.of(1, "custom"), null, Byte.class, Integer.class);
         var unwrap = MethodHandles.lookup().findVirtual(Optional.class, "get", MethodType.methodType(Object.class));
         assert Glyphs.loaded(List.of(Optional.of(1)), unwrap, Integer.class);
+    }
+
+    // Two properties: every pair of states that differ in one value reaches the other, and only through that value.
+    private static void neighbours() {
+        Object[][] domains = {{false, 1000}, {"x", "y", "z"}};
+        Object[] states = {"false x", "false y", "false z", "1000 x", "1000 y", "1000 z"};
+        var all = Neighbours.of(new Object[]{"first", "second"}, domains, new int[]{3, 1}, states);
+        for (int i = 0; i < states.length; i++) {
+            for (int k = 0; k < 2; k++)
+                assert Neighbours.get(all[i], "first", k == 0 ? (Object) false : Integer.valueOf(1000), states[i]) == (k == i / 3 ? null : states[k * 3 + i % 3]);
+            for (int k = 0; k < 3; k++)
+                assert Neighbours.get(all[i], "second", domains[1][k], states[i]) == (k == i % 3 ? null : states[i / 3 * 3 + k]);
+            assert Neighbours.get(all[i], "first", "x", states[i]) == null && Neighbours.get(all[i], "third", "x", states[i]) == null;
+            assert Neighbours.get(all[i], "second", null, states[i]) == null && Neighbours.get(all[i], null, "x", states[i]) == null;
+        }
+        assert Neighbours.of(new Object[0], new Object[0][], new int[0], new Object[]{"only"}).length == 1;
     }
 
     private static void roots() {
@@ -111,26 +121,94 @@ public final class TestPreparation {
         var last = MethodHandles.lookup().findStatic(TestPreparation.class, "report", MethodType.methodType(void.class));
         var idle = MethodHandles.empty(MethodType.methodType(void.class));
         Startup.load("", "", last, idle);
-        assert reports.equals(List.of("Prepare data fixers"));
+        assert reports.equals(List.of("Prepare crash reports"));
         Startup.check();
         Startup.report(last);
         Startup.report(last);
-        assert reports.equals(List.of("Prepare data fixers", Thread.currentThread().getName()));
-        // An initializer that failed ends the original start before its report.
+        assert reports.equals(List.of("Prepare crash reports", Thread.currentThread().getName()));
+        // The native call fails first, then an initializer and then the report, whichever thread finished first.
+        try {
+            Startup.load("", broken, last, fail);
+            throw new AssertionError();
+        } catch (IOException expected) {
+            assert reports.size() == 3;
+        }
+        Startup.check();
+        Startup.report(last);
+        assert reports.size() == 4 && reports.get(3).equals(Thread.currentThread().getName());
         Startup.load("", broken, last, idle);
         try {
             Startup.check();
             throw new AssertionError();
         } catch (LinkageError expected) {
-            assert reports.size() == 2;
+            assert reports.size() == 5;
         }
+        try {
+            Startup.load("", broken, fail, idle);
+            Startup.check();
+            throw new AssertionError();
+        } catch (LinkageError expected) {
+            assert expected instanceof NoClassDefFoundError;
+        }
+        Startup.load("", TestPreparation.class.getName() + "$Meeting", MethodHandles.lookup().findStatic(TestPreparation.class,
+            "meet", MethodType.methodType(void.class)), idle);
+        Startup.check();
+        Startup.report(fail);
         Startup.load("", "", fail, idle);
         Startup.check();
         try {
             Startup.report(last);
             throw new AssertionError();
         } catch (IOException expected) {
-            assert reports.size() == 2;
+            assert reports.size() == 5;
+        }
+    }
+
+    private static final List<String> setups = new CopyOnWriteArrayList<>();
+
+    static final class Bridge {
+        static { init(); }
+        private static void init() { setups.add(Thread.currentThread().getName()); }
+    }
+
+    static final class Unbridged {
+        static { init(); }
+        private static void init() { throw new UncheckedIOException(new IOException("bridge")); }
+    }
+
+    // The native setup also runs where the game first needs it. An error keeps its original form and place.
+    private static void bridge() throws Throwable {
+        String self = TestPreparation.class.getName() + "$", entry = Thread.currentThread().getName();
+        Startup.bridged();
+        Startup.bridge("", self + "Bridge");
+        Startup.bridged();
+        assert setups.equals(List.of("Prepare window bridge", entry));
+        Startup.bridged();
+        assert setups.size() == 2;
+        for (var types : List.of(List.of("", self + "Unbridged"), List.of(self + "Broken", self + "Bridge"))) {
+            Startup.bridge(types.get(0), types.get(1));
+            try {
+                Startup.bridged();
+                throw new AssertionError();
+            } catch (ExceptionInInitializerError expected) {
+                assert types.get(0).isEmpty() && expected.getCause().getCause().getMessage().equals("bridge");
+            } catch (NoClassDefFoundError expected) {
+                assert !types.get(0).isEmpty();
+            }
+            Startup.bridged();
+        }
+        assert setups.size() == 2;
+    }
+
+    private static final CyclicBarrier together = new CyclicBarrier(2);
+
+    static final class Meeting { static { meet(); } }
+
+    private static void meet() {
+        try {
+            together.await(10, TimeUnit.SECONDS);
+        } catch (Exception alone) {
+            throw new IllegalStateException(alone);
         }
     }
 
@@ -317,11 +395,13 @@ public final class TestPreparation {
     public static void verify() throws Throwable {
         predicates();
         narration();
-        exchange();
+        lifetime();
         glyphs();
         images();
         roots();
         overlap();
+        bridge();
+        neighbours();
         assets();
         atlas();
         device();

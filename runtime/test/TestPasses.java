@@ -171,19 +171,38 @@ final class TestPasses {
         public static void preload() { if (!"Don't panic!".isEmpty()) written.add(Thread.currentThread()); }
     }
 
+    public static class Registries {
+        public static void start() { if ("Unable to load registries".isEmpty()) throw new IllegalStateException(); }
+    }
+
+    public static class Messages { public static final List<Thread> INSTANCE = new ArrayList<>(); }
+
+    public static class Bridge {
+        private static final List<Thread> messages = Messages.INSTANCE;
+        static { init(); }
+        private static void init() { messages.add(Thread.currentThread()); }
+        public static void send() { messages.add(null); }
+    }
+
+    public static class Sender { public static Sender getInstance() { Bridge.send(); return new Sender(); } }
+
+    public static class Icon { public static Object show(boolean mac) { return mac ? Sender.getInstance() : null; } }
+
     public static class Main {
         public static void main(String[] args) {
             Natives.load();
             Schemas.optimize(Kinds.ALL);
             Reports.preload();
+            Registries.start();
         }
     }
 
-    private static final Map<Class<?>, String> LIBRARY = Map.of(Voice.class, "com/mojang/text2speech/Narrator",
-        Engine.class, "com/mojang/text2speech/Engine", Rules.class, "com/mojang/datafixers/DataFixerBuilder",
-        Fixer.class, "com/mojang/datafixers/DataFixer", Device.class, "org/lwjgl/openal/ALC10",
-        Library.class, "org/lwjgl/system/Library", Windows.class, "org/lwjgl/glfw/GLFW",
-        Images.class, "org/lwjgl/glfw/GLFWImage$Buffer");
+    private static final Map<Class<?>, String> LIBRARY = Map.ofEntries(Map.entry(Voice.class, "com/mojang/text2speech/Narrator"),
+        Map.entry(Engine.class, "com/mojang/text2speech/Engine"), Map.entry(Rules.class, "com/mojang/datafixers/DataFixerBuilder"),
+        Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
+        Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Windows.class, "org/lwjgl/glfw/GLFW"),
+        Map.entry(Images.class, "org/lwjgl/glfw/GLFWImage$Buffer"), Map.entry(Messages.class, "ca/weblite/objc/Runtime"),
+        Map.entry(Bridge.class, "ca/weblite/objc/RuntimeUtils"), Map.entry(Sender.class, "ca/weblite/objc/Client"));
 
     private static byte[] type(Class<?> source, String name) throws IOException {
         var out = new ClassWriter(0);
@@ -230,14 +249,19 @@ final class TestPasses {
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(Main.class, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Data.class, Kinds.class, Natives.class, Schemas.class,
-                    Reports.class, Frame.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
+                    Reports.class, Registries.class, Icon.class, Frame.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
             for (var entry : LIBRARY.entrySet()) library.put(entry.getValue(), type(entry.getKey(), entry.getValue()));
-            var inputs = new Inputs(root, new Inputs.Request(17, "named", jar(root, game), List.of(), List.of(jar(root, library)), null, null));
-            var result = Compiler.run(inputs, Families.ALL, true, Map.of());
+            var libraries = jar(root, library);
+            var inputs = new Inputs(root, new Inputs.Request(17, "named", jar(root, game), List.of(), List.of(libraries), null, null));
+            assert Startup.BRIDGE.match(new Program(inputs)).isEmpty();
+            // The fixture takes the place of the archive whose native code was read.
+            var families = Families.ALL.stream().map(family -> new Families.Family(family.id(), family.requires(), family.passes().stream()
+                .map(pass -> pass == Startup.BRIDGE ? Startup.bridge(libraries.sha256()) : pass).toList())).toList();
+            var result = Compiler.run(inputs, families, true, Map.of());
             for (var plan : result.manifest().capabilities()) plans.put(plan.id(), plan);
             classes.putAll(library);
             classes.putAll(game);
@@ -344,6 +368,13 @@ final class TestPasses {
         assert client.loadClass("game.Natives").getField("loaded").get(null) == Thread.currentThread();
         assert client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread();
         assert client.loadClass("game.Reports").getField("written").get(null).equals(List.of(Thread.currentThread()));
+        assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
+        var messages = (List<?>) client.loadClass("ca.weblite.objc.Runtime").getField("INSTANCE").get(null);
+        var show = client.loadClass("game.Icon").getMethod("show", boolean.class);
+        show.invoke(null, false);
+        assert messages.isEmpty();
+        for (int i = 0; i < 2; i++) show.invoke(null, true);
+        assert messages.equals(Arrays.asList(Thread.currentThread(), null, null));
     }
 
     static void verify(Path root) throws Exception {

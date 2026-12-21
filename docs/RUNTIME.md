@@ -543,6 +543,52 @@ Managed vanilla launches use the same verified metadata collection threshold wit
 - The data-fixer warmup can still overlap an early world load.
 - From 26.2, a signed-in player on a slow network may wait for account properties before the first reload. The removed reload start may have hidden that wait.
 
+#### M8.6 startup and legacy states
+
+Compiler `8ad2fe0f` adds the changes below. No game was launched for this stage. Every time below is headless and needs live runs.
+
+- **Window bridge.** On macOS its native library loads beside the registries. The proof follows below.
+- **Crash report.** From 26.4 the report that the client writes and discards has its own thread. It used to follow the data fixers. The proof now separates it from them as well as from the native libraries. An error of the native libraries still comes first, then one of the fixers, then one of the report.
+- **Transition rows.** On 1.8–1.12.2 states that differ in one property share a row of neighbours in place of a table for each state. Every row is ready when the constructor returns. 1.13–1.16.5 keep the game's own tables. A loader accepts or declines each class on its own, and this edit needs two.
+- **First reload.** Results stay within one launch. The socket that offered them to the next one is gone, together with its thread and format.
+
+| Headless work, medians | Before | After |
+|---|---:|---:|
+| 26.4.1 entry point through `Bootstrap` and the first use of the bridge | 1,319 ms | 1,171 ms |
+| Bridge on the entry thread, 1.20.1 / 1.21.1 / 26.4.1 | 175 / 178 / 165 ms | 25 / 31 / 31 ms |
+| 1.8.9 `Bootstrap`, Java 8 | 1,272 ms | 723 ms |
+| 1.12.2 `Bootstrap`, Java 8 | 1,504 ms | 1,146 ms |
+| 1.8.9 live heap after `Bootstrap` | 27.6 MiB | 11.4 MiB |
+| 1.12.2 live heap after `Bootstrap` | 21.4 MiB | 10.4 MiB |
+| 1.8.9 one random transition | 80 ns | 68 ns |
+| 1.12.2 one random transition | 83 ns | 78 ns |
+
+“Before” is compiler `3315fb83`. Loading the bridge beside `Bootstrap` slows `Bootstrap` by about 20 ms, which the first row includes.
+
+**What is left on 1.8.9 and 1.12.2.** Log4j setup takes about half of the remaining `Bootstrap`. Starting it at the entry point made 1.8.9 about 40 ms slower and saved at most 30 ms on 1.12.2, because the game needs its first logger almost at once. Models and textures take about 1.2 s on each. Roughly half of that is parsing models, a third is textures, and mipmaps are about 20%. No single general pass there reached 150 ms, so none was added.
+
+##### Offline checks for M8.6
+
+- All 105 releases compiled to the same bytes twice. Java 8, 16, 17, 21 and 25 linked and verified 591,572 classes with `-Xverify:all`. All 1,688,454 references resolved.
+- 28 passes named 978 sites on the 46 mapped releases, with 26.x scrambled. All agreed with the answer key.
+- On all 24 releases from 1.8 to 1.12.2, every state, transition, way back, refusal and error message matched stock on Java 8. That includes copies of the current value, null and values of another property.
+- The registry proof matched on 1.20.1, 1.21.1, 1.21.11 and 26.4.1.
+- Movable edits were replayed on 932 classes of all 105 releases and on 44 classes of the four loader requests without a failure.
+- The pinned bundle delivered all 79 signed releases under the launcher's own rules. The other 26 reported `UNSIGNED_CLASS`. Companions for Fabric 1.21.1, Quilt 1.20.1, Forge 1.20.1 and NeoForge 1.21.1 kept their 19 capabilities and repeated byte for byte.
+- The compiler suite passed 99 checks on each of JDK 17 and 21.
+
+##### Window bridge on macOS
+
+The 31 releases from 1.19 to 26.4.1 set the window icon or the window menu through `java-objc-bridge` 1.1. Its first use extracts and loads a native library on the entry thread. `Startup.bridge` moves only the initializer of `ca.weblite.objc.RuntimeUtils` to another thread, for these reasons:
+
+- **It cannot deadlock or race.** Once JNA and `ca.weblite.objc.Runtime` have started on the entry thread, `Overlap.isolated` finds that this initializer starts no other initializer, reads only final fields, writes no field outside its own class and reaches no game class. Failure paths are included. It holds on all 31 releases.
+- **It sends nothing to AppKit.** All 31 use one archive, SHA-256 `77e34a13bccffc6c8b1a0e3ed46ddb0ea7dd56f2104ecdfacaaec9e4054ac332`. Its native library has no static initializer, no Objective-C `+load` and no `JNI_OnLoad`. Its setup stores the JVM pointer and calls `NSSetUncaughtExceptionHandler`, nothing else. The pass accepts no other archive.
+- **It ends as before.** AppKit replaces that handler when it creates the application, so the game's first use of the library runs the setup again on the entry thread. The JVM initializes the class once, and an early use waits for it. A failure appears at the first use with its original error.
+
+A native check compared the original order with the moved one on GLFW 3.3.1, 3.3.3 and 3.4.1 (1.19, 1.20.1, 1.21.1, 1.21.11, 26.1) and SDL 3.4.3 (26.3, 26.4.1). It opened a hidden window and repeated the game's icon or menu messages. The icon, menu items, activation policy, exception handler, number of loaded copies and error output were identical. That also held when the window opened at once and when the library could not be extracted. The console was locked, so nobody saw these windows. Apple's Main Thread Checker was not available.
+
+A client that uses the library only for fullscreen (1.17–1.18.2) keeps its order, and so does every modded profile.
+
 ## Release gates
 
 Compare stock against candidate with matched JVM settings, visuals, packs, hardware, and input probes.

@@ -53,6 +53,12 @@ final class Program {
         return type.cast(known);
     }
 
+    /** The archive that defines a class, or null when nothing does. */
+    String archive(String name) {
+        var definition = inputs.definition(name);
+        return definition == null ? null : definition.archive();
+    }
+
     MethodNode method(Names.Symbol symbol) {
         for (var method : code(symbol.owner()).methods)
             if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor())) return method;

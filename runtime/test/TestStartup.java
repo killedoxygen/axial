@@ -29,6 +29,13 @@ final class TestStartup {
     static class Careful { static void run() { if (Shared.value > 9) throw new IllegalStateException("" + First.value); } }
     static class Careless { static void run() { if (Shared.value > 9) throw new IllegalStateException("" + Second.value); } }
 
+    static class Known { static final Object KEY = new Object(); }
+    static class Lone { static final Object KEY = Known.KEY; static { System.getProperty("lone"); } }
+    static class Reader { static final int VALUE = Shared.value; }
+    static class Speaker { static { Shared.value = 3; } }
+    static class Teller { static { System.err.println(); } }
+    static class Risky { static { if (Known.KEY == null) throw new IllegalStateException("" + First.value); } }
+
     static class Base { static int value = 1; }
     static class Entry extends Base {
         static void main() { Apart.run(); Late.run(new Leaf().run(1)); }
@@ -44,11 +51,9 @@ final class TestStartup {
         return new HashSet<>(overlap.conflict(method(first), method(second)).orElse(List.of()));
     }
 
-    static void verify(Path root) throws Exception {
+    private static Inputs.FileSpec jar(Path root, Collection<Class<?>> types) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes)) {
-            var types = new ArrayList<>(List.of(TestStartup.class.getDeclaredClasses()));
-            types.add(Class.forName(TestStartup.class.getName() + "$Named$1", false, TestStartup.class.getClassLoader()));
             for (var type : types) {
                 String name = Type.getInternalName(type) + ".class";
                 zip.putNextEntry(new ZipEntry(name));
@@ -57,7 +62,13 @@ final class TestStartup {
         }
         String digest = Inputs.digest(bytes.toByteArray());
         Files.write(root.resolve(digest), bytes.toByteArray());
-        var inputs = new Inputs(root, new Inputs.Request(21, "named", new Inputs.FileSpec(digest, digest), List.of(), List.of(), null, null));
+        return new Inputs.FileSpec(digest, digest);
+    }
+
+    static void verify(Path root) throws Exception {
+        var types = new ArrayList<>(List.of(TestStartup.class.getDeclaredClasses()));
+        types.add(Class.forName(TestStartup.class.getName() + "$Named$1", false, TestStartup.class.getClassLoader()));
+        var inputs = new Inputs(root, new Inputs.Request(21, "named", jar(root, types), List.of(), List.of(), null, null));
         var program = new Program(inputs);
 
         String first = Type.getInternalName(First.class), second = Type.getInternalName(Second.class);
@@ -77,6 +88,16 @@ final class TestStartup {
         }
         assert !conflict(overlap, Writer.class, Apart.class).isEmpty() && !conflict(overlap, Apart.class, Writer.class).isEmpty();
         assert !conflict(overlap, Streams.class, Printer.class).isEmpty() && !conflict(overlap, Printer.class, Streams.class).isEmpty();
+
+        // Nothing outside its own class may matter to an initializer that runs beside everything.
+        var isolated = new Overlap(new Program(new Inputs(root, new Inputs.Request(21, "named", jar(root, List.of(Entry.class)),
+            List.of(), List.of(jar(root, types.stream().filter(type -> type != Entry.class).toList())), null, null))));
+        assert !isolated.isolated(Type.getInternalName(Lone.class));
+        for (var type : List.of(Known.class, Shared.class)) isolated.settle(List.of(Type.getInternalName(type)),
+            new Overlap.Method(Type.getInternalName(type), "<clinit>()V"));
+        assert isolated.isolated(Type.getInternalName(Lone.class)) && !overlap.isolated(Type.getInternalName(Lone.class));
+        for (var type : List.of(Reader.class, Speaker.class, Teller.class, Risky.class, First.class))
+            assert !isolated.isolated(Type.getInternalName(type)) : type;
 
         var order = ClassOrder.from(inputs, Type.getInternalName(Entry.class), "main()V");
         assert order.equals(java.util.stream.Stream.of(Base.class, Entry.class, Apart.class, Shared.class, Task.class, Leaf.class,
