@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the compiler before the current pin. [M8.4](#added-in-the-third-stage-m84) covers the current pin offline only. The gameplay gate remains open. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the compiler before the current pin. [M8.4](#added-in-the-third-stage-m84) covers offline verification of this pin. [M8.5](#m85-managed-play) covers live launches, resource readback and traversal on the same Mac. **Gameplay qualification remains open.** The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Live checks](#m83-managed-play) cover 15 profiles on the previous pin. The [current pin](#added-in-the-third-stage-m84) passed the full catalog offline. Repeat the live checks on it and qualify gameplay.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#added-in-the-third-stage-m84) passed the catalog offline. [Live checks](#m85-managed-play) cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
 
 ### M2 verification scope
 
@@ -477,17 +477,62 @@ These checks passed on 2026-12-21 against the pinned compiler with macOS librari
 - **Output verified on the game's own Java.** All 105 releases compiled to the same bytes twice. Java 8, 16, 17, 21 and 25 linked and verified 591,582 classes with `-Xverify:all`, of which 478,308 are generated. All 1.7 million references from changed and generated classes resolved, including method descriptors that the JVM only checks when a call runs. The 26 clients without a verified signer were checked in a disposable unsigned copy and stay on the original path.
 - **Game results match stock.** The registry proof matched on 1.21.1, 1.21.11 and 26.4.1, including states, shapes, wall outlines, face flags and packed palettes. The probe now also reads the clients that gained the newer layout before Java 25.
 - **Resources match stock.** 56,269 lookups on 1.8.9, 1.12.2 and 1.16.5 returned the same URLs and bytes as the Java 8 loader. Baked models and atlases were identical on 1.8.9. They were also identical on 1.12.2 once identity hashes were fixed. Without that, stock itself orders some quads differently between runs.
-- **Atlases match stock.** A simulated graphics device drew the 26.4.1 block, item and painting atlases in five combinations of mip level and anisotropy. Every texture level was identical. One combination exceeded the 64-million-pixel limit and kept the original path. A real device has not drawn one yet.
+- **Atlases match stock.** A simulated graphics device drew the 26.4.1 block, item and painting atlases in five combinations of mip level and anisotropy. Every texture level was identical. One combination exceeded the 64-million-pixel limit and kept the original path. See M8.5 for live readbacks.
 - **Movable edits.** They were replayed on 901 classes across all 105 releases without a failure.
 - **Delivery.** The pinned bundle delivered all 79 signed releases, and the results met the launcher's own acceptance rules. The other 26 reported `UNSIGNED_CLASS`. Fabric 1.21.1, Quilt 1.20.1, Forge 1.20.1 and NeoForge 1.21.1 companions resolved the same 19 capabilities as vanilla 1.21.1 and repeated byte for byte.
 
 The compiler suite passed 99 checks on each of JDK 17 and 21. The pinned bundle comes from JDK 21. One delivery takes about 8 s on 26.4.1 and 4 s on 1.21.1. The offline run with real Mixin and MixinExtras from the second stage was not repeated. The guard itself is unchanged.
 
+#### M8.5 Managed Play
+
+**Startup improved on this Mac. The gameplay gate remains open.** On 2026-12-21 the release API with a test driver exercised compiler `3315fb83` in an isolated offline profile. Times below are medians in milliseconds from the Play API request, with optimization off → on. Reload ends at the initial reload callback or the return from a synchronous reload. Options includes title presentation and handling the driver's click. A shorter fade affects only the second endpoint.
+
+| Client or pack | Pairs | Play to reload | Play to Options |
+|---|---:|---:|---:|
+| 26.4.1 | 5 | 4680 → 2780 | 6903 → 3084 |
+| 1.21.11 | 3 | 4049 → 2643 | 6117 → 2923 |
+| 1.21.1 | 5 | 3696 → 2259 | 5780 → 2524 |
+| 1.21.4 | 3 | 3677 → 2224 | 5757 → 2484 |
+| 1.20.4 | 3 | 3715 → 2246 | 5785 → 2507 |
+| 1.19.4 | 3 | 3418 → 2083 | 5486 → 2344 |
+| 1.18.2 | 3 | 17876 → 2261 | 20197 → 2554 |
+| 1.17.1 | 3 | 16042 → 2329 | 18330 → 2609 |
+| 1.16.5 | 3 | 19136 → 1977 | 21316 → 2250 |
+| 1.14.4 | 3 | 14095 → 1790 | 16210 → 2048 |
+| 1.13.2 | 3 | 3811 → 858 | 9602 → 1903 |
+| 1.12.2 | 3 | 2490 → 2166 | 6489 → 3935 |
+| 1.8.9 | 3 | 2202 → 1879 | 4526 → 3494 |
+| 1.7.10 | 3 | 1484 → 1162 | 2506 → 1733 |
+| Fabric 13 | 5 | 5076 → 4377 | 7181 → 4646 |
+| Fabric 17 | 3 | 4902 → 4867 | 7005 → 5145 |
+| NeoForge 12 | 5 | 5757 → 5042 | 7830 → 5327 |
+| NeoForge 16 | 5 | 6091 → 6005 | 8161 → 6281 |
+| Forge 5 | 3 | 5565 → 5484 | 7648 → 5777 |
+
+Each series used a first preparation and warmups before alternating order. Six pairs overlapped with other host work and were replaced in the same order. Options improved in 67 of 67 retained pairs and reload in 65. NeoForge 16 improved reload in four of five pairs across both orders. The first pair was 99 ms slower. Counts after loader names are mod counts. Forge ran 1.20.1, Fabric and NeoForge ran 1.21.1. All five optimized Fabric 13 samples linked `startup`, `wall_geometry` and `face_support`.
+
+**26.4.1** reached Options below three seconds once in five optimized runs (2,992–3,188 ms). Median times from Play were 157 ms just before spawn, 2,097 ms at loop entry, 2,780 ms at reload completion, 3,037 ms at title and 3,084 ms at Options. In one separate instrumented pair, bootstrap took 1,288 → 562 ms, the largest Vulkan submission carried 11,639 → 3,290 buffer-to-image copies and took 121.48 → 33.25 ms. The longest semaphore wait was 323.41 → 68.90 ms. These measurements overlap other work. First preparation used stock and reached Options in 7,371 ms on 26.4.1 and 6,408 ms on 1.21.1.
+
+**Compatibility.** All five 1.13.2–1.18.2 samples selected ARM64 Java and libraries through the production guard. Their gains include the switch from Intel emulation. Stock reopened saves on all five, both newer survival clients and all five packs. Checks preserved mod contents, identities and timestamps and all 50 installed version files. A modified disposable 1.21.1 artifact selected stock. Once the bad file was removed, preparation reproduced the original bytes. All 363 launches settled. Two observer runs were excluded and corrected, one with a verifier failure and one with an invalid overlay lookup.
+
+**Resources.** On 1.21.11 and 26.4.1, live GPU readbacks matched by sprite for static blocks, items and paintings before and after the reload used by F3+T. Checks covered no mips, four mip levels, anisotropic filtering and a pack replacing stone. Differences were confined to animated sprites sampled at different times. On 1.8.9 and 1.12.2, texture, sound and language bytes matched, including a texture override. Silent OpenAL playback passed with default and missing configured devices on 1.18.2, 1.21.1 and 26.4.1.
+
+**Survival.** Each 62-second traversal used a fresh copy of the same non-flat world at a 60 FPS cap. The constrained JVM saw two CPUs and a 1.5 GiB heap on the same host. Values are medians of the per-run measurements. Entry starts at Play and ends at the player probe. Early frames cover the first eight seconds. Frame and integrated-server tick p99 are in milliseconds.
+
+| Profile | Pairs | Entry ms | Early frame p99 | Frame p99 | Tick p99 | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1.21.1 | 3 | 6421 → 3994 | 27.50 → 26.53 | 19.32 → 18.82 | 17.34 → 16.04 | 1645 → 1810 |
+| 26.4.1 | 3 | 8565 → 4796 | 22.68 → 24.02 | 22.75 → 22.56 | 15.92 → 16.63 | 1584 → 1408 |
+| 26.4.1 constrained | 3 | 8992 → 5801 | 23.03 → 22.44 | 22.67 → 22.59 | 13.75 → 12.89 | 1399 → 1208 |
+| Fabric 13 | 5 | 7719 → 6455 | 26.19 → 28.38 | 19.87 → 19.78 | 17.29 → 16.75 | 1794 → 1739 |
+| NeoForge 12 | 5 | 8489 → 7629 | 26.39 → 28.76 | 20.12 → 20.63 | 20.17 → 19.11 | 1837 → 1803 |
+
+The host monitor flagged 24 of 43 pairs, mainly during Spotlight activity. The 19 retained pairs had no frame gap over 50 ms. The higher early frame p99 on 26.4.1 and Fabric 13, higher tick p99 on 26.4.1 and higher peak memory on 1.21.1 also appeared in the original series before exclusions. NeoForge's early result changed direction. These small samples leave causation unresolved. Keep the release gate open. Local traces, exclusions, cold runs and build evidence are indexed in `.run-logs/m8-compiler/m85-final.md`.
+
 #### Remaining gaps
 
-- The third stage has no live runs. It needs paired launches on 26.4.1, 1.21.11, 1.21.1, 1.18.2, 1.16.5, 1.12.2 and 1.8.9, the ARM guard path on 1.13–1.17.1, and all five modded profiles. The live checks above cover short sessions on the previous pin. Audio output, frame pacing, sustained gameplay, multiplayer and save parity remain unverified.
-- NeoForge 16 finished its reload 56 ms later than stock at the median. No cause appeared in the compiled code. Compared with M6c, stock also moved between the sessions, so only paired runs can settle it.
-- Animated sprites on 26.x still upload every frame through its own texture, about 3,000 copies.
+- Physical low-end hardware, sustained multiplayer, audible output on a second real device and frame-synchronized animated sprite comparisons remain unverified.
+- On 26.x each animated sprite still uploads its frames through its own texture.
 - A resource pack that replaces the sprite animation shader no longer affects still sprites on 1.21.11–26.4.1. Sprites and their images from packs are unaffected.
 - Generated lambda classes add one frame to a stack trace.
 - The median exceeded 2.5 seconds on 1.21.1. Reduced presentation time counts only toward the menu endpoint.
