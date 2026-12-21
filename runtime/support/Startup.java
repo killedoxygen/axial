@@ -3,11 +3,10 @@ package axial.runtime;
 import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.*;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
 public final class Startup {
-    private static final ThreadLocal<Throwable> failure = new ThreadLocal<>();
+    private static final ThreadLocal<Worker> prepared = new ThreadLocal<>();
 
     /** The first call of the entry point. Everything it starts is optional and stays off the entry thread. */
     public static void begin() {
@@ -43,17 +42,22 @@ public final class Startup {
 
     /** Run some initializers beside the original call. Those that both sides need come first. */
     public static void load(String shared, String types, MethodHandle original) throws Throwable {
+        load(shared, types, null, original);
+    }
+
+    /** The report has no result. It only follows initializers that succeeded, as it does in the game. */
+    public static void load(String shared, String types, MethodHandle report, MethodHandle original) throws Throwable {
         if (!stock() || Runtime.getRuntime().availableProcessors() < 2) {
             original.invokeExact();
             return;
         }
-        FutureTask<Void> job = new FutureTask<>(() -> initialize(types));
-        Thread worker = new Thread(job, "Prepare data fixers");
+        Worker worker = new Worker(types, report);
         try {
             initialize(shared);
             worker.start();
         } catch (ClassNotFoundException | LinkageError failed) {
-            failure.set(failed);
+            worker.failure = failed;
+            prepared.set(worker);
             original.invokeExact();
             return;
         } catch (SecurityException | OutOfMemoryError unavailable) {
@@ -73,22 +77,50 @@ public final class Startup {
             }
             if (interrupted) Thread.currentThread().interrupt();
         }
-        try {
-            job.get();
-        } catch (ExecutionException failed) {
-            failure.set(failed.getCause());
+        prepared.set(worker);
+    }
+
+    private static final class Worker extends Thread {
+        private final String types;
+        private final MethodHandle report;
+        private boolean reported;
+        private Throwable failure;
+
+        Worker(String types, MethodHandle report) {
+            super("Prepare data fixers");
+            this.types = types;
+            this.report = report;
+        }
+
+        @Override public void run() {
+            try {
+                initialize(types);
+                if (report == null) return;
+                reported = true;
+                report.invokeExact();
+            } catch (Throwable failed) {
+                failure = failed;
+            }
         }
     }
 
-    private static Void initialize(String types) throws ClassNotFoundException {
+    private static void initialize(String types) throws ClassNotFoundException {
         if (!types.isEmpty()) for (String type : types.split(",")) Class.forName(type);
-        return null;
     }
 
     /** Report an initializer's error where the game would first have met it. */
     public static void check() throws Throwable {
-        Throwable error = failure.get();
-        failure.remove();
-        if (error != null) throw error;
+        Worker worker = prepared.get();
+        if (worker == null || worker.reported || worker.failure == null) return;
+        prepared.remove();
+        throw worker.failure;
+    }
+
+    /** The report that already ran, with its error, or the original call. */
+    public static void report(MethodHandle original) throws Throwable {
+        Worker worker = prepared.get();
+        prepared.remove();
+        if (worker == null || !worker.reported) original.invokeExact();
+        else if (worker.failure != null) throw worker.failure;
     }
 }

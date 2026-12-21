@@ -1,6 +1,7 @@
 package axial;
 
 import java.util.*;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.tree.*;
 
 import static axial.Pass.Cardinality.*;
@@ -12,6 +13,7 @@ final class Startup {
     /** The composed client carries its class order here. A loader defines classes itself and has none. */
     static final String CLASSES = "axial/runtime/startup";
     private static final int SETTLED = 4;
+    private static final String REPORT = "Don't panic!";
 
     static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
         new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
@@ -24,9 +26,16 @@ final class Startup {
     /** The proof covers the installed classes. Under a loader both helpers only repeat the original order, so they can move. */
     static final Pass LIBRARIES = Edges.movable("libraries", ONE, Startup::libraries, (site, e) -> {
         var symbols = site.symbols();
-        var load = site.points().get(0);
-        e.wrap(load, "Startup", "load", names(symbols.subList(2, symbols.size())), names(symbols.subList(0, 2)));
-        e.before(site.points().get(1), Edit.helper("Startup", "check", "()V"));
+        var points = site.points();
+        boolean report = points.size() == 3;
+        String shared = names(symbols.subList(2, symbols.size() - (report ? 1 : 0))), types = names(symbols.subList(0, 2));
+        if (report) {
+            var preload = symbols.get(symbols.size() - 1);
+            e.wrap(points.get(0), "Startup", "load", shared, types,
+                new Handle(H_INVOKESTATIC, preload.owner(), preload.name(), preload.descriptor(), false));
+            e.wrap(points.get(2), "Startup", "report");
+        } else e.wrap(points.get(0), "Startup", "load", shared, types);
+        e.before(points.get(1), Edit.helper("Startup", "check", "()V"));
     });
 
     /** The fixers warm up in idle time. A client that loads its resources in place is idle as soon as its start returns. */
@@ -63,23 +72,24 @@ final class Startup {
             for (var call : facts.calls(type, method.name, method.desc))
                 if (call.owner().equals(MAIN) || games.contains(call.owner()))
                     calls.computeIfAbsent(call.owner(), n -> new ArrayList<>()).add(call);
-            calls.forEach((owner, points) -> sites.add(new Pass.Site(owner, points,
-                List.of(new Names.Symbol(type, method.name, method.desc)))));
+            calls.forEach((owner, points) -> sites.add(new Pass.Site(owner, points, List.of())));
         }
         return sites;
     }
 
     /**
      * The client loads its native libraries before it first touches the data fixers. Their initializers
-     * move to another thread only when the two regions can neither block nor observe each other.
+     * move to another thread only when the two regions can neither block nor observe each other. The
+     * unused crash report that loads the reporting classes can follow them there under the same rule.
      */
     private static List<Pass.Site> libraries(Program p) {
         var entry = entry(p).orElse(null);
         if (entry == null) return List.of();
         var system = p.facts().users("org/lwjgl/system/Library", "initialize");
+        var reports = p.facts().literal(REPORT);
         var builders = p.facts().users("com/mojang/datafixers/DataFixerBuilder", "<init>");
         var flow = p.flow(MAIN, entry);
-        MethodInsnNode load = null, optimize = null;
+        MethodInsnNode load = null, optimize = null, report = null;
         FieldInsnNode types = null;
         for (var node : entry.instructions) {
             if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && call.desc.equals("()V")
@@ -90,6 +100,10 @@ final class Startup {
                 optimize = call;
                 types = field;
             }
+            if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && call.desc.equals("()V") && reports.contains(call.owner)
+                    && load != null && report == null && flow.dominates(load, call)
+                    && p.code(call.owner).methods.stream().anyMatch(m -> m.name.equals(call.name) && m.desc.equals(call.desc)
+                        && (m.access & ACC_PUBLIC) != 0 && Facts.mentions(m, REPORT))) report = call;
         }
         if (load == null || types == null || !flow.dominates(load, types)) return List.of();
         var symbols = new ArrayList<>(List.of(initializer(types.owner), initializer(optimize.owner)));
@@ -105,7 +119,16 @@ final class Startup {
             if (symbols.size() == 2 + SETTLED || shared.isEmpty()) return List.of();
             symbols.add(initializer(shared.get()));
         }
-        return List.of(new Pass.Site(MAIN, List.of(new Program.Point(MAIN, entry, load), new Program.Point(MAIN, entry, types)), symbols));
+        var points = new ArrayList<>(List.of(new Program.Point(MAIN, entry, load), new Program.Point(MAIN, entry, types)));
+        if (report != null) {
+            var all = Arrays.copyOf(fixers, 3);
+            all[2] = new Overlap.Method(report.owner, report.name + report.desc);
+            if (overlap.conflict(libraries, all).isEmpty()) {
+                points.add(new Program.Point(MAIN, entry, report));
+                symbols.add(new Names.Symbol(report.owner, report.name, report.desc));
+            }
+        }
+        return List.of(new Pass.Site(MAIN, points, symbols));
     }
 
     private static Names.Symbol initializer(String type) { return new Names.Symbol(type, "<clinit>", "()V"); }
