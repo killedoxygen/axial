@@ -1,10 +1,10 @@
 package axial;
 
-import java.io.IOException;
 import java.util.*;
+import java.util.function.*;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.tree.*;
-import java.util.function.Function;
+import static axial.Contracts.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /** Structural choices describe APIs, never a release number or a loader brand. */
@@ -12,57 +12,59 @@ final class Families {
     private static final String MC = "net/minecraft/";
     private static final String LEVEL = MC + "world/level/";
     private static final String CHUNK = LEVEL + "chunk/";
-    private static final String PACK = MC + "server/packs/";
-    private static final String RELOAD = PACK + "resources/";
     private static final String CLIENT = MC + "client/";
-    private static final String TEXTURE = CLIENT + "renderer/texture/";
-    private static final String MODELS = CLIENT + "resources/model/";
     private static final String UTIL = MC + "util/";
-    private static final String CONCURRENT = "Ljava/util/concurrent/";
-    private static final String EXEC = CONCURRENT + "Executor;";
-    private static final String FUTURE = CONCURRENT + "CompletableFuture;";
     private static final String OBJECT = "Ljava/lang/Object;";
     private static final String CODEC = "Lcom/mojang/serialization/Codec;";
-    private static final int PUBLIC = ACC_PUBLIC, STATIC = ACC_STATIC, ABSTRACT = ACC_ABSTRACT;
+    private static final int PUBLIC = ACC_PUBLIC, STATIC = ACC_STATIC;
 
-    interface Emitter {
-        Map<String, byte[]> emit(Inputs inputs, String adapter) throws IOException;
+    record Family(String id, List<String> requires, Function<Contracts, String> resolver) {}
+
+    private static Family edge(Pass pass, String... requires) {
+        return new Family(pass.id(), List.of(requires), c -> {
+            var sites = pass.match(c.program);
+            if (sites.isEmpty()) throw new Refused(Reason.MISSING, pass.id());
+            if (pass.expects() == Pass.Cardinality.ONE && sites.size() != 1) throw new Refused(Reason.AMBIGUOUS, pass.id());
+            for (var site : sites) pass.rewrite(site, c.edit(site));
+            return "edge";
+        });
     }
 
-    record Family(String id, List<String> requires, Function<Contracts, String> resolver, Emitter emitter) {
-        Family(String id, List<String> requires, Function<Contracts, String> resolver) {
-            this(id, requires, resolver, null);
-        }
+    // A client without names supplies the same contract through structural roles.
+    private static Family named(String id, BiConsumer<Program, Names> roles, Function<Contracts, String> contract,
+                                String... requires) {
+        return new Family(id, List.of(requires), c -> {
+            if (!c.inputs.labelled) roles.accept(c.program, c.names);
+            return contract.apply(c);
+        });
     }
 
-    static List<Family> forClient(Inputs inputs) {
-        return inputs.discovery == null ? ALL : inputs.discovery.families();
-    }
-
+    /** Every client resolves this one list. Edits anchored on library calls never read a game name. */
     static final List<Family> ALL = List.of(
+        edge(Speech.DEVICE),
+        edge(Speech.SCREEN, "speech"),
+        edge(Edges.ARCHIVE_INDEX),
+        edge(Edges.TEXTURE_IO),
+        edge(Edges.MIPMAP_GAMMA),
         new Family("entry_bootstrap", List.of(), Families::entry),
         new Family("state_geometry", List.of(), Geometry::cache),
         new Family("wall_geometry", List.of("entry_bootstrap"), Geometry::walls),
         new Family("center_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$2")),
         new Family("rigid_support", List.of("entry_bootstrap"), c -> Geometry.support(c, "$3")),
-        new Family("speech", List.of(), Speech::resolve),
-        new Family("screen_narration", List.of("speech"), Speech::screen),
         new Family("initial_reload", List.of(), InitialReload::resolve),
-        new Family("splash_exit", List.of(), Presentation::splash),
+        named("splash_exit", Roles::splash, Presentation::splash),
         new Family("initial_title", List.of("splash_exit"), Presentation::title),
-        new Family("state_construction", List.of(), StateLink::resolve, StateLink::emit),
-        new Family("resources_and_models", List.of(), Families::resources),
-        new Family("preparation_cache", List.of(), Recipes::reload),
+        new Family("state_construction", List.of(), StateLink::resolve),
+        named("preparation_cache", Roles::reload, Recipes::reload),
         new Family("pack_paths", List.of(), Recipes::paths),
         new Family("resource_readers", List.of(), Resources::reader),
-        new Family("archive_index", List.of(), Resources::archives),
-        new Family("texture_io", List.of(), Resources::textures),
+        new Family("texture_pixels", List.of(), Resources::textures),
         new Family("cutout_coverage", List.of(), Resources::cutout),
         new Family("shader_stages", List.of("preparation_cache"), Resources::stages),
         new Family("glyph_warmup", List.of(), Resources::fonts),
         new Family("unihex", List.of(), Resources::glyphs),
         new Family("model_recipes", List.of("resource_readers", "pack_paths", "preparation_cache"), Recipes::models),
-        new Family("multipart_predicates", List.of(), Models::multipart),
+        named("multipart_predicates", Roles::multipart, Models::multipart, "preparation_cache"),
         new Family("face_winding", List.of("preparation_cache"), Recipes::winding),
         new Family("model_roots", List.of(), Models::roots),
         new Family("parent_chains", List.of(), Models::parents),
@@ -97,7 +99,7 @@ final class Families {
                 if (node instanceof MethodInsnNode call && call.owner.equals(c.names.type(boot))
                         && call.name.equals(bootstrap.name()) && call.desc.equals(bootstrap.descriptor())
                         && call.getOpcode() == INVOKESTATIC) {
-                    Geometry.wrap(method.instructions, call, "bootstrap", "");
+                    Edit.wrap(method.instructions, call, "Geometry", "bootstrap");
                     calls++;
                 }
             }
@@ -127,7 +129,7 @@ final class Families {
         var field = c.field(types, "TYPES_FOR_LEVEL_LIST", PUBLIC | STATIC | ACC_FINAL, "Ljava/util/Set;");
         c.reads(main, entry, types, field);
         String fixers = UTIL + "datafix/DataFixers";
-        c.calls(main, entry, fixers, c.method(fixers, "optimize", PUBLIC | STATIC, "(Ljava/util/Set;)" + FUTURE));
+        c.calls(main, entry, fixers, c.method(fixers, "optimize", PUBLIC | STATIC, "(Ljava/util/Set;)Ljava/util/concurrent/CompletableFuture;"));
         int stage = 0;
         for (var node : code.toArray()) {
             if (node instanceof MethodInsnNode call && call.owner.equals(nativeBoot)
@@ -144,40 +146,6 @@ final class Families {
         }
         Resources.expect(stage == 2, main);
         return "native_overlap";
-    }
-
-    private static String resources(Contracts c) {
-        String manager = MODELS + "ModelManager", bakery = MODELS + "ModelBakery";
-        String mip = TEXTURE + "MipmapGenerator", font = CLIENT + "gui/font/providers/UnihexProvider";
-        String listener = RELOAD + "PreparableReloadListener";
-        String barrier = ref(listener + "$PreparationBarrier");
-        String profiler = ref(UTIL + "profiling/ProfilerFiller");
-        String image = "[Lcom/mojang/blaze3d/platform/NativeImage;";
-        for (String owner : List.of(manager, bakery, mip, font)) c.type(owner);
-        c.hierarchy(bakery, "java/lang/Object");
-        c.hierarchy(mip, "java/lang/Object");
-        c.hierarchy(font, "java/lang/Object", "com/mojang/blaze3d/font/GlyphProvider");
-        c.method(TEXTURE + "TextureAtlas", "upload", PUBLIC, "(" + ref(TEXTURE + "SpriteLoader$Preparations") + ")V");
-        c.method(PACK + "PackResources", "listResources", PUBLIC | ABSTRACT,
-            "(" + ref(PACK + "PackType") + "Ljava/lang/String;Ljava/lang/String;" + ref(PACK + "PackResources$ResourceOutput") + ")V");
-        c.method(RELOAD + "ResourceManager", "listResources", PUBLIC | ABSTRACT,
-            "(Ljava/lang/String;Ljava/util/function/Predicate;)Ljava/util/Map;",
-            "(Ljava/lang/String;" + ref(RELOAD + "ResourceManager$Selector") + ")Ljava/util/Map;");
-        c.implementation(manager, listener, "reload", PUBLIC,
-            "(" + barrier + ref(RELOAD + "ResourceManager") + profiler + profiler + EXEC + EXEC + ")" + FUTURE,
-            "(" + ref(listener + "$SharedState") + EXEC + barrier + EXEC + ")" + FUTURE);
-        var bake = c.method(bakery, "bakeModels", PUBLIC, "(Ljava/util/function/BiFunction;)V",
-            "(" + ref(bakery + "$TextureGetter") + ")V", "(" + ref(MODELS + "sprite/MaterialBaker") + EXEC + ")" + FUTURE);
-        c.method(mip, "generateMipLevels", PUBLIC | STATIC, "(" + image + "I)" + image,
-            "(" + ref(MC + "resources/Identifier") + image + "I" + ref(TEXTURE + "MipmapStrategy") +
-            "FLcom/mojang/blaze3d/platform/Transparency;)" + image);
-        c.method(font, "readFromStream", STATIC, "(Ljava/io/InputStream;" + ref(font + "$ReaderOutput") + ")V");
-        if (bake.descriptor().endsWith(FUTURE)) {
-            c.hierarchy(manager, "java/lang/Object", listener);
-            return "material_baker";
-        }
-        c.hierarchy(manager, "java/lang/Object", listener, "java/lang/AutoCloseable");
-        return bake.descriptor().contains("BiFunction") ? "texture_function" : "texture_getter";
     }
 
     private static String palettes(Contracts c) {

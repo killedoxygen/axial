@@ -7,7 +7,7 @@ import org.objectweb.asm.commons.*;
 import org.objectweb.asm.tree.*;
 
 import static axial.Contracts.*;
-import static axial.Discovery.unique;
+import static axial.Facts.unique;
 import static axial.Families.ref;
 import static org.objectweb.asm.Opcodes.*;
 
@@ -33,10 +33,21 @@ final class StateLink {
     private static final String CTOR = "(Ljava/util/function/Function;" + OBJECT + ref(FACTORY) + MAP + ")V";
     private static final int FINAL = ACC_PRIVATE | ACC_FINAL, PUBLIC = ACC_PUBLIC, STATIC = ACC_STATIC;
 
+    static String resolve(Contracts c) {
+        String adapter = c.inputs.labelled ? layout(c) : discover(c);
+        try {
+            link(c.replace(DEFINITION), c.names, adapter);
+        } catch (IOException missing) {
+            throw new UncheckedIOException(missing);
+        }
+        return adapter;
+    }
+
     // Infer only the names used by the shared state templates. Normal contract
     // resolution below still verifies the references against the installed types.
-    static String discover(Contracts c, ClassNode owner) {
+    private static String discover(Contracts c) {
         Names names = c.names;
+        ClassNode owner = c.physical(Roles.states(c.program));
         names.bind(DEFINITION, owner.name);
         var ctor = unique(owner.methods, m -> m.name.equals("<init>"), DEFINITION);
         var args = Type.getArgumentTypes(ctor.desc);
@@ -72,14 +83,13 @@ final class StateLink {
             names.bind(DEFINITION, "getPossibleStates", getter.desc, getter.name);
             var create = unique(c.type(FACTORY).methods, m -> (m.access & ACC_ABSTRACT) != 0, FACTORY);
             names.bind(FACTORY, "create", "(" + OBJECT + ref(IMMUTABLE) + ")" + ref(ABSTRACT_STATE), create.name);
-            return resolve(c);
+            return layout(c);
         }
         names.bind(FACTORY, "java/lang/Object");
         c.owner(DEFINITION);
         c.hierarchy(DEFINITION, "java/lang/Object");
         Resources.expect(args[1].getElementType().getInternalName().equals(property)
-            && (c.type(PROPERTY).access & ACC_INTERFACE) != 0 && ctor.tryCatchBlocks.isEmpty()
-            && owner.methods.stream().noneMatch(m -> m.name.startsWith("axial$")), DEFINITION);
+            && (c.type(PROPERTY).access & ACC_INTERFACE) != 0 && ctor.tryCatchBlocks.isEmpty(), DEFINITION);
         c.method(PROPERTY, "getPossibleValues", PUBLIC | ACC_ABSTRACT, domain.desc);
         var init = c.method(DEFINITION, "<init>", PUBLIC, ctor.desc);
         String table = ref("com/google/common/collect/ImmutableTable");
@@ -121,14 +131,13 @@ final class StateLink {
             && m.name.equals("<init>") && m.owner.equals(state), state);
     }
 
-    static String resolve(Contracts c) {
+    private static String layout(Contracts c) {
         ClassNode owner = c.owner(DEFINITION);
         c.hierarchy(DEFINITION, "java/lang/Object");
         c.hierarchy(FACTORY, "java/lang/Object");
         c.hierarchy(HOLDER, "java/lang/Object");
         c.hierarchy(PROPERTY, "java/lang/Object");
-        if ((c.type(FACTORY).access & ACC_INTERFACE) == 0 || owner.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
-            throw new Refused(Reason.OWNERSHIP_CONFLICT, DEFINITION);
+        if ((c.type(FACTORY).access & ACC_INTERFACE) == 0) throw new Refused(Reason.HIERARCHY, FACTORY);
         var ctor = c.method(DEFINITION, "<init>", ACC_PROTECTED, CTOR, SIMPLE);
         c.writes(DEFINITION, ctor, c.field(DEFINITION, "owner", FINAL, OBJECT));
         c.writes(DEFINITION, ctor, c.field(DEFINITION, "propertiesByName", FINAL, ref(SORTED)));
@@ -280,14 +289,11 @@ final class StateLink {
         init.visitInsn(RETURN);
     }
 
-    static Map<String, byte[]> emit(Inputs inputs, String adapter) throws IOException {
-        ClassNode output = inputs.definition(inputs.names.type(DEFINITION)).parse();
-        var bindings = new TemplateNames(inputs.names, adapter);
+    private static void link(ClassNode output, Names names, String adapter) throws IOException {
+        var bindings = new TemplateNames(names, adapter);
         if (adapter.equals("property_list") || adapter.equals("property_map")) {
             classic(output, bindings, adapter.equals("property_list"));
-            var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-            output.accept(writer);
-            return Map.of(output.name, writer.toByteArray());
+            return;
         }
         List<MethodNode> methods = bindings.methods(switch (adapter) {
             case "indexed" -> List.of("Indexed", "StateSpace");
@@ -297,7 +303,7 @@ final class StateLink {
             default -> List.of("Tables", "GridNeighbours", "StateSpace",
                 adapter.equals("identity_table") ? "ByIdentity" : "ByValue");
         });
-        String descriptor = inputs.names.descriptor(adapter.equals("plain") ? SIMPLE : CTOR);
+        String descriptor = names.descriptor(adapter.equals("plain") ? SIMPLE : CTOR);
         MethodNode ctor = output.methods.stream().filter(m -> m.name.equals("<init>") &&
             m.desc.equals(descriptor)).findFirst().orElseThrow();
         retire(output, ctor, new ArrayList<>(methods));
@@ -308,9 +314,6 @@ final class StateLink {
             } else method.access = ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC;
             output.methods.add(method);
         }
-        var writer = new ClassWriter(0);
-        output.accept(writer);
-        return Map.of(output.name, writer.toByteArray());
     }
 
     // Only retire private helpers exclusive to the replaced constructor, including lambda bodies.

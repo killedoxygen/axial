@@ -1,14 +1,16 @@
 package axial.runtime;
 
 import java.io.*;
+import java.lang.ref.SoftReference;
 import java.util.*;
 import java.util.zip.*;
 
-/** A bounded negative index. ZipFile still owns decoding, duplicate names and every hit. */
+/** Bounded indexes for one open archive. ZipFile still owns decoding, duplicate names and every hit. */
 public final class PackArchive extends ZipFile {
     private static final int MASK = (1 << 17) - 1;
     private BitSet names;
-    private int lookups;
+    private int lookups, scans;
+    private SoftReference<List<ZipEntry>> listing;
 
     public PackArchive(File file) throws IOException {
         super(file);
@@ -25,11 +27,36 @@ public final class PackArchive extends ZipFile {
         return super.getEntry(name);
     }
 
+    // Reloads list an archive once per resource kind. The memory stays reclaimable after them.
+    @Override public synchronized Enumeration<? extends ZipEntry> entries() {
+        List<ZipEntry> known = listing == null ? null : listing.get();
+        if (known == null && ++scans > 1 && scans <= 4) {
+            known = list();
+            if (known == null) scans = 4;
+            else listing = new SoftReference<>(known);
+        }
+        return known == null ? super.entries() : Collections.enumeration(known);
+    }
+
+    private List<ZipEntry> list() {
+        int count = size(), budget = 2 << 20;
+        if (count > 32768) return null;
+        List<ZipEntry> entries = new ArrayList<>(count);
+        for (Enumeration<? extends ZipEntry> files = super.entries(); files.hasMoreElements();) {
+            ZipEntry entry = files.nextElement();
+            byte[] extra = entry.getExtra();
+            budget -= entry.getName().length() + (extra == null ? 0 : extra.length);
+            if (budget < 0 || entry.getComment() != null) return null;
+            entries.add(entry);
+        }
+        return entries;
+    }
+
     private BitSet index() {
         BitSet bits = new BitSet(MASK + 1);
         int budget = 1 << 20;
         try {
-            Enumeration<? extends ZipEntry> files = entries();
+            Enumeration<? extends ZipEntry> files = super.entries();
             while (files.hasMoreElements()) {
                 String name = files.nextElement().getName();
                 if ((budget -= name.length()) < 0) return null;
@@ -44,6 +71,7 @@ public final class PackArchive extends ZipFile {
 
     @Override public synchronized void close() throws IOException {
         names = null;
+        listing = null;
         super.close();
     }
 }

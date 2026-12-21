@@ -7,7 +7,7 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** Logical declarations resolve into exact physical contracts once per compilation. */
 final class Contracts {
-    enum Reason { MISSING_CLASS, AMBIGUOUS_CLASS, MISSING_MEMBER, DESCRIPTOR, ACCESS, AMBIGUOUS_MEMBER,
+    enum Reason { MISSING, AMBIGUOUS, UNVERIFIED, MISSING_CLASS, AMBIGUOUS_CLASS, MISSING_MEMBER, DESCRIPTOR, ACCESS, AMBIGUOUS_MEMBER,
                   HIERARCHY, BEHAVIOR, JAVA_TARGET, OWNERSHIP_CONFLICT, HELPER_CONFLICT,
                   MISSING_PREREQUISITE, OUTPUT_CONFLICT }
     record Refusal(Reason code, String symbol) {}
@@ -25,41 +25,56 @@ final class Contracts {
     record Edge(String from, String to, int opcode) {}
     record Capability(String id, List<String> requires, String adapterFamily, Set<String> ownedClasses,
                       Set<String> dependencyClasses, Map<String, Boundary> conflictContracts,
-                      Set<Edge> relationships, String status, Refusal refusalReason) {
-        Capability analyzed() {
-            return new Capability(id, requires, adapterFamily, ownedClasses, dependencyClasses,
-                conflictContracts, relationships, "analyzed", null);
-        }
-    }
+                      Set<Edge> relationships, String status, Refusal refusalReason) {}
 
     private static final int ACCESS = ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED | ACC_STATIC | ACC_ABSTRACT;
     final Inputs inputs;
+    final Program program;
     final Names names;
     final Map<String, Boundary> contracts = new TreeMap<>();
     final Map<String, ClassNode> replacements = new TreeMap<>();
-    final Set<String> owned = new TreeSet<>();
+    private final Map<String, Edit> edits = new HashMap<>();
     final Set<Edge> relationships = new LinkedHashSet<>();
 
-    Contracts(Inputs inputs) {
+    Contracts(Inputs inputs, Program program) {
         this.inputs = inputs;
+        this.program = program;
         this.names = inputs.names;
     }
 
-    ClassNode owner(String logical) { return owner(logical, ACC_PUBLIC); }
-
-    ClassNode owner(String logical, int flags) {
+    /** Class-wide layouts also fix the declaration's own access. */
+    ClassNode owner(String logical) {
         ClassNode type = type(logical);
-        if ((type.access & ~ACC_SUPER) != flags) throw new Refused(Reason.ACCESS, logical);
-        owned.add(type.name);
-        return type;
+        if ((type.access & ~ACC_SUPER) != ACC_PUBLIC) throw new Refused(Reason.ACCESS, logical);
+        return replace(logical);
     }
 
-    ClassNode replace(String logical) {
-        ClassNode base = type(logical);
-        if (base.methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
-            throw new Refused(Reason.OWNERSHIP_CONFLICT, logical);
-        owned.add(base.name);
-        return replacements.computeIfAbsent(base.name, name -> inputs.definition(name).parse());
+    ClassNode replace(String logical) { return replacements.computeIfAbsent(claim(names.type(logical)), n -> inputs.definition(n).parse()); }
+
+    private String claim(String name) {
+        if (physical(name).methods.stream().anyMatch(m -> m.name.startsWith("axial$")))
+            throw new Refused(Reason.OWNERSHIP_CONFLICT, name);
+        return name;
+    }
+
+    /** Record the matched members as the contract that a loader must find unchanged. */
+    Edit edit(Pass.Site site) {
+        var edit = edits.computeIfAbsent(claim(site.owner()), n ->
+            new Edit(program.code(n), inputs.definition(n).bytes()));
+        replacements.put(site.owner(), edit.type);
+        for (var point : site.points())
+            record(point.owner(), point.method().name, point.method().desc, point.method().access);
+        for (var symbol : site.symbols()) {
+            for (var m : physical(symbol.owner()).methods)
+                if (m.name.equals(symbol.name()) && m.desc.equals(symbol.descriptor())) record(symbol.owner(), m.name, m.desc, m.access);
+            for (var f : physical(symbol.owner()).fields)
+                if (f.name.equals(symbol.name()) && f.desc.equals(symbol.descriptor())) record(symbol.owner(), f.name, f.desc, f.access);
+        }
+        return edit;
+    }
+
+    private void record(String owner, String name, String desc, int access) {
+        contracts.get(owner).members.put(owner + "." + name + desc, new Member(name, desc, access));
     }
 
     ClassNode type(String logical) { return physical(names.type(logical)); }
@@ -199,8 +214,8 @@ final class Contracts {
 
     Capability result(String id, List<String> requires, String adapter, Refusal refusal) {
         var deps = new TreeSet<>(contracts.keySet());
-        deps.removeAll(owned);
-        return new Capability(id, requires, adapter, owned, deps, contracts, relationships,
+        deps.removeAll(replacements.keySet());
+        return new Capability(id, requires, adapter, new TreeSet<>(replacements.keySet()), deps, contracts, relationships,
             refusal == null ? "resolved" : "refused", refusal);
     }
 }

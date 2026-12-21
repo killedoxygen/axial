@@ -19,14 +19,13 @@ public final class Compiler {
                     Map<String, Output> emitted, Map<String, List<String>> packageMembers) {}
     record Result(Manifest manifest, Map<String, byte[]> classes) {}
 
-    static Map<String, Capability> resolve(Inputs inputs, List<Families.Family> rules,
-                                           Map<String, String> observed) {
-        return resolve(inputs, rules, observed, new HashMap<>());
-    }
+    /** Accepted plans and their verified classes. A refused edit also refuses its dependents. */
+    record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes) {}
 
-    private static Map<String, Capability> resolve(Inputs inputs, List<Families.Family> rules,
-                                                   Map<String, String> observed, Map<String, Contracts> scopes) {
+    static Resolution resolve(Inputs inputs, List<Families.Family> rules, Map<String, String> observed) {
+        var program = new Program(inputs);
         var plans = new LinkedHashMap<String, Capability>();
+        var classes = new HashMap<String, Map<String, byte[]>>();
         var owners = new HashSet<String>();
         var pending = new ArrayList<>(rules);
         while (!pending.isEmpty()) {
@@ -36,22 +35,26 @@ public final class Compiler {
                 if (plans.containsKey(rule.id())) throw new IllegalArgumentException("DUPLICATE_CAPABILITY");
                 if (!plans.keySet().containsAll(rule.requires())) continue;
                 iterator.remove();
-                var scope = new Contracts(inputs);
+                var scope = new Contracts(inputs, program);
                 String adapter = null;
                 Refusal refusal = null;
                 try {
                     for (String id : rule.requires())
                         if (plans.get(id).refusalReason() != null) throw new Refused(Reason.MISSING_PREREQUISITE, id);
                     adapter = rule.resolver().apply(scope);
+                    var owned = scope.replacements.keySet();
                     for (var entry : scope.contracts.entrySet()) {
                         String name = entry.getKey();
                         if (observed.containsKey(name) && !entry.getValue().sha256().equals(observed.get(name)))
-                            throw new Refused(scope.owned.contains(name) ? Reason.OWNERSHIP_CONFLICT : Reason.HELPER_CONFLICT, name);
+                            throw new Refused(owned.contains(name) ? Reason.OWNERSHIP_CONFLICT : Reason.HELPER_CONFLICT, name);
                     }
-                    for (String name : scope.owned)
+                    for (String name : owned)
                         if (owners.contains(name)) throw new Refused(Reason.OUTPUT_CONFLICT, name);
-                    owners.addAll(scope.owned);
-                    scopes.put(rule.id(), scope);
+                    var emitted = new TreeMap<String, byte[]>();
+                    for (var type : scope.replacements.entrySet())
+                        emitted.put(type.getKey(), Emitter.emit(program, inputs.definition(type.getKey()).bytes(), type.getValue()));
+                    owners.addAll(owned);
+                    classes.put(rule.id(), emitted);
                 } catch (Refused rejected) {
                     refusal = rejected.reason;
                 }
@@ -59,52 +62,34 @@ public final class Compiler {
             }
             if (before == pending.size()) throw new IllegalArgumentException("UNRESOLVED_GRAPH");
         }
-        return plans;
+        return new Resolution(program, plans, classes);
     }
 
     static Result run(Inputs inputs, List<Families.Family> rules, boolean compile,
                       Map<String, String> observed) throws Exception {
-        var scopes = new HashMap<String, Contracts>();
-        var plans = resolve(inputs, rules, observed, scopes);
+        var resolution = resolve(inputs, rules, observed);
         var outputs = new TreeMap<String, Output>();
         var classes = new TreeMap<String, byte[]>();
         var packages = new TreeMap<String, List<String>>();
-        for (var rule : rules) {
-            Capability plan = plans.get(rule.id());
-            if (!compile || plan.refusalReason() != null) continue;
-            var emitted = new TreeMap<String, byte[]>();
-            if (rule.emitter() != null) emitted.putAll(rule.emitter().emit(inputs, plan.adapterFamily()));
-            for (var node : scopes.get(plan.id()).replacements.values()) {
-                var out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-                node.accept(out);
-                emitted.put(node.name, out.toByteArray());
-            }
-            if (emitted.isEmpty() && rule.emitter() == null) {
-                plans.put(plan.id(), plan.analyzed());
-                continue;
-            }
-            if (!emitted.keySet().equals(plan.ownedClasses())) throw new IOException("INCOMPLETE_OWNERSHIP");
-            for (var entry : emitted.entrySet()) {
+        if (compile) for (var owner : resolution.classes.entrySet()) {
+            for (var entry : owner.getValue().entrySet()) {
                 String name = entry.getKey();
                 byte[] data = entry.getValue();
-                ClassReader reader = new ClassReader(data);
-                if (!name.equals(reader.getClassName()) || reader.readInt(4) != inputs.node(name).version
-                        || reader.readUnsignedShort(6) > inputs.java + 44)
-                    throw new IOException("INVALID_EMISSION");
-                outputs.put(name, new Output(plan.id(), Inputs.digest(data), data.length));
+                outputs.put(name, new Output(owner.getKey(), Inputs.digest(data), data.length));
                 classes.put(name, data);
                 packages.computeIfAbsent(packageOf(name), pkg ->
                     inputs.types().stream().filter(n -> packageOf(n).equals(pkg)).toList());
             }
         }
-        if (!classes.isEmpty()) helpers(inputs, classes, outputs);
+        if (!classes.isEmpty()) helpers(resolution.program, inputs, classes, outputs);
         return new Result(new Manifest(2, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
-            List.copyOf(plans.values()), outputs, packages), classes);
+            List.copyOf(resolution.plans.values()), outputs, packages), classes);
     }
 
     // Include exactly the transitive closure of Axial helper classes
     // of references from accepted implementations, under a reserved package.
-    private static void helpers(Inputs inputs, Map<String, byte[]> classes, Map<String, Output> outputs) throws IOException {
+    private static void helpers(Program program, Inputs inputs, Map<String, byte[]> classes,
+                                Map<String, Output> outputs) throws IOException {
         var pending = new ArrayDeque<byte[]>(classes.values());
         while (!pending.isEmpty()) {
             var reader = new ClassReader(pending.remove());
@@ -118,10 +103,15 @@ public final class Compiler {
                 try (var source = Compiler.class.getResourceAsStream("/" + name + ".class")) {
                     if (source == null) throw new IOException("MISSING_HELPER");
                     byte[] data = source.readAllBytes();
-                    if (name.equals("axial/runtime/Speech")) data = Speech.bind(inputs, data);
+                    if (name.equals("axial/runtime/Speech")) data = Speech.bind(program, data);
                     ClassReader helper = new ClassReader(data);
                     if (!helper.getClassName().equals(name) || helper.readUnsignedShort(6) > inputs.java + 44)
                         throw new IOException("INVALID_HELPER");
+                    try {
+                        if (!Emitter.verify(program, data, method -> true).isEmpty()) throw new IOException("INVALID_HELPER");
+                    } catch (Exception invalid) {
+                        throw new IOException("INVALID_HELPER", invalid);
+                    }
                     classes.put(name, data);
                     outputs.put(name, new Output("runtime", Inputs.digest(data), data.length));
                     pending.add(data);
@@ -143,7 +133,7 @@ public final class Compiler {
             if (data.length > 1 << 20) throw new IOException("DOCUMENT_LIMIT");
             var spec = JSON.fromJson(new String(data, java.nio.charset.StandardCharsets.UTF_8), Inputs.Request.class);
             var inputs = new Inputs(Path.of(""), spec);
-            var result = run(inputs, Families.forClient(inputs), true, Map.of());
+            var result = run(inputs, Families.ALL, true, Map.of());
             Delivery.send(args[1], spec, inputs, result, (JSON.toJson(result.manifest) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
@@ -161,7 +151,7 @@ public final class Compiler {
             for (var e : changes.entrySet())
                 observed.put(e.getKey(), e.getValue().isJsonNull() ? null : e.getValue().getAsString());
         }
-        Result result = run(inputs, Families.forClient(inputs), !inspect, observed);
+        Result result = run(inputs, Families.ALL, !inspect, observed);
         String json = JSON.toJson(result.manifest) + "\n";
         if (inspect) {
             System.out.print(json);
