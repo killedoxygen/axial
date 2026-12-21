@@ -52,10 +52,14 @@ Supply the full required library set. For split clients, give the base as `clien
 
 | Namespace | Client | Mapping files |
 | --- | --- | --- |
-| `named` | Mojang names | None |
+| `named` | Mojang names or an unmapped vanilla client | None |
 | `official` | Obfuscated | `official` ProGuard |
 | `intermediary` | Signed client remapped in memory during delivery | `official` and `mappings` Tiny v1/v2, official to intermediary |
 | `srg` | Remapped base plus patches | `official` and `mappings` SRG, TSRG or TSRG2 |
+
+[Discovery](compiler/Discovery.java) distinguishes older obfuscated clients from named builds using the client entry classes. Only the verified client supplies candidates. Library calls, descriptors, inheritance and constants identify each role without loading the game. A missing or ambiguous match excludes that capability and its dependents. The archive index belongs to the open ZIP and only skips definite misses. Older block-state layouts reuse [StateSpace](template/StateSpace.java) after the game's property validation.
+
+The [mipmap adapter](support/Gamma.java) reuses the 256 exact byte-channel powers computed on the game's VM. Minecraft still blends the pixels, handles transparency and converts back to the output color space. Unrecognized inputs use the original calculation.
 
 `inspect` writes JSON to stdout without emitting classes. `compile` creates a new directory, writes `classes/<internal-name>.class` for each output, then writes `manifest.json` last. `verify` independently regenerates the entire result and checks file membership and bytes. Use the same compiler binary and dependencies for both steps. Invalid inputs and failed verification exit nonzero. A valid compilation can contain refusals and zero classes.
 
@@ -76,7 +80,7 @@ The final spawn check validates the selected files again. Only a selected runtim
 The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
 
 - Use the installed base version's client and mapping SHA-1 and size. [Mapping acquisition](../core/minecraft/src/download/transfer.rs) shares the authenticated loader-processor download contract. Intermediary JARs and MCP config ZIPs can be supplied intact as `mappings`. The archive digest covers the entire input.
-- [Vanilla](compiler/Delivery.java) verifies each signed class and requires a consistent signer set. The separate local JAR stores classes uncompressed for quicker loading and compresses resources. It preserves the direct game entry point, checks emitted bytes and class counts, and removes signature material only in the derivative.
+- [Vanilla](compiler/Delivery.java) requires one matching signer on every class of a signed archive. Incomplete signatures, mixed signers or a signature the JDK cannot verify leave Play on the original path. Only an authenticated unmapped Java 8 client with no signature files can qualify as unsigned. The separate local JAR preserves the game entry point, checks emitted bytes and class counts, stores classes uncompressed and compresses resources. Signature files are removed only in the derivative.
 - [Knot](link/Knot.java) loads a Mixin plugin through `fabric.addMods` or `loader.addMods`. [ModLauncher](link/LaunchPlugin.java) discovers a launch plugin on the classpath. Neither adapter writes to the user's mods directory.
 - [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt binds input digests and the verified output to their filesystem revision witnesses. Reopening requires an independently retained receipt digest and fresh guarded observations. Missing or changed witnesses reject the fast path. Full byte verification runs during background preparation. A change after preparation disqualifies that selection at admission or the final check before spawn.
 

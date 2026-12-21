@@ -4,7 +4,7 @@ Axial builds a **Minecraft compatibility compiler** that turns write-once subsys
 
 > **RC 1 qualified on Apple Silicon.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Mac. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
-The [mapped release expansion](#m7a-mapped-releases) replaces release-number enrollment with structural checks. Its offline coverage is broader than the live qualification above.
+The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
 ## Core architecture
 
@@ -84,6 +84,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — Launcher integration.** Verified compiler embedding, background preparation, native reuse, fallback, loader coexistence and stock save reopens on Apple Silicon.
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
+- [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
 
 ### M2 verification scope
 
@@ -276,6 +277,45 @@ All 15 managed profiles passed the final receipt and registry checks, including 
 The compiler passed 115 checks on each of JDK 17 and 21. The Rust workspace and frontend suites passed. Both macOS release executables contained exactly one copy of the pinned compiler. The default local builds omitted it. Windows and Linux packaging checks covered build-script behavior on macOS only.
 
 **Gameplay remains a limited sample.** Three paired 62-second travel runs per vanilla profile gave median world entry of 6.222 → 4.481 s on 1.21.1 and 8.271 → 5.810 s on 26.4.1. Frame gaps above 33.33 ms totaled 8 → 4 and 1 → 2 respectively. One optimized 1.21.1 run had three ticks over 50 ms, versus none in its controls. Fabric and NeoForge had one paired traversal each. These checks cannot establish zero gameplay regressions across the expanded catalog.
+
+### M7b historical releases
+
+The [launcher](../core/app/src/launch/delivery/enrollment.rs) recognizes vanilla Main and LaunchWrapper installations. With no mappings or overlays, [discovery](../runtime/compiler/Discovery.java) uses the verified client's entry classes to distinguish named and obfuscated builds. It resolves each capability independently. Existing mapped clients and loader companions keep their original binding paths.
+
+On 2026-12-21, all 105 official releases from 1.0 through 26.4.1 produced repeatable compiler output using macOS libraries. All 59 historical clients resolved archive lookup. State construction resolved from 1.8, speech from 1.12, and queued reload, multipart and splash handling from 1.14. Only the earliest texture clients needed the memory-backed ImageIO reader.
+
+**Delivery passed for 79 releases.** The 33 newly eligible clients passed Java 8 verification. All 46 M7a clients produced byte-identical JARs to M7a. Across both groups, repeated composition produced identical manifests and JARs. The target JVMs verified every emitted class with `-Xverify:all`. Changed classes retained their original classfile versions.
+
+**26 signed clients stayed on the original path.** On this host the compiler JDK returned no verified class signer for 1.0 through 1.7.5 and 1.7.7 through 1.7.9. Both 1.7.6 and 1.7.10 passed. For the refused releases we compared offline compiler output, checked bytecode with ASM and verified only Axial helpers on Java 8. No local executable was published for them. The per-release evidence is in `.run-logs/m7b-all-releases/report.md`.
+
+#### Historical Managed Play on Apple Silicon
+
+Median seconds from API Play to the Options screen with translated Java 8. The observer clicked Options at the title screen. All 18 paired launches were faster with the composed client. The game created a new world and saved it on each profile. The original client reopened and saved the same world.
+
+| Vanilla | Pairs | Off | On | Block states | Transitions |
+|---|---:|---:|---:|---:|---:|
+| 1.7.10 | 3 | 2.470 | 2.022 | — | — |
+| 1.8.9 | 6 | 4.433 | 3.894 | 1,394 | 15,068 |
+| 1.12.2 | 3 | 6.606 | 5.145 | 1,681 | 16,879 |
+| 1.13.2 | 3 | 10.725 | 8.580 | 8,599 | 133,773 |
+| 1.14.3 | 3 | 14.635 | 11.556 | 11,271 | 178,538 |
+
+Registry order, IDs, transition results and reverse identity matched stock. The narrator reported the same active status on 1.12.2, 1.13.2 and 1.14.3. We also exercised 1.0, 1.2.5, 1.5.2 and 1.6.4 with both preference settings. All four used the original installation for launch, save and reopen. These checks cover startup and basic world entry. They do not establish audio quality or sustained gameplay performance.
+
+The initial 1.8.9 build regressed from 4.436 to 4.790 s. Reusing the exact powers for byte channels in mipmap blending reduced CPU work but still left a 129 ms median delay. When optional JNA dispatch was absent, the launcher kept publishing the same mandatory native files. Fallback now shares the existing publication lock and revalidates the ordinary directory before reuse. The table shows fresh pairs after both fixes.
+
+The mipmap capability resolved on 12 deliverable clients from 1.7.6 through 1.8.9. The six distinct rewritten classes matched stock across 12 million packed pixel results on Java 8. This comparison isolated the blend functions from graphics initialization.
+
+#### Modern launch checks
+
+| Managed Play profile | Pairs | Off (s) | On (s) |
+|---|---:|---:|---:|
+| Vanilla 1.21.1 | 15 | 5.861 | 2.994 |
+| Vanilla 26.4.1 | 3 | 6.939 | 3.914 |
+| Fabric 1.21.1, 13 mods | 3 | 7.507 | 5.088 |
+| NeoForge 1.21.1, 12 mods | 3 | 8.122 | 5.440 |
+
+Nine of fifteen enabled 1.21.1 launches reached Options in under three seconds. All 48 installed version files retained their identities, modification times and digests. Both packs retained their mod files during launch. The seven vanilla artifacts matched the offline catalog digests. These modern spot checks cover startup only. The gameplay limits recorded in M6c and M7a still apply.
 
 ## Release gates
 
