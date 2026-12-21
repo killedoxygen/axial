@@ -225,12 +225,11 @@ final class TestPasses {
         assert (threads.get(0) == threads.get(1)) == Runtime.getRuntime().availableProcessors() < 2;
     }
 
-    // The library stays on the entry thread while the initializers take another one.
+    // The library stays on the entry thread. Initializers only leave it under the application's own loader.
     private static void startup(Client client) throws Exception {
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
         assert client.loadClass("game.Natives").getField("loaded").get(null) == Thread.currentThread();
-        assert (client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread())
-            == Runtime.getRuntime().availableProcessors() < 2;
+        assert client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread();
     }
 
     static void verify(Path root) throws Exception {

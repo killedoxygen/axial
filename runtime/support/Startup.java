@@ -17,12 +17,11 @@ public final class Startup {
 
     /**
      * Define and link classes ahead of their first use. No initializer runs here, so the game keeps its
-     * order. A class that cannot link reports its own error where the game needs it. Only the stock
-     * application loader defines classes without running anyone else's code.
+     * order. A class that cannot link reports its own error where the game needs it.
      */
     private static void define() {
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 4) return;
         ClassLoader loader = Startup.class.getClassLoader();
-        if (loader != ClassLoader.getSystemClassLoader() || Runtime.getRuntime().availableProcessors() < 4) return;
         InputStream order = Startup.class.getResourceAsStream("startup");
         if (order == null) return;
         try {
@@ -39,9 +38,12 @@ public final class Startup {
         } catch (SecurityException | OutOfMemoryError unavailable) { /* Everything loads on demand. */ }
     }
 
+    /** Only the application loader defines the classes that the compiler read, without running anyone else's code. */
+    private static boolean stock() { return Startup.class.getClassLoader() == ClassLoader.getSystemClassLoader(); }
+
     /** Run some initializers beside the original call. Those that both sides need come first. */
     public static void load(String shared, String types, MethodHandle original) throws Throwable {
-        if (Runtime.getRuntime().availableProcessors() < 2) {
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 2) {
             original.invokeExact();
             return;
         }

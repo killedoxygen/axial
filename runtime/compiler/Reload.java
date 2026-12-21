@@ -32,6 +32,8 @@ record Reload(Program.Point start, Names.Symbol run, Names.Symbol done) {
     String game() { return start.owner(); }
     String instance() { return done.owner(); }
 
+    static boolean asynchronous(Program p) { return !p.facts().declared("(" + EXECUTOR.repeat(2) + FUTURE).isEmpty(); }
+
     // Later reloads answer with a future. Only the game itself starts one without a result.
     private static Reload match(Program p) {
         var facts = p.facts();

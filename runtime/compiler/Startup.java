@@ -29,6 +29,21 @@ final class Startup {
         e.before(site.points().get(1), Edit.helper("Startup", "check", "()V"));
     });
 
+    /** The fixers warm up in idle time. A client that loads its resources in place is idle as soon as its start returns. */
+    static final Pass IDLE = new Edges("idle", ONE, p -> Edges.LAZY_DFU.match(p).isEmpty() || Reload.asynchronous(p) ? List.of() : started(p),
+        (site, e) -> e.after(site.points().get(0), Edit.helper("Fixers", "resume", "()V")));
+
+    private static List<Pass.Site> started(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (String type : p.facts().literal("Initializing game")) for (var method : p.code(type).methods) for (var block : method.tryCatchBlocks)
+            if (block.handler != null) for (var node : method.instructions)
+                if (node instanceof LdcInsnNode text && text.cst.equals("Initializing game") && p.flow(type, method).dominates(block.handler, node))
+                    for (var call = block.start.getNext(); call != block.end; call = call.getNext())
+                        if (call instanceof MethodInsnNode start && start.owner.equals(type) && start.desc.equals("()V"))
+                            sites.add(new Pass.Site(type, List.of(new Program.Point(type, method, call)), List.of()));
+        return sites;
+    }
+
     private static String names(List<Names.Symbol> types) {
         return String.join(",", types.stream().map(type -> type.owner().replace('/', '.')).toList());
     }
