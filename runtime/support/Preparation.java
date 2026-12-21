@@ -4,129 +4,61 @@ import java.io.*;
 import java.net.*;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
-import java.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.zip.*;
 
-/** One bounded startup snapshot. Only primitive data crosses the process boundary. */
+/**
+ * What the first reload computes once. Everything ends with that reload. Only the listing of the bundled
+ * pack crosses the process boundary, and only when a launcher offers one bounded exchange.
+ */
 public final class Preparation {
-    // Append new sections. A recipe change expires only its own section.
-    enum Kind {
-        PACK(1), FONT(1), PIXELS(2), WINDING(2);
-
-        final int schema;
-        Kind(int schema) { this.schema = schema; }
-    }
     static volatile Preparation active;
     private static boolean started;
     private static final boolean PROFILE = Boolean.getBoolean("axial.diagnostics");
-    private final int[][] samples = PROFILE ? new int[Kind.values().length][2] : null;
+    private static final int WIRE_LIMIT = 6 << 20, NAMES = 48000;
+    private static final int FORMAT = 0x41585002;
+    private static Thread worker;
+    private static final CompletableFuture<Boolean> done = new CompletableFuture<>();
+    private final Map<String, List<String>> listings = new TreeMap<>();
+    final Models.Predicates predicates = new Models.Predicates();
+    private Shaders shaders;
+    private int names, hits;
+    private boolean changed;
 
-    void sample(Kind kind, boolean hit) {
-        if (PROFILE) synchronized (samples) {
-            samples[kind.ordinal()][hit ? 0 : 1]++;
-        }
+    synchronized List<String> listing(String root) {
+        List<String> known = listings.get(root);
+        if (known != null) hits++;
+        return known;
     }
 
-    private Shaders shaders;
+    synchronized void keep(String root, List<String> found) {
+        for (String name : found) if (!PackIndex.valid(name)) return;
+        if (found.isEmpty() || found.size() > NAMES - names || listings.putIfAbsent(root, found) != null) return;
+        names += found.size();
+        changed = true;
+    }
 
+    /** Shaders belong to one source. The preloaded interface and the reload each have their own. */
     synchronized Shaders shaders(Object compiler, Object source, Object device) {
-        if (shaders == null) shaders = new Shaders(compiler, source, device);
+        if (shaders == null || !shaders.serves(compiler, source, device)) shaders = new Shaders(compiler, source, device);
         return shaders;
     }
 
-    private void report() {
-        if (PROFILE && shaders != null) System.err.println("Axial shader hits=" + shaders.hits());
-        if (PROFILE) for (Kind kind : Kind.values()) {
-            int[] row = samples[kind.ordinal()];
-            System.err.println("Axial preparation " + kind + " hits=" + row[0] + " misses=" + row[1]);
-        }
+    private synchronized String report() {
+        return "listings=" + hits + "/" + listings.size() + " predicates=" + predicates.hits()
+            + " shaders=" + (shaders == null ? 0 : shaders.hits());
     }
 
-    static final int LIMIT = 9 << 20;
-    private static final int WIRE_LIMIT = 6 << 20;
-    private static final int FORMAT = 0x41585002;
-    private static final int MAX_ENTRIES = 12000;
-    private static Thread worker;
-    private static final CompletableFuture<Boolean> done = new CompletableFuture<>();
-    private final Map<Key, byte[]> entries = new ConcurrentHashMap<>();
-    private int remaining = LIMIT;
-    private boolean changed;
-    private volatile Winding winding;
-    final Models.Predicates predicates = new Models.Predicates();
-
-    Winding winding() {
-        Winding data = winding;
-        if (data == null) synchronized (this) {
-            if (winding == null) winding = new Winding(this);
-            data = winding;
-        }
-        return data;
-    }
-
-    synchronized void replace(Key key, byte[] bytes) {
-        byte[] previous = entries.get(key);
-        if (previous == null) {
-            put(key, bytes);
-            return;
-        }
-        int growth = bytes.length - previous.length;
-        if (growth > remaining || Arrays.equals(previous, bytes)) return;
-        entries.put(key, bytes);
-        remaining -= growth;
-        changed = true;
-    }
-
-    static final class Key {
-        final Kind kind;
-        final byte[] digest;
-
-        Key(Kind kind, byte[] input) {
-            this(kind, input, input.length);
-        }
-
-        Key(Kind kind, byte[] input, int length) {
-            this.kind = kind;
-            try {
-                MessageDigest hash = MessageDigest.getInstance("SHA-256");
-                hash.update(input, 0, length);
-                digest = hash.digest();
-            } catch (NoSuchAlgorithmException impossible) {
-                throw new AssertionError(impossible);
-            }
-        }
-
-        Key(Kind kind, DataInput in) throws IOException {
-            this.kind = kind;
-            digest = new byte[32];
-            in.readFully(digest);
-        }
-
-        @Override public int hashCode() { return Arrays.hashCode(digest); }
-        @Override public boolean equals(Object other) {
-            if (!(other instanceof Key)) return false;
-            Key key = (Key) other;
-            return kind == key.kind && Arrays.equals(digest, key.digest);
-        }
-    }
-
-    byte[] get(Key key) { return entries.get(key); }
-
-    synchronized void put(Key key, byte[] bytes) {
-        int cost = bytes.length + 192;
-        if (cost > remaining || entries.size() >= MAX_ENTRIES || entries.putIfAbsent(key, bytes) != null) return;
-        remaining -= cost;
-        changed = true;
-    }
-
+    /** The entry point starts this and so does the reload, because either can be missing. */
     public static synchronized void start() {
         if (started) return;
         started = true;
+        Preparation reload = active = new Preparation();
         try {
             String ticket = System.getenv("AXIAL_PREPARATION");
             if (ticket == null || ticket.length() > 40 || Runtime.getRuntime().maxMemory() < 768L << 20) return;
-            worker = new Thread(() -> exchange(ticket), "Axial preparation");
+            worker = new Thread(() -> reload.exchange(ticket), "Axial preparation");
             worker.setDaemon(true);
             worker.start();
         } catch (RuntimeException | OutOfMemoryError unavailable) {
@@ -135,16 +67,16 @@ public final class Preparation {
     }
 
     public static synchronized void finishWith(CompletableFuture<?> reload) {
+        if (done.isDone()) return;
         Thread io = worker;
-        if (io == null) return;
         worker = null;
         reload.whenComplete((v, failure) -> {
-            synchronized (done) {
-                active = null;
-                done.complete(failure == null);
-            }
+            Preparation ended = active;
+            active = null;
+            done.complete(failure == null);
+            if (PROFILE && ended != null) System.err.println("Axial reload reuse " + ended.report());
             boolean interrupted = false;
-            while (io.isAlive()) {
+            while (io != null && io.isAlive()) {
                 try {
                     io.join(250);
                 } catch (InterruptedException retry) {
@@ -168,7 +100,7 @@ public final class Preparation {
         }
     }
 
-    private static void exchange(String ticket) {
+    private void exchange(String ticket) {
         try (Socket socket = loopback()) {
             int port = Integer.parseInt(ticket.substring(0, ticket.indexOf('/')));
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}), port), 1000);
@@ -178,74 +110,61 @@ public final class Preparation {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             int size = in.readInt();
             if (size < 0 || size > WIRE_LIMIT) return;
-            Preparation cache = receive(in, size);
-            synchronized (done) {
-                if (done.isDone()) return;
-                active = cache;
-            }
+            byte[] wire = new byte[size];
+            in.readFully(wire);
+            receive(wire);
             if (!done.get(55, TimeUnit.SECONDS)) return;
-            byte[] data = cache.encode();
-            cache.report();
+            byte[] data = encode();
             out.writeInt(data.length);
             out.write(data);
         } catch (Exception | LinkageError unavailable) {
             if (PROFILE) System.err.println("Axial preparation unavailable " + unavailable.getClass().getSimpleName());
-        } finally {
-            active = null;
         }
     }
 
-    static Preparation receive(DataInputStream wire, int size) throws IOException {
-        if (size == 0) return new Preparation();
-        if (size < 0 || size > WIRE_LIMIT) return new Preparation();
-        byte[] source = new byte[size];
-        wire.readFully(source);
+    /** Take a whole snapshot or none of it. A listing that the reload already made is newer. */
+    void receive(byte[] wire) {
+        Map<String, List<String>> known = new TreeMap<>();
+        int total = 0;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(
-                new InflaterInputStream(new ByteArrayInputStream(source))))) {
-            if (in.readInt() != FORMAT) return new Preparation();
-            Preparation cache = new Preparation();
-            int count = in.readInt();
-            if (count < 0 || count > MAX_ENTRIES) return new Preparation();
-            int budget = LIMIT;
-            Kind[] kinds = Kind.values();
-            for (int i = 0; i < count; i++) {
-                int id = in.readUnsignedByte(), schema = in.readUnsignedByte();
-                if (id >= kinds.length) return new Preparation();
-                Key key = new Key(kinds[id], in);
-                int n = in.readInt();
-                if (n < 0 || n + 192L > budget) return new Preparation();
-                budget -= n + 192;
-                if (schema != key.kind.schema) {
-                    if (in.skipBytes(n) != n) throw new EOFException();
-                    continue;
+                new InflaterInputStream(new ByteArrayInputStream(wire))))) {
+            if (in.readInt() != FORMAT) return;
+            for (int roots = in.readUnsignedByte(); roots > 0; roots--) {
+                String root = in.readUTF();
+                int count = in.readInt();
+                if (count <= 0 || count > NAMES - total) return;
+                total += count;
+                List<String> found = new ArrayList<>(count);
+                for (; count > 0; count--) {
+                    String name = in.readUTF();
+                    if (!PackIndex.valid(name)) return;
+                    found.add(name);
                 }
-                byte[] bytes = new byte[n];
-                in.readFully(bytes);
-                if (cache.entries.put(key, bytes) != null) return new Preparation();
-                cache.remaining -= n + 192;
+                if (known.put(root, found) != null) return;
             }
-            if (in.read() == -1) return cache;
-        } catch (IOException corrupt) {
-            // Discard the whole snapshot on a truncated or damaged stream.
+            if (in.read() != -1) return;
+        } catch (IOException damaged) {
+            return;
         }
-        return new Preparation();
+        synchronized (this) {
+            if (!listings.isEmpty()) return;
+            listings.putAll(known);
+            names = total;
+        }
     }
 
     synchronized byte[] encode() throws IOException {
-        if (winding != null) winding.save(this);
-        if (!changed) return new byte[0];
+        if (!changed || listings.size() > 255) return new byte[0];
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         Deflater compressor = new Deflater(Deflater.BEST_SPEED);
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
                 new DeflaterOutputStream(bytes, compressor)))) {
             out.writeInt(FORMAT);
-            out.writeInt(entries.size());
-            for (Map.Entry<Key, byte[]> entry : entries.entrySet()) {
-                out.writeByte(entry.getKey().kind.ordinal());
-                out.writeByte(entry.getKey().kind.schema);
-                out.write(entry.getKey().digest);
-                out.writeInt(entry.getValue().length);
-                out.write(entry.getValue());
+            out.writeByte(listings.size());
+            for (Map.Entry<String, List<String>> listing : listings.entrySet()) {
+                out.writeUTF(listing.getKey());
+                out.writeInt(listing.getValue().size());
+                for (String name : listing.getValue()) out.writeUTF(name);
             }
         } finally {
             compressor.end();

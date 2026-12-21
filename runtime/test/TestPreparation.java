@@ -1,87 +1,81 @@
 package axial.runtime;
 
+import java.awt.image.BufferedImage;
 import java.io.*;
 import java.lang.invoke.*;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
+import javax.imageio.ImageIO;
 
 public final class TestPreparation {
-    private static Preparation read(byte[] wire) throws IOException {
-        return Preparation.receive(new DataInputStream(new ByteArrayInputStream(wire)), wire.length);
+    private static List<String> received(byte[] wire) {
+        var reload = new Preparation();
+        reload.receive(wire);
+        return reload.listing("textures");
     }
 
     private static void exchange() throws IOException {
-        var key = new Preparation.Key(Preparation.Kind.FONT, new byte[]{1, 2});
-        var cache = new Preparation();
-        byte[] glyph = {1, 2, 3};
-        cache.put(key, glyph);
-        byte[] wire = cache.encode();
-        var copy = read(wire);
-        assert Arrays.equals(copy.get(key), glyph);
-        assert copy.encode().length == 0;
-        assert copy.get(new Preparation.Key(Preparation.Kind.PACK, new byte[]{1, 2})) == null;
-        assert copy.get(new Preparation.Key(Preparation.Kind.FONT, new byte[]{2, 1})) == null;
+        var reload = new Preparation();
+        var names = List.of("block/stone.png", "item/stick.png");
+        reload.keep("textures", names);
+        reload.keep("models", List.of("../outside"));
+        byte[] wire = reload.encode();
+        assert received(wire).equals(names) && reload.listing("models") == null;
+        var next = new Preparation();
+        next.receive(wire);
+        assert next.encode().length == 0;
         for (int i = 0; i < wire.length; i++) {
             byte[] damaged = wire.clone();
             damaged[i] ^= 1;
-            byte[] result = read(damaged).get(key);
-            assert result == null || Arrays.equals(result, glyph);
-            assert read(Arrays.copyOf(wire, i)).get(key) == null;
+            var result = received(damaged);
+            assert result == null || result.equals(names);
+            assert received(Arrays.copyOf(wire, i)) == null;
         }
-        byte[] tooLarge = new byte[Preparation.LIMIT];
-        copy.replace(key, tooLarge);
-        assert Arrays.equals(copy.get(key), glyph);
+        // The reload does not wait for a snapshot. Its own listing is as good.
+        var late = new Preparation();
+        late.keep("textures", List.of("block/dirt.png"));
+        late.receive(wire);
+        assert late.listing("textures").size() == 1;
     }
 
-    private static byte[] parse(String hex) {
-        byte[] bytes = hex.getBytes(StandardCharsets.US_ASCII);
-        return Glyphs.parse(bytes, bytes.length);
+    // The direct decoder must build what ImageIO builds and leave every other file to it.
+    private static void images() throws IOException {
+        var random = new Random(7);
+        for (int type : new int[]{BufferedImage.TYPE_4BYTE_ABGR, BufferedImage.TYPE_3BYTE_BGR, BufferedImage.TYPE_BYTE_INDEXED,
+                BufferedImage.TYPE_BYTE_GRAY, BufferedImage.TYPE_BYTE_BINARY}) {
+            var image = new BufferedImage(33, 17, type);
+            for (int y = 0; y < 17; y++) for (int x = 0; x < 33; x++) image.setRGB(x, y, x > 20 ? 0xff336699 : random.nextInt());
+            var out = new ByteArrayOutputStream();
+            ImageIO.write(image, "png", out);
+            byte[] file = out.toByteArray();
+            var expected = ImageIO.read(new ByteArrayInputStream(file));
+            var direct = Images.decode(ByteBuffer.wrap(file));
+            assert (direct != null) == (type == BufferedImage.TYPE_4BYTE_ABGR || type == BufferedImage.TYPE_3BYTE_BGR
+                || type == BufferedImage.TYPE_BYTE_INDEXED);
+            var actual = Images.read(new ByteArrayInputStream(file));
+            assert actual.getType() == expected.getType() && actual.getTransparency() == expected.getTransparency();
+            assert Arrays.equals(actual.getRGB(0, 0, 33, 17, null, 0, 33), expected.getRGB(0, 0, 33, 17, null, 0, 33));
+            for (int end = 0; end < file.length - 12; end += 7) assert Images.decode(ByteBuffer.wrap(file, 0, end)) == null;
+        }
+        assert Images.read(new ByteArrayInputStream(new byte[80])) == null;
     }
 
-    private static void glyphs() {
+    private static void glyphs() throws Throwable {
         for (int i = 0; i < 256; i++)
-            assert Resources.digit((byte)i) == "0123456789ABCDEF".indexOf(i);
-        for (int n : new int[]{16, 32, 48, 64}) {
-            String row = "10FFFF:" + "AD".repeat(n);
-            byte[] glyph = parse(row + "\n");
-            assert glyph != null && Glyphs.valid(glyph) && glyph.length == n + 4;
-            assert !Glyphs.valid(Arrays.copyOf(glyph, glyph.length - 1));
-            assert parse(row) == null && parse(row + "0\n") == null;
-        }
-        for (String code : List.of("A", "XYZ1", "00aa", "110000", "0000001"))
-            assert parse(code + ":" + "03".repeat(16) + "\n") == null;
+            assert Glyphs.digit((byte)i) == "0123456789ABCDEF".indexOf(i);
+        assert Glyphs.loaded(List.of(1, 2), null, Byte.class, Integer.class);
+        assert !Glyphs.loaded(List.of(1, "custom"), null, Byte.class, Integer.class);
+        var unwrap = MethodHandles.lookup().findVirtual(Optional.class, "get", MethodType.methodType(Object.class));
+        assert Glyphs.loaded(List.of(Optional.of(1)), unwrap, Integer.class);
     }
 
-    private static void masks() throws IOException {
-        var random = new Random(42);
-        int[] pixels = new int[32 * 33], queue = new int[pixels.length];
-        for (int i = 0; i < pixels.length; i++)
-            pixels[i] = random.nextBoolean() ? 0 : random.nextInt() | 0xff000000;
-        Preparation.active = new Preparation();
-        int seeds = Resources.propagate(pixels.clone(), 32, queue);
-        var cache = read(Preparation.active.encode());
-        // The visibility mask is shared. Every colour comes from the current input.
-        for (int i = 0; i < pixels.length; i++) pixels[i] ^= 0xabcdef;
-        int[] fresh = pixels.clone(), cached = pixels.clone();
-        Preparation.active = null;
-        assert Resources.propagate(fresh, 32, queue) == seeds;
-        Preparation.active = cache;
-        assert Resources.propagate(cached, 32, queue) == seeds;
-        assert cache.encode().length == 0 && Arrays.equals(cached, fresh);
-        for (int i = seeds; i < pixels.length; i++) assert pixels[queue[i]] >>> 24 == 0;
-        Preparation.active = null;
-        assert Winding.rectangle(0, 1, 3) >= 0;
-        assert Winding.rectangle(0, 1, 2) < 0;
-        assert Winding.extent(Float.NaN, 1, 2, 3) < 0;
-    }
-
-    private static void providers() throws Throwable {
-        var eager = List.of(1, 2, 3);
-        assert Resources.eager(eager, null, Integer.class, Byte.class, Long.class, Double.class);
-        assert !Resources.eager(List.of(1, "custom"), null, Integer.class, Byte.class, Long.class, Double.class);
+    private static void roots() {
+        var seen = new ArrayList<Object>();
+        Object shared = new String("wall"), custom = new Date();
+        Models.roots(Arrays.asList(shared, shared, custom, custom, null), seen::add, String.class);
+        assert seen.equals(Arrays.asList(shared, custom, custom, null));
     }
 
     private static void failNative() throws IOException { throw new IOException("native"); }
@@ -145,22 +139,26 @@ public final class TestPreparation {
     private static void shaders() throws Throwable {
         var compiler = new Object();
         var device = new Object();
-        var source = new net.minecraft.client.renderer.ShaderManager.Configs();
+        record Texts() {}
+        Object source = new Texts(), other = new Texts();
         var allocate = MethodHandles.lookup().findStatic(ByteBuffer.class, "allocate",
             MethodType.methodType(ByteBuffer.class, int.class));
         var pristine = ByteBuffer.wrap(new byte[]{1, 2, 3});
         var original = MethodHandles.dropArguments(MethodHandles.constant(ByteBuffer.class, pristine),
             0, Collections.nCopies(7, Object.class));
         Preparation.active = new Preparation();
-        var first = Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate);
+        var first = Shaders.compile(compiler, "id", "text", 1, "options", source, device, Texts.class, allocate, original);
         first.put(0, (byte) 4);
-        var second = Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate);
+        var second = Shaders.compile(compiler, "id", "text", 1, "options", source, device, Texts.class, allocate, original);
         assert first != second && second.get(0) == 1;
-        assert Shaders.compile(compiler, "id", "text", 1, "options", source, new Object(), original, allocate) == first;
-        assert Shaders.compile(compiler, "id", "text", 1, "options", new Object(), device, original, allocate) == first;
-        assert Shaders.compile(compiler, "id", "other", 1, "options", source, device, original, allocate) == first;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", source, new Object(), Texts.class, allocate, original) == first;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", new Object(), device, Texts.class, allocate, original) == first;
+        assert Shaders.compile(compiler, "id", "other", 1, "options", source, device, Texts.class, allocate, original) == first;
+        // The preloaded interface has its own source. The reload that follows starts over.
+        assert Shaders.compile(compiler, "id", "text", 1, "options", other, device, Texts.class, allocate, original) == first;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", other, device, Texts.class, allocate, original) != first;
         Preparation.active = null;
-        assert Shaders.compile(compiler, "id", "text", 1, "options", source, device, original, allocate) == first;
+        assert Shaders.compile(compiler, "id", "text", 1, "options", source, device, Texts.class, allocate, original) == first;
     }
 
     private static void predicates() throws Throwable {
@@ -206,8 +204,8 @@ public final class TestPreparation {
         narration();
         exchange();
         glyphs();
-        masks();
-        providers();
+        images();
+        roots();
         overlap();
         geometry();
         shaders();

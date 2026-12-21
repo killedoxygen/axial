@@ -79,6 +79,20 @@ final class Program {
 
     Flow flow(Point point) { return flow(point.owner, point.method); }
 
+    /** Whether code in one class may name a type or member. Private members need nestmates that agree on both ends. */
+    void accessible(String from, String type, int access, String name) {
+        if (type.equals(from) || (access & ACC_PUBLIC) != 0) return;
+        if (packageOf(type).equals(packageOf(from))) {
+            if ((access & ACC_PRIVATE) == 0) return;
+            var source = code(type);
+            var caller = code(from);
+            if (from.equals(source.nestHostClass) && caller.nestMembers != null && caller.nestMembers.contains(type)) return;
+        }
+        throw new Refused(Reason.ACCESS, type + "." + name);
+    }
+
+    private static String packageOf(String type) { return type.substring(0, type.lastIndexOf('/') + 1); }
+
     boolean contains(String name) { return inputs.definition(name) != null; }
 
     /** Whether the program, the helpers or the platform declare a type. */

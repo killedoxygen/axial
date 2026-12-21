@@ -47,7 +47,7 @@ final class Template extends Remapper {
         if (!type.startsWith(SCHEMA)) return type;
         String actual = types.get(type.substring(SCHEMA.length()));
         if (actual == null) throw new Refused(Reason.MISSING_CLASS, type);
-        if (program.contains(actual)) accessible(actual, program.type(actual).access(), actual);
+        if (program.contains(actual)) program.accessible(owner, actual, program.type(actual).access(), actual);
         return actual;
     }
 
@@ -74,7 +74,7 @@ final class Template extends Remapper {
             return name;
         }
         if (!found.descriptor().equals(actual)) throw new Refused(Reason.DESCRIPTOR, type + "." + name + desc);
-        accessible(found.owner(), access(found), name);
+        program.accessible(owner, found.owner(), access(found), name);
         return found.name();
     }
 
@@ -92,20 +92,6 @@ final class Template extends Remapper {
         for (var f : type.fields) if (f.name.equals(symbol.name()) && f.desc.equals(symbol.descriptor())) return f.access;
         throw new Refused(Reason.MISSING_MEMBER, symbol.owner() + "." + symbol.name());
     }
-
-    // The placeholder package grants no access in the game. Private members need nestmates that agree on both ends.
-    private void accessible(String type, int access, String name) {
-        if (type.equals(owner) || (access & ACC_PUBLIC) != 0) return;
-        if (packageOf(type).equals(packageOf(owner))) {
-            if ((access & ACC_PRIVATE) == 0) return;
-            var source = program.code(type);
-            var caller = program.code(owner);
-            if (owner.equals(source.nestHostClass) && caller.nestMembers != null && caller.nestMembers.contains(type)) return;
-        }
-        throw new Refused(Reason.ACCESS, type + "." + name);
-    }
-
-    private static String packageOf(String type) { return type.substring(0, type.lastIndexOf('/') + 1); }
 
     /** Methods under their final names. A new one is private to the edit. */
     List<MethodNode> methods() {

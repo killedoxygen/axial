@@ -21,13 +21,7 @@ final class Inputs {
     record Digests(String client, List<String> patches, List<String> libraries,
                    String official, String mappings) {}
     /** Libraries are never game code, even where they share its packages. */
-    record Definition(String archive, String sha256, byte[] bytes, boolean game) {
-        ClassNode parse() {
-            ClassNode type = new ClassNode();
-            new ClassReader(bytes).accept(type, ClassReader.SKIP_DEBUG);
-            return type;
-        }
-    }
+    record Definition(String archive, String sha256, byte[] bytes, boolean game) {}
 
     private static final String GAME = "net/minecraft/client/Minecraft";
     private static final int MIB = 1 << 20;
@@ -35,7 +29,6 @@ final class Inputs {
     private long remaining = 768L * MIB;
     private int entries = 150_000;
     private final Map<String, Definition> classes = new TreeMap<>();
-    private final Map<String, ClassNode> parsed = new HashMap<>();
     private final Set<String> duplicates = new HashSet<>();
     final Digests digests;
     final Names names;
@@ -229,5 +222,4 @@ final class Inputs {
     Set<String> types() { return classes.keySet(); }
     Definition definition(String name) { return classes.get(name); }
     boolean ambiguous(String name) { return duplicates.contains(name); }
-    ClassNode node(String name) { return parsed.computeIfAbsent(name, key -> classes.get(key).parse()); }
 }

@@ -1,58 +1,34 @@
 package axial.runtime;
 
-import java.io.*;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.net.URI;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 
-/** Only the immutable client archive is indexed. Never cache a user pack or directory. */
+/** Only the immutable client archive is indexed. Never keep the listing of a user pack or directory. */
 public final class PackIndex {
     public static Stream<Path> find(Path root, int depth, BiPredicate<Path, BasicFileAttributes> test,
                                     FileVisitOption[] options, Class<?> owner) throws IOException {
-        Preparation cache = Preparation.active;
-        if (cache == null || depth != Integer.MAX_VALUE || options.length != 0 || !bundled(root, owner))
+        Preparation reload = Preparation.active;
+        if (reload == null || depth != Integer.MAX_VALUE || options.length != 0 || !bundled(root, owner))
             return Files.find(root, depth, test, options);
-        Preparation.Key key = new Preparation.Key(Preparation.Kind.PACK,
-            root.toString().getBytes(StandardCharsets.UTF_8));
-        byte[] bytes = cache.get(key);
-        if (bytes != null) {
-            try {
-                DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-                List<Path> paths = new ArrayList<>();
-                while (in.available() > 0) {
-                    String name = in.readUTF();
-                    if (paths.size() >= 24000 || !valid(name)) throw new IOException();
-                    paths.add(root.resolve(name));
-                }
-                cache.sample(key.kind, true);
-                return paths.stream();
-            } catch (IOException | RuntimeException invalid) {
-                // Rebuild this listing from the verified archive.
-            }
-        }
+        String key = root.toString();
+        List<String> known = reload.listing(key);
+        if (known != null) return known.stream().map(root::resolve);
+        List<Path> paths = new ArrayList<>();
         try (Stream<Path> files = Files.find(root, depth, test, options)) {
-            Iterator<Path> entries = files.iterator();
-            List<Path> paths = new ArrayList<>();
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(data);
-            while (entries.hasNext()) {
-                Path path = entries.next();
-                String name = root.relativize(path).toString();
-                if (paths.size() >= 24000 || data.size() > 1 << 20 || !valid(name))
-                    return Files.find(root, depth, test, options);
-                paths.add(path);
-                out.writeUTF(name);
-            }
-            if (!paths.isEmpty()) cache.replace(key, data.toByteArray());
-            cache.sample(key.kind, false);
-            return paths.stream();
+            files.forEach(paths::add);
         }
+        List<String> names = new ArrayList<>(paths.size());
+        for (Path path : paths) names.add(root.relativize(path).toString());
+        reload.keep(key, names);
+        return paths.stream();
     }
 
-    private static boolean valid(String name) {
+    static boolean valid(String name) {
         return !name.isEmpty() && name.length() <= 512 && name.charAt(0) != '/'
             && !name.contains("..") && name.indexOf('\\') < 0 && name.indexOf(':') < 0;
     }
@@ -60,7 +36,7 @@ public final class PackIndex {
     private static boolean bundled(Path root, Class<?> owner) {
         if (!root.isAbsolute() || !root.startsWith("/assets/minecraft")) return false;
         try {
-            java.net.URI source = owner.getProtectionDomain().getCodeSource().getLocation().toURI();
+            URI source = owner.getProtectionDomain().getCodeSource().getLocation().toURI();
             FileSystem fs = root.getFileSystem();
             if (fs.getClass().getName().equals("cpw.mods.niofs.union.UnionFileSystem")) {
                 // Both the game class and its built-in asset marker must belong
@@ -70,7 +46,7 @@ public final class PackIndex {
             }
             if (!fs.getClass().getName().equals("jdk.nio.zipfs.ZipFileSystem")) return false;
             String jar = root.toUri().getRawSchemeSpecificPart();
-            return Paths.get(java.net.URI.create(jar.substring(0, jar.indexOf("!/")))).equals(Paths.get(source));
+            return Paths.get(URI.create(jar.substring(0, jar.indexOf("!/")))).equals(Paths.get(source));
         } catch (Exception unavailable) {
             return false;
         }

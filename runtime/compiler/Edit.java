@@ -89,15 +89,15 @@ final class Edit {
         else ((MethodInsnNode) node).owner = HELPERS + helper;
     }
 
-    /** The helper receives the original operands, any constants and a handle to the original call. */
-    void wrap(Program.Point point, String helper, String name, String... constants) {
+    /** The helper receives the original operands, any texts, types or handles and a handle to the original call. */
+    void wrap(Program.Point point, String helper, String name, Object... constants) {
         var code = code(point);
         var call = (MethodInsnNode) copy(point);
         var arguments = new StringBuilder("(");
         if (call.getOpcode() != INVOKESTATIC) arguments.append(erase(Type.getObjectType(call.owner)));
         for (var argument : Type.getArgumentTypes(call.desc)) arguments.append(erase(argument));
-        for (String constant : constants) {
-            arguments.append("Ljava/lang/String;");
+        for (Object constant : constants) {
+            arguments.append(constant instanceof Type ? "Ljava/lang/Class;" : constant instanceof Handle ? HANDLE : "Ljava/lang/String;");
             code.insertBefore(call, new LdcInsnNode(constant));
         }
         Type result = Type.getReturnType(call.desc);
@@ -110,6 +110,27 @@ final class Edit {
     // Helpers never link against game or library types.
     private static String erase(Type type) {
         return type.getSort() < Type.ARRAY || type.getInternalName().startsWith("java/") ? type.getDescriptor() : OBJECT;
+    }
+
+    /** Load a parameter that nothing in the method replaces. */
+    VarInsnNode parameter(Program.Point point, int index) {
+        var arguments = Type.getArgumentTypes(point.method().desc);
+        int slot = (point.method().access & ACC_STATIC) != 0 ? 0 : 1;
+        for (int i = 0; i < index; i++) slot += arguments[i].getSize();
+        for (var node : point.method().instructions)
+            if (node instanceof VarInsnNode store && store.var == slot && store.getOpcode() >= ISTORE || node instanceof IincInsnNode step && step.var == slot)
+                throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, point.toString());
+        return new VarInsnNode(arguments[index].getOpcode(ILOAD), slot);
+    }
+
+    /** An array of class constants. */
+    AbstractInsnNode[] types(List<String> names) {
+        var nodes = new ArrayList<AbstractInsnNode>(List.of(new IntInsnNode(BIPUSH, names.size()), new TypeInsnNode(ANEWARRAY, "java/lang/Class")));
+        for (int i = 0; i < names.size(); i++) {
+            program.accessible(type.name, names.get(i), program.type(names.get(i)).access(), names.get(i));
+            nodes.addAll(List.of(new InsnNode(DUP), new IntInsnNode(BIPUSH, i), new LdcInsnNode(Type.getObjectType(names.get(i))), new InsnNode(AASTORE)));
+        }
+        return nodes.toArray(AbstractInsnNode[]::new);
     }
 
     /** A handle to a method that this class declares. */

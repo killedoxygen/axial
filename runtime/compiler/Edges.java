@@ -18,6 +18,7 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static final String LIST = "(Ljava/nio/file/Path;ILjava/util/function/BiPredicate;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
     private static final String IMAGE = "javax/imageio/ImageIO", GL = "org/lwjgl/opengl/GL11";
     private static final String READ = "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;";
+    private static final String MEMORY = "org/lwjgl/system/MemoryUtil";
     private static final String DEVICE = "org/lwjgl/openal/ALC10";
 
     static final Pass LAZY_DFU = new Edges("lazy_dfu", ONE, Edges::fixers,
@@ -26,13 +27,19 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass ARCHIVE_INDEX = new Edges("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
 
-    /** The helper needs the class whose archive it may index. */
-    static final Pass PACK_PATHS = new Edges("pack_paths", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
+    /** A launcher keeps the listing for the next start. The helper needs the class whose archive it may index. */
+    static final Pass PACK_LISTING = new Edges("preparation_cache", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
         new LdcInsnNode(Type.getObjectType(site.owner())),
         Edit.helper("PackIndex", "find", LIST.replace(")", "Ljava/lang/Class;)"))));
 
-    static final Pass TEXTURE_IO = new Edges("texture_io", ONE, Edges::images,
+    static final Pass TEXTURE_IO = new Edges("texture_io", EACH, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
+
+    /** Symbols: the immutable shader source and the allocator that owns every returned buffer. */
+    static final Pass SHADER_STAGES = new Edges("shader_stages", ONE, Edges::stages, (site, e) -> e.wrap(site.points().get(0), "Shaders", "compile",
+        Type.getObjectType(site.symbols().get(0).owner()), Edit.handle(e.call(site.symbols().get(1)))));
+
+    static final Pass CUTOUT_COVERAGE = new Edges("cutout_coverage", ONE, Edges::coverage, (site, e) -> e.link(site.template()));
 
     static final Pass MIPMAP_GAMMA = new Edges("mipmap_gamma", ONE, Edges::channels,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Gamma")));
@@ -73,29 +80,83 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
             new Names.Symbol(call.owner(), call.method().name, call.method().desc))).map(call -> new Site(call.owner(), List.of(call), List.of())).toList();
     }
 
-    // Clients that configure the image cache already avoid temporary files.
+    // Later clients decode their textures natively and rarely need ImageIO. The oldest packs read their own icon
+    // in the class that already carries the archive edit.
     private static List<Site> images(Program p) {
-        if (!p.facts().users(IMAGE, "setUseCache").isEmpty()) return List.of();
-        return grouped(p, p.facts().calls(IMAGE, "read", READ));
+        if (!p.facts().users("org/lwjgl/stb/STBImage", "stbi_load_from_memory").isEmpty()) return List.of();
+        var packs = p.facts().users(ZIP, "<init>");
+        return grouped(p.facts().calls(IMAGE, "read", READ).stream().filter(call -> !packs.contains(call.owner())).toList());
+    }
+
+    // The compiler returns a buffer that its caller frees. A record of texts answers every request the same way.
+    private static List<Site> stages(Program p) {
+        var sites = new ArrayList<Site>();
+        for (String compiler : p.facts().users("org/lwjgl/util/shaderc/Shaderc", "shaderc_compile_into_spv"))
+            for (var method : p.code(compiler).methods) {
+                if (!method.desc.matches("\\((Ljava/lang/String;){2}(L[^;]+;){4}\\)Ljava/nio/ByteBuffer;")) continue;
+                String source = Type.getArgumentTypes(method.desc)[4].getInternalName();
+                var read = p.code(source).methods.get(0);
+                var allocate = Facts.unique(method.instructions, node -> node instanceof MethodInsnNode call && call.owner.equals(MEMORY)
+                    && call.desc.equals("(I)Ljava/nio/ByteBuffer;"), "allocation");
+                for (var call : p.facts().calls(compiler, method.name, method.desc)) for (String texts : p.facts().implementors(source))
+                    if (p.type(texts).parent().equals("java/lang/Record") && p.declares(texts, read.name, read.desc))
+                        sites.add(new Site(call.owner(), List.of(call), List.of(new Names.Symbol(texts, read.name, read.desc), symbol(allocate))));
+            }
+        return sites;
+    }
+
+    private static Names.Symbol symbol(AbstractInsnNode node) {
+        var call = (MethodInsnNode) node;
+        return new Names.Symbol(call.owner, call.name, call.desc);
+    }
+
+    // The share of samples above a cutoff, on a fixed grid between each four neighbouring texels.
+    private static List<Site> coverage(Program p) {
+        var sites = new ArrayList<Site>();
+        for (String owner : p.facts().users("java/lang/Math", "clamp")) for (var method : p.code(owner).methods) {
+            if ((method.access & ACC_STATIC) == 0 || !method.desc.matches("\\(L[^;]+;FF\\)F")) continue;
+            String image = Type.getArgumentTypes(method.desc)[0].getInternalName();
+            var constants = new HashSet<Object>();
+            var reads = new ArrayList<MethodInsnNode>();
+            for (var node : method.instructions) {
+                if (node instanceof LdcInsnNode constant) constants.add(constant.cst);
+                if (node instanceof MethodInsnNode call && call.owner.equals(image) && call.desc.equals("(II)I")) reads.add(call);
+            }
+            if (reads.size() != 4 || !constants.equals(Set.of(.5f, 4f, 16f))) continue;
+            var flow = p.flow(owner, method);
+            sites.add(new Site(owner, List.of(), List.of(), new Template(p, owner, "Cutout").type("Image", image)
+                .member("coverage", new Names.Symbol(owner, method.name, method.desc)).member("Image.getPixel", symbol(reads.get(0)))
+                .member("Image.getWidth", extent(flow, method, reads.get(0), 1)).member("Image.getHeight", extent(flow, method, reads.get(0), 2))));
+        }
+        return sites;
+    }
+
+    /** The size that bounds a coordinate, less the one neighbour that each step also reads. */
+    private static Names.Symbol extent(Flow flow, MethodNode method, MethodInsnNode read, int coordinate) {
+        var bound = Facts.unique(method.instructions, node -> node.getOpcode() == IF_ICMPGE
+            && flow.source(node, 0).equals(flow.source(read, coordinate)), "extent");
+        var last = flow.definition(bound, 1);
+        if (last == null || last.getOpcode() != ISUB || flow.definition(last, 1).getOpcode() != ICONST_1
+                || !(flow.definition(last, 0) instanceof MethodInsnNode size)) throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, "extent");
+        return symbol(size);
     }
 
     private static List<Site> channels(Program p) {
         var gamma = p.facts().calls("java/lang/Math", "pow", "(DD)D").stream().filter(call ->
             p.flow(call).definition(call.at(), 1) instanceof LdcInsnNode power && power.cst.equals(2.2d)).toList();
         // Each blend converts four samples of one channel. Any other shape is a different calculation.
-        return grouped(p, gamma).stream().filter(site -> {
+        var uploads = p.facts().users(GL, "glTexImage2D");
+        return grouped(gamma).stream().filter(site -> uploads.contains(site.owner())).filter(site -> {
             var methods = new HashMap<MethodNode, Integer>();
             for (var point : site.points()) methods.merge(point.method(), 1, Integer::sum);
             return methods.size() == 2 && methods.values().stream().allMatch(count -> count == 4);
         }).toList();
     }
 
-    /** One site per class that also uploads textures. */
-    private static List<Site> grouped(Program p, List<Program.Point> points) {
-        var uploads = p.facts().users(GL, "glTexImage2D");
+    /** One site per class. */
+    private static List<Site> grouped(List<Program.Point> points) {
         var owners = new LinkedHashMap<String, List<Program.Point>>();
-        for (var point : points)
-            if (uploads.contains(point.owner())) owners.computeIfAbsent(point.owner(), n -> new ArrayList<>()).add(point);
+        for (var point : points) owners.computeIfAbsent(point.owner(), n -> new ArrayList<>()).add(point);
         return owners.entrySet().stream().map(entry -> new Site(entry.getKey(), entry.getValue(), List.of())).toList();
     }
 

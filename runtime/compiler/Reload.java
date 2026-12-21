@@ -12,8 +12,8 @@ record Reload(Program.Point start, Names.Symbol run, Names.Symbol done) {
     static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
     private static final String EXECUTOR = "Ljava/util/concurrent/Executor;";
 
-    /** Every recipe exchange ends with the reload that it serves. */
-    static final Pass EXCHANGE = new Edges("preparation_cache", Pass.Cardinality.ONE, p -> {
+    /** Whatever the first reload keeps ends with it. */
+    static final Pass LIFETIME = new Edges("first_reload", Pass.Cardinality.ONE, p -> {
         var reload = find(p);
         var run = p.method(reload.run);
         var points = new ArrayList<>(List.of(new Program.Point(reload.run.owner(), run, Flow.entry(run))));

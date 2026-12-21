@@ -1,58 +1,38 @@
-package schema.play;
+package schema;
 
 import axial.runtime.Packing;
 import java.util.*;
-import java.util.function.Consumer;
 import java.util.stream.LongStream;
 
-/** Compact section serialization and uniform enumeration. Minecraft owns all live access. */
+/** Serialize a section from its own words. Every other section takes the original path. */
 abstract class Storage {
     private volatile Data data;
     private Strategy strategy;
-    private PaletteResize dummyPaletteResize;
-
-    public native void acquire();
-    public native void release();
-    private native int axial$size(Strategy layout);
-    private native int axial$width(Strategy layout, IdMap map, int size);
-    private native Packed axial$result(List<Object> entries, Optional<LongStream> words, int width);
-
-    private native void axial$original$getAll(Consumer<Object> consumer);
-    public void getAll(Consumer<Object> consumer) {
-        Data current = data;
-        if (current.storage.getClass() == ZeroBitStorage.class && current.storage.getSize() > 0)
-            consumer.accept(current.palette.valueFor(0));
-        else axial$original$getAll(consumer);
-    }
-
-    private native void axial$original$count(CountConsumer consumer);
-    public void count(CountConsumer consumer) {
-        Data current = data;
-        if (current.storage.getClass() == ZeroBitStorage.class && current.palette.getSize() == 1)
-            consumer.accept(current.palette.valueFor(0), current.storage.getSize());
-        else axial$original$count(consumer);
-    }
+    native void acquire();
+    native void release();
+    static native int axial$width(Strategy layout, IdMap map, int size);
+    static native Packed axial$result(List<Object> entries, Optional<LongStream> words, int width);
 
     // Only the built-in, locally indexed palettes give a stable ID to value mapping.
     // The global palette can consult an arbitrary IdMap on each access.
-    private boolean axial$local(Strategy layout, Data current) {
-        if (layout != strategy) return false;
-        Class<?> bits = current.storage.getClass(), values = current.palette.getClass();
-        return bits == ZeroBitStorage.class && values == SingleValuePalette.class ||
-            bits == SimpleBitStorage.class && (values == LinearPalette.class || values == HashMapPalette.class)
-                && current.storage.getBits() <= 8;
+    private static boolean axial$local(Object storage, Object palette, int bits) {
+        Class<?> words = storage.getClass(), values = palette.getClass();
+        return words == ZeroStorage.class && values == SinglePalette.class ||
+            words == SimpleStorage.class && (values == LinearPalette.class || values == HashPalette.class) && bits <= 8;
     }
 
     private Packed axial$pack(Strategy layout, IdMap map) {
+        if (layout != strategy) return null;
         acquire();
         try {
             Data current = data;
-            if (!axial$local(layout, current)) return axial$generic(layout, map, current);
             BitStorage storage = current.storage;
-            int bits = storage.getBits(), count = axial$size(layout);
+            Palette palette = current.palette;
+            int bits = storage.getBits(), count = layout.size();
+            if (!axial$local(storage, palette, bits)) return null;
             List<Object> entries = new ArrayList<>(1);
             if (bits == 0) {
-                entries.add(current.palette.valueFor(0));
+                entries.add(palette.valueFor(0));
                 int width = axial$width(layout, map, 1);
                 if (width == 0) return axial$result(entries, Optional.empty(), width);
                 int lanes = 64 / width;
@@ -68,116 +48,52 @@ abstract class Storage {
                 for (int i = 0; i < 64 / bits && remaining > 0; i++, remaining--) {
                     int local = (int) word & (ids.length - 1);
                     word >>>= bits;
-                    if (ids[local] != 0) continue;
-                    ids[local] = Packing.intern(entries, index, current.palette.valueFor(local));
+                    if (ids[local] == 0) ids[local] = Packing.intern(entries, index, palette.valueFor(local));
                 }
             }
             int width = axial$width(layout, map, entries.size());
-            Optional<LongStream> packed = width == 0 ? Optional.empty()
-                : Optional.of(Arrays.stream(Packing.encode(words, count, bits, ids, width)));
-            return axial$result(entries, packed, width);
+            return axial$result(entries, width == 0 ? Optional.empty()
+                : Optional.of(Arrays.stream(Packing.encode(words, count, bits, ids, width))), width);
         } finally {
             release();
         }
     }
-
-    private native Packed axial$generic(Strategy layout, IdMap map, Data current);
-    private static native int[] reencodeContents(BitStorage storage, Palette values, Palette output);
-
-    private Packed axial$finish(List<Object> entries, int[] ids, int count, int width) {
-        Optional<LongStream> words = Optional.empty();
-        if (width != 0) words = Optional.of(Arrays.stream(new SimpleBitStorage(width, count, ids).getRaw()));
-        return axial$result(entries, words, width);
-    }
-
-    private Packed strategy$axial$generic(Strategy layout, IdMap map, Data current) {
-        var values = new HashMapPalette(current.storage.getBits());
-        int count = layout.entryCount();
-        int[] ids = reencodeContents(current.storage, current.palette, values);
-        int width = axial$width(layout, map, values.getSize());
-        return axial$finish(values.getEntries(), ids, count, width);
-    }
-
-    private Packed registry$axial$generic(Strategy layout, IdMap map, Data current) {
-        var values = new HashMapPalette(map, current.storage.getBits(), dummyPaletteResize);
-        int[] ids = new int[layout.size()];
-        current.storage.unpack(ids);
-        int previous = -1, id = -1;
-        for (int i = 0; i < ids.length; i++) {
-            if (previous != ids[i]) {
-                previous = ids[i];
-                id = values.idFor(data.palette.valueFor(previous));
-            }
-            ids[i] = id;
-        }
-        int width = axial$width(layout, map, values.getSize());
-        return axial$finish(values.getEntries(), ids, ids.length, width);
-    }
-
-    // The registry can belong to the container or to the strategy.
-    public Packed registry$pack(IdMap map, Strategy layout) {
-        return axial$pack(layout, map);
-    }
-    private int registry$axial$size(Strategy layout) { return layout.size(); }
-    private int registry$axial$width(Strategy layout, IdMap map, int size) {
-        return layout.calculateBitsForSerialization(map, size);
-    }
-    private Packed registry$axial$result(List<Object> values, Optional<LongStream> storage, int bits) {
-        return new Packed(values, storage);
-    }
-
-    public Packed strategy$pack(Strategy layout) {
-        return axial$pack(layout, null);
-    }
-    private int strategy$axial$size(Strategy layout) { return layout.entryCount(); }
-    private int strategy$axial$width(Strategy layout, IdMap map, int size) {
-        return layout.getConfigurationForPaletteSize(size).bitsInStorage();
-    }
-    private Packed strategy$axial$result(List<Object> values, Optional<LongStream> storage, int bits) {
-        return new Packed(values, storage, bits);
-    }
 }
 
-interface PaletteResize {}
-interface Palette {
-    Object valueFor(int index);
-    int getSize();
+/** The caller names the registry. */
+abstract class RegistryStorage {
+    private static int axial$width(Strategy layout, IdMap map, int size) { return layout.width(map, size); }
+    private static Packed axial$result(List<Object> entries, Optional<LongStream> words, int width) { return new Packed(entries, words); }
 }
-interface CountConsumer { void accept(Object value, int count); }
+
+/** The strategy knows its registry, and the result keeps its width. */
+abstract class StrategyStorage {
+    private static int axial$width(Strategy layout, IdMap map, int size) { return layout.configuration(size).width(); }
+    private static Packed axial$result(List<Object> entries, Optional<LongStream> words, int width) { return new Packed(entries, words, width); }
+}
+
+interface IdMap {}
+interface Palette { Object valueFor(int index); }
 interface BitStorage {
-    int getSize();
     int getBits();
     long[] getRaw();
-    void unpack(int[] output);
 }
-interface IdMap {}
-class SimpleBitStorage {
-    SimpleBitStorage(int width, int count, int[] ids) {}
-    native long[] getRaw();
-}
-abstract class ZeroBitStorage implements BitStorage {}
-abstract class SingleValuePalette implements Palette {}
-abstract class LinearPalette implements Palette {}
-class HashMapPalette implements Palette {
-    HashMapPalette(int width) {}
-    HashMapPalette(IdMap map, int width, PaletteResize resize) {}
-    public native Object valueFor(int index);
-    public native int idFor(Object value);
-    public native int getSize();
-    native List<Object> getEntries();
-}
+abstract class ZeroStorage {}
+abstract class SimpleStorage {}
+abstract class SinglePalette {}
+abstract class LinearPalette {}
+abstract class HashPalette {}
 class Data {
     Palette palette;
     BitStorage storage;
 }
-class Strategy {
-    native int entryCount();
-    native int size();
-    native int calculateBitsForSerialization(IdMap map, int size);
-    native Configuration getConfigurationForPaletteSize(int size);
+abstract class Strategy {
+    abstract int size();
+    abstract int width(IdMap map, int size);
+    abstract Configuration configuration(int size);
 }
-interface Configuration { int bitsInStorage(); }
+interface Configuration { int width(); }
 class Packed {
     Packed(List<Object> entries, Optional<LongStream> words) {}
-    Packed(List<Object> entries, Optional<LongStream> words, int bits) {}
+    Packed(List<Object> entries, Optional<LongStream> words, int width) {}
 }

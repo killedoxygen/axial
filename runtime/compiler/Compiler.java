@@ -41,9 +41,9 @@ public final class Compiler {
                 try {
                     for (String id : rule.requires())
                         if (plans.get(id).refusalReason() != null) throw new Refused(Reason.MISSING_PREREQUISITE, id);
-                    adapter = rule.resolver().apply(scope);
-                    var owned = scope.replacements.keySet();
-                    for (var entry : scope.contracts.entrySet()) {
+                    adapter = rule.edit(scope);
+                    var owned = scope.edits.keySet();
+                    for (var entry : scope.boundaries.entrySet()) {
                         String name = entry.getKey();
                         if (observed.containsKey(name) && !entry.getValue().sha256().equals(observed.get(name)))
                             throw new Refused(owned.contains(name) ? Reason.OWNERSHIP_CONFLICT : Reason.HELPER_CONFLICT, name);
@@ -51,8 +51,8 @@ public final class Compiler {
                     for (String name : owned)
                         if (owners.contains(name)) throw new Refused(Reason.OUTPUT_CONFLICT, name);
                     var emitted = new TreeMap<String, byte[]>();
-                    for (var type : scope.replacements.entrySet())
-                        emitted.put(type.getKey(), Emitter.emit(program, inputs.definition(type.getKey()).bytes(), type.getValue()));
+                    for (var edit : scope.edits.entrySet())
+                        emitted.put(edit.getKey(), Emitter.emit(program, inputs.definition(edit.getKey()).bytes(), edit.getValue().type));
                     owners.addAll(owned);
                     classes.put(rule.id(), emitted);
                 } catch (Refused rejected) {
@@ -184,7 +184,7 @@ public final class Compiler {
         }
         if (!verify) Files.writeString(file, json, CREATE_NEW);
         for (Capability plan : result.manifest.capabilities)
-            System.out.println(plan.id() + " " + (plan.refusalReason() == null ? plan.adapterFamily() : plan.refusalReason()));
+            System.out.println(plan.id() + " " + (plan.refusalReason() == null ? plan.adapter() : plan.refusalReason()));
     }
 
     private static String read(Path file) throws IOException {
