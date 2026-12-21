@@ -809,6 +809,11 @@ pub fn effective_java_version_for(
     }
 }
 
+/// The runtime that a release of this version usually declares. Only its verified manifest decides.
+pub fn expected_java(version_id: &str) -> JavaVersion {
+    effective_java_version_for(version_id, "", &JavaVersion::default())
+}
+
 pub fn java_component_for_major(major_version: i32) -> Option<&'static str> {
     JAVA_RUNTIMES.iter().find_map(|&(id, major)| {
         (major == major_version || (major >= 21 && major_version >= major)).then_some(id)
