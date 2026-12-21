@@ -15,7 +15,9 @@ final class Guard {
     private static final class Group {
         final String id;
         final List<Group> requires = new ArrayList<>();
-        final Map<String, String> outputs;
+        final String owner;
+        final String output;
+        final Map<String, int[][]> movable = new HashMap<>();
         final Map<String, String> required = new TreeMap<>();
         final Map<String, Set<String>> members = new HashMap<>();
         final Set<String> publicApi = new HashSet<>();
@@ -26,7 +28,14 @@ final class Guard {
             id = in.readUTF();
             for (int i = count(in, 64); i > 0; i--)
                 requires.add(Objects.requireNonNull(prior.get(in.readUTF())));
-            outputs = entries(in);
+            owner = in.readUTF();
+            output = in.readUTF();
+            for (int i = count(in, 512); i > 0; i--) {
+                String method = in.readUTF();
+                int[][] spans = new int[count(in, 512)][3];
+                for (int[] span : spans) for (int j = 0; j < 3; j++) span[j] = count(in, 1 << 16);
+                movable.put(method, spans);
+            }
             for (int i = count(in, 256); i > 0; i--) {
                 String name = in.readUTF();
                 if (required.put(name, in.readUTF()) != null) throw new IOException();
@@ -35,9 +44,7 @@ final class Guard {
                 members.put(name, keys);
             }
             for (int i = count(in, 256); i > 0; i--) publicApi.add(in.readUTF());
-            if (outputs.isEmpty() || !required.keySet().containsAll(outputs.keySet())) throw new IOException();
-            // The loader exposes one final definition at a time. Never install half a coupled group.
-            if (outputs.size() != 1) reject("non-atomic");
+            if (!required.containsKey(owner)) throw new IOException();
         }
 
         // The compiler resolved the complete graph. Class definition order is
@@ -60,13 +67,6 @@ final class Guard {
         return n;
     }
 
-    private static Map<String, String> entries(DataInputStream in) throws IOException {
-        Map<String, String> entries = new TreeMap<>();
-        for (int i = count(in, 256); i > 0; i--)
-            if (entries.put(in.readUTF(), in.readUTF()) != null) throw new IOException();
-        return entries;
-    }
-
     private final Map<String, Group> owners = new HashMap<>();
     private final Map<String, Input> shared = new HashMap<>();
     private final Set<String> libraries = new HashSet<>();
@@ -87,8 +87,7 @@ final class Guard {
             for (int i = count(in, 64); i > 0; i--) {
                 Group group = new Group(in, groups);
                 if (groups.put(group.id, group) != null) throw new IOException();
-                for (String name : group.outputs.keySet())
-                    if (owners.put(name, group) != null) throw new IOException();
+                if (owners.put(group.owner, group) != null) throw new IOException();
             }
             if (owners.isEmpty() || in.read() != -1) throw new IOException();
         }
@@ -119,7 +118,7 @@ final class Guard {
 
     private void access(String name, String selector, String reason) {
         for (Group group : owners.values()) {
-            if (group.outputs.containsKey(name) || !group.required.containsKey(name) || group.publicApi.contains(name)) continue;
+            if (group.owner.equals(name) || !group.required.containsKey(name) || group.publicApi.contains(name)) continue;
             Set<String> members = group.members.get(name);
             if (members.isEmpty() || selector.isEmpty() || selector.contains("*")
                     || members.stream().anyMatch(key -> key.startsWith(selector))) group.reject(reason + ":" + name);
@@ -307,10 +306,10 @@ final class Guard {
                 byte[] bytes;
                 try (InputStream stream = Guard.class.getResourceAsStream(target.name + ".bin")) {
                     if (stream == null) throw new IOException();
-                    bytes = read(stream, group.outputs.get(target.name));
+                    bytes = read(stream, group.output);
                 }
                 if (bytes == null) throw new IOException();
-                String reason = Members.merge(target, source, decode(bytes));
+                String reason = Members.merge(target, source, decode(bytes), group.movable);
                 if (reason == null) group.linked = true;
                 else group.reject(reason);
             }

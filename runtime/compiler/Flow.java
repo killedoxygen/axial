@@ -16,6 +16,7 @@ final class Flow {
     private final Map<AbstractInsnNode, List<Set<AbstractInsnNode>>> operands = new IdentityHashMap<>();
     private final Map<AbstractInsnNode, Set<AbstractInsnNode>> uses = new IdentityHashMap<>();
     private int[] dominators, postdominators;
+    private final int[] depths;
 
     Flow(String owner, MethodNode method) {
         code = method.instructions;
@@ -24,14 +25,16 @@ final class Flow {
             successors.add(new BitSet());
             predecessors.add(new BitSet());
         }
+        depths = new int[size];
         try {
-            new Analyzer<>(new Values()) {
+            var frames = new Analyzer<>(new Values()) {
                 @Override protected void newControlFlowEdge(int from, int to) { edge(from, to); }
                 @Override protected boolean newControlFlowExceptionEdge(int from, int to) {
                     edge(from, to);
                     return true;
                 }
             }.analyze(owner, method);
+            for (int i = 0; i < size; i++) depths[i] = frames[i] == null ? -1 : frames[i].getStackSize();
         } catch (AnalyzerException malformed) {
             throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, owner + "." + method.name + method.desc);
         }
@@ -111,6 +114,16 @@ final class Flow {
     AbstractInsnNode use(AbstractInsnNode value) {
         var found = uses(value);
         return found.size() == 1 ? found.iterator().next() : null;
+    }
+
+    /** Where the straight-line code that computes every operand of an instruction begins. Null when it branches. */
+    AbstractInsnNode start(AbstractInsnNode node) {
+        int at = code.indexOf(node), base = depths[at] - operands.getOrDefault(node, List.of()).size();
+        if (depths[at] < 0) return null;
+        for (; depths[at] != base; at--)
+            if (at == 0 || predecessors.get(at).cardinality() != 1 || !predecessors.get(at).get(at - 1)) return null;
+        while (code.get(at).getOpcode() < 0) at++;
+        return code.get(at);
     }
 
     boolean dominates(AbstractInsnNode first, AbstractInsnNode later) {

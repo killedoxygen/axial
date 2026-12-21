@@ -11,7 +11,12 @@ final class Edit {
     static final String HANDLE = "Ljava/lang/invoke/MethodHandle;";
     private static final String OBJECT = "Ljava/lang/Object;", HELPERS = "axial/runtime/";
     final ClassNode type = new ClassNode();
+    /** Instructions of a pristine method, from one to before another, and how many replace them. Labels do not count. */
+    record Span(int from, int end, int length) {}
+
     private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
+    private final Map<MethodNode, Set<AbstractInsnNode>> changed = new IdentityHashMap<>(), movable = new IdentityHashMap<>();
+    private final Set<MethodNode> entered = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Program program;
 
     Edit(Program program, ClassNode pristine, byte[] bytes) {
@@ -21,8 +26,13 @@ final class Edit {
             copies.put(pristine.methods.get(i), type.methods.get(i).instructions.toArray());
     }
 
+    private static Set<AbstractInsnNode> set(Map<MethodNode, Set<AbstractInsnNode>> points, MethodNode method) {
+        return points.computeIfAbsent(method, m -> Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
     private AbstractInsnNode copy(Program.Point point) {
-        return copies.get(point.method())[point.method().instructions.indexOf(point.at())];
+        set(changed, point.method()).add(point.at());
+        return copy(point.method(), point.at());
     }
 
     private MethodNode find(String name, String desc) {
@@ -33,6 +43,68 @@ final class Edit {
     private MethodNode method(Program.Point point) { return Objects.requireNonNull(find(point.method().name, point.method().desc)); }
 
     private InsnList code(Program.Point point) { return method(point).instructions; }
+
+    /** Run something first. The point is the entry of its method. */
+    void enter(Program.Point point, AbstractInsnNode... added) {
+        for (var node : added) code(point).insertBefore(copy(point.method(), point.at()), node);
+        entered.add(point.method());
+    }
+
+    /**
+     * The changes at these points hold for any operands and in any surroundings. A loader may repeat them in a
+     * method that a mod changed elsewhere.
+     */
+    void movable(List<Program.Point> points) {
+        for (var point : points) set(movable, point.method()).add(point.at());
+    }
+
+    /** What a loader must find to repeat each change. A method with any other change has no entry. */
+    Map<String, List<Span>> spans() {
+        var result = new TreeMap<String, List<Span>>();
+        for (var method : copies.keySet()) {
+            var points = set(movable, method);
+            if (points.isEmpty() && !entered.contains(method) || !points.containsAll(set(changed, method))) continue;
+            var spans = spans(method, points);
+            if (spans != null) result.put(method.name + method.desc, spans);
+        }
+        return result;
+    }
+
+    private List<Span> spans(MethodNode method, Set<AbstractInsnNode> points) {
+        var flow = program.flow(type.name, method);
+        var before = code(method);
+        var covered = new BitSet();
+        for (var point : points) {
+            // A constant means nothing without the instruction that reads it.
+            var last = point instanceof LdcInsnNode ? flow.use(point) : point;
+            // A return hands over whatever value arrives.
+            boolean leaves = last != null && last.getOpcode() >= IRETURN && last.getOpcode() <= RETURN;
+            var first = last == null || leaves ? last : flow.start(last);
+            if (first == null) return null;
+            covered.set(before.indexOf(first), before.indexOf(last) + 1);
+        }
+        var after = code(find(method.name, method.desc));
+        var spans = new ArrayList<Span>();
+        if (entered.contains(method)) {
+            if (covered.get(0)) return null;
+            spans.add(new Span(0, 0, after.indexOf(copy(method, before.get(0)))));
+        }
+        for (int from = covered.nextSetBit(0), end; from >= 0; from = covered.nextSetBit(end)) {
+            end = covered.nextClearBit(from);
+            int start = from == 0 ? 0 : after.indexOf(copy(method, before.get(from - 1))) + 1;
+            int stop = end == before.size() ? after.size() : after.indexOf(copy(method, before.get(end)));
+            spans.add(new Span(from, end, stop - start));
+        }
+        return spans;
+    }
+
+    private static List<AbstractInsnNode> code(MethodNode method) {
+        return Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();
+    }
+
+    private AbstractInsnNode copy(MethodNode method, AbstractInsnNode node) {
+        return copies.get(method)[method.instructions.indexOf(node)];
+    }
 
     void before(Program.Point point, AbstractInsnNode... added) {
         for (var node : added) code(point).insertBefore(copy(point), node);

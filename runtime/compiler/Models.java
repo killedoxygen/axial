@@ -13,7 +13,7 @@ final class Models {
     private static final String PREDICATE = ")Ljava/util/function/Predicate;";
 
     /** One selector serves many states. The simple condition compiles to a pure property test. */
-    static final Pass CONDITIONS = new Edges("multipart_predicates", ONE, p -> {
+    static final Pass CONDITIONS = Edges.movable("multipart_predicates", ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
         for (String simple : p.facts().literal("Unknown property '")) for (String condition : p.code(simple).interfaces) {
             if (!p.game(condition)) continue;
@@ -30,7 +30,7 @@ final class Models {
     }, (site, e) -> e.wrap(site.points().get(0), "Models", "compile", Type.getObjectType(site.symbols().get(0).owner())));
 
     /** Points: the walk over every state's root. Symbols: the resolver that each of the game's own roots declares. */
-    static final Pass ROOTS = new Edges("model_roots", ONE, p -> {
+    static final Pass ROOTS = Edges.movable("model_roots", ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
         for (var walk : p.facts().calls("java/util/Collection", "forEach", "(Ljava/util/function/Consumer;)V")) {
             var flow = p.flow(walk);

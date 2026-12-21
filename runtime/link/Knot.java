@@ -5,9 +5,15 @@ import java.nio.file.Path;
 import java.util.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.*;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
+import org.spongepowered.asm.mixin.transformer.ext.*;
 
-public final class Knot implements IMixinConfigPlugin {
+/** An empty mixin makes the transformer visit every owner. The extension sees the class once all injectors are done. */
+public final class Knot implements IMixinConfigPlugin, IExtension {
+    private final Map<String, ClassNode> applied = new HashMap<>();
+    private Extensions extensions;
     private Guard guard;
 
     public void onLoad(String name) {
@@ -21,8 +27,18 @@ public final class Knot implements IMixinConfigPlugin {
         return guard != null && guard.owns(target.replace('.', '/'));
     }
 
+    /** Every other config is loaded by now, so its extensions already come first. */
     public void acceptTargets(Set<String> own, Set<String> others) {
-        if (guard != null) guard.mixins(others);
+        if (guard == null) return;
+        guard.mixins(others);
+        try {
+            MixinEnvironment environment = MixinEnvironment.getCurrentEnvironment();
+            extensions = (Extensions) ((IMixinTransformer) environment.getActiveTransformer()).getExtensions();
+            extensions.add((IExtension) this);
+            extensions.select(environment);
+        } catch (RuntimeException | LinkageError unsupported) {
+            guard.reject("unverified-extension");
+        }
     }
 
     public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
@@ -63,7 +79,21 @@ public final class Knot implements IMixinConfigPlugin {
         }
     }
 
-    public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+    public synchronized void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+        applied.put(node.name, node);
+    }
+
+    public boolean checkActive(MixinEnvironment environment) { return true; }
+    public void preApply(ITargetClassContext context) {}
+    public void export(MixinEnvironment environment, String name, boolean force, ClassNode node) {}
+
+    public synchronized void postApply(ITargetClassContext context) {
+        ClassNode node = applied.remove(context.getClassInfo().getName());
+        if (node == null) return;
+        // Whatever still follows could look for a call that an edit replaced.
+        List<IExtension> active = extensions.getActiveExtensions();
+        for (IExtension later : active.subList(active.indexOf(this) + 1, active.size()))
+            if (!later.getClass().getName().startsWith("org.spongepowered.asm.")) guard.reject("late-extension");
         guard.apply(node);
     }
 }

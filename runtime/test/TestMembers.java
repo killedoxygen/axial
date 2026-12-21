@@ -143,9 +143,9 @@ public final class TestMembers {
             for (String name : List.of("X", "Y", "Z")) {
                 out.writeUTF(name);
                 out.writeInt(0);
-                out.writeInt(1);
                 out.writeUTF(name);
                 out.writeUTF("unused");
+                out.writeInt(0);
                 out.writeInt(2);
                 for (String input : List.of(name, "Owner")) {
                     out.writeUTF(input);
@@ -187,7 +187,84 @@ public final class TestMembers {
         }
     }
 
+    private static final Map<String, int[][]> CALL = Map.of("load(I)I", new int[][]{{0, 0, 1}, {2, 5, 4}});
+
+    /** A method that computes something and then makes one library call. A compiled copy starts elsewhere and wraps the call. */
+    private static ClassNode caller(boolean compiled) {
+        var node = owner();
+        var code = node.visitMethod(ACC_STATIC, "load", "(I)I", null, null);
+        if (compiled) code.visitMethodInsn(INVOKESTATIC, "axial/runtime/Start", "begin", "()V", false);
+        code.visitMethodInsn(INVOKESTATIC, "Owner", "unrelated", "()I", false);
+        code.visitInsn(POP);
+        code.visitVarInsn(ILOAD, 0);
+        code.visitInsn(ICONST_2);
+        if (compiled) code.visitLdcInsn(new Handle(H_INVOKESTATIC, "Owner", "helper", "()I", false));
+        code.visitMethodInsn(INVOKESTATIC, compiled ? "axial/runtime/Library" : "Library", "load",
+            compiled ? "(IILjava/lang/invoke/MethodHandle;)I" : "(II)I", false);
+        code.visitInsn(IRETURN);
+        code.visitMaxs(compiled ? 3 : 2, 1);
+        return node;
+    }
+
+    private static List<String> calls(MethodNode method) {
+        return Arrays.stream(method.instructions.toArray()).filter(MethodInsnNode.class::isInstance)
+            .map(call -> ((MethodInsnNode) call).owner + "." + ((MethodInsnNode) call).name).toList();
+    }
+
+    private static void moved() {
+        var hook = new MethodInsnNode(INVOKESTATIC, "Mod", "hook", "()V", false);
+        String start = "axial/runtime/Start.begin", load = "axial/runtime/Library.load";
+        // Real instructions: call unrelated, pop, iload 0, iconst 2, call load, return.
+        for (int at : new int[]{0, 1, 2, 5}) {
+            var live = caller(false);
+            var code = live.methods.get(3).instructions;
+            code.insertBefore(code.get(at), hook.clone(null));
+            change(live, 2, ICONST_2);
+            assert Members.merge(live, caller(false), caller(true), CALL) == null : at;
+            var expected = new ArrayList<>(List.of(start, "Owner.unrelated", load));
+            expected.add(at == 0 ? 1 : at == 5 ? 3 : 2, "Mod.hook");
+            assert calls(live.methods.get(3)).equals(expected) : calls(live.methods.get(3));
+            assert live.methods.get(3).maxStack >= 3;
+        }
+        var conflicts = new ArrayList<java.util.function.Consumer<MethodNode>>();
+        // Redirect, remove, change an argument, wrap an argument, change a variable that it reads.
+        conflicts.add(m -> ((MethodInsnNode) m.instructions.get(4)).owner = "Mod");
+        conflicts.add(m -> m.instructions.set(m.instructions.get(4), new InsnNode(IADD)));
+        conflicts.add(m -> m.instructions.set(m.instructions.get(3), new InsnNode(ICONST_3)));
+        conflicts.add(m -> m.instructions.insertBefore(m.instructions.get(4), new MethodInsnNode(INVOKESTATIC, "Mod", "limit", "(I)I", false)));
+        conflicts.add(m -> {
+            m.instructions.insert(new VarInsnNode(ISTORE, 0));
+            m.instructions.insert(new InsnNode(ICONST_1));
+        });
+        // The same call twice leaves no unique place. A handler range must not split the replaced code.
+        conflicts.add(m -> {
+            var first = m.instructions.get(2);
+            for (var node : new AbstractInsnNode[]{new VarInsnNode(ILOAD, 0), new InsnNode(ICONST_2), m.instructions.get(4).clone(null), new InsnNode(POP)})
+                m.instructions.insertBefore(first, node);
+        });
+        conflicts.add(m -> {
+            var from = new LabelNode();
+            var handler = new LabelNode();
+            m.instructions.insertBefore(m.instructions.get(4), from);
+            m.instructions.add(handler);
+            m.instructions.add(new InsnNode(ATHROW));
+            m.tryCatchBlocks.add(new TryCatchBlockNode(from, handler, handler, null));
+        });
+        for (var conflict : conflicts) {
+            var live = caller(false);
+            conflict.accept(live.methods.get(3));
+            var before = live.methods.get(3).instructions.toArray();
+            assert "modified-call:load".equals(Members.merge(live, caller(false), caller(true), CALL)) : conflicts.indexOf(conflict);
+            assert Arrays.equals(before, live.methods.get(3).instructions.toArray());
+        }
+        // New code refers to the helper method, so that one must be the original.
+        var live = caller(false);
+        change(live, 1, ICONST_1);
+        assert "modified-method:helper".equals(Members.merge(live, caller(false), caller(true), CALL));
+    }
+
     public static void run() throws Exception {
+        moved();
         conflicts();
         headers();
         sharedInputs();
@@ -198,7 +275,7 @@ public final class TestMembers {
         live.fields.get(0).access = ACC_PUBLIC;
         live.methods.get(0).access = ACC_PUBLIC | ACC_STATIC;
         change(live, 2, ICONST_2);
-        assert Members.merge(live, owner(), candidate) == null;
+        assert Members.merge(live, owner(), candidate, Map.of()) == null;
         assert live.fields.size() == 2 && live.fields.get(0).access == ACC_PUBLIC;
         assert live.methods.get(0).access == (ACC_PUBLIC | ACC_STATIC);
         assert live.methods.get(0).instructions.getFirst().getOpcode() == ICONST_1;
@@ -209,7 +286,7 @@ public final class TestMembers {
             if (conflict == 2) disputed.fields.get(0).desc = "J";
             if (conflict == 3) disputed.visitField(ACC_PRIVATE, "axial$test", "I", null, null);
             var original = disputed.methods.get(0).instructions;
-            assert Members.merge(disputed, owner(), candidate) != null;
+            assert Members.merge(disputed, owner(), candidate, Map.of()) != null;
             assert disputed.methods.get(0).instructions == original;
             assert disputed.fields.size() == (conflict == 3 ? 2 : 1);
         }

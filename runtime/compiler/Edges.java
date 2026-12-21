@@ -21,35 +21,43 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static final String MEMORY = "org/lwjgl/system/MemoryUtil";
     private static final String DEVICE = "org/lwjgl/openal/ALC10";
 
-    static final Pass LAZY_DFU = new Edges("lazy_dfu", ONE, Edges::fixers,
+    static final Pass LAZY_DFU = movable("lazy_dfu", ONE, Edges::fixers,
         (site, e) -> e.wrap(site.points().get(0), "Fixers", "build"));
 
-    static final Pass ARCHIVE_INDEX = new Edges("archive_index", EACH, Edges::archives,
+    static final Pass ARCHIVE_INDEX = movable("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
 
     /** A launcher keeps the listing for the next start. The helper needs the class whose archive it may index. */
-    static final Pass PACK_LISTING = new Edges("preparation_cache", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
+    static final Pass PACK_LISTING = movable("preparation_cache", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
         new LdcInsnNode(Type.getObjectType(site.owner())),
         Edit.helper("PackIndex", "find", LIST.replace(")", "Ljava/lang/Class;)"))));
 
-    static final Pass TEXTURE_IO = new Edges("texture_io", EACH, Edges::images,
+    static final Pass TEXTURE_IO = movable("texture_io", EACH, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
 
     /** Symbols: the immutable shader source and the allocator that owns every returned buffer. */
-    static final Pass SHADER_STAGES = new Edges("shader_stages", ONE, Edges::stages, (site, e) -> e.wrap(site.points().get(0), "Shaders", "compile",
+    static final Pass SHADER_STAGES = movable("shader_stages", ONE, Edges::stages, (site, e) -> e.wrap(site.points().get(0), "Shaders", "compile",
         Type.getObjectType(site.symbols().get(0).owner()), Edit.handle(e.call(site.symbols().get(1)))));
 
     static final Pass CUTOUT_COVERAGE = new Edges("cutout_coverage", ONE, Edges::coverage, (site, e) -> e.link(site.template()));
 
-    static final Pass MIPMAP_GAMMA = new Edges("mipmap_gamma", ONE, Edges::channels,
+    static final Pass MIPMAP_GAMMA = movable("mipmap_gamma", ONE, Edges::channels,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Gamma")));
 
-    static final Pass AUDIO_INIT = new Edges("audio_init", ONE, Edges::devices, (site, e) -> {
+    static final Pass AUDIO_INIT = movable("audio_init", ONE, Edges::devices, (site, e) -> {
         var open = site.points().get(1);
         e.after(site.points().get(0), new LdcInsnNode(Edit.handle((MethodInsnNode) open.at())),
             Edit.helper("Audio", "prepare", "(" + Edit.HANDLE + ")V"));
         e.wrap(open, "Audio", "open");
     });
+
+    /** An edit that depends on nothing but the instructions at its points and their operands. */
+    static Pass movable(String id, Cardinality expects, Function<Program, List<Site>> matcher, BiConsumer<Site, Edit> rewriter) {
+        return new Edges(id, expects, matcher, (site, e) -> {
+            rewriter.accept(site, e);
+            e.movable(site.points());
+        });
+    }
 
     @Override public List<Site> match(Program p) { return matcher.apply(p); }
     @Override public void rewrite(Site site, Edit e) { rewriter.accept(site, e); }

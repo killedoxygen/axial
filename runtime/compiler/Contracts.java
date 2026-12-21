@@ -21,7 +21,7 @@ final class Contracts {
                     String parent, List<String> interfaces, Map<String, Member> members) {}
     record Capability(String id, List<String> requires, String adapter, Set<String> ownedClasses,
                       Set<String> dependencyClasses, Map<String, Boundary> conflictContracts,
-                      String status, Refusal refusalReason) {}
+                      Map<String, Map<String, List<Edit.Span>>> movable, String status, Refusal refusalReason) {}
 
     final Program program;
     final Map<String, Boundary> boundaries = new TreeMap<>();
@@ -69,7 +69,9 @@ final class Contracts {
     Capability result(String id, List<String> requires, String adapter, Refusal refusal) {
         var dependencies = new TreeSet<>(boundaries.keySet());
         dependencies.removeAll(edits.keySet());
-        return new Capability(id, requires, adapter, new TreeSet<>(edits.keySet()), dependencies, boundaries,
+        var movable = new TreeMap<String, Map<String, List<Edit.Span>>>();
+        if (refusal == null) edits.forEach((owner, edit) -> movable.put(owner, edit.spans()));
+        return new Capability(id, requires, adapter, new TreeSet<>(edits.keySet()), dependencies, boundaries, movable,
             refusal == null ? "resolved" : "refused", refusal);
     }
 }

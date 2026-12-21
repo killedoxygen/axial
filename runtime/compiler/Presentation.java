@@ -24,7 +24,7 @@ final class Presentation {
         e.after(site.points().get(1), armed.toArray(AbstractInsnNode[]::new));
     });
 
-    static final Pass TITLE = new Edges("initial_title", ONE, p -> {
+    static final Pass TITLE = Edges.movable("initial_title", ONE, p -> {
         var scales = new ArrayList<Pass.Site>();
         for (String type : p.facts().literal("menu.singleplayer")) for (var scale : scales(p, type))
             if (p.flow(scale).definition(elapsed(p.flow(scale), scale.at()), 0).getOpcode() == LSUB)

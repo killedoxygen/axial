@@ -20,9 +20,11 @@ record Reload(Program.Point start, Names.Symbol run, Names.Symbol done) {
         for (var node : run.instructions) if (node.getOpcode() == ARETURN) points.add(new Program.Point(reload.run.owner(), run, node));
         return List.of(new Pass.Site(reload.run.owner(), points, List.of(reload.done)));
     }, (site, e) -> {
-        e.before(site.points().get(0), Edit.helper("Preparation", "start", "()V"));
-        for (var end : site.points().subList(1, site.points().size()))
+        var ends = site.points().subList(1, site.points().size());
+        e.enter(site.points().get(0), Edit.helper("Preparation", "start", "()V"));
+        for (var end : ends)
             e.before(end, new InsnNode(DUP), e.call(site.symbols().get(0)), Edit.helper("Preparation", "finishWith", "(" + FUTURE + ")V"));
+        e.movable(ends);
     });
 
     static Reload find(Program p) { return p.role(Reload.class, Reload::match); }

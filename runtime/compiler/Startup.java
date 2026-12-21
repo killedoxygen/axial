@@ -15,13 +15,14 @@ final class Startup {
 
     static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
         new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
-        (site, e) -> e.before(site.points().get(0), Edit.helper("Startup", "begin", "()V")));
+        (site, e) -> e.enter(site.points().get(0), Edit.helper("Startup", "begin", "()V")));
 
     /** Shape caches only live while the registries start. */
-    static final Pass REGISTRIES = new Edges("registries", EACH, Startup::registries,
+    static final Pass REGISTRIES = Edges.movable("registries", EACH, Startup::registries,
         (site, e) -> site.points().forEach(point -> e.wrap(point, "Geometry", "bootstrap")));
 
-    static final Pass LIBRARIES = new Edges("libraries", ONE, Startup::libraries, (site, e) -> {
+    /** The proof covers the installed classes. Under a loader both helpers only repeat the original order, so they can move. */
+    static final Pass LIBRARIES = Edges.movable("libraries", ONE, Startup::libraries, (site, e) -> {
         var symbols = site.symbols();
         var load = site.points().get(0);
         e.wrap(load, "Startup", "load", names(symbols.subList(2, symbols.size())), names(symbols.subList(0, 2)));

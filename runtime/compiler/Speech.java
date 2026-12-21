@@ -23,6 +23,7 @@ final class Speech {
             if (site.symbols().isEmpty()) e.replace(device, Edit.helper("Speech", "create", "()" + VOICE));
             else e.replace(device, e.handle(site.symbols().get(0)), e.get(site.symbols().get(1)),
                 Edit.helper("Speech", "create", "(" + Edit.HANDLE + OBJECT + ")" + VOICE));
+            e.movable(List.of(device));
             if (site.points().size() == 1) return;
             var query = site.points().get(1);
             for (var read : site.points().subList(2, site.points().size())) e.before(query, read.at().clone(null));
