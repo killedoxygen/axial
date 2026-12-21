@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the compiler before the current pin. [M8.4](#added-in-the-third-stage-m84) covers offline verification of this pin. [M8.5](#m85-managed-play) covers live launches, resource readback and traversal on the same Mac. **Gameplay qualification remains open.** The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** The current pin passed the [M8.6 offline checks](#offline-checks-for-m86). [Managed Play](#m86-managed-play) measured startup and survival on one Apple Silicon Mac. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used the previous compiler. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#added-in-the-third-stage-m84) passed the catalog offline. [Live checks](#m85-managed-play) cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#offline-checks-for-m86) passed the catalog offline. [Live checks](#m86-managed-play) cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
 
 ### M2 verification scope
 
@@ -531,7 +531,7 @@ The host monitor flagged 24 of 43 pairs, mainly during Spotlight activity. The 1
 
 #### M8.6 launcher changes
 
-Managed vanilla launches use the same verified metadata collection threshold with optimization off and on. The host needs 2 GiB available and 2 GiB of capacity beyond reserved heaps. The launcher no longer offers the cross-launch socket or stores reload data alongside downloads. The current client supports an absent ticket. Removing its optional reader and measuring live memory, startup and survival remain separate checks.
+Managed vanilla launches use the same verified metadata collection threshold with optimization off and on. The host needs 2 GiB available and 2 GiB of capacity beyond reserved heaps. The launcher and client no longer exchange reload data over a socket. Sharing ends with the process.
 
 #### Remaining gaps
 
@@ -588,6 +588,60 @@ The 31 releases from 1.19 to 26.4.1 set the window icon or the window menu throu
 A native check compared the original order with the moved one on GLFW 3.3.1, 3.3.3 and 3.4.1 (1.19, 1.20.1, 1.21.1, 1.21.11, 26.1) and SDL 3.4.3 (26.3, 26.4.1). It opened a hidden window and repeated the game's icon or menu messages. The icon, menu items, activation policy, exception handler, number of loaded copies and error output were identical. That also held when the window opened at once and when the library could not be extracted. The console was locked, so nobody saw these windows. Apple's Main Thread Checker was not available.
 
 A client that uses the library only for fullscreen (1.17–1.18.2) keeps its order, and so does every modded profile.
+
+#### M8.6 Managed Play
+
+**Faster entry, gameplay still on hold.** On 21 December 2026 a release API with a test driver exercised compiler `8ad2fe0f` in isolated offline instances on one Apple Silicon Mac. Play starts at the API request. These measurements exclude the frontend and downloads. Off uses the original game. On uses the compiler. Each arrow compares medians in milliseconds.
+
+##### Warm menus
+
+After preparation and priming, On reached Options sooner in all 84 pairs. The table excludes eight pairs with concurrent CPU activity. On 26.4.1 nine of ten launches reached Options in under three seconds. The median passed, but the nearest-rank p95 of **3,088 ms** missed the target. Reload measures the initial completion callback or synchronous return. Options includes presentation and handling the driver's click.
+
+| Profile | Pairs | Play to reload | Play to Options |
+|---|---:|---:|---:|
+| 26.4.1 | 10 | 4607.5 → 2642 | 6828.5 → 2952.5 |
+| 1.21.11 | 3 | 4314 → 2562 | 6394 → 2819 |
+| 1.21.4 | 3 | 3664 → 2245 | 5727 → 2508 |
+| 1.21.1 | 5 | 3693 → 2171 | 5789 → 2434 |
+| 1.20.4 | 3 | 3794 → 2253 | 5877 → 2518 |
+| 1.19.4 | 3 | 3426 → 2058 | 5507 → 2321 |
+| 1.18.2 | 3 | 19243 → 2402 | 21547 → 2662 |
+| 1.17.1 | 3 | 16253 → 2392 | 18487 → 2655 |
+| 1.16.5 | 3 | 19446 → 2041 | 21617 → 2316 |
+| 1.14.4 | 3 | 14106 → 1789 | 16195 → 2048 |
+| 1.13.2 | 3 | 4254 → 860 | 10034 → 1885 |
+| 1.12.2 | 5 | 2560 → 1844 | 6834 → 3684 |
+| 1.8.9 | 5 | 2229 → 1337 | 4634 → 2949 |
+| 1.7.10 | 3 | 1464 → 1177 | 2515 → 1715 |
+| Fabric 13 | 5 | 5093 → 4364 | 7187 → 4635 |
+| Fabric 17 | 3 | 4948 → 4951 | 7051 → 5224 |
+| NeoForge 12 | 5 | 5857 → 5028 | 7933 → 5307 |
+| NeoForge 16 | 5 | 6138 → 6049 | 8217 → 6326 |
+| Forge 5 | 3 | 5497 → 5569 | 7570 → 5874 |
+
+Fabric 17 and Forge 5 reached Options earlier despite slower reloads. Click to Options rose by 1–2 ms on 1.21.1 and both Fabric profiles. The legacy driver lacks an equivalent click timestamp. Against historical M8.5 runs, optimized reload fell by 542 ms on 1.8.9 and 322 ms on 1.12.2. These separate series cannot isolate the effect of transition rows or removal of the socket.
+
+The five profiles from 1.13.2 through 1.18.2 include the move from Intel emulation to ARM64. Stock Intel Java reopened all five saves. On 1.17.1 the first stock launch exited normally but optional preparation failed once for an unknown reason. It succeeded on the next launch. An earlier 26.4.1 stock launch lacked a usage sample and was excluded. All five packs passed stock reopen. Installed version files and mod identities matched before and after the checks.
+
+A separate 26.4.1 trace placed 264 ms of crash report preparation inside the 409 ms startup load and 108 ms of Objective-C initialization inside the 486 ms registry bootstrap, on separate workers. On 1.21.1 and 26.4.1 AppKit reported matching Dock icon bytes and Window menu actions, successful hide and restore, and clean exit. The console was locked. Visual review remains open.
+
+##### Survival
+
+On reached the active player probe sooner in all **63 ordinary pairs**. Each run used a clone of a non-flat world, 62 seconds of traversal at a 60 FPS cap, pause, resume, save and quit. Stock reopened an optimized save on every profile. Travel distances varied. The constrained profile exposes two CPUs and a 1.5 GiB heap on the same Mac.
+
+The table includes **all attempts**. Clean counts exclude a pair if another process met the CPU interference rule. Frame and tick columns count gaps over 33.33 ms across runs. Repeated Spotlight activity limited the clean sample. After 1.21.1, the target changed from eight clean pairs to six with a maximum of twelve attempts. These samples cannot close the 20-pair release gate.
+
+| Profile | Clean / all | Play to player | Peak RSS MiB | Frames | Server ticks |
+|---|---:|---:|---:|---:|---:|
+| 1.21.1 | 8 / 15 | 6211 → 3798 | 1675 → 1645 | 46 → 29 | 11 → 17 |
+| 26.4.1 | 3 / 12 | 8355.5 → 4386.5 | 1521 → 1461 | 21 → 19 | 23 → 30 |
+| 26.4.1 constrained | 5 / 12 | 8886 → 5771.5 | 1366 → 1197 | 1 → 3 | 1 → 2 |
+| Fabric 13 | 6 / 12 | 7714 → 6497 | 1788 → 1724 | 17 → 36 | 21 → 10 |
+| NeoForge 12 | 1 / 12 | 8447 → 7763.5 | 1852 → 1762 | 17 → 34 | 30 → 26 |
+
+- **Memory.** Both arms used a 64 MiB metadata threshold on vanilla Java 21 and 128 MiB on Java 25. Loaders kept their defaults. In the eight clean 1.21.1 pairs, median peak RSS fell from 1669 to 1662 MiB and peak observed G1 capacity from 841 to 835 MiB. Neither triggered the Java 21 sensitivity test. The one-sided 95% upper bound still allows a 32 MiB RSS increase.
+- **Gameplay.** The clean 1.21.1 and 26.4.1 pairs also had more long server ticks. Constrained 26.4.1 had an 83 ms optimized frame gap where stock had none over 50 ms. Fabric had more long frames in every clean pair, five in total Off and 21 On. NeoForge had three server ticks over 50 ms On and zero Off across all attempts.
+- **Diagnostics.** Of 55 separate triples, 42 matched JVM age at entry within 150 ms. Four on 1.21.1 and two on Fabric also passed the CPU check. Neither 26.4.1 profile had a clean match. NeoForge entered 294–652 ms early in all eight held runs. Across the six matched full-host 26.4.1 triples, early frame p99 remained higher after the hold when aligned to server ticks 30–189. These controls cannot establish the cause or override the ordinary results.
 
 ## Release gates
 
