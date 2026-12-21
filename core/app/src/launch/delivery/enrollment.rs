@@ -95,6 +95,15 @@ impl Build {
         let game = instance.minecraft_version.as_str();
         let backend = match (instance.loader_key.as_str(), version.main_class.as_str()) {
             ("vanilla", "net.minecraft.client.main.Main") if version.id == game => Backend::Vanilla,
+            ("vanilla", "net.minecraft.launchwrapper.Launch")
+                if version.id == game
+                    && version.downloads.client_mappings.is_none()
+                    && version.libraries.iter().any(|library| {
+                        library.name.starts_with("net.minecraft:launchwrapper:")
+                    }) =>
+            {
+                Backend::Vanilla
+            }
             ("fabric", "net.fabricmc.loader.impl.launch.knot.KnotClient") => Backend::Fabric,
             ("quilt", "org.quiltmc.loader.impl.launch.knot.KnotClient") => Backend::Quilt,
             ("neoforge", "cpw.mods.bootstraplauncher.BootstrapLauncher") => Backend::Neoforge,

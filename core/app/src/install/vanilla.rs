@@ -755,7 +755,15 @@ pub(super) async fn prepare_natives(
                 return Ok(NativePreparation::Skipped);
             }
             let key = native_key(selected);
-            let lock = retention.as_ref().map(|owner| owner.preparation(key));
+            // A missing JNA binary falls back to the same mandatory classifiers
+            // as an ordinary launch. Serialize both publishers of that tree.
+            let (required, dispatch) = split_sources(selected);
+            let base = if dispatch.is_some() && !required.is_empty() {
+                native_key(required)
+            } else {
+                key
+            };
+            let lock = retention.as_ref().map(|owner| owner.preparation(base));
             let _preparing = match &lock {
                 Some(lock) if warming => match lock.try_lock() {
                     Ok(guard) => Some(guard),
@@ -782,13 +790,14 @@ pub(super) async fn prepare_natives(
             else {
                 return Ok(NativePreparation::Skipped);
             };
-            let key = if extraction.paths.jna {
-                key
-            } else {
-                native_key(split_sources(selected).0)
-            };
+            let published = if extraction.paths.jna { key } else { base };
+            if published != key
+                && let Some(tree) = retention.as_ref().and_then(|owner| owner.reuse(&published))
+            {
+                return Ok(NativePreparation::Ready(tree, retention));
+            }
             let reservation = retention.as_ref().and_then(|owner| {
-                owner.reserve_for(key, native_entry_bytes(&extraction, &root), warming)
+                owner.reserve_for(published, native_entry_bytes(&extraction, &root), warming)
             });
             if warming
                 && (reservation.is_none() || work.activity().count > 0 || work.under_pressure())
@@ -1615,9 +1624,15 @@ mod tests {
                 std::env::consts::DLL_SUFFIX
             ),
         );
+        add("net.java.dev.jna:jna:3.4.0", "other-platform/dispatch");
+        let mut missing = version.clone();
+        missing
+            .libraries
+            .retain(|lib| lib.name != "net.java.dev.jna:jna:5.16.0");
+        version.libraries.pop();
         let version = Arc::new(version);
-        let prepare = async || {
-            let inputs = NativeInputs::select(None, &version, &env, &Arc::default());
+        let prepare = async |version: &Arc<VersionJson>| {
+            let inputs = NativeInputs::select(None, version, &env, &Arc::default());
             prepare_natives(
                 &fixture.authority,
                 fixture.root.path(),
@@ -1629,28 +1644,32 @@ mod tests {
             .unwrap()
             .unwrap()
         };
-        let first = prepare().await;
+        let first = prepare(&version).await;
         let path = first.path().to_owned();
         let direct = first.paths().jna
             && first.paths().lwjgl
             && std::fs::read(path.join(entry.rsplit('/').next().unwrap())).unwrap() == b"payload";
         first.settle().unwrap();
-        let next = prepare().await;
+        let next = prepare(&version).await;
         let reused = next.path() == path;
         let changed = std::fs::write(&jna, b"changed").is_ok();
         let valid = next.revalidate().is_ok();
         next.settle().unwrap();
         let stock = fixture.prepare(&version).await;
         let ordinary = !stock.paths().jna && stock.paths().lwjgl && stock.path() != path;
+        let ordinary_path = stock.path().to_owned();
         stock.settle().unwrap();
+        let fallback = prepare(&Arc::new(missing)).await;
+        let shared = !fallback.paths().jna && fallback.path() == ordinary_path;
+        fallback.settle().unwrap();
         if changed {
-            let fallback = prepare().await;
-            let skipped = !fallback.paths().jna;
+            let fallback = prepare(&version).await;
+            let skipped = !fallback.paths().jna && fallback.path() == ordinary_path;
             fallback.settle().unwrap();
             assert!(skipped);
         }
         fixture.retention.settle_idle().unwrap();
-        assert!(direct && reused && ordinary && valid != changed);
+        assert!(direct && reused && ordinary && shared && valid != changed);
     }
 
     #[tokio::test]
