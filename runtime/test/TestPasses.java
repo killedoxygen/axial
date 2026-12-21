@@ -197,6 +197,15 @@ final class TestPasses {
         }
     }
 
+    /** Older clients load no native library before the fixers. */
+    public static class Early {
+        public static void main(String[] args) {
+            Schemas.optimize(Kinds.ALL);
+            Reports.preload();
+            Registries.start();
+        }
+    }
+
     private static final Map<Class<?>, String> LIBRARY = Map.ofEntries(Map.entry(Voice.class, "com/mojang/text2speech/Narrator"),
         Map.entry(Engine.class, "com/mojang/text2speech/Engine"), Map.entry(Rules.class, "com/mojang/datafixers/DataFixerBuilder"),
         Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
@@ -241,13 +250,13 @@ final class TestPasses {
         final Map<String, byte[]> classes = new HashMap<>();
         final Map<String, Contracts.Capability> plans = new HashMap<>();
 
-        Client(Path root, Class<?> speaker, String... duplicates) throws Exception { this(root, speaker, Sound.class, duplicates); }
+        Client(Path root, Class<?> speaker, String... duplicates) throws Exception { this(root, Main.class, speaker, Sound.class, duplicates); }
 
-        Client(Path root, Class<?> speaker, Class<?> sound, String... duplicates) throws Exception {
+        Client(Path root, Class<?> main, Class<?> speaker, Class<?> sound, String... duplicates) throws Exception {
             super(ClassLoader.getPlatformClassLoader());
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
-            game.put(Startup.MAIN, type(Main.class, Startup.MAIN));
+            game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Data.class, Kinds.class, Natives.class, Schemas.class,
                     Reports.class, Registries.class, Icon.class, Frame.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
@@ -320,7 +329,7 @@ final class TestPasses {
 
     // The setting decides. A prepared device that it does not name closes before the other one opens.
     private static void devices(Path root, String setting) throws Exception {
-        var client = new Client(root, Speaker.class, NamedSound.class);
+        var client = new Client(root, Main.class, Speaker.class, NamedSound.class);
         assert client.refusal("audio_init") == null;
         var type = client.loadClass("game.Sound");
         type.getField("setting").set(null, setting);
@@ -362,21 +371,23 @@ final class TestPasses {
         assert (boolean) type.getMethod("matches", File.class, String.class).invoke(null, new File("x/../name"), "name");
     }
 
-    /** A loader that serves the classes of the proof, or changed ones. */
+    /** A loader that serves the classes of every proof, or changed ones. */
     private static Client loader(Client client, boolean unchanged) throws Exception {
         var expect = client.loadClass("axial.runtime.Startup").getMethod("expect", String.class, Callable.class);
-        expect.invoke(null, "window_bridge", (Callable<Boolean>) () -> unchanged);
+        for (String proof : List.of("window_bridge", "libraries", "crash_report"))
+            expect.invoke(null, proof, (Callable<Boolean>) () -> unchanged);
         return client;
     }
 
     // The game loads its library on the entry thread. Initializers only leave it when every class is the one that the proof read.
-    private static void startup(Client client, boolean proven) throws Exception {
+    private static void startup(Client client, boolean later, boolean proven) throws Exception {
         proven &= Runtime.getRuntime().availableProcessors() > 1;
         var entry = Thread.currentThread();
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
-        assert client.loadClass("game.Natives").getField("loaded").get(null) == entry;
-        assert client.loadClass("game.Schemas").getField("started").get(null) == entry;
-        assert client.loadClass("game.Reports").getField("written").get(null).equals(List.of(entry));
+        assert client.loadClass("game.Natives").getField("loaded").get(null) == (later ? entry : null);
+        assert (client.loadClass("game.Schemas").getField("started").get(null) == entry) == !(proven && later);
+        var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
+        assert written.size() == 1 && (written.get(0) == entry) == !proven;
         assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
         var messages = (List<?>) client.loadClass("ca.weblite.objc.Runtime").getField("INSTANCE").get(null);
         var show = client.loadClass("game.Icon").getMethod("show", boolean.class);
@@ -404,8 +415,9 @@ final class TestPasses {
             "/axial/runtime/Presentation.class").readAllBytes());
         fixers(client);
         audio(client);
-        startup(client, false);
-        for (boolean unchanged : new boolean[]{false, true}) startup(loader(new Client(root, Speaker.class), unchanged), unchanged);
+        startup(client, true, false);
+        for (var main : List.of(Main.class, Early.class)) for (boolean unchanged : new boolean[]{false, true})
+            startup(loader(new Client(root, main, Speaker.class, Sound.class), unchanged), main == Main.class, unchanged);
         icons(client);
         files(client);
         devices(root, null);

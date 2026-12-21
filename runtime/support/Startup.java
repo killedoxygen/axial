@@ -99,20 +99,20 @@ public final class Startup {
     }
 
     /** Run some initializers beside the original call. Those that both sides need come first. */
-    public static void load(String shared, String types, MethodHandle original) throws Throwable {
-        load(shared, types, null, original);
+    public static void load(Class<?> game, String proof, String shared, String types, MethodHandle original) throws Throwable {
+        load(game, proof, shared, types, null, original);
     }
 
     /** The report shares nothing with either side, so it gets a thread of its own. Both end before the game goes on. */
-    public static void load(String shared, String types, MethodHandle report, MethodHandle original) throws Throwable {
-        if (!stock() || Runtime.getRuntime().availableProcessors() < 2) {
+    public static void load(Class<?> game, String proof, String shared, String types, MethodHandle report, MethodHandle original) throws Throwable {
+        if (!proven(proof)) {
             original.invokeExact();
             return;
         }
-        Worker fixers = new Worker("Prepare data fixers", Startup.class, types, null);
-        Worker reports = report == null ? null : new Worker("Prepare crash reports", null, null, report);
+        Worker fixers = new Worker("Prepare data fixers", game, types, null);
+        Worker reports = report == null ? null : new Worker("Prepare crash reports", game, null, report);
         try {
-            initialize(Startup.class, shared);
+            initialize(game, shared);
             fixers.start();
             if (reports != null) reports.start();
         } catch (LinkageError failed) {
@@ -125,6 +125,24 @@ public final class Startup {
             join(reports);
         }
         prepared.set(new Worker[]{fixers, reports});
+    }
+
+    /** Run the report beside the initializers that the game needs next. Their error still comes before any error of the report. */
+    public static void fixers(Class<?> game, String proof, String shared, String types, MethodHandle report) throws Throwable {
+        if (!proven(proof)) return;
+        Worker reports = new Worker("Prepare crash reports", game, null, report);
+        initialize(game, shared);
+        try {
+            reports.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) {
+            return;
+        }
+        try {
+            initialize(game, types);
+        } finally {
+            join(reports);
+        }
+        prepared.set(new Worker[]{null, reports});
     }
 
     private static Worker bridge;
