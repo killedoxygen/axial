@@ -65,6 +65,9 @@ impl<'a> Exchange<'a> {
     }
 
     async fn transfer(self) -> std::io::Result<()> {
+        // The JVM is starting. Queue the bounded read now, but disclose
+        // nothing until the child presents its ticket.
+        let snapshot = self.store.load(self.key);
         let (mut socket, _) = self.listener.accept().await?;
         drop(self.listener);
         let mut ticket = vec![0; self.ticket.len()];
@@ -72,7 +75,7 @@ impl<'a> Exchange<'a> {
         if ticket != self.ticket.as_bytes() {
             return Ok(());
         }
-        let data = match self.store.load(self.key) {
+        let data = match snapshot {
             Some(rx) => rx.await.unwrap_or_default(),
             None => Vec::new(),
         };
@@ -121,7 +124,12 @@ mod tests {
                     .unwrap()
                     .unwrap(),
             };
-            let (result, observed) = tokio::join!(exchange.transfer(), async {
+            let (result, observed) = tokio::join!(biased; exchange.transfer(), async {
+                if case == "complete" {
+                    // This write follows the start of the exchange but
+                    // precedes the connection. The queued read must win.
+                    store.publish(key, b"later".to_vec());
+                }
                 let mut stream = TcpStream::connect(address).await.unwrap();
                 if case == "wrong ticket" {
                     stream.write_all(b"denied").await.unwrap();
