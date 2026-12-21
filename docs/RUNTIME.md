@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** The current pin passed the [M8.7 offline checks](#offline-checks-for-m87) and has not run a full game. [Managed Play](#m86-managed-play) measured the previous compiler on one Apple Silicon Mac. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used an older one. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** The current pin passed the [M8.7 offline checks](#offline-checks-for-m87) and reached Options sooner in all 33 clean [managed Play pairs](#m87-managed-play) on one Apple Silicon Mac. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used an older compiler. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#offline-checks-for-m87) passed the catalog offline. [Live checks](#m86-managed-play) of the previous one cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Compiler `8f0381b0`](#offline-checks-for-m87) passed the catalog offline. [M8.7](#m87-managed-play) covers five launch and five traversal profiles. The wider [M8.6 launch matrix](#m86-managed-play) used the previous pin. Resolve the frame, tick and memory differences before qualifying gameplay.
 
 ### M2 verification scope
 
@@ -645,7 +645,7 @@ The table includes **all attempts**. Clean counts exclude a pair if another proc
 
 #### M8.7 startup under loaders
 
-Compiler `8f0381b0` lets a loader use the startup overlaps that were limited to vanilla. Full games have not run on it. The times below end at the client constructor, before a window opens.
+Compiler `8f0381b0` lets a loader use the startup overlaps that were limited to vanilla. The headless times below end at the client constructor, before a window opens. [Managed Play](#m87-managed-play) measures the full client.
 
 - **Proofs.** An overlap records every class whose code it read. The companion carries those names with one digest per proof. The guard refuses the proof when a Mixin, access widener, access transformer or refused group reaches one of them. A background thread then compares the bytes that the loader serves. Without a match the original order runs.
 - **Window bridge.** It now starts early on all four loaders when its proof holds. Forge and NeoForge run the registries on another thread, so the bridge starts on the entry thread before that handoff.
@@ -680,12 +680,45 @@ The loader rows use no mods. Entry point to client also fell in the longer loade
 - The compiler suite passed 99 checks on each of JDK 17 and 21.
 - Real loaders ran 12 test mods. A Mixin in the bridge or in the class that uses it kept the original bridge order. A Mixin in a fixer class, a report class or `Main`, or an access widener on a class of that proof, kept the original report order. A redirect and a MixinExtras wrap of the registry call left `Main` to the loader. A fixer class that throws gave the same trace with and without the companion.
 
+#### M8.7 managed Play
+
+The Mac ran compiler `8f0381b0` through the offline launcher API. Off and On shared the launcher, including early Java search. The driver timed Play through the first resource reload and through an unobscured Options screen after a title click. The latter includes fades. These comparisons measure the entire optimized path against stock. They cannot isolate gains over M8.6. Arrows mean Off → On and times are milliseconds.
+
+| Warm profile | Clean pairs / attempts | Reload median | Options median | Options p95 and max |
+|---|---:|---:|---:|---:|
+| 26.4.1 | 10 / 11 | 4626 → 2629.5 | 6826.5 → 2931.5 | 6975 → 3361 |
+| 1.21.1 | 5 / 5 | 3768 → 2191 | 5861 → 2452 | 5886 → 2527 |
+| Fabric 13 | 6 / 8 | 5265.5 → 4348.5 | 7366.5 → 4618.5 | 7453 → 4703 |
+| NeoForge 12 | 6 / 7 | 5832 → 4960.5 | 7907.5 → 5234.5 | 7994 → 5565 |
+| Forge 5 | 6 / 7 | 5573.5 → 5456 | 7653 → 5744.5 | 7957 → 5887 |
+
+Nearest-rank p95 equals the maximum at these sample sizes. Nine of ten clean optimized 26.4.1 runs finished below three seconds. The replacement pair after an API restart included a 577 ms pre-spawn interval, with 335 ms checking the installation and 136 ms preparing natives. Median Play to spawn was 144.5 → 161.5 ms. The early Java search took 33.5 → 34.5 ms alongside the installation check. Later Java discovery reported 0 ms in both arms. The first request on every profile used stock while preparation was pending.
+
+In separate Java Flight Recorder runs, the window bridge initialized on the main thread Off and on a worker On. The workers ran for 97, 94 and 114 ms on Fabric, NeoForge and Forge respectively. Worker time alone cannot establish wall time saved. An external phase probe failed before startup on stock Fabric. AppKit icon and Window menu captures matched on Fabric, NeoForge and 26.4.1, including hide and restore. Vanilla 1.21.1 overlapped the crash report and data fixers for about 180 ms. On 26.4.1 JNA finished before LWJGL began, OpenAL played on the default device and the narrator reported available. Only optimized vanilla received `NoHashChecks`. The 50 installation files and mod inventories held. Stock Forge reopened the optimized save.
+
+The [pre-spawn test](../core/app/src/launch/prepare.rs) accepted the verified native tree and refused a one-byte change of the same length before the launcher selected a runtime. Both bundled macOS executables contained exactly one copy of the pinned compiler. Both ordinary local builds omitted it.
+
+##### Survival with a common clock
+
+Each profile ran ten pairs of 62-second traversals on cloned non-flat terrain at a 60 FPS cap. The two-processor setting changes JVM ergonomics on this Mac. The host still has spare cores. Stock reopened the first optimized save from each profile. The clean set excludes pairs that overlapped another JVM, builds, filesystem searches or high CPU activity elsewhere. **No profile reached three clean pairs per order within the cap.** Keep the all-attempt results alongside the clean ones.
+
+The first server observation varied from tick 9 to 25. All 100 runs recovered tick 1 from the ring, separating the 29 join ticks from ticks 30–1229. Frame zero differed from the active-world marker by a median 66.5 ms. The corrected GC alignment uses the actual first frame. A separate raw uptime sample agreed within 1.37 ms in 98 runs. The first pair had only a later comparison within 4.7 ms. One 48 ms host sampling gap overlapped a 54.63 ms constrained optimized frame. The frame still counts.
+
+| Clean profile | Off first / On first | Play to active player | Sustained tick p99 | Early frame p99 | Peak RSS (MiB) | Frames over 33.33 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 1.21.1 | 2 / 2 | 6267 → 3826.5 | 15.66 → 11.49 | 25.45 → 27.07 | 1616 → 1647 | 11 → 4 |
+| 26.4.1 | 1 / 2 | 8197 → 4385 | 11.57 → 12.11 | 24.88 → 25.87 | 1516 → 1416 | 3 → 0 |
+| 26.4.1 ×2 | 3 / 2 | 8863 → 5668 | 11.73 → 11.89 | 23.49 → 22.52 | 1358 → 1223 | 0 → 1 |
+| Fabric 13 | 3 / 1 | 7675 → 6306.5 | 16.82 → 13.66 | 28.36 → 26.06 | 1800 → 1721 | 7 → 10 |
+| NeoForge 12 | 2 / 2 | 8347.5 → 7460.5 | 19.34 → 17.74 | 27.86 → 27.44 | 1832 → 1992 | 10 → 11 |
+
+Counts are totals. Other values are medians of per-run measurements. Early covers the first eight seconds. Across all 50 attempts, sustained ticks over 33.33 ms fell from 18 to 15 and those over 50 ms fell from two to zero. Join ticks over 50 ms fell from 39 to 30. Neither arm had a frame over 50 ms in the clean pairs. Each had two across all attempts.
+
 ##### Open points for M8.7
 
-- Startup, frames, ticks and memory need live runs. So do the packs, Windows, Linux and Intel Macs.
-- The signed delivery of 79 releases was not repeated.
-- The 26.4.1 p95 target of three seconds is open. The headless gain there is smaller than the 88 ms that M8.6 missed it by.
-- LWJGL still unpacks its own copy of the natives into the temporary folder.
+- **Frames.** Early frame p99 rose in eight of ten 26.4.1 attempts, a median paired increase of 1.41 ms. Frames over 33.33 ms rose 9 → 14 on that profile and 0 → 4 when constrained. Fabric had 21 → 22. Fabric's mean chunk-crossing peak rose by a paired median of 0.71 ms clean and fell 0.39 ms across all attempts.
+- **Memory.** The clean peak RSS increases on 1.21.1 and NeoForge reversed across all attempts. The two largest clean NeoForge increases coincided with G1 capacity growing by 516 and 356 MiB. The cause remains open.
+- **Coverage.** Repeat on a quiet host, real low-end hardware and the remaining platforms. The wider pack matrix, Quilt, signed delivery across 79 releases and resource readback were not repeated with this pin. LWJGL still unpacks natives into temporary storage.
 
 ## Release gates
 
