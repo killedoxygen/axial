@@ -2,7 +2,8 @@ package axial;
 
 import java.util.*;
 import java.util.function.*;
-import org.objectweb.asm.Type;
+import java.util.stream.Stream;
+import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
 import static axial.Pass.Cardinality.*;
@@ -19,7 +20,9 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static final String IMAGE = "javax/imageio/ImageIO", GL = "org/lwjgl/opengl/GL11";
     private static final String READ = "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;";
     private static final String MEMORY = "org/lwjgl/system/MemoryUtil";
-    private static final String DEVICE = "org/lwjgl/openal/ALC10";
+    private static final String DEVICE = "org/lwjgl/openal/ALC10", OPEN = "alcOpenDevice";
+    private static final String UNNAMED = "(Ljava/nio/ByteBuffer;)J", NAMED = "(Ljava/lang/CharSequence;)J";
+    private static final int DEFAULT_NAME = 0x1012;
 
     static final Pass LAZY_DFU = movable("lazy_dfu", ONE, Edges::fixers,
         (site, e) -> e.wrap(site.points().get(0), "Fixers", "build"));
@@ -35,6 +38,13 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass TEXTURE_IO = movable("texture_io", EACH, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
 
+    /** Files that the game finds beside its own classes, by a name that it puts together. */
+    static final Pass ASSET_LOOKUP = movable("asset_lookup", EACH, Edges::assets,
+        (site, e) -> site.points().forEach(point -> {
+            var call = (MethodInsnNode) point.at();
+            e.replace(point, Edit.helper("Assets", call.name, call.desc.replace("(", "(L" + call.owner + ";")));
+        }));
+
     /** Symbols: the immutable shader source and the allocator that owns every returned buffer. */
     static final Pass SHADER_STAGES = movable("shader_stages", ONE, Edges::stages, (site, e) -> e.wrap(site.points().get(0), "Shaders", "compile",
         Type.getObjectType(site.symbols().get(0).owner()), Edit.handle(e.call(site.symbols().get(1)))));
@@ -44,12 +54,23 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass MIPMAP_GAMMA = movable("mipmap_gamma", ONE, Edges::channels,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Gamma")));
 
-    static final Pass AUDIO_INIT = movable("audio_init", ONE, Edges::devices, (site, e) -> {
-        var open = site.points().get(1);
-        e.after(site.points().get(0), new LdcInsnNode(Edit.handle((MethodInsnNode) open.at())),
-            Edit.helper("Audio", "prepare", "(" + Edit.HANDLE + ")V"));
-        e.wrap(open, "Audio", "open");
+    /** Preparation follows the point that settles which device the first request selects. */
+    static final Pass AUDIO_INIT = movable("audio_init", EACH, Edges::devices, (site, e) -> {
+        for (var point : site.points()) {
+            var call = (MethodInsnNode) point.at();
+            var open = new LdcInsnNode(new Handle(H_INVOKESTATIC, DEVICE, OPEN, call.owner.equals(DEVICE) ? NAMED : UNNAMED, false));
+            var close = new LdcInsnNode(new Handle(H_INVOKESTATIC, DEVICE, "alcCloseDevice", "(J)Z", false));
+            if (call.name.equals(OPEN)) e.wrap(point, "Audio", "open");
+            else if (call.owner.equals(DEVICE)) e.after(point, new InsnNode(DUP), open, close,
+                Edit.helper("Audio", "prepare", "(Ljava/lang/String;" + Edit.HANDLE + Edit.HANDLE + ")V"));
+            else e.after(point, open, close, Edit.helper("Audio", "prepare", "(" + Edit.HANDLE + Edit.HANDLE + ")V"));
+        }
     });
+
+    /** A window on macOS has no icon of its own. Libraries that report this as an error would end the game. */
+    static final Pass WINDOW_ICON = movable("window_icon", EACH,
+        p -> grouped(p.facts().calls("org/lwjgl/glfw/GLFW", "glfwSetWindowIcon", "(JLorg/lwjgl/glfw/GLFWImage$Buffer;)V")),
+        (site, e) -> site.points().forEach(point -> e.wrap(point, "Window", "icon")));
 
     /** An edit that depends on nothing but the instructions at its points and their operands. */
     static Pass movable(String id, Cardinality expects, Function<Program, List<Site>> matcher, BiConsumer<Site, Edit> rewriter) {
@@ -89,11 +110,24 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     }
 
     // Later clients decode their textures natively and rarely need ImageIO. The oldest packs read their own icon
-    // in the class that already carries the archive edit.
+    // in a class that already carries the edit of its archive or its lookups.
     private static List<Site> images(Program p) {
         if (!p.facts().users("org/lwjgl/stb/STBImage", "stbi_load_from_memory").isEmpty()) return List.of();
-        var packs = p.facts().users(ZIP, "<init>");
+        var packs = new HashSet<>(p.facts().users(ZIP, "<init>"));
+        assets(p).forEach(site -> packs.add(site.owner()));
         return grouped(p.facts().calls(IMAGE, "read", READ).stream().filter(call -> !packs.contains(call.owner())).toList());
+    }
+
+    // Only the loader of Java 8 needs help. Some clients also check the path that it returns. The oldest ones keep
+    // their files in other places.
+    private static List<Site> assets(Program p) {
+        if (Stream.of("/assets/", "assets").allMatch(name -> p.facts().literal(name).isEmpty())) return List.of();
+        var lookups = Stream.concat(p.facts().calls("java/lang/Class", "getResource", "(Ljava/lang/String;)Ljava/net/URL;").stream(),
+            p.facts().calls("java/lang/Class", "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;").stream())
+            .filter(call -> !(p.flow(call).definition(call.at(), 1) instanceof LdcInsnNode));
+        var checks = p.facts().calls("java/io/File", "getCanonicalPath", "()Ljava/lang/String;").stream()
+            .filter(call -> (call.method().access & ACC_STATIC) != 0 && call.method().desc.equals("(Ljava/io/File;Ljava/lang/String;)Z"));
+        return grouped(Stream.concat(lookups, checks).filter(call -> p.code(call.owner()).version < V9).toList());
     }
 
     // The compiler returns a buffer that its caller frees. A record of texts answers every request the same way.
@@ -168,22 +202,34 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         return owners.entrySet().stream().map(entry -> new Site(entry.getKey(), entry.getValue(), List.of())).toList();
     }
 
-    // Only the null name always selects the same device. The library object must
-    // own its whole construction so that preparation starts exactly once per object.
+    // A request without a name always selects the same device. Later clients look up the name of the default
+    // device and ask for that one first, unless a setting names another.
     private static List<Site> devices(Program p) {
-        var sites = new ArrayList<Site>();
-        for (var open : p.facts().calls(DEVICE, "alcOpenDevice", "(Ljava/nio/ByteBuffer;)J")) {
-            var name = p.flow(open).definition(open.at(), 0);
-            if (name == null || name.getOpcode() != ACONST_NULL) continue;
-            var type = p.code(open.owner());
-            var created = new ArrayList<Program.Point>();
-            for (var method : type.methods) for (var node : method.instructions)
-                if (method.name.equals("<init>") && Facts.is(node, "java/lang/Object", "<init>", "()V")
-                        && p.flow(open.owner(), method).source(node, 0).isEmpty())
-                    created.add(new Program.Point(open.owner(), method, node));
-            if (type.superName.equals("java/lang/Object") && created.size() == 1)
-                sites.add(new Site(open.owner(), List.of(created.get(0), open), List.of()));
-        }
-        return sites;
+        var requests = p.facts().calls(DEVICE, OPEN, NAMED);
+        if (requests.isEmpty()) return single(p.facts().calls(DEVICE, OPEN, UNNAMED).stream().flatMap(open -> unnamed(p, open).stream()).toList());
+        var names = p.facts().calls(DEVICE, "alcGetString", "(JI)Ljava/lang/String;").stream().filter(call -> {
+            var flow = p.flow(call);
+            return pushes(flow.definition(call.at(), 0), LCONST_0) && flow.definition(call.at(), 1) instanceof IntInsnNode query && query.operand == DEFAULT_NAME;
+        }).toList();
+        return single(names).isEmpty() ? List.of() : grouped(Stream.of(names.get(0), single(requests).get(0)).toList());
     }
+
+    private static <T> List<T> single(List<T> found) {
+        if (found.size() > 1) throw new Contracts.Refused(Contracts.Reason.AMBIGUOUS, DEVICE);
+        return found;
+    }
+
+    // The library object must own its whole construction so that preparation starts exactly once per object.
+    private static List<Site> unnamed(Program p, Program.Point open) {
+        var type = p.code(open.owner());
+        var created = new ArrayList<Program.Point>();
+        for (var method : type.methods) for (var node : method.instructions)
+            if (method.name.equals("<init>") && Facts.is(node, "java/lang/Object", "<init>", "()V")
+                    && p.flow(open.owner(), method).source(node, 0).isEmpty())
+                created.add(new Program.Point(open.owner(), method, node));
+        return type.superName.equals("java/lang/Object") && created.size() == 1 && pushes(p.flow(open).definition(open.at(), 0), ACONST_NULL)
+            ? List.of(new Site(open.owner(), List.of(created.get(0), open), List.of())) : List.of();
+    }
+
+    private static boolean pushes(AbstractInsnNode node, int constant) { return node != null && node.getOpcode() == constant; }
 }

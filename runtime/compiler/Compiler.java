@@ -16,7 +16,12 @@ public final class Compiler {
     record Output(String owner, String sha256, int length) {}
     record Manifest(int format, int javaTarget, String namespace, String compilerDigest,
                     Inputs.Digests inputs, List<Capability> capabilities,
-                    Map<String, Output> emitted, Map<String, List<String>> packageMembers) {}
+                    Map<String, Output> emitted, Map<String, List<String>> packageMembers, Lambdas.Summary lambdas) {
+        /** The document that travels with an artifact. */
+        String json(Lambdas.Summary written) {
+            return JSON.toJson(new Manifest(format, javaTarget, namespace, compilerDigest, inputs, capabilities, emitted, packageMembers, written)) + "\n";
+        }
+    }
     record Result(Manifest manifest, Map<String, byte[]> classes) {}
 
     /** Accepted plans and their verified classes. A refused edit also refuses its dependents. */
@@ -83,7 +88,7 @@ public final class Compiler {
         }
         if (!classes.isEmpty()) helpers(resolution.program, inputs, classes, outputs);
         return new Result(new Manifest(2, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
-            List.copyOf(resolution.plans.values()), outputs, packages), classes);
+            List.copyOf(resolution.plans.values()), outputs, packages, null), classes);
     }
 
     // Include exactly the transitive closure of Axial helper classes
@@ -134,7 +139,7 @@ public final class Compiler {
             var spec = JSON.fromJson(new String(data, java.nio.charset.StandardCharsets.UTF_8), Inputs.Request.class);
             var inputs = new Inputs(Path.of(""), spec);
             var result = run(inputs, Families.ALL, true, Map.of());
-            Delivery.send(args[1], spec, inputs, result, (JSON.toJson(result.manifest) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Delivery.send(args[1], spec, inputs, result);
             return;
         }
         if (args.length < 2 || !Set.of("inspect", "compile", "verify").contains(args[0]))
@@ -152,7 +157,7 @@ public final class Compiler {
                 observed.put(e.getKey(), e.getValue().isJsonNull() ? null : e.getValue().getAsString());
         }
         Result result = run(inputs, Families.ALL, !inspect, observed);
-        String json = JSON.toJson(result.manifest) + "\n";
+        String json = result.manifest.json(null);
         if (inspect) {
             System.out.print(json);
             return;

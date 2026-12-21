@@ -2,6 +2,7 @@ package axial;
 
 import axial.runtime.Gamma;
 import java.io.*;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
@@ -84,14 +85,46 @@ final class TestPasses {
 
     public static class Device {
         public static final List<Thread> opened = Collections.synchronizedList(new ArrayList<>());
+        public static final List<Object> requests = Collections.synchronizedList(new ArrayList<>());
         public static long alcOpenDevice(ByteBuffer name) {
             opened.add(Thread.currentThread());
             return opened.size();
         }
+        public static long alcOpenDevice(CharSequence name) {
+            requests.add(name);
+            return alcOpenDevice((ByteBuffer) null);
+        }
+        public static boolean alcCloseDevice(long device) { return requests.add(device); }
+        public static String alcGetString(long device, int name) { return "speakers"; }
     }
 
     public static class Sound {
-        public long open() { return Device.alcOpenDevice(null); }
+        public long open() { return Device.alcOpenDevice((ByteBuffer) null); }
+    }
+
+    public static class NamedSound {
+        public static String setting;
+        public long open() {
+            String name = Device.alcGetString(0, 0x1012);
+            return Device.alcOpenDevice(setting != null ? setting : name);
+        }
+    }
+
+    public static class Images {}
+
+    public static class Windows {
+        public static final List<Object> icons = new ArrayList<>();
+        public static void glfwSetWindowIcon(long window, Images images) { icons.add(images); }
+    }
+
+    public static class Frame {
+        public static void show(Object images) { Windows.glfwSetWindowIcon(7, (Images) images); }
+    }
+
+    public static class Resources {
+        public static URL find(String name) { return Resources.class.getResource(name); }
+        public static InputStream open(String name) { return Resources.class.getResourceAsStream("/assets/".concat(name)); }
+        public static boolean matches(File file, String name) throws IOException { return file.getCanonicalPath().endsWith(name); }
     }
 
     public interface Condition { Predicate<Object> compile(Object state); }
@@ -133,17 +166,24 @@ final class TestPasses {
         public static Object optimize(Set<String> kinds) { return kinds; }
     }
 
+    public static class Reports {
+        public static final List<Thread> written = new ArrayList<>();
+        public static void preload() { if (!"Don't panic!".isEmpty()) written.add(Thread.currentThread()); }
+    }
+
     public static class Main {
         public static void main(String[] args) {
             Natives.load();
             Schemas.optimize(Kinds.ALL);
+            Reports.preload();
         }
     }
 
     private static final Map<Class<?>, String> LIBRARY = Map.of(Voice.class, "com/mojang/text2speech/Narrator",
         Engine.class, "com/mojang/text2speech/Engine", Rules.class, "com/mojang/datafixers/DataFixerBuilder",
         Fixer.class, "com/mojang/datafixers/DataFixer", Device.class, "org/lwjgl/openal/ALC10",
-        Library.class, "org/lwjgl/system/Library");
+        Library.class, "org/lwjgl/system/Library", Windows.class, "org/lwjgl/glfw/GLFW",
+        Images.class, "org/lwjgl/glfw/GLFWImage$Buffer");
 
     private static byte[] type(Class<?> source, String name) throws IOException {
         var out = new ClassWriter(0);
@@ -153,6 +193,9 @@ final class TestPasses {
         types.put(Type.getInternalName(source), name);
         try (var in = TestPasses.class.getResourceAsStream("/" + Type.getInternalName(source) + ".class")) {
             new ClassReader(in).accept(new ClassRemapper(new ClassVisitor(ASM9, out) {
+                @Override public void visit(int version, int access, String type, String signature, String parent, String[] interfaces) {
+                    super.visit(source == Resources.class ? V1_8 : version, access, type, signature, parent, interfaces);
+                }
                 @Override public void visitNestHost(String host) {}
                 @Override public void visitInnerClass(String inner, String outer, String simple, int flags) {}
             }, new Remapper(ASM9) {
@@ -179,15 +222,18 @@ final class TestPasses {
         final Map<String, byte[]> classes = new HashMap<>();
         final Map<String, Contracts.Capability> plans = new HashMap<>();
 
-        Client(Path root, Class<?> speaker, String... duplicates) throws Exception {
+        Client(Path root, Class<?> speaker, String... duplicates) throws Exception { this(root, speaker, Sound.class, duplicates); }
+
+        Client(Path root, Class<?> speaker, Class<?> sound, String... duplicates) throws Exception {
             super(ClassLoader.getPlatformClassLoader());
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(Main.class, Startup.MAIN));
-            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class, Kinds.class, Natives.class, Schemas.class,
-                    Condition.class, Property.class, Selector.class, Reload.class))
+            for (var type : List.of(Mode.class, Screen.class, Data.class, Kinds.class, Natives.class, Schemas.class,
+                    Reports.class, Frame.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
+            game.put("game/Sound", type(sound, "game/Sound"));
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
             for (var entry : LIBRARY.entrySet()) library.put(entry.getValue(), type(entry.getKey(), entry.getValue()));
             var inputs = new Inputs(root, new Inputs.Request(17, "named", jar(root, game), List.of(), List.of(jar(root, library)), null, null));
@@ -248,11 +294,56 @@ final class TestPasses {
         assert (threads.get(0) == threads.get(1)) == Runtime.getRuntime().availableProcessors() < 2;
     }
 
+    // The setting decides. A prepared device that it does not name closes before the other one opens.
+    private static void devices(Path root, String setting) throws Exception {
+        var client = new Client(root, Speaker.class, NamedSound.class);
+        assert client.refusal("audio_init") == null;
+        var type = client.loadClass("game.Sound");
+        type.getField("setting").set(null, setting);
+        var sound = type.getConstructor().newInstance();
+        long first = (long) type.getMethod("open").invoke(sound), second = (long) type.getMethod("open").invoke(sound);
+        var device = client.loadClass("org.lwjgl.openal.ALC10");
+        var requests = device.getField("requests").get(null);
+        boolean ahead = Runtime.getRuntime().availableProcessors() > 1, unwanted = ahead && setting != null;
+        String name = setting != null ? setting : "speakers";
+        assert first == (unwanted ? 2 : 1) && second == first + 1;
+        assert requests.equals(unwanted ? List.of("speakers", 1L, name, name) : List.of(name, name)) : requests;
+        var threads = (List<?>) device.getField("opened").get(null);
+        assert (threads.get(0) != Thread.currentThread()) == ahead && threads.get((int) second - 1) == Thread.currentThread();
+    }
+
+    private static void icons(Client client) throws Exception {
+        var images = client.loadClass("org.lwjgl.glfw.GLFWImage$Buffer").getConstructor().newInstance();
+        var icons = (List<?>) client.loadClass("org.lwjgl.glfw.GLFW").getField("icons").get(null);
+        String system = System.getProperty("os.name");
+        try {
+            for (var name : Map.of("Mac OS X", 0, "Windows 11", 1, "Linux", 1).entrySet()) {
+                icons.clear();
+                System.setProperty("os.name", name.getKey());
+                client.loadClass("game.Frame").getMethod("show", Object.class).invoke(null, images);
+                assert icons.equals(Collections.nCopies(name.getValue(), images));
+            }
+        } finally {
+            System.setProperty("os.name", system);
+        }
+    }
+
+    // Only the class path of Java 8 has an index. The platform answers for every other loader.
+    private static void files(Client client) throws Exception {
+        var type = client.loadClass("game.Resources");
+        assert client.refusal("asset_lookup") == null;
+        for (String name : List.of("/assets/absent.json", "/java/lang/Object.class"))
+            assert Objects.equals(type.getMethod("find", String.class).invoke(null, name), type.getResource(name));
+        assert type.getMethod("open", String.class).invoke(null, "absent.json") == null;
+        assert (boolean) type.getMethod("matches", File.class, String.class).invoke(null, new File("x/../name"), "name");
+    }
+
     // The library stays on the entry thread. Initializers only leave it under the application's own loader.
     private static void startup(Client client) throws Exception {
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
         assert client.loadClass("game.Natives").getField("loaded").get(null) == Thread.currentThread();
         assert client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread();
+        assert client.loadClass("game.Reports").getField("written").get(null).equals(List.of(Thread.currentThread()));
     }
 
     static void verify(Path root) throws Exception {
@@ -273,6 +364,10 @@ final class TestPasses {
         fixers(client);
         audio(client);
         startup(client);
+        icons(client);
+        files(client);
+        devices(root, null);
+        devices(root, "headphones");
         assert client.refusal("archive_index") == Reason.MISSING;
         speech(new Client(root, Counting.class), false);
         var copies = new Client(root, Speaker.class, "Speaker", "Data", "Sound");

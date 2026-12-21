@@ -17,7 +17,7 @@ final class Gameplay {
     private final DataOutputStream out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), hash));
     private final List<Object> states = new ArrayList<>(), shapes = new ArrayList<>();
     private final IdentityHashMap<Object,Integer> ids = new IdentityHashMap<>();
-    private final boolean separate = Runtime.version().feature() >= 25;
+    private final boolean separate = symbol("Strategy") != null;
     private final Class<?> shape = type("VoxelShape"), box = type("AABB"), axis = type("Direction$Axis");
     private final Class<?> getter = type("BlockGetter"), pos = type("BlockPos"), container = type("PalettedContainer");
     private final Method outline = method("BlockBehaviour$BlockStateBase.getShape", getter, pos);

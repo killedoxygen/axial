@@ -86,17 +86,22 @@ final class Edit {
         var after = code(find(method.name, method.desc));
         var spans = new ArrayList<Span>();
         if (entered.contains(method)) {
-            if (covered.get(0)) return null;
-            spans.add(new Span(0, 0, after.indexOf(copy(method, before.get(0)))));
+            int stop = after.indexOf(copy(method, before.get(0)));
+            if (covered.get(0) || branches(after.subList(0, stop))) return null;
+            spans.add(new Span(0, 0, stop));
         }
         for (int from = covered.nextSetBit(0), end; from >= 0; from = covered.nextSetBit(end)) {
             end = covered.nextClearBit(from);
             int start = from == 0 ? 0 : after.indexOf(copy(method, before.get(from - 1))) + 1;
             int stop = end == before.size() ? after.size() : after.indexOf(copy(method, before.get(end)));
+            if (branches(after.subList(start, stop))) return null;
             spans.add(new Span(from, end, stop - start));
         }
         return spans;
     }
+
+    /** A branch needs its own labels and can skip what a mod added, so it only fits the whole method. */
+    private static boolean branches(List<AbstractInsnNode> added) { return added.stream().anyMatch(JumpInsnNode.class::isInstance); }
 
     private static List<AbstractInsnNode> code(MethodNode method) {
         return Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();

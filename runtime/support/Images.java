@@ -19,6 +19,8 @@ public final class Images {
     /** The source stays open and caller-owned. */
     public static BufferedImage read(InputStream source) throws IOException {
         if (source == null) return ImageIO.read(source);
+        BufferedImage ready = Assets.image(source);
+        if (ready != null) return ready;
         byte[] file = new byte[4096];
         int size = 0;
         for (int count; (count = source.read(file, size, file.length - size)) >= 0;) {
