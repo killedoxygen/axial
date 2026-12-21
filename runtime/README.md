@@ -75,7 +75,7 @@ A missing or stale receipt allows the original game to start immediately. One op
 
 Preparation uses the game's verified VM when it can run the compiler. For an older game, runtime discovery checks already installed managed VMs for a verified compiler host. If none qualifies, preparation stops. It never installs Java for this purpose or changes the executable used to play.
 
-The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties or a preparation listener when supported. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
+The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
 
 The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
 
@@ -105,7 +105,7 @@ Conflict checks read declarations and Mixin annotations. Only the merge needs fu
 
 Build the [isolated driver](../core/app/examples/delivery.rs) with `node scripts/cargo-target.mjs run -- cargo build --locked -p axial-app --features test-support --example delivery`. A fixture specifies a canonical disposable library root, Java executable, verified base version, loader key and build inputs. The build supplies the backend, pinned compiler, signed client, compiler request and any `loader_libraries` FML loads outside the classpath. All archive paths are absolute and inside that library. The classpath must contain the ordered request libraries followed by the signed client.
 
-Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to compile, publish and check selection. Retain the printed receipt SHA-256 outside the library and supply its 32 bytes as the fixture's optional `receipt` array to exercise reopening. Modes `on` and `off` take the complete **offline fixture** JVM arguments. The driver appends the `TEST_DRIVER` observer after checking the selection. Never use a player profile or real credentials. Set `TEST_PREPARATION` to a disposable database path to exercise the supervised exchange. This exercises the launcher's delivery code independently of desktop account and intent admission.
+Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to compile, publish and check selection. Retain the printed receipt SHA-256 outside the library and supply its 32 bytes as the fixture's optional `receipt` array to exercise reopening. Modes `on` and `off` take the complete **offline fixture** JVM arguments. The driver appends the `TEST_DRIVER` observer after checking the selection. Never use a player profile or real credentials. This exercises the launcher's delivery code independently of desktop account and intent admission.
 
 ## Implementation
 
@@ -129,12 +129,10 @@ Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to comp
 
 ### First reload
 
-[Preparation](support/Preparation.java) uses one authenticated loopback exchange with the [existing launcher store](../core/app/src/launch/delivery/preparation.rs). Only a selected artifact that emitted the reload capability can receive an offer. The launcher selects the key from the verified receipt and owns the listener, memory admission and process lifetime. Missing data, pressure, transport failure and a rejected reload binding leave the ordinary resource path available.
+[Preparation](support/Preparation.java) shares what the first reload would compute twice. It starts with the game, ends when that reload completes or fails, and nothing outlives the process.
 
-The wire limit is 6 MiB and a snapshot holds at most 48,000 path names. A successful first reload can replace the snapshot. No game objects, native handles or account data cross this boundary.
-
-- [Path listings](support/PackIndex.java) are the only data that survives a launch. They require the built-in archive or its verified read-only loader mount.
-- Multipart predicates and [shader stages](support/Shaders.java) live in memory until the first reload ends. Stages need the same compiler, source and device, use up to 4 MiB and return an independent native buffer per hit. Minecraft owns module creation and disposal.
+- [Path listings](support/PackIndex.java) hold at most 48,000 names. They require the built-in archive or its verified read-only loader mount.
+- Multipart predicates and [shader stages](support/Shaders.java) need the same condition and state definition, or the same compiler, source and device. Stages use up to 4 MiB and return an independent native buffer per hit. Minecraft owns module creation and disposal.
 - With diagnostics enabled, one line reports listing hits and misses, and the predicates and stages reused within the reload.
 
 ### Gameplay qualification

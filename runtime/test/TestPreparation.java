@@ -6,40 +6,34 @@ import java.lang.invoke.*;
 import java.net.*;
 import java.nio.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.zip.*;
 import javax.imageio.ImageIO;
 
 public final class TestPreparation {
-    private static List<String> received(byte[] wire) {
-        var reload = new Preparation();
-        reload.receive(wire);
-        return reload.listing("textures");
-    }
-
-    private static void exchange() throws IOException {
-        var reload = new Preparation();
+    // Every lookup of one reload shares its results. The next reload starts without them.
+    private static void lifetime() {
+        Preparation.start();
+        var first = Preparation.active;
         var names = List.of("block/stone.png", "item/stick.png");
-        reload.keep("textures", names);
-        reload.keep("models", List.of("../outside"));
-        byte[] wire = reload.encode();
-        assert received(wire).equals(names) && reload.listing("models") == null;
-        var next = new Preparation();
-        next.receive(wire);
-        assert next.encode().length == 0;
-        for (int i = 0; i < wire.length; i++) {
-            byte[] damaged = wire.clone();
-            damaged[i] ^= 1;
-            var result = received(damaged);
-            assert result == null || result.equals(names);
-            assert received(Arrays.copyOf(wire, i)) == null;
-        }
-        // The reload does not wait for a snapshot. Its own listing is as good.
-        var late = new Preparation();
-        late.keep("textures", List.of("block/dirt.png"));
-        late.receive(wire);
-        assert late.listing("textures").size() == 1;
+        first.keep("textures", names);
+        first.keep("textures", List.of("block/dirt.png"));
+        first.keep("models", Collections.nCopies(48000, "stone.json"));
+        assert first.listing("textures") == names && first.listing("models") == null;
+        Preparation.start();
+        assert Preparation.active == first;
+        var reload = new CompletableFuture<Void>();
+        var next = new CompletableFuture<Void>();
+        Preparation.finishWith(reload);
+        assert Preparation.active == first;
+        reload.completeExceptionally(new IOException("reload"));
+        assert Preparation.active == null;
+        Preparation.start();
+        Preparation.finishWith(next);
+        next.complete(null);
+        assert Preparation.active == null;
     }
 
     // The direct decoder must build what ImageIO builds and leave every other file to it.
@@ -317,7 +311,7 @@ public final class TestPreparation {
     public static void verify() throws Throwable {
         predicates();
         narration();
-        exchange();
+        lifetime();
         glyphs();
         images();
         roots();

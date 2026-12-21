@@ -28,11 +28,6 @@ public final class PackIndex {
         return paths.stream();
     }
 
-    static boolean valid(String name) {
-        return !name.isEmpty() && name.length() <= 512 && name.charAt(0) != '/'
-            && !name.contains("..") && name.indexOf('\\') < 0 && name.indexOf(':') < 0;
-    }
-
     private static boolean bundled(Path root, Class<?> owner) {
         if (!root.isAbsolute() || !root.startsWith("/assets/minecraft")) return false;
         try {
