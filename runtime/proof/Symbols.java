@@ -4,8 +4,6 @@ import com.google.gson.Gson;
 import java.nio.file.*;
 import java.util.*;
 
-import static axial.Families.ref;
-
 /** Generate the independent JVM probe's reflection names from the same namespace edges. */
 public final class Symbols {
     private final Names names;
@@ -18,6 +16,8 @@ public final class Symbols {
         labels.put(name.substring(name.lastIndexOf('/') + 1), names.type(owner).replace('/', '.'));
         return owner;
     }
+
+    private static String ref(String type) { return "L" + type + ";"; }
 
     private void member(String owner, String name, String descriptor) {
         labels.put(owner.substring(owner.lastIndexOf('/') + 1) + "." + name,

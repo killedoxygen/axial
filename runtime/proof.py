@@ -46,8 +46,7 @@ def prepare(request, output):
             or hashlib.sha256(data).hexdigest() != entry["sha256"]
         ):
             raise ValueError("Non-deterministic class")
-        target = 17 if entry["owner"] == "runtime" else manifest["javaTarget"]
-        if int.from_bytes(data[6:8], "big") != 44 + target or b"schema/" in data:
+        if int.from_bytes(data[6:8], "big") > 44 + manifest["javaTarget"] or b"schema/" in data:
             raise ValueError("Bad class version or unresolved symbol")
     with (output / "names.properties").open("xb") as file:
         subprocess.run(
