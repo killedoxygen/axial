@@ -16,6 +16,8 @@ use std::{
 };
 
 mod compiler;
+pub(crate) mod platform;
+use platform::Platform;
 pub mod preparation;
 pub use compiler::Build;
 pub(crate) use compiler::enrollment;
@@ -111,6 +113,7 @@ fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()>
 /// No generation lease is held between preparation and Play. Admission reacquires
 /// each exact input from the selected library, including the compiler and maps.
 pub struct Prepared {
+    platform: Option<Arc<Platform>>,
     mods: Option<ModSet>,
     version: String,
     backend: Backend,
@@ -125,6 +128,7 @@ pub struct Prepared {
 }
 
 pub struct Selection {
+    platform: Option<Arc<Platform>>,
     mods: Option<ModSet>,
     backend: Backend,
     operation: ManagedLibraryOperation,
@@ -134,6 +138,7 @@ pub struct Selection {
     snapshot: Option<[u8; 20]>,
     original: String,
     classpath: usize,
+    jvm_args: usize,
     value: String,
     properties: Vec<String>,
 }
@@ -168,9 +173,10 @@ impl Prepared {
         }
         let original = args.get(index)?;
         let separator = if cfg!(windows) { ';' } else { ':' };
+        let stock = self.platform.as_ref().map_or(&self.classpath, |p| &p.stock);
         if !original
             .split(separator)
-            .eq(self.classpath.iter().map(String::as_str))
+            .eq(stock.iter().map(String::as_str))
         {
             return None;
         }
@@ -180,8 +186,14 @@ impl Prepared {
         }
         let value = match self.backend {
             Backend::Vanilla => {
-                let (prefix, _) = original.rsplit_once(separator)?;
-                format!("{prefix}{separator}{path}")
+                let (_, libraries) = self.classpath.split_last()?;
+                if libraries.is_empty() {
+                    return None;
+                }
+                format!(
+                    "{}{separator}{path}",
+                    libraries.join(&separator.to_string())
+                )
             }
             Backend::Fabric => format!("-Dfabric.addMods={path}"),
             Backend::Quilt => format!("-Dloader.addMods={path}"),
@@ -190,6 +202,7 @@ impl Prepared {
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
+                platform: self.platform.clone(),
                 mods: self.mods.clone(),
                 backend: self.backend,
                 operation: op.clone(),
@@ -208,6 +221,7 @@ impl Prepared {
                 record: self.record.reopen(op, root, &self.record_revision)?,
                 artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
                 classpath: index,
+                jvm_args: args.len(),
                 value,
                 properties: Vec::new(),
             })
@@ -222,12 +236,15 @@ impl Prepared {
 
 impl Selection {
     pub(super) fn with_properties(mut self, properties: Vec<String>) -> Self {
-        self.properties = properties;
+        if self.platform.is_none() {
+            self.properties = properties;
+        }
         self
     }
 
     fn valid(&self) -> bool {
-        self.mods.as_ref().is_none_or(ModSet::valid)
+        self.platform.as_ref().is_none_or(|p| p.valid())
+            && self.mods.as_ref().is_none_or(ModSet::valid)
             && self
                 .operation
                 .observe_validated(|| {
@@ -239,15 +256,24 @@ impl Selection {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Execution<'a> {
+    pub backend: &'static str,
+    pub program: Option<&'a Path>,
+    pub args: Cow<'a, [String]>,
+}
+
 /// Called once in the admitted spawn section. Never modify or retry the stock command.
-pub fn select<'a>(
-    candidate: Option<&Selection>,
-    stock: &'a [String],
-) -> (&'static str, Cow<'a, [String]>) {
-    let Some(selection) =
-        candidate.filter(|s| stock.get(s.classpath) == Some(&s.original) && s.valid())
-    else {
-        return ("original", Cow::Borrowed(stock));
+pub fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
+    let original = Execution {
+        backend: "original",
+        program: None,
+        args: Cow::Borrowed(stock),
+    };
+    let Some(selection) = candidate.filter(|s| {
+        stock.len() >= s.jvm_args && stock.get(s.classpath) == Some(&s.original) && s.valid()
+    }) else {
+        return original;
     };
     let add_property = matches!(selection.backend, Backend::Fabric | Backend::Quilt);
     let extra = selection.value.len().saturating_sub(if add_property {
@@ -261,7 +287,7 @@ pub fn select<'a>(
             + selection.properties.iter().map(String::len).sum::<usize>()
             > 2 << 20
     {
-        return ("original", Cow::Borrowed(stock));
+        return original;
     }
     let mut args = stock.to_vec();
     match selection.backend {
@@ -269,5 +295,19 @@ pub fn select<'a>(
         _ => args[selection.classpath] = selection.value.clone(),
     }
     args.splice(0..0, selection.properties.iter().cloned());
-    (selection.backend.key(), Cow::Owned(args))
+    let program = selection.platform.as_ref().map(|platform| {
+        // Only remove the stock native path in the JVM portion. Gamma
+        // loads its platform-specific classifiers from the classpath.
+        for i in (0..selection.jvm_args).rev() {
+            if args[i].starts_with("-Djava.library.path=") {
+                args.remove(i);
+            }
+        }
+        platform.runtime.probe.executable()
+    });
+    Execution {
+        backend: selection.backend.key(),
+        program,
+        args: Cow::Owned(args),
+    }
 }

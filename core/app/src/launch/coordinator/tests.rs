@@ -1202,8 +1202,12 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
         assert_eq!(selection.fallback_reason.as_deref(), Some("disabled"));
         let command = prepared.validated_command();
         assert!(command.delivery.is_none());
-        let (backend, args) =
-            super::super::delivery::select(command.delivery.as_ref(), command.args());
+        let super::super::delivery::Execution {
+            backend,
+            program,
+            args,
+        } = super::super::delivery::select(command.delivery.as_ref(), command.args());
+        assert!(program.is_none());
         assert_eq!(backend, "original");
         assert_eq!(args.as_ref(), command.args());
         assert!(!args.iter().any(|arg| {

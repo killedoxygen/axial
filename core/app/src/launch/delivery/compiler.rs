@@ -471,6 +471,7 @@ impl Build {
             .map(|f| java_path_argument(&f.path).map_err(|_| refused()))
             .collect::<io::Result<_>>()?;
         Ok(Prepared {
+            platform: None,
             mods: None,
             version: base.id.clone(),
             backend: self.backend,

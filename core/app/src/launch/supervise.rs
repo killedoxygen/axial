@@ -114,8 +114,11 @@ pub(super) async fn run(
             return Start::Refused(error);
         }
         let validated = prepared.validated_command();
-        let (backend, args) =
-            super::delivery::select(validated.delivery.as_ref(), validated.args());
+        let super::delivery::Execution {
+            backend,
+            program,
+            args,
+        } = super::delivery::select(validated.delivery.as_ref(), validated.args());
         selected = backend;
         tracing::info!(runtime = backend, "Selected launch runtime");
         if backend != "original" {
@@ -126,7 +129,7 @@ pub(super) async fn run(
                 )
             });
         }
-        let mut command = Command::new(validated.program());
+        let mut command = Command::new(program.unwrap_or_else(|| validated.program()));
         command
             .args(args.iter())
             .envs(validated.env())

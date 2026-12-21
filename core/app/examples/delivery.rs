@@ -46,7 +46,12 @@ fn main() -> io::Result<()> {
             .then(|| prepared.admit(&op, &fixture.root, &stock))
             .flatten()
     });
-    let (selected, args) = delivery::select(candidate.as_ref(), &stock);
+    let delivery::Execution {
+        backend: selected,
+        program,
+        args,
+    } = delivery::select(candidate.as_ref(), &stock);
+    assert!(program.is_none());
     eprintln!("delivery={selected}");
     if selected
         != if mode == "off" {

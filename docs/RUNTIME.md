@@ -239,6 +239,16 @@ Fabric 13 tick p99 rose 0.49 ms this round. Across ten M6b and M6c pairs its med
 
 **Reliability.** All 200 games and 22 API sessions exited cleanly. The seven M6 targets matched stock under full JVM verification and recovered from forced reload failures. Stock reopened and saved all seven gameplay profiles. Signed installs and mod files stayed unchanged. Altered output selected the original runtime. After the test removed the conflict, preparation reproduced the exact artifact. Both macOS release executables contained one pinned compiler and the default rebuild contained none. The local report at `.run-logs/m6c-rc-gate/report.md` retains the comparisons and limitations.
 
+### Apple Silicon platform checks
+
+The launcher now matches JNA dispatch to the target JVM and permits normal JNA extraction. With the original Intel runtimes, 1.17.1 and 1.18.2 both returned `NarratorOSX`. This checks initialization only.
+
+The [platform selector](../core/app/src/launch/delivery/platform.rs) can use managed ARM Java 17 for the verified vanilla 1.18.2 client. It requires automatic optimization, managed defaults, the original Intel installation, an installed Mojang gamma runtime and the 17 matching ARM library inputs from 1.19.4. Play downloads no additional platform dependencies. The compiler and game share the same ordered library set. A cold miss launches the original game and schedules preparation after play. Final selection revalidates the alternative runtime and libraries together. Off keeps the original executable, classpath and native paths.
+
+Three monitored warm Managed Play requests per configuration on one Apple Silicon Mac took 16.906 s with the corrected Intel path and 4.806 s with the ARM platform (median request to Options, M7 compiler). The runs were consecutive within each configuration. This 3.52× ratio excludes installation, compilation, account login and desktop transport.
+
+The ARM and stock runs under full JVM verification matched on the digest of all 20,342 block-state IDs and descriptions. ARM opened and saved a test world. Stock reopened it, saved and exited. The same ARM package failed on 1.13.2, 1.14.4, 1.16.5 and 1.17.1. Three of these exposed the macOS window-icon error. The 1.14.4 crash reporter obscured the original error. Those releases keep their declared runtimes. Sustained frame pacing, server ticks, audible narration and low-end hardware remain unqualified.
+
 ### M7a mapped releases
 
 The launcher checks the installed release, entry point, Java target, verified libraries and mapping inputs. A game below Java 17 can use an already installed, independently verified Java 17+ VM for offline compilation. The game keeps its own runtime. Missing hosts, unsupported loader layouts and disabled optimization leave the original launch available. The [compiler](../runtime/README.md) targets Java 8 for embedded helpers and Knot, and Java 17 for the ModLauncher module service.
@@ -248,6 +258,8 @@ On 2026-12-20–21, all 46 official releases from 1.14.4 through 26.4.1 produced
 Bootstrap, state construction, first-load preparation, splash exit and title handling resolved throughout. Discovery distinguishes six state layouts, including the original factory without codecs, and follows the queued initial reload where the normal full reload runs later. Model recipes emitted on 28 releases, speech on 26 and palette storage on 31. Every capability still needs a matching contract. A loader can yield a contested capability at definition time.
 
 #### Managed Play on Apple Silicon
+
+**Correction from the December 21 audit.** The optimized 1.17.1 and 1.18.2 runs below used host-architecture JNA dispatch with translated Java. The narrator failed on 1.18.2. Exclude both rows from release qualification. The [platform checks](#apple-silicon-platform-checks) cover the corrected launches.
 
 The table gives median seconds from the local API request to the Options screen after a successful click. Timings include presentation transitions. They measure the complete path and cannot isolate CPU savings. The original client reopened each optimized save. The first enabled launch used the original installation while the launcher prepared the next launch after exit.
 

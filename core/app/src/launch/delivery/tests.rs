@@ -106,17 +106,21 @@ fn reopens_only_pinned_outputs_and_preserves_original_command() {
         assert!(!prepared.matches(true, "vanilla", "1.21.1", 25));
         assert!(matches!(
             select(None, stock),
-            ("original", Cow::Borrowed(_))
+            Execution {
+                backend: "original",
+                program: None,
+                args: Cow::Borrowed(_)
+            }
         ));
         let selection = prepared.admit(op, root, stock).unwrap();
-        let (backend, args) = select(Some(&selection), stock);
+        let Execution { backend, args, .. } = select(Some(&selection), stock);
         assert_eq!(backend, "vanilla");
         assert!(args[1].ends_with(&java_path_argument(&prepared.artifact.path).unwrap()));
         assert!(stock[1].ends_with("signed.jar"));
         let mut conflict = stock.to_vec();
         conflict.insert(0, "-Dfabric.addMods=custom.jar".into());
         assert!(prepared.admit(op, root, &conflict).is_none());
-        assert_eq!(select(Some(&selection), &conflict).1.as_ref(), conflict);
+        assert_eq!(select(Some(&selection), &conflict).args.as_ref(), conflict);
     });
 }
 
@@ -126,12 +130,22 @@ fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
         let selection = prepared
             .admit(op, root, stock)
             .unwrap()
-            .with_properties(vec!["-Djna.nounpack=true".into()]);
-        assert_eq!(select(Some(&selection), stock).1[0], "-Djna.nounpack=true");
+            .with_properties(vec!["-Djna.boot.library.path=managed".into()]);
+        assert_eq!(
+            select(Some(&selection), stock).args[0],
+            "-Djna.boot.library.path=managed"
+        );
         let library = root.join("library.jar");
         fs::rename(&library, root.join("old.jar")).unwrap();
         fs::write(&library, "library.jar").unwrap();
-        assert_eq!(select(Some(&selection), stock).1.as_ref(), stock);
+        assert_eq!(
+            select(Some(&selection), stock),
+            Execution {
+                backend: "original",
+                program: None,
+                args: Cow::Borrowed(stock)
+            }
+        );
         assert!(prepared.admit(op, root, stock).is_none());
     });
 }
@@ -142,13 +156,26 @@ fn new_artifact_identity_voids_admission_even_with_identical_bytes() {
         let selection = prepared.admit(op, root, stock).unwrap();
         let jar = &prepared.artifact.path;
         if fs::rename(jar, root.join("prior.jar")).is_err() {
-            assert_eq!(select(Some(&selection), stock).0, "vanilla");
+            assert_eq!(select(Some(&selection), stock).backend, "vanilla");
             return;
         }
         fs::write(jar, JAR).unwrap();
-        assert_eq!(select(Some(&selection), stock).0, "original");
+        assert_eq!(select(Some(&selection), stock).backend, "original");
         assert!(prepared.admit(op, root, stock).is_none());
     });
+}
+
+#[test]
+fn library_pins_must_match_on_both_publication_and_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut build, base, _, _) = fixture(&root);
+    let op = ManagedLibraryTestAuthority::open(&root).unwrap();
+    let (_, proofs) = build.verify_inputs(&op, &root, &base, &[]).unwrap();
+    build.bind(&proofs).unwrap();
+    build.request.libraries[0].sha256 = "0".repeat(64);
+    assert!(build.verify_inputs(&op, &root, &base, &[]).is_err());
+    assert!(build.bind(&proofs).is_err());
 }
 
 #[test]
@@ -192,7 +219,7 @@ fn missing_or_changed_artifact_at_spawn_yields_to_the_original() {
                 fs::remove_file(path).unwrap();
             } else {
                 changed.unwrap();
-                assert_eq!(select(Some(&selection), stock).1.as_ref(), stock);
+                assert_eq!(select(Some(&selection), stock).args.as_ref(), stock);
             }
             assert!(prepared.admit(op, root, stock).is_none());
         });
@@ -310,12 +337,16 @@ fn replacing_a_mod_before_spawn_discards_the_whole_selection() {
     with_delivery(|root, op, prepared, stock| {
         let mut selection = prepared.admit(op, root, stock).unwrap();
         selection.mods = Some(ModSet::observe(&scope).unwrap());
-        assert_eq!(select(Some(&selection), stock).0, "vanilla");
+        assert_eq!(select(Some(&selection), stock).backend, "vanilla");
         fs::rename(&path, game.join("removed.jar")).unwrap();
         fs::write(&path, "original").unwrap();
         assert_eq!(
             select(Some(&selection), stock),
-            ("original", Cow::Borrowed(stock))
+            Execution {
+                backend: "original",
+                program: None,
+                args: Cow::Borrowed(stock)
+            }
         );
     });
 }

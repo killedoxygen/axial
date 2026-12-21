@@ -5,7 +5,7 @@ use crate::{
     files::{PortableName, ScopedDirectory},
     install::artifacts::{InstalledVersionReceipt, InventoryEvidence},
     instances::model::Instance,
-    runtime::discovery::RuntimeDiscovery,
+    runtime::discovery::{RuntimeDiscovery, SelectedRuntime},
     storage::{MetadataStore, Migration, StorageError, rusqlite::OptionalExtension},
     tasks::{CancellationToken, TaskOwner},
 };
@@ -262,12 +262,13 @@ impl Offer {
         root: &Path,
         env: &Environment,
         op: &ManagedLibraryOperation,
+        native: Option<SelectedRuntime>,
     ) -> Option<Self> {
         if COMPILER.is_empty() {
             return None;
         }
         let storage = storage?.clone();
-        let build = Build::discover(instance, installed, root, env).ok()?;
+        let mut build = Build::discover(instance, installed, root, env).ok()?;
         let mut base = installed.version().clone();
         base.id.clone_from(&instance.minecraft_version);
         let id = instance.version_id.clone();
@@ -275,6 +276,15 @@ impl Offer {
         let game = game.clone();
         let op = op.clone();
         tokio::task::spawn_blocking(move || {
+            let platform = native.and_then(|runtime| {
+                Platform::bind(
+                    runtime,
+                    &root,
+                    &op,
+                    &mut build.request.libraries,
+                    &build.signed,
+                )
+            });
             let mods = if build.backend == Backend::Vanilla {
                 None
             } else {
@@ -309,7 +319,7 @@ impl Offer {
                 mods,
                 storage,
             };
-            job.resolve()
+            job.resolve(platform)
         })
         .await
         .ok()?
@@ -348,7 +358,7 @@ impl Offer {
 }
 
 impl Job {
-    fn resolve(self) -> Option<Offer> {
+    fn resolve(self, platform: Option<Platform>) -> Option<Offer> {
         let pin = self
             .storage
             .read::<_, StorageError>(|db| {
@@ -366,6 +376,7 @@ impl Job {
                 self.build
                     .prepare(&self.op, &self.root, Path::new(""), &self.base, Some(pin))
         {
+            prepared.platform = platform.map(Arc::new);
             prepared.mods = self.mods;
             return Some(Offer {
                 ready: Some(Arc::new(prepared)),
@@ -496,7 +507,7 @@ mod tests {
                     mods: None,
                     storage: storage.clone(),
                 }
-                .resolve()
+                .resolve(None)
                 .unwrap()
             };
             let cold = lookup(1);
@@ -507,7 +518,7 @@ mod tests {
             assert!(warm.job.is_none());
             let ready = warm.ready.unwrap();
             let selection = ready.admit(op, root, stock).unwrap();
-            assert_eq!(select(Some(&selection), stock).0, "vanilla");
+            assert_eq!(select(Some(&selection), stock).backend, "vanilla");
             drop(selection);
             std::fs::write(&prepared.artifact.path, b"tampered").unwrap();
             let changed = lookup(1);

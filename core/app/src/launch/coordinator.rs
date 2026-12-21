@@ -485,28 +485,35 @@ impl LaunchCoordinator {
             let version = installed.version();
             let required = version.java_for(&instance.minecraft_version);
             let environment = super::plan::environment(options.resolution.is_some());
-            let offer = stages
-                .time("runtime_selection", "Runtime selection", async {
-                    let offer = if effective.auto_optimize
-                        && effective.java_path.is_empty()
-                        && options.extra_jvm_args.is_empty()
-                    {
-                        super::delivery::enrollment::Offer::lookup(
-                            self.intents.storage.as_ref(),
-                            &instance,
-                            admitted.game_directory(),
-                            &installed,
-                            &library_dir,
-                            &environment,
-                            &library_operation,
-                        )
-                        .await
-                    } else {
-                        None
-                    };
-                    Ok::<_, LaunchError>(offer.unwrap_or_default())
-                })
-                .await?;
+            let offer = stages.time("runtime_selection", "Runtime selection", async {
+                let offer = if effective.auto_optimize
+                    && effective.java_path.is_empty()
+                    && options.extra_jvm_args.is_empty()
+                {
+                    let native = super::delivery::platform::installed(
+                        &self.runtimes,
+                        version,
+                        &instance.loader_key,
+                        &options,
+                        cancellation,
+                    )
+                    .await;
+                    super::delivery::enrollment::Offer::lookup(
+                        self.intents.storage.as_ref(),
+                        &instance,
+                        admitted.game_directory(),
+                        &installed,
+                        &library_dir,
+                        &environment,
+                        &library_operation,
+                        native,
+                    )
+                    .await
+                } else {
+                    None
+                };
+                Ok::<_, LaunchError>(offer.unwrap_or_default())
+            });
             let (composition, runtime, files, natives) = tokio::join!(
                 stages.time("composition", "Managed files", async {
                     self.compositions
@@ -571,33 +578,40 @@ impl LaunchCoordinator {
                     .await?;
                     Ok::<_, LaunchError>((game_libraries, game_assets))
                 }),
-                stages.time("natives", "Native libraries", async {
-                    let natives = installed
-                        .prepare_natives(
-                            &library_operation,
-                            &library_dir,
-                            &environment,
-                            Some(self.installs.natives()),
-                            if offer.ready.is_some() {
-                                crate::install::vanilla::NativeUse::Optimized
-                            } else {
-                                crate::install::vanilla::NativeUse::Launch
-                            },
-                        )
-                        .await
-                        .map_err(|_| LaunchError::InstallUnavailable)?
-                        .map(Arc::new);
-                    // Retained before any sibling result is read: every
-                    // later refusal settles this exact directory.
-                    *native_retention
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = natives.clone();
-                    Ok::<_, LaunchError>(natives)
-                }),
+                async {
+                    let offer = offer.await?;
+                    let natives = stages
+                        .time("natives", "Native libraries", async {
+                            let natives = installed
+                                .prepare_natives(
+                                    &library_operation,
+                                    &library_dir,
+                                    &environment,
+                                    Some(self.installs.natives()),
+                                    if offer.ready.is_some() {
+                                        crate::install::vanilla::NativeUse::Optimized
+                                    } else {
+                                        crate::install::vanilla::NativeUse::Launch
+                                    },
+                                )
+                                .await
+                                .map_err(|_| LaunchError::InstallUnavailable)?
+                                .map(Arc::new);
+                            // Retained before any sibling result is read: every
+                            // later refusal settles this exact directory.
+                            *native_retention
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = natives.clone();
+                            Ok::<_, LaunchError>(natives)
+                        })
+                        .await?;
+                    Ok::<_, LaunchError>((natives, offer))
+                },
             );
             let composition = composition?;
             let runtime = runtime?;
             let (game_libraries, game_assets) = files?;
+            let (natives, offer) = natives?;
             Ok::<_, LaunchError>((
                 composition,
                 installed,
@@ -605,7 +619,7 @@ impl LaunchCoordinator {
                 runtime,
                 game_libraries,
                 game_assets,
-                natives?,
+                natives,
                 offer,
             ))
         };
