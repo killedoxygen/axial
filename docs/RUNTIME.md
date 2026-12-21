@@ -40,7 +40,7 @@ Separate what ships in Axial from what runs locally:
 
 Rust owns installation, authorization, compilation, publication, invalidation, launch receipts, process lifetime, and crash recovery.
 
-- **One runtime selection:** native library reuse, bounded preparation cache exchange, and diagnostics bind to the selected runtime's capability set—never to version special cases or legacy bridge flags.
+- Native library reuse and diagnostics follow the selected runtime’s capabilities. Initial reload data stays in the game process.
 - **Zero release lag:** the official [catalog](../core/app/src/catalog/mod.rs) stays independent of compiler coverage. New Mojang releases install and launch immediately on the ordinary path; installation and Play never wait for optional compilation.
 - **`Optimize automatically` switch:**
   - **Off:** launch the untouched original client or configured loader with zero Axial game code and zero launcher-staged mod arguments.
@@ -412,7 +412,7 @@ An old-world conversion before the warmup finishes costs about the same as stock
 - **Uniform section enumeration.** Stock already answers `count` from one value, and 26.4.1 never calls `getAll`.
 - **Separate reload start.** Lazy speech removed the wait that it bypassed.
 
-Only path listings still persist between launches. They save about 14 ms of CPU on 1.21.1 and 26.4.1, so removing the whole exchange is worth considering.
+At M8, only path listings persisted between launches. They saved about 14 ms of CPU on 1.21.1 and 26.4.1 without a demonstrated wall-clock gain.
 
 #### M8.3 Managed Play
 
@@ -528,6 +528,10 @@ Each series used a first preparation and warmups before alternating order. Six p
 | NeoForge 12 | 5 | 8489 → 7629 | 26.39 → 28.76 | 20.12 → 20.63 | 20.17 → 19.11 | 1837 → 1803 |
 
 The host monitor flagged 24 of 43 pairs, mainly during Spotlight activity. The 19 retained pairs had no frame gap over 50 ms. The higher early frame p99 on 26.4.1 and Fabric 13, higher tick p99 on 26.4.1 and higher peak memory on 1.21.1 also appeared in the original series before exclusions. NeoForge's early result changed direction. These small samples leave causation unresolved. Keep the release gate open. Local traces, exclusions, cold runs and build evidence are indexed in `.run-logs/m8-compiler/m85-final.md`.
+
+#### M8.6 launcher changes
+
+Managed vanilla launches use the same verified metadata collection threshold with optimization off and on. The host needs 2 GiB available and 2 GiB of capacity beyond reserved heaps. The launcher no longer offers the cross-launch socket or stores reload data alongside downloads. The current client supports an absent ticket. Removing its optional reader and measuring live memory, startup and survival remain separate checks.
 
 #### Remaining gaps
 

@@ -336,10 +336,6 @@ impl ManagedRuntimeComponent {
 }
 
 impl ManagedRuntimeLaunchReceipt {
-    pub fn checkpoints(&self) -> &crate::download::checkpoints::Checkpoints {
-        &self.inner.component.cache.checkpoints
-    }
-
     pub(super) fn new(
         component: ManagedRuntimeComponent,
         java_guard: ManagedExecutableGuard,

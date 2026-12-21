@@ -479,7 +479,6 @@ impl Build {
             java: q.java,
             classpath,
             inputs,
-            cache: emits(&manifest, "preparation_cache"),
             window_icon: emits(&manifest, "window_icon"),
             record,
             record_revision,

@@ -21,24 +21,12 @@ impl Artifact {
     }
 }
 
-pub const MAX_PREPARED: usize = 6 << 20;
-
-/// Opaque derived data, isolated from authenticated downloads and never used
-/// as file evidence. The runtime has its own schema and input fingerprints.
-pub trait PreparedStore: Send + Sync {
-    fn load(&self, client: [u8; 20]) -> Option<oneshot::Receiver<Vec<u8>>>;
-    fn publish(&self, client: [u8; 20], bytes: Vec<u8>);
-}
-
 pub trait CheckpointStore: Send + Sync {
     fn has_progress(&self, _artifact: Artifact) -> bool {
         false
     }
     fn request(&self, artifact: Artifact, offset: u64) -> Option<oneshot::Receiver<Vec<u8>>>;
     fn save(&self, artifact: Artifact, offset: u64, bytes: &[u8]);
-    fn prepared(&self) -> Option<&dyn PreparedStore> {
-        None
-    }
     fn close(&self);
 }
 
@@ -185,10 +173,6 @@ impl Checkpoints {
             self.for_source(expected, limit),
         )
         .await
-    }
-
-    pub fn prepared(&self) -> Option<&dyn PreparedStore> {
-        self.store.as_ref()?.prepared()
     }
 
     pub(crate) fn close(&self) {

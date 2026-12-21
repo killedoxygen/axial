@@ -8,7 +8,6 @@
 //! owned and visible until it settles.
 
 use super::{
-    delivery::preparation,
     logs::{LogStream, MAX_OUTPUT_CHUNK_BYTES},
     prepare::PreparedSession,
     session::{STARTUP_OBSERVATION_TIMEOUT, SessionEntry, SessionPhase, SettledProcess, now_ms},
@@ -104,7 +103,6 @@ pub(super) async fn run(
     }
     // The exact proof, command and spawn run with no await between them; the
     // admission is released as soon as the process exists.
-    let mut exchange = None;
     let mut selected = "original";
     let start = admission.run_inline(|workers| {
         if *stop.borrow() || cancellation.is_cancelled() {
@@ -121,14 +119,6 @@ pub(super) async fn run(
         } = super::delivery::select(validated.delivery.as_ref(), validated.args());
         selected = backend;
         tracing::info!(runtime = backend, "Selected launch runtime");
-        if backend != "original" {
-            exchange = validated.delivery.as_ref().and_then(|selection| {
-                preparation::Exchange::open(
-                    selection,
-                    validated.managed_launch.as_ref()?.checkpoints(),
-                )
-            });
-        }
         let mut command = Command::new(program.unwrap_or_else(|| validated.program()));
         command
             .args(args.iter())
@@ -142,7 +132,6 @@ pub(super) async fn run(
         ] {
             command.env_remove(key);
         }
-        preparation::configure(&mut command, exchange.as_ref());
         Start::Spawned(OwnedProcess::spawn(command))
     });
     let (process, output, spawn_failed) = match start {
@@ -181,7 +170,7 @@ pub(super) async fn run(
     };
     entry.runtime_selected(selected);
     prepared.mark_running();
-    let process = supervise(
+    supervise(
         process,
         output,
         spawn_failed,
@@ -190,8 +179,8 @@ pub(super) async fn run(
         stop,
         prepared.natives(),
         Some(prepared.instance().clone()),
-    );
-    preparation::during(exchange, process).await;
+    )
+    .await;
     sentinel.settled = true;
 }
 

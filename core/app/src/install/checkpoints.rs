@@ -1,8 +1,6 @@
 //! A bounded, profile-local download cache. The writer groups small assets
 //! into transactions and drops optional writes when it cannot keep up.
-use axial_minecraft::download::checkpoints::{
-    Artifact, BLOCK, CheckpointStore, Checkpoints, MAX_PREPARED, PreparedStore,
-};
+use axial_minecraft::download::checkpoints::{Artifact, BLOCK, CheckpointStore, Checkpoints};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -32,14 +30,7 @@ pub fn open(
     .unwrap_or_default()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn fixture(path: &Path) -> Option<Checkpoints> {
-    Store::open(path, || Some(1 << 30)).map(Checkpoints::new)
-}
-
 enum Command {
-    Load([u8; 20], oneshot::Sender<Vec<u8>>),
-    Publish([u8; 20], Vec<u8>),
     Read(Artifact, u64, oneshot::Sender<Vec<u8>>),
     Save(Artifact, u64, Vec<u8>),
 }
@@ -108,12 +99,6 @@ impl Store {
                 UNIQUE (digest,size,offset), CHECK(length(data) BETWEEN 1 AND 262144)) STRICT;",
             )
             .ok()?;
-            tx.execute_batch(
-                "CREATE TABLE prepared (
-                id INTEGER PRIMARY KEY, client BLOB NOT NULL UNIQUE,
-                checksum BLOB NOT NULL, data BLOB NOT NULL) STRICT;",
-            )
-            .ok()?;
             tx.pragma_update(None, "application_id", ID).ok()?;
             tx.commit().ok()?;
         } else if id != ID {
@@ -154,28 +139,10 @@ impl Store {
     }
 }
 
-impl PreparedStore for Store {
-    fn load(&self, client: [u8; 20]) -> Option<oneshot::Receiver<Vec<u8>>> {
-        let (tx, rx) = oneshot::channel();
-        self.send(Command::Load(client, tx))?;
-        Some(rx)
-    }
-
-    fn publish(&self, client: [u8; 20], bytes: Vec<u8>) {
-        if (1..=MAX_PREPARED).contains(&bytes.len()) {
-            let _ = self.send(Command::Publish(client, bytes));
-        }
-    }
-}
-
 impl CheckpointStore for Store {
     fn has_progress(&self, artifact: Artifact) -> bool {
         let (word, bit) = self.index.position(&artifact.sha1);
         word.load(Relaxed) & bit != 0
-    }
-
-    fn prepared(&self) -> Option<&dyn PreparedStore> {
-        Some(self)
     }
 
     fn request(&self, artifact: Artifact, offset: u64) -> Option<oneshot::Receiver<Vec<u8>>> {
@@ -258,34 +225,6 @@ fn serve(
         let mut pending = 0;
         while let Some(command) = next {
             match command {
-                Command::Load(client, reply) => {
-                    let record = db
-                        .query_row(
-                            "SELECT data,checksum FROM prepared WHERE client=?1
-                        AND length(data) BETWEEN 1 AND ?2 AND length(checksum)=32",
-                            params![client, MAX_PREPARED],
-                            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
-                        )
-                        .optional()?;
-                    if let Some((bytes, checksum)) = record
-                        && Sha256::digest(&bytes)[..] == checksum
-                    {
-                        let _ = reply.send(bytes);
-                    }
-                }
-                Command::Publish(client, bytes) => {
-                    if !can_write() {
-                        break;
-                    }
-                    let tx = db.transaction()?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO prepared(client,checksum,data) VALUES (?1,?2,?3)",
-                        params![client, &Sha256::digest(&bytes)[..], bytes],
-                    )?;
-                    tx.execute("DELETE FROM prepared WHERE id NOT IN (SELECT id FROM prepared ORDER BY id DESC LIMIT 4)", [])?;
-                    tx.commit()?;
-                    break;
-                }
                 Command::Read(key, offset, reply) => {
                     let bytes = db.prepare_cached("SELECT data,checksum FROM blocks
                         WHERE digest=?1 AND size=?2 AND offset=?3 AND length(data)<=?4 AND length(checksum)=32")?
@@ -356,63 +295,23 @@ mod tests {
             tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let path = temp.path().join("downloads.sqlite");
         let store = Store::open(&path, || Some(u64::MAX)).unwrap();
-        store.publish([1; 20], vec![7; 10]);
+        let key = Artifact {
+            sha1: [1; 20],
+            size: BLOCK as u64 + 12,
+        };
+        store.save(key, 0, &vec![7; BLOCK]);
         store.close();
+
         let store = Store::open(&path, || Some(0)).unwrap();
-        store.publish([2; 20], vec![9; 10]);
-        store.save(
-            Artifact {
-                sha1: [3; 20],
-                size: 12,
-            },
-            0,
-            &[9; 12],
-        );
-        let old = store.load([1; 20]).unwrap().await;
-        let new = store.load([2; 20]).unwrap().await;
+        let old = store.request(key, 0).unwrap();
+        store.save(key, BLOCK as u64, &[9; 12]);
         store.close();
+        assert_eq!(old.await.unwrap(), vec![7; BLOCK]);
         let blocks: i64 = Connection::open(path)
             .unwrap()
             .query_row("SELECT COUNT(*) FROM blocks", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(old.unwrap(), vec![7; 10]);
-        assert!(new.is_err());
-        assert_eq!(blocks, 0);
-    }
-
-    #[tokio::test]
-    async fn snapshots_are_disposable_and_isolated_by_client() {
-        let temp =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let db = temp.path().join("downloads.sqlite");
-        let store = Store::open(&db, || Some(u64::MAX)).unwrap();
-        for key in 0..5 {
-            store.publish([key; 20], vec![key; 37]);
-        }
-        store.close();
-        Connection::open(&db)
-            .unwrap()
-            .execute(
-                "UPDATE prepared SET checksum=zeroblob(32) WHERE client=?1",
-                [[3_u8; 20]],
-            )
-            .unwrap();
-        let reopened = Store::open(&db, || Some(u64::MAX)).unwrap();
-        let mut results = Vec::new();
-        for key in 0..5 {
-            results.push(reopened.load([key; 20]).unwrap().await.ok());
-        }
-        reopened.close();
-        assert_eq!(
-            results,
-            [
-                None,
-                Some(vec![1; 37]),
-                Some(vec![2; 37]),
-                None,
-                Some(vec![4; 37])
-            ]
-        );
+        assert_eq!(blocks, 1);
     }
 
     #[tokio::test]

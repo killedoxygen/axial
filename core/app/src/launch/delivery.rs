@@ -17,11 +17,10 @@ use std::{
 
 mod compiler;
 pub(crate) mod platform;
-use platform::Platform;
-pub mod preparation;
 pub use compiler::Build;
 pub(crate) use compiler::enrollment;
 use enrollment::ModSet;
+use platform::Platform;
 
 const MAX_JAR: u64 = 96 << 20;
 const MAX_RECORD: u64 = 4 << 20;
@@ -120,7 +119,6 @@ pub struct Prepared {
     java: u32,
     classpath: Vec<String>,
     inputs: Revisions,
-    cache: bool,
     window_icon: bool,
     record: Input,
     artifact: Input,
@@ -136,7 +134,6 @@ pub struct Selection {
     inputs: Revisions,
     record: ManagedLibraryFile,
     artifact: ManagedLibraryFile,
-    snapshot: Option<[u8; 20]>,
     original: String,
     classpath: usize,
     jvm_args: usize,
@@ -209,16 +206,6 @@ impl Prepared {
                 operation: op.clone(),
                 inputs: self.inputs.clone(),
                 original: original.clone(),
-                snapshot: if self.cache {
-                    Some(
-                        hex::decode(self.record.sha256.get(..40)?)
-                            .ok()?
-                            .try_into()
-                            .ok()?,
-                    )
-                } else {
-                    None
-                },
                 record: self.record.reopen(op, root, &self.record_revision)?,
                 artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
                 classpath: index,
