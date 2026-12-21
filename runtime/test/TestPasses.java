@@ -5,7 +5,8 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.Executor;
+import java.util.concurrent.*;
+import java.util.function.Predicate;
 import java.util.zip.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.commons.*;
@@ -93,6 +94,27 @@ final class TestPasses {
         public long open() { return Device.alcOpenDevice(null); }
     }
 
+    public interface Condition { Predicate<Object> compile(Object state); }
+
+    public static class Property implements Condition {
+        public Predicate<Object> compile(Object state) {
+            if (state == null) throw new IllegalArgumentException("Unknown property '");
+            return state::equals;
+        }
+    }
+
+    public static class Selector {
+        private final Condition condition = new Property();
+        public Predicate<Object> compile(Object state) { return condition.compile(state); }
+        public boolean matches() { return compile("lit").test("lit"); }
+    }
+
+    public static class Reload {
+        public void start() { create(Runnable::run, Runnable::run, new CompletableFuture<>()); }
+        public Reload create(Executor prepare, Executor apply, CompletableFuture<?> ready) { return this; }
+        public CompletableFuture<?> done() { return CompletableFuture.completedFuture(null); }
+    }
+
     public static class Library { public static void initialize() {} }
 
     public static class Kinds { public static final Set<String> ALL = Set.of("level"); }
@@ -162,7 +184,8 @@ final class TestPasses {
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(Main.class, Startup.MAIN));
-            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class, Kinds.class, Natives.class, Schemas.class))
+            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class, Kinds.class, Natives.class, Schemas.class,
+                    Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
@@ -240,6 +263,9 @@ final class TestPasses {
                     assert Double.compare(Gamma.pow(value, power), Math.pow(value, power)) == 0;
         }
         var client = new Client(root, Speaker.class);
+        assert client.refusal("multipart_predicates") == null;
+        var selector = client.loadClass("game.Selector").getConstructor().newInstance();
+        assert (boolean) selector.getClass().getMethod("matches").invoke(selector);
         speech(client, true);
         // Without the splash edit nothing resumes the warmup, so load its owner explicitly.
         client.classes.putIfAbsent("axial/runtime/Presentation", TestPasses.class.getResourceAsStream(

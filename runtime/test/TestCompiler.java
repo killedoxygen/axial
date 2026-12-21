@@ -181,7 +181,8 @@ public final class TestCompiler {
         var conflict = Compiler.run(inputs, RULES, true, Map.of("a/Helper", "modified"));
         check(conflict.classes().keySet().equals(Set.of(MAIN)));
         // An edit that fails verification refuses itself and its dependents only.
-        for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"))) {
+        for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"),
+                Edit.helper("Startup", "begin", "(I)I"))) {
             var broken = family("read", "a/Owner", List.of(), e -> e.type.methods.get(0).instructions.insertBefore(
                 e.type.methods.get(0).instructions.getLast(), bad));
             var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER), true, Map.of());

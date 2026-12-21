@@ -1,5 +1,6 @@
 package axial;
 
+import java.io.IOException;
 import java.util.*;
 import java.util.function.Predicate;
 import org.objectweb.asm.*;
@@ -111,8 +112,28 @@ final class Emitter {
             // Interface targets already match above, so a failed match never depends on a loaded class.
             @Override protected Class<?> getClass(Type name) { return Object.class; }
         };
-        for (var method : type.methods)
-            if (methods.test(method.name + method.desc)) new Analyzer<>(types).analyze(type.name, method);
+        for (var method : type.methods) {
+            if (!methods.test(method.name + method.desc)) continue;
+            new Analyzer<>(types).analyze(type.name, method);
+            if (type.name.startsWith("axial/runtime/")) continue;
+            for (var insn : method.instructions)
+                if (insn instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && call.owner.startsWith("axial/runtime/"))
+                    verifyHelper(call);
+        }
         return unproven;
+    }
+
+    // Frame verification checks the descriptor on the call, but the JVM resolves the method on first use.
+    private static void verifyHelper(MethodInsnNode call) {
+        var owner = new ClassNode();
+        try (var source = Emitter.class.getResourceAsStream("/" + call.owner + ".class")) {
+            if (source != null) new ClassReader(source).accept(owner, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
+        } catch (IOException invalid) {
+            throw new Refused(Reason.UNVERIFIED, call.owner);
+        }
+        int required = ACC_PUBLIC | ACC_STATIC;
+        for (var method : owner.methods)
+            if ((method.access & required) == required && method.name.equals(call.name) && method.desc.equals(call.desc)) return;
+        throw new Refused(Reason.UNVERIFIED, call.owner + "." + call.name + call.desc);
     }
 }

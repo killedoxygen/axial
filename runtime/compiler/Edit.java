@@ -173,10 +173,10 @@ final class Edit {
             code.insertBefore(call, new LdcInsnNode(constant));
         }
         Type result = Type.getReturnType(call.desc);
-        boolean object = result.getSort() >= Type.ARRAY;
+        String returns = erase(result);
         code.insertBefore(call, new LdcInsnNode(handle(call)));
-        if (object) code.insert(call, new TypeInsnNode(CHECKCAST, result.getInternalName()));
-        code.set(call, helper(helper, name, arguments + HANDLE + ")" + (object ? OBJECT : result.getDescriptor())));
+        if (!returns.equals(result.getDescriptor())) code.insert(call, new TypeInsnNode(CHECKCAST, result.getInternalName()));
+        code.set(call, helper(helper, name, arguments + HANDLE + ")" + returns));
     }
 
     // Helpers never link against game or library types.
