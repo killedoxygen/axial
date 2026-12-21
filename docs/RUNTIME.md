@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the newer compiler. Its gameplay gate remains open. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** [M6c](#m6c-apple-silicon-qualification) covers the tested Managed Play profiles on one Apple Silicon Mac. [M8.3](#m83-managed-play) covers launch and save checks on the compiler before the current pin. [M8.4](#added-in-the-third-stage-m84) covers the current pin offline only. The gameplay gate remains open. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Live checks](#m83-managed-play) cover 15 profiles. Repeat the catalog checks on the corrected pin and qualify gameplay.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Live checks](#m83-managed-play) cover 15 profiles on the previous pin. The [current pin](#added-in-the-third-stage-m84) passed the full catalog offline. Repeat the live checks on it and qualify gameplay.
 
 ### M2 verification scope
 
@@ -350,11 +350,13 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 |---|---:|---|
 | `archive_index` | 105 | 1.0–26.4.1 |
 | `texture_io`, including mipmap blending | 52 | 1.0–1.12.2 |
+| `asset_lookup` | 53 | 1.6.1–1.16.5 |
 | `startup` | 89 | 1.6.1–26.4.1 |
 | `state_construction` | 77 | 1.8–26.4.1 |
 | `speech` | 56 | 1.12–26.4.1 |
 | `lazy_dfu` | 26 | 1.13–1.19.3 |
-| `audio_init` | 16 | 1.14–1.17.1 |
+| `window_icon` | 50 | 1.13–26.2 |
+| `audio_init` | 50 | 1.14–26.4.1 |
 | `splash_exit`, `initial_title`, `first_reload` | 50 | 1.14–26.4.1 |
 | `multipart_predicates` | 36 | 1.14–1.21.4 |
 | `state_geometry` | 47 | 1.14.3–26.4.1 |
@@ -366,6 +368,7 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 | `model_roots` | 27 | 1.19.3–26.4.1, except 1.21.4 |
 | `glyph_warmup`, `glyph_digits` | 26 | 1.20–26.4.1 |
 | `parent_chains` | 14 | 1.21.5–26.4.1 |
+| `atlas_upload` | 8 | 1.21.11–26.4.1 |
 | `cutout_coverage` | 8 | 1.21.11–26.4.1 |
 | `shader_stages` | 2 | 26.4–26.4.1 |
 
@@ -441,10 +444,53 @@ Fabric and NeoForge ran 1.21.1. Adding Sodium, Lithium, FerriteCore and ModernFi
 
 **Isolated ARM diagnostic.** On macOS with Mojang ARM64 Java 17 and LWJGL 3.3.1, calling `glfwSetWindowIcon` with the error callback temporarily detached produced GLFW 65548 on 1.17.1, 1.16.5, 1.14.4 and 1.13.2. Cocoa rejects icons on regular windows. Skipping that call in the test driver allowed three warm launches per client to reach Options in median times of 2,628, 2,281, 2,069 and 2,752 ms respectively. The original Intel clients reopened all four saves. These results include a platform change. Earlier clients still use their original platform in production.
 
+#### Added in the third stage (M8.4)
+
+Compiler `3315fb83` adds the passes below. No game was launched for this stage. Its times are headless and approximate, and the estimates need live runs.
+
+- **Generated lambda classes.** 26.4.1 loads about 18,000 classes before its registries are ready, and the JVM spins 8,700 of them for lambdas while the main thread waits. The compiler now writes those classes into the composed vanilla client. This is ordinary bytecode, not a JVM archive. Loaders define classes themselves, so modded profiles do not get it. The 26.4.1 client grows to 88 MiB, under the 96 MiB limit. A larger one would be composed without them.
+- **Still sprites.** The Vulkan trace at `.run-logs/m8-compiler/vulkan-26.md` tied the long submission on 26.4.1 to 9,570 image copies in one atlas upload. Drawing still sprites in memory cuts the block atlas from 9,315 copies to 2,975, from 1,864 textures to 595 and from 6,615 draws to 270. The animated sprites account for the rest. No pipeline was created in that submission, so nothing suggests that a pipeline cache would help.
+- **Startup overlap.** From 26.4 the client writes and discards a crash report before `Bootstrap`. It now follows the data fixers on the worker, under the same proof. `Bootstrap` itself still fails that proof because both sides write the same static fields. It stays sequential.
+- **Audio by name.** Clients from 1.18 ask for a device by name. Preparation follows the game's own read of the default name. A player who configured another device pays for one extra open and close.
+- **Game files on Java 8.** One index answers the resource requests that the platform would otherwise repeat for every archive. Images from a large folder decode ahead on up to three threads.
+- **Window icon.** On macOS, `window_icon` skips an unsupported Cocoa call that ends the game on LWJGL 3.3. The launcher's ARM selection depends on it for 1.13–1.17.1. Clients from 26.3 use SDL and need no such edit.
+- **Fewer conflicts.** `Bootstrap` is no longer a dependency of `startup`, `wall_geometry` or `face_support`. A Mixin on it no longer declines them.
+
+Two earlier defects were corrected. Since the helper signature check, `wall_geometry` had been refused as `UNVERIFIED` on the 14 releases from 1.21.5, including 26.4.1, so the live runs above did not include it. An edit that adds a branch also counted as movable. The guard could not repeat it, and only `atlas_upload` was affected.
+
+Each “before” is the same optimized client without the new pass, not stock.
+
+| Headless work | Before | After |
+|---|---:|---:|
+| 26.4.1 `Bootstrap` with generated lambda classes | 825–881 ms | 540–569 ms |
+| 26.4.1 entry point before `Bootstrap`, crash report on the worker | 952–1,098 ms | 819–916 ms |
+| 1.12.2 models and textures, Java 8 | 2,129 ms | 1,236 ms |
+| 1.8.9 models and textures, Java 8 | 1,337 ms | 1,152 ms |
+
+On this evidence 26.4.1 should reach Options in roughly 3.0–3.1 s, 1.12.2 in 4.0 s and 1.8.9 in 3.6 s. None of these estimates meets its target. The rest of the legacy time is spread across model parsing, baking, textures and `Bootstrap`. Reordering the class path, disabling verification and disabling the JVM's own archive made no difference there.
+
+##### Offline checks
+
+These checks passed on 2026-12-21 against the pinned compiler with macOS libraries.
+
+- **Names cannot influence a match.** 27 passes named 916 sites on the 46 mapped releases without mappings. Every site agreed with the answer key. The seven 26.x clients were scrambled first.
+- **Output verified on the game's own Java.** All 105 releases compiled to the same bytes twice. Java 8, 16, 17, 21 and 25 linked and verified 591,582 classes with `-Xverify:all`, of which 478,308 are generated. All 1.7 million references from changed and generated classes resolved, including method descriptors that the JVM only checks when a call runs. The 26 clients without a verified signer were checked in a disposable unsigned copy and stay on the original path.
+- **Game results match stock.** The registry proof matched on 1.21.1, 1.21.11 and 26.4.1, including states, shapes, wall outlines, face flags and packed palettes. The probe now also reads the clients that gained the newer layout before Java 25.
+- **Resources match stock.** 56,269 lookups on 1.8.9, 1.12.2 and 1.16.5 returned the same URLs and bytes as the Java 8 loader. Baked models and atlases were identical on 1.8.9. They were also identical on 1.12.2 once identity hashes were fixed. Without that, stock itself orders some quads differently between runs.
+- **Atlases match stock.** A simulated graphics device drew the 26.4.1 block, item and painting atlases in five combinations of mip level and anisotropy. Every texture level was identical. One combination exceeded the 64-million-pixel limit and kept the original path. A real device has not drawn one yet.
+- **Movable edits.** They were replayed on 901 classes across all 105 releases without a failure.
+- **Delivery.** The pinned bundle delivered all 79 signed releases, and the results met the launcher's own acceptance rules. The other 26 reported `UNSIGNED_CLASS`. Fabric 1.21.1, Quilt 1.20.1, Forge 1.20.1 and NeoForge 1.21.1 companions resolved the same 19 capabilities as vanilla 1.21.1 and repeated byte for byte.
+
+The compiler suite passed 99 checks on each of JDK 17 and 21. The pinned bundle comes from JDK 21. One delivery takes about 8 s on 26.4.1 and 4 s on 1.21.1. The offline run with real Mixin and MixinExtras from the second stage was not repeated. The guard itself is unchanged.
+
 #### Remaining gaps
 
-- Repeat the full catalog checks on the corrected compiler. The live checks cover short sessions only. Audio output, frame pacing, sustained gameplay, multiplayer and save parity remain unverified on this pin.
-- The median exceeded three seconds on 26.4.1 and 2.5 seconds on 1.21.1. Reduced presentation time counts only toward the menu endpoint.
+- The third stage has no live runs. It needs paired launches on 26.4.1, 1.21.11, 1.21.1, 1.18.2, 1.16.5, 1.12.2 and 1.8.9, the ARM guard path on 1.13–1.17.1, and all five modded profiles. The live checks above cover short sessions on the previous pin. Audio output, frame pacing, sustained gameplay, multiplayer and save parity remain unverified.
+- NeoForge 16 finished its reload 56 ms later than stock at the median. No cause appeared in the compiled code. Compared with M6c, stock also moved between the sessions, so only paired runs can settle it.
+- Animated sprites on 26.x still upload every frame through its own texture, about 3,000 copies.
+- A resource pack that replaces the sprite animation shader no longer affects still sprites on 1.21.11–26.4.1. Sprites and their images from packs are unaffected.
+- Generated lambda classes add one frame to a stack trace.
+- The median exceeded 2.5 seconds on 1.21.1. Reduced presentation time counts only toward the menu endpoint.
 - The data-fixer warmup can still overlap an early world load.
 - From 26.2, a signed-in player on a slow network may wait for account properties before the first reload. The removed reload start may have hidden that wait.
 
