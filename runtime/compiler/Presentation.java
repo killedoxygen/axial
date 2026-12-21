@@ -67,7 +67,7 @@ final class Presentation {
         for (var node : check.method().instructions)
             if (node instanceof MethodInsnNode query && query.owner.equals(instance) && query.desc.equals("()Z")
                     && flow.use(query) instanceof JumpInsnNode branch && branch.getOpcode() == IFEQ
-                    && flow.dominates(branch.getNext(), check.at())) return query;
+                    && flow.dominates(flow.successor(branch, false), check.at())) return query;
         return null;
     }
 

@@ -17,9 +17,14 @@ final class Glyphs {
         var sites = new ArrayList<Pass.Site>();
         for (var decode : p.facts().declared("(IB)I")) {
             var body = p.method(decode);
-            if (!(Flow.entry(body).getNext() instanceof TableSwitchInsnNode digits) || digits.min != '0' || digits.max != 'F'
-                    || (body.access & ACC_STATIC) == 0) continue;
-            sites.add(new Pass.Site(decode.owner(), List.of(new Program.Point(decode.owner(), body, Flow.entry(body))), List.of()));
+            if ((body.access & ACC_STATIC) == 0) continue;
+            var start = Flow.entry(body);
+            var flow = p.flow(decode.owner(), body);
+            // The whole method is one choice on an argument.
+            for (var node : body.instructions)
+                if (node instanceof TableSwitchInsnNode digits && digits.min == '0' && digits.max == 'F'
+                        && flow.start(digits) == start && flow.source(digits, 0).isEmpty())
+                    sites.add(new Pass.Site(decode.owner(), List.of(new Program.Point(decode.owner(), body, start)), List.of()));
         }
         return sites;
     }, (site, e) -> {
