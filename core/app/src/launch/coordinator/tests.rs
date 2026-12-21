@@ -1240,6 +1240,7 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
                 "-Dloader.addMods=",
                 "-Djna.nounpack=",
                 "-Dorg.lwjgl.librarypath=",
+                "-Dorg.lwjgl.util.NoHashChecks",
                 "-javaagent:",
             ]
             .iter()
