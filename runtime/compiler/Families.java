@@ -41,7 +41,7 @@ final class Families {
         edge(Geometry.FACES, "startup"),
         edge(Presentation.SPLASH),
         edge(Presentation.TITLE, "splash_exit"),
-        edge(StateLink.CONSTRUCTION),
+        shared(StateLink.CONSTRUCTION, StateLink.TRANSITIONS),
         edge(Reload.LIFETIME),
         edge(Edges.PACK_LISTING, "first_reload"),
         edge(Edges.CUTOUT_COVERAGE),

@@ -67,6 +67,22 @@ public final class TestPreparation {
         assert Glyphs.loaded(List.of(Optional.of(1)), unwrap, Integer.class);
     }
 
+    // Two properties: every pair of states that differ in one value reaches the other, and only through that value.
+    private static void neighbours() {
+        Object[][] domains = {{false, 1000}, {"x", "y", "z"}};
+        Object[] states = {"false x", "false y", "false z", "1000 x", "1000 y", "1000 z"};
+        var all = Neighbours.of(new Object[]{"first", "second"}, domains, new int[]{3, 1}, states);
+        for (int i = 0; i < states.length; i++) {
+            for (int k = 0; k < 2; k++)
+                assert Neighbours.get(all[i], "first", k == 0 ? (Object) false : Integer.valueOf(1000), states[i]) == (k == i / 3 ? null : states[k * 3 + i % 3]);
+            for (int k = 0; k < 3; k++)
+                assert Neighbours.get(all[i], "second", domains[1][k], states[i]) == (k == i % 3 ? null : states[i / 3 * 3 + k]);
+            assert Neighbours.get(all[i], "first", "x", states[i]) == null && Neighbours.get(all[i], "third", "x", states[i]) == null;
+            assert Neighbours.get(all[i], "second", null, states[i]) == null && Neighbours.get(all[i], null, "x", states[i]) == null;
+        }
+        assert Neighbours.of(new Object[0], new Object[0][], new int[0], new Object[]{"only"}).length == 1;
+    }
+
     private static void roots() {
         var seen = new ArrayList<Object>();
         Object shared = new String("wall"), custom = new Date();
@@ -385,6 +401,7 @@ public final class TestPreparation {
         roots();
         overlap();
         bridge();
+        neighbours();
         assets();
         atlas();
         device();

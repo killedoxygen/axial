@@ -16,6 +16,7 @@ final class StateLink {
     private static final String IMMUTABLE = COLLECT + "ImmutableMap", CODEC = DFU + "MapCodec";
     private static final String IDENTITY = "it/unimi/dsi/fastutil/objects/Reference2ObjectArrayMap";
     private static final String OBJECT = "Ljava/lang/Object;", MAP = "Ljava/util/Map;", VALUE = "Ljava/lang/Comparable;";
+    private static final String NEIGHBOURS = "axial/runtime/Neighbours", ROWS = "axial$neighbours";
     private static final String BUILD = "axial$build";
 
     /** Points: optionally the write after which the old layout only builds states. Symbols: the fields that remain. */
@@ -49,6 +50,19 @@ final class StateLink {
         e.finish(site.points().get(0), tail.toArray(AbstractInsnNode[]::new));
     });
 
+    /**
+     * Points: where a state of the old layout reads its table and looks a neighbour up. Symbols: the table and the method
+     * that filled it. This class and the constructor above change together. A loader decides for each class alone, but none
+     * supports these clients.
+     */
+    static final Pass TRANSITIONS = new Edges("state_transitions", ONE, p -> CONSTRUCTION.match(p).stream()
+        .filter(site -> !site.points().isEmpty()).map(site -> transitions(p, site.points().get(0))).toList(), (site, e) -> {
+            site.symbols().forEach(e::remove);
+            e.replace(site.points().get(0), e.get(e.shared(ROWS, ref(NEIGHBOURS))));
+            e.replace(site.points().get(1), new VarInsnNode(ALOAD, 0),
+                Edit.helper("Neighbours", "get", "(" + ref(NEIGHBOURS) + OBJECT.repeat(3) + ")" + OBJECT));
+        });
+
     private static String ref(String name) { return "L" + name + ";"; }
 
     // The old layout constructs its own states. Its property validation and order stay in place.
@@ -62,12 +76,42 @@ final class StateLink {
         if (writes.size() != 3 || !writes.get(0).desc.equals(args[0].getDescriptor()) || flow.definition(state, 3).getOpcode() != ACONST_NULL
                 || !Facts.is(flow.definition(writes.get(2), 1), FROZEN, "copyOf", "(Ljava/util/Collection;)" + ref(FROZEN))
                 || !flow.owns(writes.get(1))) throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, type.name);
-        var template = states(p, type, "Classic", "StateSpace", "Lookup", "ImmutableValues")
+        var template = states(p, type, "Classic", "StateSpace", "Rows", "ImmutableValues")
             .type("Block", args[0].getInternalName()).type("Direct", state.owner)
             .type("Hidden", Type.getArgumentTypes(state.desc)[2].getInternalName()).type("Factory", "java/lang/Object")
             .member("Direct.<init>", new Names.Symbol(state.owner, state.name, state.desc));
         return new Pass.Site(type.name, List.of(new Program.Point(type.name, ctor, writes.get(1))),
             writes.stream().map(f -> new Names.Symbol(f.owner, f.name, f.desc)).toList(), template);
+    }
+
+    // Nothing but the retired end of the constructor fills the table, and one lookup reads it.
+    private static Pass.Site transitions(Program p, Program.Point retired) {
+        var table = neighbours(p, p.code(retired.owner()));
+        var populate = called(p, p.code(retired.owner()), "(" + MAP + ")V");
+        var type = p.code(table.owner());
+        var fill = p.method(populate);
+        var reads = new ArrayList<Program.Point>();
+        for (var method : type.methods) for (var node : method.instructions)
+            if (method != fill && node instanceof FieldInsnNode field && field.name.equals(table.name()) && field.desc.equals(table.descriptor()))
+                reads.add(new Program.Point(type.name, method, field));
+        var read = unique(reads, point -> true, "reads");
+        var flow = p.flow(read);
+        var get = flow.use(read.at());
+        var code = retired.method().instructions;
+        if (!table.descriptor().equals(ref(COLLECT + "ImmutableTable")) || !populate.owner().equals(type.name)
+                || !Facts.is(get, COLLECT + "ImmutableTable", "get", "(" + OBJECT.repeat(2) + ")" + OBJECT) || flow.definition(get, 0) != read.at()
+                || !(read.at().getPrevious() instanceof VarInsnNode self) || self.var != 0
+                || Stream.of(read.method().instructions.toArray()).anyMatch(n -> n.getOpcode() == ASTORE && ((VarInsnNode) n).var == 0)
+                || !p.facts().subclasses(type.name).isEmpty() || inherited(p, type.name, populate)
+                || !p.facts().calls(populate.owner(), populate.name(), populate.descriptor()).stream().allMatch(call -> call.method() == retired.method()
+                    && code.indexOf(call.at()) > code.indexOf(retired.at()))) throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, type.name);
+        return new Pass.Site(type.name, List.of(read, new Program.Point(type.name, read.method(), get)), List.of(table, populate));
+    }
+
+    private static boolean inherited(Program p, String type, Names.Symbol method) {
+        var parents = p.type(type);
+        return Stream.concat(Stream.ofNullable(parents.parent()), parents.interfaces().stream()).anyMatch(parent -> p.members(parent).stream()
+            .anyMatch(m -> m.name.equals(method.name()) && m.desc.equals(method.descriptor())) || inherited(p, parent, method));
     }
 
     // A factory creates each state. Its parameters fix how a state holds its values.

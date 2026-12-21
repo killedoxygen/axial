@@ -64,7 +64,11 @@ final class Template extends Remapper {
         if (!type.startsWith(SCHEMA)) return name;
         String declared = map(type);
         boolean local = declared.equals(owner);
-        if (local && name.startsWith("axial$")) return name;
+        if (name.startsWith("axial$") && program.game(declared)) {
+            // Another edit of the same capability adds this member. It is visible within the package.
+            if (!local) program.accessible(owner, declared, 0, name);
+            return name;
+        }
         if (local && name.startsWith("lambda$")) return "axial$" + name;
         var found = members.get(local ? name : type.substring(SCHEMA.length()) + "." + name);
         if (found == null) {
