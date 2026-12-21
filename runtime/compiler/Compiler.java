@@ -22,15 +22,16 @@ public final class Compiler {
             return JSON.toJson(new Manifest(format, javaTarget, namespace, compilerDigest, inputs, capabilities, emitted, packageMembers, written)) + "\n";
         }
     }
-    record Result(Manifest manifest, Map<String, byte[]> classes) {}
+    record Result(Manifest manifest, Map<String, byte[]> classes, Map<String, List<Pass.Proof>> proofs) {}
 
     /** Accepted plans and their verified classes. A refused edit also refuses its dependents. */
-    record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes) {}
+    record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes, Map<String, List<Pass.Proof>> proofs) {}
 
     static Resolution resolve(Inputs inputs, List<Families.Family> rules, Map<String, String> observed) {
         var program = new Program(inputs);
         var plans = new LinkedHashMap<String, Capability>();
         var classes = new HashMap<String, Map<String, byte[]>>();
+        var proofs = new TreeMap<String, List<Pass.Proof>>();
         var owners = new HashSet<String>();
         var pending = new ArrayList<>(rules);
         while (!pending.isEmpty()) {
@@ -59,6 +60,7 @@ public final class Compiler {
                     for (var edit : scope.edits.entrySet())
                         emitted.put(edit.getKey(), Emitter.emit(program, inputs.definition(edit.getKey()).bytes(), edit.getValue().type));
                     owners.addAll(owned);
+                    proofs.putAll(scope.proofs);
                     classes.put(rule.id(), emitted);
                 } catch (Refused rejected) {
                     refusal = rejected.reason;
@@ -67,7 +69,7 @@ public final class Compiler {
             }
             if (before == pending.size()) throw new IllegalArgumentException("UNRESOLVED_GRAPH");
         }
-        return new Resolution(program, plans, classes);
+        return new Resolution(program, plans, classes, proofs);
     }
 
     static Result run(Inputs inputs, List<Families.Family> rules, boolean compile,
@@ -88,7 +90,7 @@ public final class Compiler {
         }
         if (!classes.isEmpty()) helpers(resolution.program, inputs, classes, outputs);
         return new Result(new Manifest(2, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
-            List.copyOf(resolution.plans.values()), outputs, packages, null), classes);
+            List.copyOf(resolution.plans.values()), outputs, packages, null), classes, resolution.proofs);
     }
 
     // Include exactly the transitive closure of Axial helper classes

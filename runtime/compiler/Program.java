@@ -59,6 +59,13 @@ final class Program {
         return definition == null ? null : definition.archive();
     }
 
+    /** Every class from the archive that defines this one. */
+    Set<String> peers(String name) {
+        var found = new TreeSet<String>();
+        for (String type : inputs.types()) if (archive(type).equals(archive(name))) found.add(type);
+        return found;
+    }
+
     MethodNode method(Names.Symbol symbol) {
         for (var method : code(symbol.owner()).methods)
             if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor())) return method;

@@ -2,6 +2,7 @@ package axial.link;
 
 import java.io.*;
 import java.lang.reflect.Proxy;
+import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import org.objectweb.asm.*;
@@ -133,14 +134,15 @@ public final class TestMembers {
         }
     }
 
-    private static void sharedInputs() throws Exception {
-        byte[] bytes = encode(owner());
+    /** Every owner needs itself and one shared class. The first one also relies on a proof. */
+    private static Guard guard(byte[] bytes, List<String> owners, String... proven) throws Exception {
         var contract = new ByteArrayOutputStream();
+        var hash = MessageDigest.getInstance("SHA-256");
         try (var out = new DataOutputStream(contract)) {
             out.writeUTF("fabric");
             out.writeInt(0);
-            out.writeInt(3);
-            for (String name : List.of("X", "Y", "Z")) {
+            out.writeInt(owners.size());
+            for (String name : owners) {
                 out.writeUTF(name);
                 out.writeInt(0);
                 out.writeUTF(name);
@@ -149,27 +151,36 @@ public final class TestMembers {
                 out.writeInt(2);
                 for (String input : List.of(name, "Owner")) {
                     out.writeUTF(input);
-                    out.writeUTF(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+                    out.writeUTF(HexFormat.of().formatHex(hash.digest(bytes)));
                     out.writeInt(0);
                 }
                 out.writeInt(0);
             }
+            out.writeBoolean(proven.length > 0);
+            if (proven.length > 0) {
+                out.writeUTF(owners.get(0));
+                out.writeUTF("region");
+                out.writeInt(proven.length);
+                for (String name : proven) {
+                    out.writeUTF(name);
+                    hash.update(bytes);
+                }
+                out.writeUTF(HexFormat.of().formatHex(hash.digest()));
+                out.writeBoolean(false);
+            }
         }
-        var guard = new Guard(new ByteArrayInputStream(contract.toByteArray()));
+        return new Guard(new ByteArrayInputStream(contract.toByteArray()));
+    }
+
+    private static void sharedInputs() throws Exception {
+        byte[] bytes = encode(owner());
+        var guard = guard(bytes, List.of("X", "Y", "Z"));
         var cache = Guard.class.getDeclaredField("shared");
         cache.setAccessible(true);
         var inputs = (Map<?, ?>) cache.get(guard);
-        var thread = Thread.currentThread();
-        var loader = thread.getContextClassLoader();
         var visited = new ArrayList<ClassVisitor>();
         guard.widen(Set.of("Owner"), visitor -> { visited.add(visitor); return visitor; });
-        try {
-            thread.setContextClassLoader(new ClassLoader() {
-                public InputStream getResourceAsStream(String resource) {
-                    assert resource.equals("Owner.class");
-                    return new ByteArrayInputStream(bytes);
-                }
-            });
+        serving(bytes, "Owner", () -> {
             var target = owner();
             target.name = "X";
             assert !guard.apply(target);
@@ -182,6 +193,47 @@ public final class TestMembers {
             target.name = "Z";
             assert !guard.apply(target);
             assert visited.size() == 2 && inputs.isEmpty();
+        });
+    }
+
+    // A mod that reaches one class of a proof ends it before the game starts. Different classes end it later.
+    private static void proofs(Path folder) throws Exception {
+        byte[] bytes = encode(owner());
+        var field = axial.runtime.Startup.class.getDeclaredField("checks");
+        field.setAccessible(true);
+        var checks = (Map<?, ?>) field.get(null);
+        var rule = folder.resolve("access.cfg");
+        Files.writeString(rule, "public Owner target()I\n");
+        for (int change = 0; change < 3; change++) {
+            var guard = guard(bytes, List.of("X"), "Owner", "Library");
+            if (change == 0) guard.mixins(Set.of("Owner"));
+            if (change == 1) guard.widen(Set.of("Owner"), visitor -> visitor);
+            if (change == 2) guard.access(rule, false);
+            guard.prove("X");
+            assert guard.proofs.get(0).refusal.endsWith("Owner") && checks.isEmpty() : change;
+        }
+        var proof = guard(bytes, List.of("X"), "Library", "Owner").proofs.get(0);
+        for (int change = 0; change < 2; change++) {
+            byte[] live = bytes.clone();
+            live[live.length - 1] ^= change;
+            boolean unchanged = change == 0;
+            serving(live, "Owner|Library", () -> { assert proof.holds(Thread.currentThread().getContextClassLoader()) == unchanged; });
+        }
+    }
+
+    private interface Action { void run() throws Exception; }
+
+    private static void serving(byte[] bytes, String names, Action action) throws Exception {
+        var thread = Thread.currentThread();
+        var loader = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(new ClassLoader() {
+                public InputStream getResourceAsStream(String resource) {
+                    assert resource.matches("(" + names + ").class");
+                    return new ByteArrayInputStream(bytes);
+                }
+            });
+            action.run();
         } finally {
             thread.setContextClassLoader(loader);
         }
@@ -263,11 +315,12 @@ public final class TestMembers {
         assert "modified-method:helper".equals(Members.merge(live, caller(false), caller(true), CALL));
     }
 
-    public static void run() throws Exception {
+    public static void run(Path folder) throws Exception {
         moved();
         conflicts();
         headers();
         sharedInputs();
+        proofs(folder);
         var candidate = owner();
         change(candidate, 0, ICONST_1);
         candidate.visitField(ACC_PRIVATE | ACC_SYNTHETIC, "axial$test", "I", null, null);

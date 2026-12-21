@@ -362,19 +362,29 @@ final class TestPasses {
         assert (boolean) type.getMethod("matches", File.class, String.class).invoke(null, new File("x/../name"), "name");
     }
 
-    // The library stays on the entry thread. Initializers only leave it under the application's own loader.
-    private static void startup(Client client) throws Exception {
+    /** A loader that serves the classes of the proof, or changed ones. */
+    private static Client loader(Client client, boolean unchanged) throws Exception {
+        var expect = client.loadClass("axial.runtime.Startup").getMethod("expect", String.class, Callable.class);
+        expect.invoke(null, "window_bridge", (Callable<Boolean>) () -> unchanged);
+        return client;
+    }
+
+    // The game loads its library on the entry thread. Initializers only leave it when every class is the one that the proof read.
+    private static void startup(Client client, boolean proven) throws Exception {
+        proven &= Runtime.getRuntime().availableProcessors() > 1;
+        var entry = Thread.currentThread();
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
-        assert client.loadClass("game.Natives").getField("loaded").get(null) == Thread.currentThread();
-        assert client.loadClass("game.Schemas").getField("started").get(null) == Thread.currentThread();
-        assert client.loadClass("game.Reports").getField("written").get(null).equals(List.of(Thread.currentThread()));
+        assert client.loadClass("game.Natives").getField("loaded").get(null) == entry;
+        assert client.loadClass("game.Schemas").getField("started").get(null) == entry;
+        assert client.loadClass("game.Reports").getField("written").get(null).equals(List.of(entry));
         assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
         var messages = (List<?>) client.loadClass("ca.weblite.objc.Runtime").getField("INSTANCE").get(null);
         var show = client.loadClass("game.Icon").getMethod("show", boolean.class);
         show.invoke(null, false);
-        assert messages.isEmpty();
+        assert proven || messages.isEmpty();
         for (int i = 0; i < 2; i++) show.invoke(null, true);
-        assert messages.equals(Arrays.asList(Thread.currentThread(), null, null));
+        int early = proven ? 1 : 0;
+        assert messages.subList(early, messages.size()).equals(Arrays.asList(entry, null, null)) && (early == 0 || messages.get(0) != entry);
     }
 
     static void verify(Path root) throws Exception {
@@ -394,7 +404,8 @@ final class TestPasses {
             "/axial/runtime/Presentation.class").readAllBytes());
         fixers(client);
         audio(client);
-        startup(client);
+        startup(client, false);
+        for (boolean unchanged : new boolean[]{false, true}) startup(loader(new Client(root, Speaker.class), unchanged), unchanged);
         icons(client);
         files(client);
         devices(root, null);

@@ -1,6 +1,7 @@
 package axial;
 
 import java.util.*;
+import java.util.stream.Stream;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -170,18 +171,28 @@ final class Edit {
     void wrap(Program.Point point, String helper, String name, Object... constants) {
         var code = code(point);
         var call = (MethodInsnNode) copy(point);
-        var arguments = new StringBuilder("(");
+        var arguments = new StringBuilder();
         if (call.getOpcode() != INVOKESTATIC) arguments.append(erase(Type.getObjectType(call.owner)));
         for (var argument : Type.getArgumentTypes(call.desc)) arguments.append(erase(argument));
-        for (Object constant : constants) {
-            arguments.append(constant instanceof Type ? "Ljava/lang/Class;" : constant instanceof Handle ? HANDLE : "Ljava/lang/String;");
-            code.insertBefore(call, new LdcInsnNode(constant));
-        }
+        for (Object constant : constants) code.insertBefore(call, new LdcInsnNode(constant));
         Type result = Type.getReturnType(call.desc);
         String returns = erase(result);
         code.insertBefore(call, new LdcInsnNode(handle(call)));
         if (!returns.equals(result.getDescriptor())) code.insert(call, new TypeInsnNode(CHECKCAST, result.getInternalName()));
-        code.set(call, helper(helper, name, arguments + HANDLE + ")" + returns));
+        code.set(call, helper(helper, name, "(" + arguments + types(constants) + HANDLE + ")" + returns));
+    }
+
+    private static String types(Object... constants) {
+        var types = new StringBuilder();
+        for (Object constant : constants)
+            types.append(constant instanceof Type ? "Ljava/lang/Class;" : constant instanceof Handle ? HANDLE : "Ljava/lang/String;");
+        return types.toString();
+    }
+
+    /** A helper that receives nothing but texts, types and handles. */
+    static AbstractInsnNode[] tell(String helper, String name, Object... constants) {
+        return Stream.concat(Arrays.stream(constants).map(LdcInsnNode::new),
+            Stream.of(helper(helper, name, "(" + types(constants) + ")V"))).toArray(AbstractInsnNode[]::new);
     }
 
     // Helpers never link against game or library types.

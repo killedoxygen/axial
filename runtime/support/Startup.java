@@ -4,6 +4,8 @@ import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.*;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
 public final class Startup {
@@ -41,6 +43,61 @@ public final class Startup {
     /** Only the application loader defines the classes that the compiler read, without running anyone else's code. */
     private static boolean stock() { return Startup.class.getClassLoader() == ClassLoader.getSystemClassLoader(); }
 
+    private static final Map<String, FutureTask<Boolean>> checks = new ConcurrentHashMap<>();
+
+    /** A loader compares the classes behind a proof with those it serves, while the game starts. */
+    public static void expect(String proof, Callable<Boolean> unchanged) {
+        FutureTask<Boolean> check = new FutureTask<>(unchanged);
+        checks.put(proof, check);
+        try {
+            Thread worker = new Thread(check, "Check startup classes");
+            worker.setDaemon(true);
+            worker.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) { /* The entry thread compares them itself. */ }
+    }
+
+    /** Whether two threads can share this work. Nothing that a mod changed takes part in a proof. */
+    private static boolean proven(String proof) {
+        if (Runtime.getRuntime().availableProcessors() < 2) return false;
+        if (stock()) return true;
+        FutureTask<Boolean> check = checks.remove(proof);
+        if (check == null) return false;
+        check.run();
+        try {
+            return check.get();
+        } catch (ExecutionException unverified) {
+            return false;
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static final class Worker extends Thread {
+        private final Class<?> game;
+        private final String types;
+        private final MethodHandle report;
+        private boolean ran;
+        private Throwable failure;
+
+        Worker(String name, Class<?> game, String types, MethodHandle report) {
+            super(name);
+            this.game = game;
+            this.types = types;
+            this.report = report;
+        }
+
+        @Override public void run() {
+            ran = true;
+            try {
+                if (report == null) initialize(game, types);
+                else report.invokeExact();
+            } catch (Throwable failed) {
+                failure = failed;
+            }
+        }
+    }
+
     /** Run some initializers beside the original call. Those that both sides need come first. */
     public static void load(String shared, String types, MethodHandle original) throws Throwable {
         load(shared, types, null, original);
@@ -52,13 +109,13 @@ public final class Startup {
             original.invokeExact();
             return;
         }
-        Worker fixers = new Worker("Prepare data fixers", types, null);
-        Worker reports = report == null ? null : new Worker("Prepare crash reports", null, report);
+        Worker fixers = new Worker("Prepare data fixers", Startup.class, types, null);
+        Worker reports = report == null ? null : new Worker("Prepare crash reports", null, null, report);
         try {
-            initialize(shared);
+            initialize(Startup.class, shared);
             fixers.start();
             if (reports != null) reports.start();
-        } catch (ClassNotFoundException | LinkageError failed) {
+        } catch (LinkageError failed) {
             fixers.failure = failed;
         } catch (SecurityException | OutOfMemoryError unavailable) { /* The game runs the rest itself. */ }
         try {
@@ -70,40 +127,17 @@ public final class Startup {
         prepared.set(new Worker[]{fixers, reports});
     }
 
-    private static final class Worker extends Thread {
-        private final String types;
-        private final MethodHandle report;
-        private boolean ran;
-        private Throwable failure;
-
-        Worker(String name, String types, MethodHandle report) {
-            super(name);
-            this.types = types;
-            this.report = report;
-        }
-
-        @Override public void run() {
-            ran = true;
-            try {
-                if (report == null) initialize(types);
-                else report.invokeExact();
-            } catch (Throwable failed) {
-                failure = failed;
-            }
-        }
-    }
-
     private static Worker bridge;
 
     /** Load the library behind the window bridge while the game starts. The entry thread sends every message itself. */
-    public static void bridge(String shared, String type) {
-        if (!stock() || Runtime.getRuntime().availableProcessors() < 2) return;
-        Worker worker = new Worker("Prepare window bridge", type, null);
+    public static void bridge(Class<?> game, String proof, String shared, String type) {
+        if (!proven(proof)) return;
+        Worker worker = new Worker("Prepare window bridge", game, type, null);
         worker.setDaemon(true);
         try {
-            initialize(shared);
+            initialize(game, shared);
             worker.start();
-        } catch (ClassNotFoundException | LinkageError failed) {
+        } catch (LinkageError failed) {
             worker.failure = failed;
         } catch (SecurityException | OutOfMemoryError unavailable) {
             return;
@@ -121,7 +155,7 @@ public final class Startup {
         bridge = null;
         join(worker);
         if (worker.failure != null) throw worker.failure;
-        Method setup = Class.forName(worker.types).getDeclaredMethod("init");
+        Method setup = Class.forName(worker.types, true, worker.game.getClassLoader()).getDeclaredMethod("init");
         setup.setAccessible(true);
         setup.invoke(null);
     }
@@ -138,8 +172,15 @@ public final class Startup {
         if (interrupted) Thread.currentThread().interrupt();
     }
 
-    private static void initialize(String types) throws ClassNotFoundException {
-        if (!types.isEmpty()) for (String type : types.split(",")) Class.forName(type);
+    private static void initialize(Class<?> game, String types) {
+        if (types.isEmpty()) return;
+        for (String type : types.split(",")) {
+            try {
+                Class.forName(type, true, game.getClassLoader());
+            } catch (ClassNotFoundException missing) {
+                throw (LinkageError) new NoClassDefFoundError(type.replace('.', '/')).initCause(missing);
+            }
+        }
     }
 
     /** Report an initializer's error where the game would first have met it, before any error of the report. */

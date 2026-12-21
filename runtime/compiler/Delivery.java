@@ -3,6 +3,7 @@ package axial;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.jar.*;
@@ -15,6 +16,7 @@ import static org.objectweb.asm.Opcodes.*;
 final class Delivery {
     /** The launcher accepts no larger archive. */
     private static final int LIMIT = 96 << 20;
+    private static final int PROOF_LIMIT = 4096;
 
     static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
@@ -32,7 +34,7 @@ final class Delivery {
             }
             case "fabric", "quilt", "forge", "neoforge" -> {
                 manifest = result.manifest().json(null).getBytes(StandardCharsets.UTF_8);
-                jar = companion(backend, result, manifest);
+                jar = companion(backend, inputs, result, manifest);
             }
             default -> throw new IOException("UNKNOWN_LOADER");
         }
@@ -145,15 +147,15 @@ final class Delivery {
         return jar;
     }
 
-    private static byte[] companion(String backend, Compiler.Result result,
-                                    byte[] manifest) throws IOException {
+    private static byte[] companion(String backend, Inputs inputs, Compiler.Result result,
+                                    byte[] manifest) throws Exception {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
         if (!knot && result.manifest().javaTarget() < 17) throw new IOException("JAVA_TARGET");
         var plans = result.manifest().capabilities().stream()
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", "Guard$Input", "Conflicts",
+        for (String type : List.of("Guard", "Guard$Group", "Guard$Proof", "Guard$Input", "Conflicts",
                 "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
@@ -215,6 +217,20 @@ final class Delivery {
                     for (String name : publicApi) out.writeUTF(name);
                 }
             }
+            for (var plan : plans) for (String owner : plan.ownedClasses()) for (var proof : result.proofs().getOrDefault(owner, List.of())) {
+                if (proof.types().size() > PROOF_LIMIT) continue;
+                out.writeBoolean(true);
+                out.writeUTF(owner);
+                out.writeUTF(proof.id());
+                out.writeInt(proof.types().size());
+                var hash = MessageDigest.getInstance("SHA-256");
+                for (String name : proof.types()) {
+                    out.writeUTF(name);
+                    hash.update(inputs.definition(name).bytes());
+                }
+                out.writeUTF(HexFormat.of().formatHex(hash.digest()));
+            }
+            out.writeBoolean(false);
         }
         content.put("axial/link/contract.bin", contract.toByteArray());
         if (knot) {

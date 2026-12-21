@@ -301,7 +301,7 @@ public final class TestCompiler {
 
     public static void main(String[] args) throws Throwable {
         packing();
-        axial.link.TestMembers.run();
+        axial.link.TestMembers.run(Path.of(args[0]));
         axial.runtime.TestPreparation.verify();
         new TestCompiler(Path.of(args[0])).test();
     }

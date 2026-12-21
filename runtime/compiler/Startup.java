@@ -1,7 +1,7 @@
 package axial;
 
 import java.util.*;
-import org.objectweb.asm.Handle;
+import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
 import static axial.Pass.Cardinality.*;
@@ -31,8 +31,7 @@ final class Startup {
     /** The library that a macOS window needs loads beside the registries. Every message stays where the game sends it. */
     static Pass bridge(String reviewed) {
         return Edges.movable("window_bridge", EACH, p -> bridge(p, reviewed), (site, e) -> site.points().forEach(point -> {
-            if (site.owner().equals(MAIN)) e.before(point, new LdcInsnNode(MESSAGES.replace('/', '.')), new LdcInsnNode(LOADER.replace('/', '.')),
-                Edit.helper("Startup", "bridge", "(Ljava/lang/String;Ljava/lang/String;)V"));
+            if (site.owner().equals(MAIN)) e.before(point, Edit.tell("Startup", "bridge", Type.getObjectType(MAIN), site.proof().id(), dotted(MESSAGES), dotted(LOADER)));
             else e.before(point, Edit.helper("Startup", "bridged", "()V"));
         }));
     }
@@ -67,6 +66,8 @@ final class Startup {
         return sites;
     }
 
+    private static String dotted(String type) { return type.replace('/', '.'); }
+
     private static String names(List<Names.Symbol> types) {
         return String.join(",", types.stream().map(type -> type.owner().replace('/', '.')).toList());
     }
@@ -91,24 +92,39 @@ final class Startup {
         return sites;
     }
 
+    /** The step that comes first on the entry thread: the call itself, or the lambda that a loader hands to another thread. */
+    private static Program.Point started(Program p, Program.Point registries) {
+        for (var method : p.code(MAIN).methods) for (var node : method.instructions)
+            if (node instanceof InvokeDynamicInsnNode link) for (Object argument : link.bsmArgs)
+                if (argument instanceof Handle handle && handle.getOwner().equals(MAIN) && handle.getName().equals(registries.method().name)
+                        && handle.getDesc().equals(registries.method().desc)) return new Program.Point(MAIN, method, link);
+        return registries;
+    }
+
     /**
      * Only a client that uses the bridge for every window gains from loading it early. The library that sends
      * messages starts on the entry thread, because its own initializers form cycles. What is left must wait for nothing.
      */
     private static List<Pass.Site> bridge(Program p, String reviewed) {
         if (!reviewed.equals(p.archive(LOADER)) || p.facts().users(BRIDGE_PACKAGE + "Client", "getInstance").isEmpty()) return List.of();
-        var start = registries(p).stream().filter(site -> site.owner().equals(MAIN) && site.points().size() == 1).findFirst();
+        var start = registries(p).stream().filter(site -> site.owner().equals(MAIN) && site.points().size() == 1)
+            .map(site -> started(p, site.points().get(0))).findFirst();
         var overlap = new Overlap(p);
         if (start.isEmpty() || overlap.settle(List.of(MESSAGES), new Overlap.Method(LOADER, "<clinit>()V")).isEmpty()
                 || !overlap.isolated(LOADER)) return List.of();
-        var sites = new ArrayList<>(List.of(start.get()));
+        var sites = new ArrayList<Pass.Site>();
+        var types = overlap.types;
+        types.addAll(p.peers(LOADER));
+        sites.add(new Pass.Site(MAIN, List.of(start.get()), List.of(), null, new Pass.Proof("window_bridge", types)));
         for (String owner : p.facts().users(BRIDGE_PACKAGE)) {
             // An object of the bridge comes from its constructor or from one of these calls.
             var uses = new ArrayList<Program.Point>();
             for (var method : p.code(owner).methods) for (var node : method.instructions)
                 if (node instanceof MethodInsnNode call && call.owner.startsWith(BRIDGE_PACKAGE)
                         && (call.getOpcode() == INVOKESTATIC || call.name.equals("<init>"))) uses.add(new Program.Point(owner, method, call));
-            if (!uses.isEmpty()) sites.add(new Pass.Site(owner, uses, List.of()));
+            if (uses.isEmpty()) continue;
+            types.add(owner);
+            sites.add(new Pass.Site(owner, uses, List.of()));
         }
         return sites;
     }
