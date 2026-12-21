@@ -313,6 +313,23 @@ public final class TestMembers {
         var live = caller(false);
         change(live, 1, ICONST_1);
         assert "modified-method:helper".equals(Members.merge(live, caller(false), caller(true), CALL));
+        // A call that the change only repeats may reach a method that a mod changed.
+        live = starter(false);
+        change(live, 2, ICONST_1);
+        assert Members.merge(live, starter(false), starter(true), Map.of("start()V", new int[][]{{0, 1, 2}})) == null;
+        assert calls(live.methods.get(3)).equals(List.of("axial/runtime/Startup.bridge", "Owner.unrelated"));
+    }
+
+    /** A method that starts with a call here. A compiled copy starts something else first. */
+    private static ClassNode starter(boolean compiled) {
+        var node = owner();
+        var code = node.visitMethod(ACC_STATIC, "start", "()V", null, null);
+        if (compiled) code.visitMethodInsn(INVOKESTATIC, "axial/runtime/Startup", "bridge", "()V", false);
+        code.visitMethodInsn(INVOKESTATIC, "Owner", "unrelated", "()I", false);
+        code.visitInsn(POP);
+        code.visitInsn(RETURN);
+        code.visitMaxs(1, 0);
+        return node;
     }
 
     public static void run(Path folder) throws Exception {
