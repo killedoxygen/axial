@@ -61,6 +61,35 @@ final class Guard {
         }
     }
 
+    /** Classes that must stay as the compiler read them. Losing one only returns the original order. */
+    static final class Proof {
+        final String owner, id;
+        final Set<String> types = new LinkedHashSet<>();
+        final String digest;
+        String refusal;
+
+        Proof(DataInputStream in) throws IOException {
+            owner = in.readUTF();
+            id = in.readUTF();
+            for (int i = count(in, 4096); i > 0; i--) types.add(in.readUTF());
+            digest = in.readUTF();
+        }
+
+        boolean holds(ClassLoader loader) throws Exception {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[16384];
+            int budget = 32 << 20;
+            for (String name : types) try (InputStream source = loader.getResourceAsStream(name + ".class")) {
+                if (source == null) return false;
+                for (int n; (n = source.read(buffer)) != -1;) {
+                    if ((budget -= n) < 0) return false;
+                    hash.update(buffer, 0, n);
+                }
+            }
+            return digest.equals(hex(hash.digest()));
+        }
+    }
+
     private static int count(DataInputStream in, int bound) throws IOException {
         int n = in.readInt();
         if (n < 0 || n > bound) throw new IOException();
@@ -68,6 +97,7 @@ final class Guard {
     }
 
     private final Map<String, Group> owners = new HashMap<>();
+    final List<Proof> proofs = new ArrayList<>();
     private final Map<String, Input> shared = new HashMap<>();
     private final Set<String> libraries = new HashSet<>();
     private final Set<String> announced = new HashSet<>();
@@ -89,6 +119,11 @@ final class Guard {
                 if (groups.put(group.id, group) != null) throw new IOException();
                 if (owners.put(group.owner, group) != null) throw new IOException();
             }
+            while (in.readBoolean()) {
+                Proof proof = new Proof(in);
+                if (proofs.size() == 8 || !owners.containsKey(proof.owner)) throw new IOException();
+                proofs.add(proof);
+            }
             if (owners.isEmpty() || in.read() != -1) throw new IOException();
         }
     }
@@ -105,6 +140,8 @@ final class Guard {
             String name = target.replace('.', '/');
             for (Group group : owners.values())
                 if (group.required.containsKey(name)) announced.add(name);
+            for (Proof proof : proofs)
+                if (proof.types.contains(name)) announced.add(name);
         }
     }
 
@@ -117,6 +154,7 @@ final class Guard {
     }
 
     private void access(String name, String selector, String reason) {
+        for (Proof proof : proofs) if (proof.types.contains(name)) proof.refusal = reason + ":" + name;
         for (Group group : owners.values()) {
             if (group.owner.equals(name) || !group.required.containsKey(name) || group.publicApi.contains(name)) continue;
             Set<String> members = group.members.get(name);
@@ -280,21 +318,56 @@ final class Guard {
                     return null;
                 }
             }
-            Set<IMixinInfo> mixins = new HashSet<>(Mixins.getMixinsForClass(name));
-            // Applied mixins alone omit pending helpers on both loader families.
-            ClassInfo info = ClassInfo.fromCache(name);
-            if (info != null) {
-                java.lang.reflect.Field pending = ClassInfo.class.getDeclaredField("mixins");
-                pending.setAccessible(true);
-                for (Object value : (Set<?>) pending.get(info)) mixins.add((IMixinInfo) value);
-            }
-            mixins.removeIf(m -> m.getClassName().equals("axial.boundary.Bindings"));
+            Set<IMixinInfo> mixins = foreign(name);
             if (mixins.isEmpty() && announced.contains(name)) group.reject("unknown-mixin:" + name);
             if (!mixins.isEmpty() && Conflicts.any(mixins, input.header(), group.members.get(name)))
                 group.reject("mixin:" + name);
             if (group.refusal != null) return null;
         }
         return decode(source.bytes);
+    }
+
+    private static Set<IMixinInfo> foreign(String name) throws ReflectiveOperationException {
+        Set<IMixinInfo> mixins = new HashSet<>(Mixins.getMixinsForClass(name));
+        // Applied mixins alone omit pending helpers on both loader families.
+        ClassInfo info = ClassInfo.fromCache(name);
+        if (info != null) {
+            java.lang.reflect.Field pending = ClassInfo.class.getDeclaredField("mixins");
+            pending.setAccessible(true);
+            for (Object value : (Set<?>) pending.get(info)) mixins.add((IMixinInfo) value);
+        }
+        mixins.removeIf(m -> m.getClassName().equals("axial.boundary.Bindings"));
+        return mixins;
+    }
+
+    /** Every mod is known by now. The game starts while another thread compares the classes themselves. */
+    void prove(String owner) throws ReflectiveOperationException {
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        for (Proof proof : proofs) {
+            if (!proof.owner.equals(owner)) continue;
+            if (proof.refusal == null) proof.refusal = changed(proof.types);
+            if (proof.refusal != null) report(proof.id, proof.refusal);
+            else axial.runtime.Startup.expect(proof.id, () -> {
+                boolean holds = proof.holds(loader);
+                report(proof.id, holds ? null : "input-drift");
+                return holds;
+            });
+        }
+    }
+
+    private String changed(Set<String> types) throws ReflectiveOperationException {
+        for (String name : types) {
+            Group group = owners.get(name);
+            if (group != null && group.refused()) return "refused:" + name;
+            if (widened.contains(name)) return "access-widener:" + name;
+            if (announced.contains(name) || !foreign(name).isEmpty()) return "mixin:" + name;
+        }
+        return null;
+    }
+
+    private static void report(String id, String refusal) {
+        if (Boolean.getBoolean("axial.diagnostics"))
+            System.err.println("Axial runtime " + id + " " + (refusal == null ? "linked" : "yielded:" + refusal));
     }
 
     synchronized boolean apply(ClassNode target) {
@@ -312,14 +385,14 @@ final class Guard {
                 String reason = Members.merge(target, source, decode(bytes), group.movable);
                 if (reason == null) group.linked = true;
                 else group.reject(reason);
+                if (group.linked) prove(target.name);
             }
         } catch (Exception | LinkageError failure) {
             group.reject("unverified-" + failure.getClass().getSimpleName());
         } finally {
             releaseInputs();
         }
-        if (Boolean.getBoolean("axial.diagnostics"))
-            System.err.println("Axial runtime " + group.id + " " + (group.linked ? "linked" : "yielded:" + group.refusal));
+        report(group.id, group.linked ? null : group.refusal);
         return group.linked;
     }
 }

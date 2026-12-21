@@ -94,24 +94,33 @@ impl StageTimings {
         let started = std::time::Instant::now();
         let result = work.await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record(LaunchProofStage {
+            stage: stage.to_owned(),
+            label: label.to_owned(),
+            started_at_ms,
+            ended_at_ms: Some(started_at_ms.saturating_add(duration_ms)),
+            duration_ms: Some(duration_ms),
+            result: Some(if result.is_ok() { "ok" } else { "failed" }.to_owned()),
+            warnings: Vec::new(),
+            fallback_reason: None,
+            evidence: Vec::new(),
+        });
+        result
+    }
+
+    /// Work that ran without a future of its own, from `started` until now.
+    pub(crate) fn since(&self, stage: &str, label: &str, started: std::time::Instant) {
+        self.record(since(stage, label, started));
+    }
+
+    pub(crate) fn record(&self, stage: LaunchProofStage) {
         let mut stages = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if stages.len() < 32 {
-            stages.push(LaunchProofStage {
-                stage: stage.to_owned(),
-                label: label.to_owned(),
-                started_at_ms,
-                ended_at_ms: Some(started_at_ms.saturating_add(duration_ms)),
-                duration_ms: Some(duration_ms),
-                result: Some(if result.is_ok() { "ok" } else { "failed" }.to_owned()),
-                warnings: Vec::new(),
-                fallback_reason: None,
-                evidence: Vec::new(),
-            });
+            stages.push(stage);
         }
-        result
     }
 
     pub(crate) fn take(&self) -> Vec<LaunchProofStage> {
@@ -145,6 +154,11 @@ impl LaunchClock {
         }
     }
 
+    /// From the request until the launch owner starts its preparation.
+    pub fn admission(&self) -> LaunchProofStage {
+        since("admission", "Launch admission", self.received)
+    }
+
     pub fn record_spawn(&self, stages: &mut Vec<LaunchProofStage>) {
         let elapsed = self.received.elapsed().as_millis() as u64;
         let end = epoch_ms();
@@ -163,6 +177,12 @@ impl LaunchClock {
             ));
         }
     }
+}
+
+/// Ends now.
+pub(super) fn since(stage: &str, label: &str, started: std::time::Instant) -> LaunchProofStage {
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    observed(stage, label, epoch_ms(), elapsed)
 }
 
 pub(super) fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> LaunchProofStage {

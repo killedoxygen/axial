@@ -178,12 +178,14 @@ pub(crate) fn build(
                 .as_ref()
                 .map(|tree| tree.paths())
                 .unwrap_or_default();
-            selection.with_properties(native_properties(
+            let properties = native_properties(
                 &args,
                 &natives,
                 paths,
                 request.runtime.architecture(),
-            ))
+                selection.vanilla(),
+            );
+            selection.with_properties(properties)
         });
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
@@ -242,11 +244,15 @@ fn check_natives<'a>(
     }
 }
 
+/// `Configuration.DISABLE_HASH_CHECKS` in LWJGL 3.3.6 and later. Older versions ignore it.
+const NO_HASH_CHECKS: &str = "-Dorg.lwjgl.util.NoHashChecks";
+
 fn native_properties(
     args: &[String],
     path: &str,
     paths: crate::install::vanilla::NativePaths,
     architecture: JavaArchitecture,
+    vanilla: bool,
 ) -> Vec<String> {
     let mut properties = Vec::new();
     if path.is_empty() || path.contains(if cfg!(windows) { ';' } else { ':' }) {
@@ -261,6 +267,11 @@ fn native_properties(
             .any(|arg| arg.starts_with("-Dorg.lwjgl.librarypath"))
     {
         properties.push(format!("-Dorg.lwjgl.librarypath={path}"));
+        // LWJGL hashes every library that it takes from a native archive. These
+        // archives already matched their published digest. A mod can bring its own.
+        if vanilla && !args.iter().any(|arg| arg.starts_with(NO_HASH_CHECKS)) {
+            properties.push(format!("{NO_HASH_CHECKS}=true"));
+        }
     }
     properties
 }
@@ -411,13 +422,43 @@ mod tests {
             lwjgl: false,
         };
         assert_eq!(
-            native_properties(&[], "verified", paths, X86_64),
+            native_properties(&[], "verified", paths, X86_64, true),
             ["-Djna.boot.library.path=verified"]
         );
-        assert!(native_properties(&[], "verified", paths, Aarch64).is_empty());
+        assert!(native_properties(&[], "verified", paths, Aarch64, true).is_empty());
         assert!(
-            native_properties(&["-Djna.nosys=true".into()], "verified", paths, X86_64).is_empty()
+            native_properties(
+                &["-Djna.nosys=true".into()],
+                "verified",
+                paths,
+                X86_64,
+                true
+            )
+            .is_empty()
         );
+    }
+
+    #[test]
+    fn only_verified_vanilla_natives_skip_the_repeated_hash() {
+        let properties = |args: &[&str], path, lwjgl, vanilla| {
+            let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let paths = crate::install::vanilla::NativePaths { jna: None, lwjgl };
+            native_properties(&args, path, paths, JavaArchitecture::Aarch64, vanilla)
+        };
+        let staged = "-Dorg.lwjgl.librarypath=verified";
+        let skipped = "-Dorg.lwjgl.util.NoHashChecks=true";
+        assert_eq!(properties(&[], "verified", true, true), [staged, skipped]);
+        assert_eq!(properties(&[], "verified", true, false), [staged]);
+        for path in ["verified", ""] {
+            assert!(properties(&[], path, false, true).is_empty());
+        }
+        assert!(properties(&[], "", true, true).is_empty());
+        // The manifest has the last word on either property.
+        assert!(properties(&["-Dorg.lwjgl.librarypath=own"], "verified", true, true).is_empty());
+        for own in ["", "=false"] {
+            let own = format!("-Dorg.lwjgl.util.NoHashChecks{own}");
+            assert_eq!(properties(&[&own], "verified", true, true), [staged]);
+        }
     }
 
     #[test]

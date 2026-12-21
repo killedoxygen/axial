@@ -53,6 +53,7 @@ pub(super) async fn run(
     entry: Arc<SessionEntry>,
     cancellation: CancellationToken,
 ) {
+    let began = std::time::Instant::now();
     let mut sentinel = SettlementSentinel {
         entry: Arc::clone(&entry),
         settled: false,
@@ -143,7 +144,10 @@ pub(super) async fn run(
         Start::Refused(error) => {
             return refuse_input(&entry, &mut sentinel, &prepared, error).await;
         }
-        Start::Spawned(Ok((process, output))) => (process, output, false),
+        Start::Spawned(Ok((process, output))) => {
+            entry.milestone(super::reports::since("spawn", "Start Java", began));
+            (process, output, false)
+        }
         Start::Spawned(Err(SpawnError::BeforeSpawn(error))) => {
             tracing::warn!(
                 stage = "process_spawn",

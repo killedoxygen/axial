@@ -229,6 +229,11 @@ impl RuntimeDiscovery {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn cache(&self) -> &ManagedRuntimeCache {
+        &self.cache
+    }
+
     /// Fixture probes are scripts gated on test files; their deadline must not
     /// depend on how loaded the machine running the suite is.
     #[cfg(test)]
@@ -512,6 +517,33 @@ impl RuntimeDiscovery {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The installed managed runtime for a requirement that is only expected so far. Never
+    /// provisions, rebuilds or probes a custom path, and yields while verification would wait.
+    pub(crate) async fn find_installed(
+        &self,
+        java: &JavaVersion,
+        cancellation: &CancellationToken,
+    ) -> Option<SelectedRuntime> {
+        let work = process_physical_work();
+        // Keep the workers that a launch admits without waiting.
+        if cancellation.is_cancelled()
+            || work
+                .snapshot(axial_resource::PhysicalWorkClass::Foreground)
+                .available_workers
+                < 3
+        {
+            return None;
+        }
+        let scratch = work
+            .try_reserve_scratch(ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES)
+            .ok()?;
+        let (selected, admitted) = self
+            .select_with_admission(java, "", cancellation, scratch)
+            .await
+            .ok()?;
+        admitted.ok().map(|()| selected)
     }
 
     /// Optional tools may borrow an installed VM. Never provision one or probe a custom path.

@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.function.Supplier;
 import java.util.zip.*;
 import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.*;
 
 /** Each region is ordinary code. The analysis reads its bytes and never runs it. */
 final class TestStartup {
@@ -42,6 +43,19 @@ final class TestStartup {
     }
     static class Leaf implements Task { public int run(int input) { return Shared.value; } }
 
+    static class Straight { static void main() { if (Shared.value > 1) Apart.run(); Left.run(); Late.run(0); } }
+    static class Maybe { static void main() { if (Shared.value > 1) Left.run(); Late.run(0); } }
+    static class Caught { static void main() { try { Left.run(); } catch (IllegalStateException next) { Apart.run(); } Late.run(0); } }
+    static class Rethrown { static void main() { try { Left.run(); } catch (IllegalStateException last) { throw new Error(last); } Late.run(0); } }
+
+    static class Later implements Task { public int run(int input) { return First.value; } }
+    static class Registry { static final Task TASK = make(); private static Task make() { return new Later(); } }
+    static class User { static int run() { return Registry.TASK.run(0); } }
+
+    static class Local { static final int VALUE = Shared.value; static { Shared.value = 4; } }
+    static class Abroad { static final Object VALUE = Type.INT_TYPE; }
+    static class Asking { static void run() { Type.getType("I"); } }
+
     private static Overlap.Method method(Class<?> type) {
         var run = Arrays.stream(type.getDeclaredMethods()).filter(m -> m.getName().equals("run")).findFirst().orElseThrow();
         return new Overlap.Method(Type.getInternalName(type), "run" + Type.getMethodDescriptor(run));
@@ -49,6 +63,24 @@ final class TestStartup {
 
     private static Set<String> conflict(Overlap overlap, Class<?> first, Class<?> second) {
         return new HashSet<>(overlap.conflict(method(first), method(second)).orElse(List.of()));
+    }
+
+    /** The analysis of what follows the part of an entry method that ends with this call. */
+    private static Overlap after(Program program, Class<?> type, String last) {
+        var overlap = new Overlap(program);
+        String owner = Type.getInternalName(type);
+        var entry = entry(program, owner);
+        overlap.after(owner, entry, call(entry, last));
+        return overlap;
+    }
+
+    private static MethodNode entry(Program program, String owner) {
+        return program.code(owner).methods.stream().filter(m -> m.name.equals("main")).findFirst().orElseThrow();
+    }
+
+    private static MethodInsnNode call(MethodNode method, String owner) {
+        for (var node : method.instructions) if (node instanceof MethodInsnNode call && call.owner.endsWith("$" + owner)) return call;
+        throw new AssertionError(owner);
     }
 
     private static Inputs.FileSpec jar(Path root, Collection<Class<?>> types) throws IOException {
@@ -68,6 +100,7 @@ final class TestStartup {
     static void verify(Path root) throws Exception {
         var types = new ArrayList<>(List.of(TestStartup.class.getDeclaredClasses()));
         types.add(Class.forName(TestStartup.class.getName() + "$Named$1", false, TestStartup.class.getClassLoader()));
+        types.add(Type.class);
         var inputs = new Inputs(root, new Inputs.Request(21, "named", jar(root, types), List.of(), List.of(), null, null));
         var program = new Program(inputs);
 
@@ -88,6 +121,37 @@ final class TestStartup {
         }
         assert !conflict(overlap, Writer.class, Apart.class).isEmpty() && !conflict(overlap, Apart.class, Writer.class).isEmpty();
         assert !conflict(overlap, Streams.class, Printer.class).isEmpty() && !conflict(overlap, Printer.class, Streams.class).isEmpty();
+
+        // Only what certainly ran before an instruction is out of the way there.
+        for (var type : List.of(Straight.class, Rethrown.class)) assert conflict(after(program, type, "Late"), Left.class, Right.class).isEmpty() : type;
+        for (var type : List.of(Maybe.class, Caught.class))
+            assert conflict(after(program, type, "Late"), Left.class, Right.class).equals(Set.of(first, second)) : type;
+        for (String end : List.of("Left", "Late")) {
+            var part = new Overlap(program);
+            String owner = Type.getInternalName(Straight.class);
+            var entry = entry(program, owner);
+            part.until(owner, entry, call(entry, end));
+            assert part.conflict(Overlap.Method.of(owner, entry), method(Right.class)).isPresent() == end.equals("Late") : end;
+        }
+
+        // An object keeps its behavior when the class that holds it started long ago.
+        overlap = new Overlap(program);
+        overlap.settle(List.of(Type.getInternalName(Registry.class)), method(User.class));
+        assert conflict(overlap, User.class, Right.class).equals(Set.of(first, second));
+
+        // An answer names every class that it depends on.
+        overlap = new Overlap(program);
+        assert !conflict(overlap, Left.class, Right.class).isEmpty();
+        assert overlap.types.equals(new TreeSet<>(List.of(Type.getInternalName(Left.class), Type.getInternalName(Right.class), first, second))) : overlap.types;
+
+        // A package of its own is out of reach for a region that never enters it.
+        String other = Type.getInternalName(Type.class), known = Type.getInternalName(Known.class);
+        for (var region : List.of(Apart.class, Asking.class))
+            assert new Overlap(program).apart(other, method(region)) == (region == Apart.class) : region;
+        var foreign = new Overlap.Method(other, "getType(Ljava/lang/String;)" + Type.getDescriptor(Type.class));
+        assert new Overlap(program).apart(known, foreign) && !new Overlap(program).apart(known, method(Apart.class));
+        assert new Overlap(program).apart(Type.getInternalName(Local.class), foreign);
+        assert !new Overlap(program).apart(Type.getInternalName(Abroad.class), foreign);
 
         // Nothing outside its own class may matter to an initializer that runs beside everything.
         var isolated = new Overlap(new Program(new Inputs(root, new Inputs.Request(21, "named", jar(root, List.of(Entry.class)),

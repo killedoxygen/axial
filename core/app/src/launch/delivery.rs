@@ -223,6 +223,10 @@ impl Prepared {
 }
 
 impl Selection {
+    pub(super) fn vanilla(&self) -> bool {
+        self.backend == Backend::Vanilla
+    }
+
     pub(super) fn with_properties(mut self, properties: Vec<String>) -> Self {
         if self.platform.is_none() {
             self.properties = properties;

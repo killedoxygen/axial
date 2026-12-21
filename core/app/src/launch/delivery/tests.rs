@@ -127,14 +127,16 @@ fn reopens_only_pinned_outputs_and_preserves_original_command() {
 #[test]
 fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
     with_delivery(|root, op, prepared, stock| {
+        let properties = [
+            "-Djna.boot.library.path=managed",
+            "-Dorg.lwjgl.util.NoHashChecks=true",
+        ];
         let selection = prepared
             .admit(op, root, stock)
             .unwrap()
-            .with_properties(vec!["-Djna.boot.library.path=managed".into()]);
-        assert_eq!(
-            select(Some(&selection), stock).args[0],
-            "-Djna.boot.library.path=managed"
-        );
+            .with_properties(properties.map(String::from).to_vec());
+        assert!(selection.vanilla());
+        assert_eq!(select(Some(&selection), stock).args[..2], properties);
         let library = root.join("library.jar");
         fs::rename(&library, root.join("old.jar")).unwrap();
         fs::write(&library, "library.jar").unwrap();

@@ -391,6 +391,101 @@ async fn missing_or_wrong_java_keeps_a_safe_cause_for_preflight_and_launch() {
 }
 
 #[test]
+fn an_early_runtime_serves_only_the_requirement_of_the_verified_version() {
+    let expected = axial_minecraft::launch::expected_java("1.20.1");
+    assert_eq!(
+        adopt(Some((expected.clone(), "found")), &expected),
+        Some("found")
+    );
+    let other = |component: &str, major_version| axial_minecraft::JavaVersion {
+        component: component.into(),
+        major_version,
+    };
+    let changed = [
+        other("java-runtime-delta", expected.major_version),
+        other(&expected.component, expected.major_version + 4),
+    ];
+    for required in changed {
+        assert_eq!(adopt(Some((expected.clone(), "found")), &required), None);
+    }
+    assert_eq!(adopt::<&str>(None, &expected), None);
+}
+
+// The cache has no runtime. The early search provisions nothing and the
+// original path still owns the refusal, including after cancellation.
+#[cfg(unix)]
+#[tokio::test]
+async fn early_java_search_never_provisions_and_keeps_cancellation() {
+    let (_root, coordinator, id) = preflight_fixture().await;
+    let settings = coordinator.settings.current().unwrap();
+    coordinator
+        .settings
+        .update(
+            serde_json::from_value(serde_json::json!({
+                "expected_revision": settings.revision, "java_path_override": "",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let cache = coordinator.runtimes.cache().root().to_owned();
+    let entries = || std::fs::read_dir(&cache).unwrap().count();
+    let before = entries();
+    let java = axial_minecraft::launch::expected_java("1.20.1");
+    let cancellation = CancellationToken::new();
+    assert!(
+        coordinator
+            .runtimes
+            .find_installed(&java, &cancellation)
+            .await
+            .is_none()
+    );
+    cancellation.cancel();
+    assert!(
+        coordinator
+            .runtimes
+            .find_installed(&java, &cancellation)
+            .await
+            .is_none()
+    );
+    let mut request = request();
+    request.instance_id = id.clone();
+    request.username = None;
+    let native_retention = Mutex::new(None);
+    let admitted = coordinator.admit(&id).unwrap();
+    let libraries = Arc::new(super::super::libraries::Retention::new(
+        admitted.game_directory().clone(),
+    ));
+    let result = coordinator
+        .prepare(
+            admitted,
+            &request,
+            &cancellation,
+            &native_retention,
+            libraries.clone(),
+            super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
+        )
+        .await;
+    super::super::libraries::settle(libraries).await;
+    assert!(matches!(
+        result,
+        Err(LaunchError::RuntimeFailure(JavaDiscoveryError::Cancelled))
+    ));
+    coordinator
+        .tasks
+        .shutdown(std::time::Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(entries(), before);
+    assert_eq!(
+        coordinator
+            .runtimes
+            .probes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[test]
 fn runtime_failure_keeps_existing_code_and_current_deserialization() {
     let cause = JavaDiscoveryError::IncompatibleVersion {
         required: 17,
@@ -1224,6 +1319,32 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
             .find(|stage| stage.stage == "runtime_selection")
             .unwrap();
         assert_eq!(selection.fallback_reason.as_deref(), Some("disabled"));
+        // A custom Java path is probed once, after the verified version names its requirement.
+        let stages = prepared
+            .stages()
+            .iter()
+            .map(|stage| stage.stage.as_str())
+            .collect::<Vec<_>>();
+        for stage in [
+            "admission",
+            "capture",
+            "installation",
+            "game_libraries",
+            "java_discovery",
+            "delivery",
+            "plan",
+            "session",
+        ] {
+            assert!(stages.contains(&stage), "{stage}: {stages:?}");
+        }
+        assert!(!stages.contains(&"java_early"));
+        assert_eq!(
+            coordinator
+                .runtimes
+                .probes
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
         let command = prepared.validated_command();
         assert!(command.delivery.is_none());
         let super::super::delivery::Execution {
@@ -1240,6 +1361,7 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
                 "-Dloader.addMods=",
                 "-Djna.nounpack=",
                 "-Dorg.lwjgl.librarypath=",
+                "-Dorg.lwjgl.util.NoHashChecks",
                 "-javaagent:",
             ]
             .iter()

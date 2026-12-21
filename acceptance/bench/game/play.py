@@ -41,6 +41,7 @@ def symbols(loader):
     result = {k.split(".")[-1]: "net.minecraft." + k for k in MEMBERS}
     if loader == "v26":
         result["Gui"] = "net.minecraft.client.gui.Gui"
+        result["Util"] = "net.minecraft.util.Util"
     if loader in ("v21", "fabric"):
         tiny = LIBS / "net/fabricmc/intermediary/1.21.1/intermediary-1.21.1.jar"
         source = SOURCE / "mappings/1.21.1.txt"
@@ -311,7 +312,7 @@ def run(args, wd):
 
 
 def execute(wd, command, env, seconds):
-    interrupted = []
+    interrupted, samples = [], []
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda value, _: interrupted.append(value))
     with (wd / "console.log").open("xb") as log:
@@ -330,12 +331,10 @@ def execute(wd, command, env, seconds):
                 json.dumps({"pid": proc.pid, "begin": begin})
             )
             deadline = time.monotonic() + 150 + seconds
-            while not interrupted and time.monotonic() < deadline:
-                try:
-                    proc.wait(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            # Gaps between these wall clock samples expose stalls of the whole host.
+            while proc.poll() is None and not interrupted and time.monotonic() < deadline:
+                samples.append([time.time_ns() // 1_000_000])
+                time.sleep(0.01)
         finally:
             # Successful runs always exit via Minecraft.stop(). Reap on every error path.
             if proc.poll() is None:
@@ -362,6 +361,7 @@ def execute(wd, command, env, seconds):
                 "peak_mib": usage.ru_maxrss / 2**20,
             }
             (wd / "exit.json").write_text(json.dumps(result))
+            (wd / "supervisor.json").write_text(json.dumps(samples))
     require(not interrupted and not proc.returncode, "failed game, see " + wd.name)
     return result
 

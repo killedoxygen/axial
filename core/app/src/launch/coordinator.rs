@@ -226,24 +226,30 @@ impl LaunchCoordinator {
                         )
                         .await
                     {
-                        Ok(prepared) => {
+                        Ok(mut prepared) => {
                             let natives = prepared.natives();
                             // Durable acceptance precedes the first possible
                             // process instruction. An interrupted acceptance
                             // can never be retried as a new spawn.
-                            let result = coordinator
+                            let began = std::time::Instant::now();
+                            let accepted = coordinator
                                 .instances
                                 .library()
                                 .admit_application_root()
                                 .map_err(|_| LaunchError::LibraryUnavailable)
                                 .and_then(|application| prepared.intent_binding(&application))
-                                .and_then(|binding| coordinator.intents.accept(&key, binding))
-                                .and_then(|acceptance| {
-                                    coordinator
-                                        .sessions
-                                        .start_reserved(prepared, session_id, acceptance)
-                                        .map_err(session_error)
-                                });
+                                .and_then(|binding| coordinator.intents.accept(&key, binding));
+                            prepared.record(super::reports::since(
+                                "acceptance",
+                                "Launch record",
+                                began,
+                            ));
+                            let result = accepted.and_then(|acceptance| {
+                                coordinator
+                                    .sessions
+                                    .start_reserved(prepared, session_id, acceptance)
+                                    .map_err(session_error)
+                            });
                             if result.is_err() {
                                 super::prepare::settle_natives(natives).await;
                             }
@@ -393,6 +399,8 @@ impl LaunchCoordinator {
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
     ) -> Result<PreparedSession, LaunchError> {
         let stages = super::reports::StageTimings::default();
+        stages.record(telemetry.admission());
+        let began = std::time::Instant::now();
         let host = super::resources::capture_host();
         let (selection, mut effective, player_name) =
             self.capture(&admitted.record().instance, request.username.as_deref())?;
@@ -435,6 +443,14 @@ impl LaunchCoordinator {
             .map_err(|_| LaunchError::InstanceChanged)?;
         let version_guard = axial_minecraft::VersionBundleReadGuard::acquire(&library_operation)
             .map_err(|_| LaunchError::InstallUnavailable)?;
+        stages.since("capture", "Settings and heap", began);
+        // Only the verified version names its runtime. Until it does, verify the
+        // installed one that this release usually needs beside the installation check.
+        let expected = effective
+            .java_path
+            .trim()
+            .is_empty()
+            .then(|| axial_minecraft::launch::expected_java(&instance.minecraft_version));
 
         let account = stages.time("account", "Account", async {
             match selection.account() {
@@ -462,26 +478,49 @@ impl LaunchCoordinator {
             }
         });
         let installation = async {
-            let (installed, installed_versions) = stages
-                .time("installation", "Installed game files", async {
-                    let (installed, installed_versions) = tokio::join!(
-                        self.installs
-                            .ready_version(admitted.generation(), &instance.version_id),
-                        crate::catalog::installed_snapshot(admitted.generation()),
-                    );
-                    let installed = installed.map_err(install_read_error)?;
-                    let installed_versions =
-                        installed_versions.map_err(|_| LaunchError::LibraryUnavailable)?;
-                    if !installed_versions.admits_target(&instance.version_id) {
-                        return Err(LaunchError::InstalledVersionsDegraded);
-                    }
-                    Ok((installed, installed_versions))
-                })
-                .await?;
-            let (installed, game_libraries) = installed
-                .prepare_game_libraries(None)
-                .await
-                .map_err(game_libraries_error)?;
+            let early = async {
+                let java = expected?;
+                let found = stages
+                    .time("java_early", "Find installed Java", async {
+                        Ok::<_, std::convert::Infallible>(
+                            self.runtime_discovery(&effective, &java)
+                                .find_installed(&java, cancellation)
+                                .await,
+                        )
+                    })
+                    .await
+                    .ok()??;
+                Some((java, found))
+            };
+            let installation = async {
+                let (installed, installed_versions) = stages
+                    .time("installation", "Installed game files", async {
+                        let (installed, installed_versions) = tokio::join!(
+                            self.installs
+                                .ready_version(admitted.generation(), &instance.version_id),
+                            crate::catalog::installed_snapshot(admitted.generation()),
+                        );
+                        let installed = installed.map_err(install_read_error)?;
+                        let installed_versions =
+                            installed_versions.map_err(|_| LaunchError::LibraryUnavailable)?;
+                        if !installed_versions.admits_target(&instance.version_id) {
+                            return Err(LaunchError::InstalledVersionsDegraded);
+                        }
+                        Ok((installed, installed_versions))
+                    })
+                    .await?;
+                let (installed, game_libraries) = stages
+                    .time("game_libraries", "Game library inputs", async {
+                        installed
+                            .prepare_game_libraries(None)
+                            .await
+                            .map_err(game_libraries_error)
+                    })
+                    .await?;
+                Ok::<_, LaunchError>((installed, installed_versions, game_libraries))
+            };
+            let (installation, early) = tokio::join!(installation, early);
+            let (installed, installed_versions, game_libraries) = installation?;
             let version = installed.version();
             let required = version.java_for(&instance.minecraft_version);
             let environment = super::plan::environment(options.resolution.is_some());
@@ -529,11 +568,23 @@ impl LaunchCoordinator {
                         .time(
                             "java_discovery",
                             "Select and verify Java",
-                            Box::pin(discovery.prepare_for_launch(
-                                &required,
-                                &effective.java_path,
-                                cancellation,
-                            )),
+                            Box::pin(async {
+                                match adopt(early, &required) {
+                                    Some(_) if cancellation.is_cancelled() => {
+                                        Err(JavaDiscoveryError::Cancelled)
+                                    }
+                                    Some(found) => Ok(found),
+                                    None => {
+                                        discovery
+                                            .prepare_for_launch(
+                                                &required,
+                                                &effective.java_path,
+                                                cancellation,
+                                            )
+                                            .await
+                                    }
+                                }
+                            }),
                         )
                         .await
                         .map_err(LaunchError::RuntimeFailure)?;
@@ -639,6 +690,7 @@ impl LaunchCoordinator {
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
+        let began = std::time::Instant::now();
         let fallback = if !effective.auto_optimize {
             "disabled"
         } else if let Some(managed) = runtime.managed.as_ref() {
@@ -664,6 +716,7 @@ impl LaunchCoordinator {
         } else {
             "custom_java"
         };
+        stages.since("delivery", "Runtime decision", began);
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
@@ -692,6 +745,7 @@ impl LaunchCoordinator {
         });
         let (command, disk_mb) = tokio::join!(plan, disk);
         let mut command = command?;
+        let began = std::time::Instant::now();
         let resource_budget = super::resources::capture_with_disk(
             &host,
             self.sessions.resource_use(),
@@ -717,7 +771,7 @@ impl LaunchCoordinator {
             stage.result = None;
             stage.fallback_reason = Some(fallback.into());
         }
-        PreparedSession::new(
+        let mut prepared = PreparedSession::new(
             instance.id,
             instance.version_id,
             command,
@@ -735,7 +789,9 @@ impl LaunchCoordinator {
             telemetry,
             stages,
             activity,
-        )
+        )?;
+        prepared.record(super::reports::since("session", "Session checks", began));
+        Ok(prepared)
     }
 
     async fn prepare_auth(
@@ -797,6 +853,16 @@ impl LaunchCoordinator {
             Some(credentials.minecraft_expires_at()),
         ))
     }
+}
+
+/// A runtime found before the version was verified serves only the requirement that the version names.
+fn adopt<T>(
+    found: Option<(axial_minecraft::JavaVersion, T)>,
+    required: &axial_minecraft::JavaVersion,
+) -> Option<T> {
+    found
+        .filter(|(expected, _)| expected == required)
+        .map(|(_, runtime)| runtime)
 }
 
 fn capture_after_profile(

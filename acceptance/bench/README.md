@@ -71,6 +71,12 @@ The isolated driver gives each trial a fresh Java temporary directory. On macOS,
 
 The game records frame intervals after limiting. The driver reads the original frame and tick rings and checks interval coverage. Early samples end at eight seconds. Count raw gaps above 16.67 and 33.33 ms separately. At a 60 FPS cap, small timing variations can cross the first threshold without losing an entire frame. CPU seconds and peak RSS cover the child process through shutdown.
 
+The first tick count depends on how long the loading overlay stayed up. The driver recovers the earlier ticks from the game's ring. `tick` keeps its original meaning and covers the ticks after that first count. `join` covers ticks below 30 and `sustained` covers ticks 30 to 1,229. Compare those two between arms, because the overlay cannot shorten them. `join` is missing if the trace does not begin at tick 1.
+
+`first_frame_ms` and `first_frame_nanos` place frame time zero on the wall clock and on `System.nanoTime()`. The GC log uses the same wall clock. `frame_33_gc` counts the frames above 33.33 ms that overlap a collection, and `entry_delay` is the time from `world` to frame time zero. `crossing_peak` averages the longest frame around each chunk border and `crossings` counts the borders.
+
+The runner samples the wall clock every 10 ms into `supervisor.json`. Gaps of 40 ms or more during the traversal mean that the whole host stalled. `host_gaps` lists the start, the length and the longest overlapping frame of each one, for every arm. A trial with a gap stays in the medians. Report it with the result.
+
 JFR trials run separately. [Profile.java](game/Profile.java) reads execution samples, weighted allocation samples and GC pause sums. [report.py](game/report.py) maps obfuscated stack owners and assigns each stack to the first matching category. CPU shares cover sampled Java execution, excluding native driver time and waiting. Allocation weights are estimates. Check unmatched stacks, raw counts and separate worker-thread work before choosing a subsystem. Two repeats are a diagnostic baseline and cannot certify release parity.
 
 Read `.run-logs/m1-baseline/timings.json` for medians of individual trials and `runs/<id>/metrics.json` for per-run counters or JFR categories. Frame and tick percentiles use nearest ranks in milliseconds. GC counters distinguish the first JVM young pause (`young`) from the first during play (`first_pause`). The inclusive JAR verification counters overlap the startup categories.

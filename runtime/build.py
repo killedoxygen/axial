@@ -112,7 +112,7 @@ def build(libs, test):
         adapters = classes / "adapters"
         plugin = ROOT / "link/LaunchPlugin.java"
         shared = [p for p in plugin.parent.glob("*.java") if p != plugin]
-        api = [*libs, *loader_apis()]
+        api = [*libs, *loader_apis(), str(classes)]
         compile_sources("link", 8, adapters, api, shared)
         compile_sources("link", 17, adapters, [*api, str(adapters)], [plugin])
         compile_sources("template", 17, classes / "templates", [str(classes)])

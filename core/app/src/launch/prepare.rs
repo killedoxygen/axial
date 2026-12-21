@@ -131,6 +131,10 @@ impl PreparedSession {
         &self.stages
     }
 
+    pub(super) fn record(&mut self, stage: super::reports::LaunchProofStage) {
+        self.stages.push(stage);
+    }
+
     pub(super) fn telemetry(&self) -> Arc<super::session::LaunchAttemptTelemetry> {
         self.telemetry.clone()
     }

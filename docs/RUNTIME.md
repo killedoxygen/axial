@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** The current pin passed the [M8.6 offline checks](#offline-checks-for-m86). [Managed Play](#m86-managed-play) measured startup and survival on one Apple Silicon Mac. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used the previous compiler. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** The current pin passed the [M8.7 offline checks](#offline-checks-for-m87) and has not run a full game. [Managed Play](#m86-managed-play) measured the previous compiler on one Apple Silicon Mac. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used an older one. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -85,7 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
-- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#offline-checks-for-m86) passed the catalog offline. [Live checks](#m86-managed-play) cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
+- [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. The [current pin](#offline-checks-for-m87) passed the catalog offline. [Live checks](#m86-managed-play) of the previous one cover 19 launch profiles and five traversal profiles. Resolve the frame, tick and memory differences before qualifying gameplay.
 
 ### M2 verification scope
 
@@ -587,7 +587,7 @@ The 31 releases from 1.19 to 26.4.1 set the window icon or the window menu throu
 
 A native check compared the original order with the moved one on GLFW 3.3.1, 3.3.3 and 3.4.1 (1.19, 1.20.1, 1.21.1, 1.21.11, 26.1) and SDL 3.4.3 (26.3, 26.4.1). It opened a hidden window and repeated the game's icon or menu messages. The icon, menu items, activation policy, exception handler, number of loaded copies and error output were identical. That also held when the window opened at once and when the library could not be extracted. The console was locked, so nobody saw these windows. Apple's Main Thread Checker was not available.
 
-A client that uses the library only for fullscreen (1.17–1.18.2) keeps its order, and so does every modded profile.
+A client that uses the library only for fullscreen (1.17–1.18.2) keeps its order. Modded profiles kept it too until [M8.7](#m87-startup-under-loaders).
 
 #### M8.6 Managed Play
 
@@ -642,6 +642,50 @@ The table includes **all attempts**. Clean counts exclude a pair if another proc
 - **Memory.** Both arms used a 64 MiB metadata threshold on vanilla Java 21 and 128 MiB on Java 25. Loaders kept their defaults. In the eight clean 1.21.1 pairs, median peak RSS fell from 1669 to 1662 MiB and peak observed G1 capacity from 841 to 835 MiB. Neither triggered the Java 21 sensitivity test. The one-sided 95% upper bound still allows a 32 MiB RSS increase.
 - **Gameplay.** The clean 1.21.1 and 26.4.1 pairs also had more long server ticks. Constrained 26.4.1 had an 83 ms optimized frame gap where stock had none over 50 ms. Fabric had more long frames in every clean pair, five in total Off and 21 On. NeoForge had three server ticks over 50 ms On and zero Off across all attempts.
 - **Diagnostics.** Of 55 separate triples, 42 matched JVM age at entry within 150 ms. Four on 1.21.1 and two on Fabric also passed the CPU check. Neither 26.4.1 profile had a clean match. NeoForge entered 294–652 ms early in all eight held runs. Across the six matched full-host 26.4.1 triples, early frame p99 remained higher after the hold when aligned to server ticks 30–189. These controls cannot establish the cause or override the ordinary results.
+
+#### M8.7 startup under loaders
+
+Compiler `8f0381b0` lets a loader use the startup overlaps that were limited to vanilla. Full games have not run on it. The times below end at the client constructor, before a window opens.
+
+- **Proofs.** An overlap records every class whose code it read. The companion carries those names with one digest per proof. The guard refuses the proof when a Mixin, access widener, access transformer or refused group reaches one of them. A background thread then compares the bytes that the loader serves. Without a match the original order runs.
+- **Window bridge.** It now starts early on all four loaders when its proof holds. Forge and NeoForge run the registries on another thread, so the bridge starts on the entry thread before that handoff.
+- **Crash report.** On 1.21–1.21.11 it is built beside the data fixers, on vanilla and on Fabric.
+- **Native access.** From 26.4 JNA starts with the entry point. The native libraries load after it has ended.
+- **Launcher.** It looks for an installed Java runtime during the installation check. The result counts only if the verified version needs that component and major version. The search never downloads or repairs anything, and it is skipped for a custom Java path or when fewer than three workers are free. New stages name the remaining work before the process starts: `admission`, `capture`, `java_early`, `game_libraries`, `delivery`, `session`, `acceptance` and `spawn`.
+- **LWJGL hash.** Managed vanilla launches set `org.lwjgl.util.NoHashChecks` when the launcher staged the natives from archives that matched their published digests. LWJGL 3.3.6 and later read it as `Configuration.DISABLE_HASH_CHECKS`. Older versions ignore it. Loaders, fallback launches and launches without the compiler never get it.
+
+**JNA cannot run beside LWJGL.** `Overlap` rejects that pair. A failed LWJGL load builds a crash report that reaches JNA, whose `Native` and `NativeLibrary` initializers wait for each other. The order of errors would also change. Starting JNA before LWJGL avoids both.
+
+**Where the crash report gains nothing.** 1.20.x prepares no fixers before the report, so Forge and Quilt 1.20.1 have nothing to overlap. On NeoForge 1.21.1 a failure of the fixers builds a crash report, so the proof fails. A Mixin in the measured 13-mod Fabric pack changes a fixer class, so that pack keeps the original order.
+
+| Headless medians | Rounds | M8.6 | M8.7 |
+|---|---:|---:|---:|
+| Fabric 1.21.1, wait for the bridge | 3 | 130 ms | 0 ms |
+| NeoForge 1.21.1, wait for the bridge | 6 | 146 ms | 0 ms |
+| Forge 1.20.1, wait for the bridge | 6 | 135 ms | 0 ms |
+| Vanilla 1.21.1, entry point to client | 14 | 1,236 ms | 1,163 ms |
+| 26.4.1, entry point through the native libraries, first launch | 12 | 814 ms | 786 ms |
+| 26.4.1, entry point through the native libraries, repeat launch | 12 | 712 ms | 718 ms |
+
+The 26.4.1 rows use the launcher's native arguments. A first launch gets a new native folder, as after a launcher restart. M8.7 was faster in 10 of those 12 rounds, with a paired median of 46 ms. A repeat launch showed no change, and neither did the whole entry point in either case. Skipping the LWJGL hash gave no measurable gain on top. Alone, the native load took about 20 ms less with it. Other programs were using the CPU during these runs.
+
+The loader rows use no mods. Entry point to client also fell in the longer loader runs, by 66 ms on NeoForge and 34 ms on Forge. Single runs there varied by up to 280 ms, so neither change is established.
+
+##### Offline checks for M8.7
+
+- All 105 releases compiled to the same bytes twice. Java 8, 16, 17, 21 and 25 linked and verified 591,572 classes with `-Xverify:all`. All 1,688,454 references resolved.
+- 30 passes named 994 sites on the 46 mapped releases, with 26.x scrambled. All agreed with the answer key.
+- Movable edits were replayed on 934 classes of all 105 releases and on 44 classes of the four loader requests without a failure. The replay first refused `Main` on Forge and NeoForge. A repeated instruction now adds no requirement, because it already runs in the live method.
+- Companions for Fabric 1.21.1, Quilt 1.20.1, Forge 1.20.1 and NeoForge 1.21.1 repeated byte for byte.
+- The compiler suite passed 99 checks on each of JDK 17 and 21.
+- Real loaders ran 12 test mods. A Mixin in the bridge or in the class that uses it kept the original bridge order. A Mixin in a fixer class, a report class or `Main`, or an access widener on a class of that proof, kept the original report order. A redirect and a MixinExtras wrap of the registry call left `Main` to the loader. A fixer class that throws gave the same trace with and without the companion.
+
+##### Open points for M8.7
+
+- Startup, frames, ticks and memory need live runs. So do the packs, Windows, Linux and Intel Macs.
+- The signed delivery of 79 releases was not repeated.
+- The 26.4.1 p95 target of three seconds is open. The headless gain there is smaller than the 88 ms that M8.6 missed it by.
+- LWJGL still unpacks its own copy of the natives into the temporary folder.
 
 ## Release gates
 

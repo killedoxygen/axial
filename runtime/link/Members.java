@@ -136,7 +136,8 @@ final class Members {
 
     /**
      * Repeat compiled changes in a method that a mod changed elsewhere. Each change needs the exact code of its
-     * operands and call, as often as before, and no new write to a variable that this code reads.
+     * operands and call, as often as before, and no new write to a variable that this code reads. Only the code
+     * that a change adds needs what it calls here intact: what it repeats already runs in the live method.
      */
     private static MethodNode move(MethodNode source, MethodNode live, MethodNode compiled, int[][] spans, List<AbstractInsnNode> moved) {
         MethodNode result = new MethodNode(ASM9, live.access, live.name, live.desc, null, null);
@@ -160,7 +161,9 @@ final class Members {
                     if (variable(node) >= 0 && writes(source, variable(node)) != writes(live, variable(node))) return null;
             for (AbstractInsnNode node : added) result.instructions.insertBefore(after.get(at), node.clone(Collections.emptyMap()));
             for (AbstractInsnNode node : after.subList(at, at + size)) result.instructions.remove(node);
-            moved.addAll(added);
+            List<List<Object>> repeated = new ArrayList<>();
+            for (AbstractInsnNode node : replaced) repeated.add(key(node));
+            for (AbstractInsnNode node : added) if (!repeated.remove(key(node))) moved.add(node);
         }
         result.maxStack += compiled.maxStack;
         return result;

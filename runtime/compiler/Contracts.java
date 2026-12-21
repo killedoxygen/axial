@@ -26,6 +26,8 @@ final class Contracts {
     final Program program;
     final Map<String, Boundary> boundaries = new TreeMap<>();
     final Map<String, Edit> edits = new TreeMap<>();
+    /** What the edits of a class may assume, by the name of that class. */
+    final Map<String, List<Pass.Proof>> proofs = new TreeMap<>();
     private final Inputs inputs;
 
     Contracts(Inputs inputs, Program program) {
@@ -40,7 +42,9 @@ final class Contracts {
             throw new Refused(Reason.OWNERSHIP_CONFLICT, site.owner());
         for (var point : site.points())
             record(point.owner(), new Member(point.method().name, point.method().desc, point.method().access));
-        var symbols = new LinkedHashSet<>(site.symbols());
+        // A proof stands for all of its classes. Without it the edit keeps the original order, so none of them can refuse it.
+        var symbols = new LinkedHashSet<>(site.proof() == null ? site.symbols() : List.of());
+        if (site.proof() != null) proofs.computeIfAbsent(site.owner(), owner -> new ArrayList<>()).add(site.proof());
         if (site.template() != null) symbols.addAll(site.template().evidence());
         for (var symbol : symbols) {
             var type = type(symbol.owner());

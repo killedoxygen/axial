@@ -81,6 +81,10 @@ impl LaunchAttemptTelemetry {
         }
     }
 
+    pub(super) fn admission(&self) -> super::reports::LaunchProofStage {
+        self.clock.admission()
+    }
+
     pub(super) fn failure(&self, error: Option<TelemetryErrorKind>) {
         self.complete(TelemetryLaunchOutcome::Failure, error);
     }
@@ -645,6 +649,10 @@ impl SessionEntry {
             "vanilla" => "composed",
             _ => "linked",
         });
+    }
+
+    pub(super) fn milestone(&self, stage: super::reports::LaunchProofStage) {
+        self.lock().milestones.push(stage);
     }
 
     pub(super) fn process_started(&self, at: tokio::time::Instant, failed: bool) {

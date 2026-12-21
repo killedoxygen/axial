@@ -103,14 +103,14 @@ public final class TestPreparation {
         var fail = MethodHandles.lookup().findStatic(TestPreparation.class, "failNative", MethodType.methodType(void.class));
         String broken = TestPreparation.class.getName() + "$Broken";
         try {
-            Startup.load("", broken, fail);
+            Startup.load(TestPreparation.class, "test", "", broken, fail);
             throw new AssertionError();
         } catch (IOException expected) {
             assert joined.get() && expected.getMessage().equals("native");
         }
         Startup.check();
         for (var types : List.of(List.of("", broken), List.of(broken, ""))) {
-            Startup.load(types.get(0), types.get(1), MethodHandles.empty(MethodType.methodType(void.class)));
+            Startup.load(TestPreparation.class, "test", types.get(0), types.get(1), MethodHandles.empty(MethodType.methodType(void.class)));
             try {
                 Startup.check();
                 throw new AssertionError();
@@ -120,7 +120,7 @@ public final class TestPreparation {
         }
         var last = MethodHandles.lookup().findStatic(TestPreparation.class, "report", MethodType.methodType(void.class));
         var idle = MethodHandles.empty(MethodType.methodType(void.class));
-        Startup.load("", "", last, idle);
+        Startup.load(TestPreparation.class, "test", "", "", last, idle);
         assert reports.equals(List.of("Prepare crash reports"));
         Startup.check();
         Startup.report(last);
@@ -128,7 +128,7 @@ public final class TestPreparation {
         assert reports.equals(List.of("Prepare crash reports", Thread.currentThread().getName()));
         // The native call fails first, then an initializer and then the report, whichever thread finished first.
         try {
-            Startup.load("", broken, last, fail);
+            Startup.load(TestPreparation.class, "test", "", broken, last, fail);
             throw new AssertionError();
         } catch (IOException expected) {
             assert reports.size() == 3;
@@ -136,7 +136,7 @@ public final class TestPreparation {
         Startup.check();
         Startup.report(last);
         assert reports.size() == 4 && reports.get(3).equals(Thread.currentThread().getName());
-        Startup.load("", broken, last, idle);
+        Startup.load(TestPreparation.class, "test", "", broken, last, idle);
         try {
             Startup.check();
             throw new AssertionError();
@@ -144,17 +144,17 @@ public final class TestPreparation {
             assert reports.size() == 5;
         }
         try {
-            Startup.load("", broken, fail, idle);
+            Startup.load(TestPreparation.class, "test", "", broken, fail, idle);
             Startup.check();
             throw new AssertionError();
         } catch (LinkageError expected) {
             assert expected instanceof NoClassDefFoundError;
         }
-        Startup.load("", TestPreparation.class.getName() + "$Meeting", MethodHandles.lookup().findStatic(TestPreparation.class,
+        Startup.load(TestPreparation.class, "test", "", TestPreparation.class.getName() + "$Meeting", MethodHandles.lookup().findStatic(TestPreparation.class,
             "meet", MethodType.methodType(void.class)), idle);
         Startup.check();
         Startup.report(fail);
-        Startup.load("", "", fail, idle);
+        Startup.load(TestPreparation.class, "test", "", "", fail, idle);
         Startup.check();
         try {
             Startup.report(last);
@@ -162,6 +162,67 @@ public final class TestPreparation {
         } catch (IOException expected) {
             assert reports.size() == 5;
         }
+    }
+
+    static final class Fresh { static { report(); } }
+
+    static final class Early { static { if (joined.get()) throw new IllegalStateException("early"); } }
+
+    // The report ends before the game goes on. Its error waits for the original call and yields to any earlier one.
+    private static void fixers() throws Throwable {
+        String self = TestPreparation.class.getName() + "$", entry = Thread.currentThread().getName();
+        var report = MethodHandles.lookup().findStatic(TestPreparation.class, "report", MethodType.methodType(void.class));
+        var fail = MethodHandles.lookup().findStatic(TestPreparation.class, "failNative", MethodType.methodType(void.class));
+        reports.clear();
+        Startup.fixers(TestPreparation.class, "test", "", self + "Fresh", report);
+        Startup.report(fail);
+        assert reports.size() == 2 && reports.containsAll(List.of(entry, "Prepare crash reports"));
+        Startup.report(report);
+        assert reports.size() == 3 && reports.get(2).equals(entry);
+        Startup.fixers(TestPreparation.class, "test", "", "", fail);
+        try {
+            Startup.report(report);
+            throw new AssertionError();
+        } catch (IOException expected) {
+            assert reports.size() == 3;
+        }
+        // An error of a shared type comes before the report starts. One of the fixers comes before the report's own.
+        for (var types : List.of(List.of(self + "Broken", ""), List.of("", self + "Early"))) {
+            try {
+                Startup.fixers(TestPreparation.class, "test", types.get(0), types.get(1), types.get(0).isEmpty() ? fail : report);
+                throw new AssertionError();
+            } catch (ExceptionInInitializerError expected) {
+                assert types.get(0).isEmpty() && expected.getCause().getMessage().equals("early");
+            } catch (NoClassDefFoundError expected) {
+                assert !types.get(0).isEmpty() && reports.size() == 3;
+            }
+        }
+    }
+
+    static final class Native { static { report(); } }
+
+    static final class Unloaded { static { if (joined.get()) throw new UnsatisfiedLinkError("library"); } }
+
+    // The library starts on its own thread. Its error appears where the game asks for it, in the original form.
+    private static void natives() throws Throwable {
+        String self = TestPreparation.class.getName() + "$";
+        reports.clear();
+        Startup.loaded();
+        Startup.natives(self + "Native");
+        Startup.loaded();
+        assert reports.equals(List.of("Prepare native access"));
+        System.setProperty("jna.tmpdir", "folder");
+        Startup.natives(self + "Unloaded");
+        Startup.loaded();
+        System.clearProperty("jna.tmpdir");
+        Startup.natives(self + "Unloaded");
+        try {
+            Startup.loaded();
+            throw new AssertionError();
+        } catch (UnsatisfiedLinkError expected) {
+            assert expected.getMessage().equals("library");
+        }
+        Startup.loaded();
     }
 
     private static final List<String> setups = new CopyOnWriteArrayList<>();
@@ -180,13 +241,13 @@ public final class TestPreparation {
     private static void bridge() throws Throwable {
         String self = TestPreparation.class.getName() + "$", entry = Thread.currentThread().getName();
         Startup.bridged();
-        Startup.bridge("", self + "Bridge");
+        Startup.bridge(TestPreparation.class, "test", "", self + "Bridge");
         Startup.bridged();
         assert setups.equals(List.of("Prepare window bridge", entry));
         Startup.bridged();
         assert setups.size() == 2;
         for (var types : List.of(List.of("", self + "Unbridged"), List.of(self + "Broken", self + "Bridge"))) {
-            Startup.bridge(types.get(0), types.get(1));
+            Startup.bridge(TestPreparation.class, "test", types.get(0), types.get(1));
             try {
                 Startup.bridged();
                 throw new AssertionError();
@@ -400,6 +461,8 @@ public final class TestPreparation {
         images();
         roots();
         overlap();
+        fixers();
+        natives();
         bridge();
         neighbours();
         assets();
