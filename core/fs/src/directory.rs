@@ -1802,6 +1802,11 @@ impl Directory {
         authority.pause_file_observation_after_open(self, name)?;
         // Retaining admission does not freeze externally replaceable root bindings.
         authority.validate_after_observation(&operation)?;
+        // As in open_file, the open established this binding. An observation
+        // window can own its closing check while the handle supplies the stamp.
+        if operation.remembers_files {
+            file.remember_binding(&authority)?;
+        }
         file.validate_revision_observation_in(&operation, expected)
     }
 

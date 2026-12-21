@@ -7785,6 +7785,7 @@ fn paused_file_observation(
     root: &Directory,
     name: &LeafName,
     expected: &FileRevisionObservation,
+    windowed: bool,
 ) -> (
     std::sync::mpsc::Receiver<()>,
     std::sync::mpsc::SyncSender<()>,
@@ -7806,8 +7807,14 @@ fn paused_file_observation(
     let root = root.clone();
     let name = name.clone();
     let expected = expected.clone();
-    let observing =
-        std::thread::spawn(move || root.validate_file_revision_observation(&name, &expected));
+    let observing = std::thread::spawn(move || {
+        let observe = || root.validate_file_revision_observation(&name, &expected);
+        if windowed {
+            root.observe_validated(observe)?
+        } else {
+            observe()
+        }
+    });
     (ready, release, observing)
 }
 
@@ -7837,7 +7844,7 @@ fn observation_fixture(
 #[cfg(unix)]
 #[test]
 fn file_revision_observation_refuses_displaced_bindings_after_open() {
-    for (external, binding) in [
+    for (external, binding, windowed) in [
         (false, "file"),
         (false, "lease"),
         (false, "root"),
@@ -7846,12 +7853,16 @@ fn file_revision_observation_refuses_displaced_bindings_after_open() {
         (true, "root"),
         (true, "library"),
         (true, "ancestor"),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|(external, binding)| [false, true].map(|windowed| (external, binding, windowed)))
+    {
         let (temporary, session, root, root_path) = observation_fixture(external);
         let name = LeafName::new("sample.bin").unwrap();
         let file = root.open_file(&name).unwrap();
         let expected = file.revision().unwrap().observation();
-        let (ready, release, observing) = paused_file_observation(&root, &name, &expected);
+        let (ready, release, observing) =
+            paused_file_observation(&root, &name, &expected, windowed);
         let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
         let path = match binding {
             "file" => root_path.join("sample.bin"),
@@ -8016,7 +8027,7 @@ fn file_revision_observation_holds_admission_until_joined() {
             .revision()
             .unwrap()
             .observation();
-        let (ready, release, observing) = paused_file_observation(&root, &name, &expected);
+        let (ready, release, observing) = paused_file_observation(&root, &name, &expected, false);
         let opened = ready.recv_timeout(std::time::Duration::from_secs(5));
         let outcome = session.revoke();
         let _ = release.try_send(());
