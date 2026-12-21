@@ -98,6 +98,30 @@ public final class Startup {
         }
     }
 
+    private static Worker natives;
+
+    /** Start the first native library of the game now. It needs nothing that the entry thread does before it asks for it. */
+    public static void natives(String type) {
+        // The game first tests a folder that was set for this library.
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 2 || !System.getProperty("jna.tmpdir", "").isEmpty()) return;
+        Worker worker = new Worker("Prepare native access", Startup.class, type, null);
+        worker.setDaemon(true);
+        try {
+            worker.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) {
+            return;
+        }
+        natives = worker;
+    }
+
+    /** The game asks for that library here, so an error appears here. */
+    public static void loaded() throws Throwable {
+        Worker worker = natives;
+        natives = null;
+        join(worker);
+        if (worker != null && worker.failure != null) throw worker.failure;
+    }
+
     /** Run some initializers beside the original call. Those that both sides need come first. */
     public static void load(Class<?> game, String proof, String shared, String types, MethodHandle original) throws Throwable {
         load(game, proof, shared, types, null, original);
@@ -105,6 +129,7 @@ public final class Startup {
 
     /** The report shares nothing with either side, so it gets a thread of its own. Both end before the game goes on. */
     public static void load(Class<?> game, String proof, String shared, String types, MethodHandle report, MethodHandle original) throws Throwable {
+        join(natives);
         if (!proven(proof)) {
             original.invokeExact();
             return;

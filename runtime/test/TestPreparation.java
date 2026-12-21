@@ -199,6 +199,32 @@ public final class TestPreparation {
         }
     }
 
+    static final class Native { static { report(); } }
+
+    static final class Unloaded { static { if (joined.get()) throw new UnsatisfiedLinkError("library"); } }
+
+    // The library starts on its own thread. Its error appears where the game asks for it, in the original form.
+    private static void natives() throws Throwable {
+        String self = TestPreparation.class.getName() + "$";
+        reports.clear();
+        Startup.loaded();
+        Startup.natives(self + "Native");
+        Startup.loaded();
+        assert reports.equals(List.of("Prepare native access"));
+        System.setProperty("jna.tmpdir", "folder");
+        Startup.natives(self + "Unloaded");
+        Startup.loaded();
+        System.clearProperty("jna.tmpdir");
+        Startup.natives(self + "Unloaded");
+        try {
+            Startup.loaded();
+            throw new AssertionError();
+        } catch (UnsatisfiedLinkError expected) {
+            assert expected.getMessage().equals("library");
+        }
+        Startup.loaded();
+    }
+
     private static final List<String> setups = new CopyOnWriteArrayList<>();
 
     static final class Bridge {
@@ -436,6 +462,7 @@ public final class TestPreparation {
         roots();
         overlap();
         fixers();
+        natives();
         bridge();
         neighbours();
         assets();

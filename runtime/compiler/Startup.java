@@ -19,6 +19,21 @@ final class Startup {
         new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
         (site, e) -> e.enter(site.points().get(0), Edit.helper("Startup", "begin", "()V")));
 
+    private static final String NATIVE = "com/sun/jna/Native";
+
+    /**
+     * The game asks for this library first and gets it from a thread that started with the entry point. The
+     * call before the first request waits for it and reports its error.
+     */
+    static final Pass NATIVES = new Edges("native_access", EACH, Startup::natives, (site, e) -> {
+        var point = site.points().get(0);
+        if (site.owner().equals(MAIN)) e.enter(point, Edit.tell("Startup", "natives", dotted(NATIVE)));
+        else {
+            e.before(point, Edit.helper("Startup", "loaded", "()V"));
+            e.movable(site.points());
+        }
+    });
+
     /** Shape caches only live while the registries start. */
     static final Pass REGISTRIES = Edges.movable("registries", EACH, Startup::registries,
         (site, e) -> site.points().forEach(point -> e.wrap(point, "Geometry", "bootstrap")));
@@ -37,7 +52,7 @@ final class Startup {
     }
 
     /** The original order returns wherever a loader cannot show that it runs the classes of the proof. */
-    static final Pass LIBRARIES = Edges.movable("libraries", ONE, Startup::libraries, (site, e) -> {
+    static final Pass LIBRARIES = Edges.movable("libraries", ONE, p -> p.role(Libraries.class, Startup::libraries).sites(), (site, e) -> {
         var points = site.points();
         if (points.size() == 3) {
             e.wrap(points.get(0), "Startup", "load", arguments(site, points.get(2)));
@@ -181,22 +196,24 @@ final class Startup {
         }
     }
 
+    private record Libraries(List<Pass.Site> sites) {}
+
     /**
      * The client loads its native libraries before it first touches the data fixers. Their initializers
      * move to another thread only when the two regions can neither block nor observe each other. The
      * unused crash report that loads the reporting classes gets a third thread when it shares nothing with either.
      */
-    private static List<Pass.Site> libraries(Program p) {
+    private static Libraries libraries(Program p) {
         var launch = p.role(Launch.class, Startup::launch);
-        if (launch == null || launch.load == null) return List.of();
+        if (launch == null || launch.load == null) return new Libraries(List.of());
         var overlap = new Overlap(p);
         overlap.after(MAIN, launch.entry, launch.load);
         var symbols = apart(overlap, launch.loading(), launch.fixers());
-        if (symbols == null) return List.of();
+        if (symbols == null) return new Libraries(List.of());
         var points = new ArrayList<>(List.of(launch.point(launch.load), launch.point(launch.types)));
         if (launch.report != null && overlap.conflict(launch.loading(), launch.reporting()).isEmpty()
                 && overlap.conflict(launch.reporting(), launch.fixers()).isEmpty()) points.add(launch.point(launch.report));
-        return List.of(new Pass.Site(MAIN, points, symbols, null, new Pass.Proof("libraries", overlap.types)));
+        return new Libraries(List.of(new Pass.Site(MAIN, points, symbols, null, new Pass.Proof("libraries", overlap.types))));
     }
 
     private static List<Pass.Site> reports(Program p) {
@@ -207,5 +224,22 @@ final class Startup {
         var symbols = apart(overlap, launch.reporting(), launch.fixers());
         return symbols == null ? List.of() : List.of(new Pass.Site(MAIN, List.of(launch.point(launch.types), launch.point(launch.report)),
             symbols, null, new Pass.Proof("crash_report", overlap.types)));
+    }
+
+    /**
+     * Only a client whose native load certainly starts this library can wait for it there. The other libraries
+     * must not load meanwhile, so the wrapped call has to end this work first.
+     */
+    private static List<Pass.Site> natives(Program p) {
+        var launch = p.role(Launch.class, Startup::launch);
+        if (launch == null || launch.load == null) return List.of();
+        var requests = p.facts().calls(NATIVE, "getLastError", "()I").stream().filter(call -> call.owner().equals(launch.load.owner)).toList();
+        if (requests.size() != 1 || p.role(Libraries.class, Startup::libraries).sites().isEmpty()
+                || new Overlap(p).settle(List.of(NATIVE), launch.loading()).isEmpty()) return List.of();
+        var overlap = new Overlap(p);
+        overlap.until(MAIN, launch.entry, launch.load);
+        if (!overlap.apart(NATIVE, new Overlap.Method(MAIN, ENTRY))) return List.of();
+        return List.of(new Pass.Site(MAIN, List.of(launch.point(Flow.entry(launch.entry))), List.of()),
+            new Pass.Site(launch.load.owner, requests, List.of()));
     }
 }

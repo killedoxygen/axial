@@ -83,6 +83,16 @@ final class Overlap {
         }
     }
 
+    /** Only the part of a method before an instruction belongs to a region. */
+    void until(String owner, MethodNode method, AbstractInsnNode end) {
+        for (boolean errors : new boolean[]{false, true}) {
+            var graph = Graph.paths(method, end, errors);
+            var part = errors ? graph.reached(0) : graph.passed();
+            part.clear(method.instructions.indexOf(end));
+            (errors ? complete : normal).put(Method.of(owner, method), body(method.instructions, part, errors));
+        }
+    }
+
     /** Initialize one of the candidates now when these roots certainly do so. */
     Optional<String> settle(List<String> candidates, Method... roots) {
         var certain = new Overlap(program);
@@ -117,6 +127,18 @@ final class Overlap {
         region.trace();
         return region.initializers().equals(Set.of(type)) && region.writes.isEmpty()
             && region.owners().noneMatch(program::game) && region.reads.stream().noneMatch(this::changes);
+    }
+
+    /**
+     * Whether an initializer stays in its own package, which the other region never enters. The native code
+     * behind it then has nothing to meet either.
+     */
+    boolean apart(String type, Method other) {
+        String home = type.substring(0, type.lastIndexOf('/') + 1);
+        var region = region(Failures.ALL, new Method(type, START.key));
+        return region.owners().allMatch(owner -> owner.startsWith(home))
+            && Stream.concat(region.writes.stream(), region.reads.stream().filter(this::changes)).allMatch(field -> field.owner.startsWith(home))
+            && region(Failures.GAME, other).owners().noneMatch(owner -> owner.startsWith(home));
     }
 
     // The platform declares constants, apart from the standard streams.

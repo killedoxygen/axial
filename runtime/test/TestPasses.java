@@ -152,9 +152,15 @@ final class TestPasses {
 
     public static class Kinds { public static final Set<String> ALL = Set.of("level"); }
 
+    public static class Access {
+        public static final Thread started = Thread.currentThread();
+        public static int getLastError() { return 0; }
+    }
+
     public static class Natives {
         public static Thread loaded;
         public static void load() {
+            Access.getLastError();
             Library.initialize();
             loaded = Thread.currentThread();
         }
@@ -209,7 +215,7 @@ final class TestPasses {
     private static final Map<Class<?>, String> LIBRARY = Map.ofEntries(Map.entry(Voice.class, "com/mojang/text2speech/Narrator"),
         Map.entry(Engine.class, "com/mojang/text2speech/Engine"), Map.entry(Rules.class, "com/mojang/datafixers/DataFixerBuilder"),
         Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
-        Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Windows.class, "org/lwjgl/glfw/GLFW"),
+        Map.entry(Access.class, "com/sun/jna/Native"), Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Windows.class, "org/lwjgl/glfw/GLFW"),
         Map.entry(Images.class, "org/lwjgl/glfw/GLFWImage$Buffer"), Map.entry(Messages.class, "ca/weblite/objc/Runtime"),
         Map.entry(Bridge.class, "ca/weblite/objc/RuntimeUtils"), Map.entry(Sender.class, "ca/weblite/objc/Client"));
 
@@ -385,6 +391,7 @@ final class TestPasses {
         var entry = Thread.currentThread();
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
         assert client.loadClass("game.Natives").getField("loaded").get(null) == (later ? entry : null);
+        if (later) assert client.loadClass("com.sun.jna.Native").getField("started").get(null) == entry;
         assert (client.loadClass("game.Schemas").getField("started").get(null) == entry) == !(proven && later);
         var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
         assert written.size() == 1 && (written.get(0) == entry) == !proven;

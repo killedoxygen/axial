@@ -35,7 +35,7 @@ final class Families {
         edge(Edges.AUDIO_INIT),
         edge(Edges.WINDOW_ICON),
         edge(Atlas.UPLOAD),
-        shared(Startup.DEFINITIONS, Startup.BRIDGE, Startup.REGISTRIES, Startup.LIBRARIES, Startup.REPORT, Startup.IDLE),
+        shared(Startup.DEFINITIONS, Startup.NATIVES, Startup.BRIDGE, Startup.REGISTRIES, Startup.LIBRARIES, Startup.REPORT, Startup.IDLE),
         edge(Geometry.STATES),
         edge(Geometry.WALLS, "startup"),
         edge(Geometry.FACES, "startup"),
