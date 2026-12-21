@@ -93,7 +93,7 @@ final class TestDelivery {
         new ClassLoader() {
             void verify() { defineClass(null, output, 0, output.length).getDeclaredMethods(); }
         }.verify();
-        return Delivery.compose(request, inputs, result);
+        return Delivery.compose(request, inputs, result, new Lambdas(inputs, result.classes()));
     }
 
     private static void tool(Path root, String tool, String... args) throws Exception {

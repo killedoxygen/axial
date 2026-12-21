@@ -152,6 +152,7 @@ public final class TestCompiler {
         TestDelivery.verify(folder);
         TestPasses.verify(folder);
         TestStartup.verify(folder);
+        TestLambdas.verify(folder);
         visibility();
         var base = jar("", MAIN, "a/Owner", "a/Next");
         var helper = List.of(jar("", "a/Helper"));

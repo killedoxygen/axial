@@ -13,14 +13,29 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** No filesystem writes. The parent owns publication and revalidation of the framed result. */
 final class Delivery {
-    static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result, byte[] manifest) throws Exception {
+    /** The launcher accepts no larger archive. */
+    private static final int LIMIT = 96 << 20;
+
+    static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
         if (!inputs.labelled && !backend.equals("vanilla")) throw new IOException("UNKNOWN_LOADER");
-        byte[] jar = switch (backend) {
-            case "vanilla" -> compose(request, inputs, result);
-            case "fabric", "quilt", "forge", "neoforge" -> companion(backend, result, manifest);
+        byte[] jar, manifest;
+        switch (backend) {
+            case "vanilla" -> {
+                var lambdas = new Lambdas(inputs, result.classes());
+                jar = compose(request, inputs, result, lambdas);
+                if (jar.length > LIMIT) {
+                    lambdas.clear();
+                    jar = compose(request, inputs, result, lambdas);
+                }
+                manifest = result.manifest().json(lambdas.summary()).getBytes(StandardCharsets.UTF_8);
+            }
+            case "fabric", "quilt", "forge", "neoforge" -> {
+                manifest = result.manifest().json(null).getBytes(StandardCharsets.UTF_8);
+                jar = companion(backend, result, manifest);
+            }
             default -> throw new IOException("UNKNOWN_LOADER");
-        };
+        }
         var out = new DataOutputStream(System.out);
         out.writeInt(manifest.length);
         out.writeInt(jar.length);
@@ -45,15 +60,17 @@ final class Delivery {
         zip.closeEntry();
     }
 
-    static byte[] compose(Inputs.Request request, Inputs inputs, Compiler.Result result) throws IOException {
+    static byte[] compose(Inputs.Request request, Inputs inputs, Compiler.Result result, Lambdas lambdas) throws IOException {
         if (!request.patches().isEmpty()) throw new IOException("UNEXPECTED_OVERLAY");
+        var classes = new TreeMap<>(result.classes());
+        classes.putAll(lambdas.classes);
         byte[] source;
         try (var stream = Files.newInputStream(Path.of(request.client().path()))) {
             source = stream.readNBytes((192 << 20) + 1);
         }
         if (!Inputs.digest(source).equals(request.client().sha256())) throw new IOException("DIGEST_MISMATCH");
         var bytes = new ByteArrayOutputStream();
-        var remaining = new TreeSet<>(result.classes().keySet());
+        var remaining = new TreeSet<>(classes.keySet());
         int count = 0;
         java.security.CodeSigner signer = null;
         String signature = null, block = null;
@@ -96,7 +113,7 @@ final class Delivery {
                     else signer = signers[0];
                     count++;
                     String owner = name.substring(0, name.length() - 6);
-                    if (remaining.remove(owner)) data = result.classes().get(owner);
+                    if (remaining.remove(owner)) data = classes.get(owner);
                 }
                 write(zip, name, data, name.endsWith(".class"));
             }
@@ -105,12 +122,11 @@ final class Delivery {
             if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
             if (unsigned && (signature != null || signer != null || inputs.labelled || inputs.java != 8))
                 throw new IOException("UNSIGNED_CLASS");
-            if (result.classes().containsKey(Startup.MAIN))
-                write(zip, Startup.CLASSES, String.join("\n", ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY)).replace('/', '.')
-                    .getBytes(StandardCharsets.UTF_8), false);
+            if (!lambdas.order.isEmpty())
+                write(zip, Startup.CLASSES, String.join("\n", lambdas.order).replace('/', '.').getBytes(StandardCharsets.UTF_8), false);
             for (String name : remaining) {
-                if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
-                write(zip, name + ".class", result.classes().get(name), true);
+                if (inputs.definition(name) != null) throw new IOException("MISSING_OUTPUT");
+                write(zip, name + ".class", classes.get(name), true);
                 count++;
             }
         }
@@ -120,7 +136,7 @@ final class Delivery {
             for (ZipEntry e; (e = verify.getNextEntry()) != null;) {
                 if (!e.getName().endsWith(".class")) continue;
                 String name = e.getName().substring(0, e.getName().length() - 6);
-                if (result.classes().containsKey(name) && !Arrays.equals(result.classes().get(name), verify.readAllBytes()))
+                if (classes.containsKey(name) && !Arrays.equals(classes.get(name), verify.readAllBytes()))
                     throw new IOException("CLASS_MISMATCH");
                 count--;
             }
