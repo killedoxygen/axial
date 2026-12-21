@@ -2,8 +2,10 @@ package axial;
 
 import axial.runtime.Gamma;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.Executor;
 import java.util.zip.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.commons.*;
@@ -65,8 +67,35 @@ final class TestPasses {
         public boolean tick() { return narrates(); }
     }
 
+    public static class Fixer {}
+
+    public static class Rules {
+        public static int compiled;
+        public Fixer build(Executor executor) {
+            executor.execute(() -> compiled++);
+            return new Fixer();
+        }
+    }
+
+    public static class Data {
+        public static Fixer create(Executor executor) { return new Rules().build(executor); }
+    }
+
+    public static class Device {
+        public static final List<Thread> opened = Collections.synchronizedList(new ArrayList<>());
+        public static long alcOpenDevice(ByteBuffer name) {
+            opened.add(Thread.currentThread());
+            return opened.size();
+        }
+    }
+
+    public static class Sound {
+        public long open() { return Device.alcOpenDevice(null); }
+    }
+
     private static final Map<Class<?>, String> LIBRARY = Map.of(Voice.class, "com/mojang/text2speech/Narrator",
-        Engine.class, "com/mojang/text2speech/Engine");
+        Engine.class, "com/mojang/text2speech/Engine", Rules.class, "com/mojang/datafixers/DataFixerBuilder",
+        Fixer.class, "com/mojang/datafixers/DataFixer", Device.class, "org/lwjgl/openal/ALC10");
 
     private static byte[] type(Class<?> source, String name) throws IOException {
         var out = new ClassWriter(0);
@@ -106,7 +135,7 @@ final class TestPasses {
             super(ClassLoader.getPlatformClassLoader());
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
-            for (var type : List.of(Mode.class, Screen.class))
+            for (var type : List.of(Mode.class, Screen.class, Data.class, Sound.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
@@ -146,6 +175,29 @@ final class TestPasses {
         assert client.count(engine, "spoken") == 1 && client.count(engine, "opened") == 1;
     }
 
+    private static void fixers(Client client) throws Exception {
+        String rules = "com.mojang.datafixers.DataFixerBuilder";
+        client.loadClass("game.Data").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
+        assert client.count(rules, "compiled") == 0;
+        var transition = client.loadClass("axial.runtime.Presentation").getMethod("complete", boolean.class);
+        assert !(boolean) transition.invoke(null, true) && client.count(rules, "compiled") == 0;
+        assert (boolean) transition.invoke(null, false);
+        for (int i = 0; i < 1000 && client.count(rules, "compiled") == 0; i++) Thread.sleep(5);
+        assert client.count(rules, "compiled") == 1;
+        client.loadClass("game.Data").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
+        assert client.count(rules, "compiled") == 2;
+    }
+
+    private static void audio(Client client) throws Exception {
+        var type = client.loadClass("game.Sound");
+        var sound = type.getConstructor().newInstance();
+        var open = type.getMethod("open");
+        assert (long) open.invoke(sound) == 1 && (long) open.invoke(sound) == 2;
+        var threads = (List<?>) client.loadClass("org.lwjgl.openal.ALC10").getField("opened").get(null);
+        assert threads.get(1) == Thread.currentThread();
+        assert (threads.get(0) == threads.get(1)) == Runtime.getRuntime().availableProcessors() < 2;
+    }
+
     static void verify(Path root) throws Exception {
         for (int i = 0; i < 256; i++) {
             double channel = i / 255f;
@@ -155,10 +207,15 @@ final class TestPasses {
         }
         var client = new Client(root, Speaker.class);
         speech(client, true);
+        // Without the splash edit nothing resumes the warmup, so load its owner explicitly.
+        client.classes.putIfAbsent("axial/runtime/Presentation", TestPasses.class.getResourceAsStream(
+            "/axial/runtime/Presentation.class").readAllBytes());
+        fixers(client);
+        audio(client);
         assert client.refusal("archive_index") == Reason.MISSING;
         speech(new Client(root, Counting.class), false);
-        var copies = new Client(root, Speaker.class, "Speaker");
-        assert copies.refusal("speech") == Reason.AMBIGUOUS;
+        var copies = new Client(root, Speaker.class, "Speaker", "Data", "Sound");
+        for (String id : List.of("speech", "lazy_dfu", "audio_init")) assert copies.refusal(id) == Reason.AMBIGUOUS;
         assert copies.refusal("screen_narration") == Reason.MISSING_PREREQUISITE;
     }
 }

@@ -41,11 +41,13 @@ final class Families {
 
     /** Every client resolves this one list. Edits anchored on library calls never read a game name. */
     static final List<Family> ALL = List.of(
+        edge(Edges.LAZY_DFU),
         edge(Speech.DEVICE),
         edge(Speech.SCREEN, "speech"),
         edge(Edges.ARCHIVE_INDEX),
         edge(Edges.TEXTURE_IO),
         edge(Edges.MIPMAP_GAMMA),
+        edge(Edges.AUDIO_INIT),
         new Family("entry_bootstrap", List.of(), Families::entry),
         new Family("state_geometry", List.of(), Geometry::cache),
         new Family("wall_geometry", List.of("entry_bootstrap"), Geometry::walls),

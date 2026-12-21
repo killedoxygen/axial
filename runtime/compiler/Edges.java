@@ -10,9 +10,15 @@ import static org.objectweb.asm.Opcodes.*;
 /** Library calls anchor these edits. No game name or release number takes part in a match. */
 record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Site>> matcher,
              BiConsumer<Pass.Site, Edit> rewriter) implements Pass {
+    private static final String BUILDER = "com/mojang/datafixers/DataFixerBuilder";
+    private static final String RULES = "(Ljava/util/concurrent/Executor;)Lcom/mojang/datafixers/DataFixer;";
     private static final String ZIP = "java/util/zip/ZipFile";
     private static final String IMAGE = "javax/imageio/ImageIO", GL = "org/lwjgl/opengl/GL11";
     private static final String READ = "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;";
+    private static final String DEVICE = "org/lwjgl/openal/ALC10";
+
+    static final Pass LAZY_DFU = new Edges("lazy_dfu", ONE, Edges::fixers,
+        (site, e) -> e.wrap(site.points().get(0), "Fixers", "build"));
 
     static final Pass ARCHIVE_INDEX = new Edges("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
@@ -23,8 +29,24 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     static final Pass MIPMAP_GAMMA = new Edges("mipmap_gamma", ONE, Edges::channels,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Gamma")));
 
+    static final Pass AUDIO_INIT = new Edges("audio_init", ONE, Edges::devices, (site, e) -> {
+        var open = site.points().get(1);
+        e.after(site.points().get(0), new LdcInsnNode(Edit.handle((MethodInsnNode) open.at())),
+            Edit.helper("Audio", "prepare", "(" + Edit.HANDLE + ")V"));
+        e.wrap(open, "Audio", "open");
+    });
+
     @Override public List<Site> match(Program p) { return matcher.apply(p); }
     @Override public void rewrite(Site site, Edit e) { rewriter.accept(site, e); }
+
+    // Both entry points submit optional rewrites after the rule table is complete.
+    // Builders that select types never wait for this work and stay unchanged.
+    private static List<Site> fixers(Program p) {
+        var sites = new ArrayList<Site>();
+        for (String name : List.of("build", "buildOptimized"))
+            for (var call : p.facts().calls(BUILDER, name, RULES)) sites.add(new Site(call.owner(), List.of(call), List.of()));
+        return sites;
+    }
 
     private static List<Site> archives(Program p) {
         var sites = new ArrayList<Site>();
@@ -60,5 +82,24 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         for (var point : points)
             if (uploads.contains(point.owner())) owners.computeIfAbsent(point.owner(), n -> new ArrayList<>()).add(point);
         return owners.entrySet().stream().map(entry -> new Site(entry.getKey(), entry.getValue(), List.of())).toList();
+    }
+
+    // Only the null name always selects the same device. The library object must
+    // own its whole construction so that preparation starts exactly once per object.
+    private static List<Site> devices(Program p) {
+        var sites = new ArrayList<Site>();
+        for (var open : p.facts().calls(DEVICE, "alcOpenDevice", "(Ljava/nio/ByteBuffer;)J")) {
+            var name = p.flow(open).definition(open.at(), 0);
+            if (name == null || name.getOpcode() != ACONST_NULL) continue;
+            var type = p.code(open.owner());
+            var created = new ArrayList<Program.Point>();
+            for (var method : type.methods) for (var node : method.instructions)
+                if (method.name.equals("<init>") && Facts.is(node, "java/lang/Object", "<init>", "()V")
+                        && p.flow(open.owner(), method).source(node, 0).isEmpty())
+                    created.add(new Program.Point(open.owner(), method, node));
+            if (type.superName.equals("java/lang/Object") && created.size() == 1)
+                sites.add(new Site(open.owner(), List.of(created.get(0), open), List.of()));
+        }
+        return sites;
     }
 }
