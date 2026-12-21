@@ -19,29 +19,30 @@ public final class Symbols {
 
     private static String ref(String type) { return "L" + type + ";"; }
 
-    private void member(String owner, String name, String descriptor) {
-        labels.put(owner.substring(owner.lastIndexOf('/') + 1) + "." + name,
-            names.symbol(owner, name, descriptor).name());
+    /** Releases disagree on some result types. The first descriptor that the mappings know wins. */
+    private void member(String owner, String name, String... descriptors) {
+        labels.put(owner.substring(owner.lastIndexOf('/') + 1) + "." + name, Arrays.stream(descriptors)
+            .map(descriptor -> names.symbol(owner, name, descriptor).name()).filter(found -> !found.equals(name)).findFirst().orElse(name));
     }
 
-    private void gameplay(int java) {
+    private void gameplay(boolean separate) {
         String level = "world/level/", chunk = level + "chunk/", shapes = "world/phys/shapes/";
         String container = type(chunk + "PalettedContainer"), ro = type(chunk + "PalettedContainerRO");
-        String layout = type(chunk + (java >= 25 ? "Strategy" : "PalettedContainer$Strategy"));
+        String layout = type(chunk + (separate ? "Strategy" : "PalettedContainer$Strategy"));
         String data = type(chunk + "PalettedContainer$Data"), packed = type(chunk + "PalettedContainerRO$PackedData");
         String storage = type("util/BitStorage"), id = type("core/IdMap"), buffer = type("network/FriendlyByteBuf");
         String object = "Ljava/lang/Object;", codec = "Lcom/mojang/serialization/Codec;";
         String state = type(level + "block/state/BlockState"), block = type(level + "block/Block");
         member(block, "BLOCK_STATE_REGISTRY", ref(type("core/IdMapper")));
         member(state, "CODEC", codec);
-        if (java >= 25) member(layout, "createForBlockStates", "(" + ref(id) + ")" + ref(layout));
+        if (separate) member(layout, "createForBlockStates", "(" + ref(id) + ")" + ref(layout));
         else member(layout, "SECTION_STATES", ref(layout));
-        String map = java >= 25 ? "" : ref(id);
+        String map = separate ? "" : ref(id);
         member(container, "codecRW", "(" + map + codec + ref(layout) + object + ")" + codec);
         member(container, "data", ref(data));
         member(data, "storage", ref(storage));
         member(data, "palette", ref(type(chunk + "Palette")));
-        member(data, "configuration", ref(type(chunk + (java >= 25 ? "Configuration" : "PalettedContainer$Configuration"))));
+        member(data, "configuration", ref(type(chunk + (separate ? "Configuration" : "PalettedContainer$Configuration"))));
         member(storage, "unpack", "([I)V");
         member(ro, "get", "(III)" + object);
         member(ro, "maybeHas", "(Ljava/util/function/Predicate;)Z");
@@ -74,14 +75,14 @@ public final class Symbols {
         member(query, "joinUnoptimized", merge + ref(shape));
         member(query, "faceShapeOccludes", pair + ")Z");
         member(query, "box", "(DDDDDD)" + ref(shape));
-        for (String f : List.of("mergedFaceOccludes", java >= 25 ? "blockOccludes" : "blockOccudes"))
+        for (String f : List.of("mergedFaceOccludes", separate ? "blockOccludes" : "blockOccudes"))
             member(query, f, pair + face + ")Z");
         String stateBase = type(level + "block/state/BlockBehaviour$BlockStateBase");
         String getter = type(level + "BlockGetter"), pos = ref(type("core/BlockPos"));
         String args = "(" + ref(getter) + pos + ")";
         for (String f : List.of("getShape", "getCollisionShape", "getBlockSupportShape"))
             member(stateBase, f, args + ref(shape));
-        member(stateBase, "getOcclusionShape", (java >= 25 ? "()" : args) + ref(shape));
+        member(stateBase, "getOcclusionShape", (separate ? "()" : args) + ref(shape));
         String view = type(level + "CollisionGetter");
         member(view, "getChunkForCollisions", "(II)" + ref(getter));
         member(getter, "getBlockState", "(" + pos + ")" + ref(state));
@@ -98,8 +99,9 @@ public final class Symbols {
         for (String coordinate : List.of("getX", "getY", "getZ")) member(type("core/Vec3i"), coordinate, "()I");
     }
 
-    private void collect(int java) {
-        gameplay(java);
+    /** A client with separate palette strategies also keeps occlusion shapes on the state itself. */
+    private void collect(boolean separate) {
+        gameplay(separate);
         String def = type("world/level/block/state/StateDefinition");
         String state = type("world/level/block/state/StateHolder");
         String property = type("world/level/block/state/properties/Property");
@@ -113,7 +115,7 @@ public final class Symbols {
         String box = type("world/phys/AABB");
         member(base, "cache", ref(cache));
         member(cache, "collisionShape", ref(voxel));
-        if (java >= 25) {
+        if (separate) {
             member(base, "occlusionShape", ref(voxel));
             member(base, "occlusionShapesByFace", "[" + ref(voxel));
         } else {
@@ -144,7 +146,8 @@ public final class Symbols {
         member(client, "stop", "()V");
         member(type("SharedConstants"), "tryDetectVersion", "()V");
         member(type("server/Bootstrap"), "bootStrap", "()V");
-        member(type("core/Registry"), "getKey", "(" + object + ")Lnet/minecraft/resources/ResourceLocation;");
+        member(type("core/Registry"), "getKey", "(" + object + ")Lnet/minecraft/resources/ResourceLocation;",
+            "(" + object + ")Lnet/minecraft/resources/Identifier;");
         for (String field : List.of("BLOCK", "FLUID"))
             member(registry, field, "Lnet/minecraft/core/DefaultedRegistry;");
         for (String owner : List.of("block/Block", "material/Fluid"))
@@ -152,7 +155,7 @@ public final class Symbols {
         member(def, "getPossibleStates", "()Lcom/google/common/collect/ImmutableList;");
         member(def, "getProperties", "()Ljava/util/Collection;");
         member(bool, "create", "(Ljava/lang/String;)" + ref(bool));
-        member(property, "getPossibleValues", "()Ljava/util/Collection;");
+        member(property, "getPossibleValues", "()Ljava/util/Collection;", "()Ljava/util/List;");
         member(property, "getName", "()Ljava/lang/String;");
         labels.put("Property.value", names.symbol(property, "getName", "(" + value + ")Ljava/lang/String;").name());
         member(state, "cycle", "(" + prop + ")" + object);
@@ -165,8 +168,9 @@ public final class Symbols {
     public static void main(String[] args) throws Exception {
         Path path = Path.of(args[0]).toAbsolutePath();
         Inputs.Request request = new Gson().fromJson(Files.readString(path), Inputs.Request.class);
-        var probe = new Symbols(new Inputs(path.getParent(), request).names);
-        probe.collect(request.java());
+        var inputs = new Inputs(path.getParent(), request);
+        var probe = new Symbols(inputs.names);
+        probe.collect(inputs.definition(inputs.names.type("net/minecraft/world/level/chunk/Strategy")) != null);
         probe.labels.forEach((key, value) -> System.out.println(key + "=" + value));
     }
 }
