@@ -9,6 +9,7 @@ public final class Presentation {
         if (finished || fadeIn) return false;
         finished = true;
         titleUntil = System.nanoTime() + 2_000_000_000L;
+        Fixers.resume();
         return true;
     }
 

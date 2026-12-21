@@ -85,23 +85,6 @@ final class Resources {
         return "utf8";
     }
 
-    static String archives(Contracts c) {
-        String owner = PACK + "FilePackResources";
-        var type = c.replace(owner);
-        int matches = 0;
-        for (var method : type.methods) {
-            for (var node : method.instructions.toArray()) {
-                if (node instanceof MethodInsnNode call && call.owner.equals("java/util/zip/ZipFile")
-                        && call.name.equals("entries") && call.desc.equals("()Ljava/util/Enumeration;")) {
-                    method.instructions.set(call, helper("Resources", "entries", "(Ljava/util/zip/ZipFile;)Ljava/util/Enumeration;"));
-                    matches++;
-                }
-            }
-        }
-        expect(matches == 2, owner);
-        return "zip";
-    }
-
     static String textures(Contracts c) {
         String owner = PLATFORM + "TextureUtil";
         var type = c.replace(owner);
@@ -154,7 +137,6 @@ final class Resources {
         code.add(new JumpInsnNode(IFEQ, lazy));
         code.add(new InsnNode(RETURN));
         code.add(lazy);
-        code.add(new FrameNode(F_SAME, 0, null, 0, null));
         var add = load.instructions.getFirst();
         for (int op : new int[]{ALOAD, ICONST_0, ALOAD}) {
             expect(add != null && add.getOpcode() == op, owner);
@@ -184,7 +166,6 @@ final class Resources {
         fast.add(new JumpInsnNode(IFLT, bad));
         fast.add(new InsnNode(IRETURN));
         fast.add(bad);
-        fast.add(new FrameNode(F_SAME1, 0, null, 1, new Object[]{INTEGER}));
         fast.add(new InsnNode(POP));
         code.insert(fast);
         return "uppercase";

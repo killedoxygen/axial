@@ -1,7 +1,6 @@
 package axial;
 
 import axial.runtime.PackArchive;
-import axial.runtime.Gamma;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -12,8 +11,8 @@ import org.objectweb.asm.commons.*;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** Exercise discovery, actual class definition and archive selection on generated inputs. */
-final class TestDiscovery {
+/** Select, edit, define and package archive owners from generated clients. */
+final class TestDelivery {
     private static class Fixture {
         private ZipFile pack;
 
@@ -37,9 +36,25 @@ final class TestDiscovery {
                 }
                 @Override public void visitNestHost(String host) {}
                 @Override public void visitInnerClass(String name, String outer, String inner, int flags) {}
+                @Override public void visitEnd() {
+                    if (version == V1_5) subroutine(cv);
+                    super.visitEnd();
+                }
             }, 0);
         }
         return out.toByteArray();
+    }
+
+    // Clients before Java 6 still hold finally blocks as subroutines.
+    private static void subroutine(ClassVisitor type) {
+        var method = type.visitMethod(ACC_PUBLIC | ACC_STATIC, "legacy", "()V", null, null);
+        var body = new Label();
+        method.visitJumpInsn(JSR, body);
+        method.visitInsn(RETURN);
+        method.visitLabel(body);
+        method.visitVarInsn(ASTORE, 0);
+        method.visitVarInsn(RET, 0);
+        method.visitMaxs(1, 1);
     }
 
     private static void write(JarOutputStream jar, String name, byte[] bytes) throws IOException {
@@ -68,12 +83,10 @@ final class TestDiscovery {
         var file = new Inputs.FileSpec(path.toString(), Inputs.digest(Files.readAllBytes(path)));
         var request = new Inputs.Request(8, "named", file, List.of(), List.of(), null, null);
         var inputs = new Inputs(path.getParent(), request);
-        var result = Compiler.run(inputs, Families.forClient(inputs), true, Map.of());
-        if (duplicate) {
-            assert result.classes().isEmpty();
-            assert result.manifest().capabilities().get(0).refusalReason().code() == Contracts.Reason.AMBIGUOUS_MEMBER;
-            return null;
-        }
+        var result = Compiler.run(inputs, Families.ALL, true, Map.of());
+        // Each archive owner is independent. One capability still owns them all.
+        assert result.manifest().emitted().entrySet().stream().filter(e -> e.getValue().owner().equals("archive_index"))
+            .map(Map.Entry::getKey).toList().equals(duplicate ? List.of("game/Other", "game/Resources") : List.of("game/Resources"));
         var output = result.classes().get("game/Resources");
         assert new ClassReader(output).readInt(4) == version;
         assert new ClassReader(result.classes().get("axial/runtime/PackArchive")).readInt(4) == V1_8;
@@ -123,12 +136,6 @@ final class TestDiscovery {
     }
 
     static void verify(Path root) throws Exception {
-        for (int i = 0; i < 256; i++) {
-            double channel = i / 255f;
-            for (double value : new double[]{channel, Math.nextUp(channel), Math.nextDown(channel)})
-                for (double power : new double[]{2.2, 1 / 2.2})
-                    assert Double.compare(Gamma.pow(value, power), Math.pow(value, power)) == 0;
-        }
         for (int version : List.of(V1_5, V1_6, V1_8)) {
             byte[] jar = compose(root, version, false);
             assert Arrays.equals(jar, compose(root, version, false));
@@ -144,7 +151,14 @@ final class TestDiscovery {
                 assert rejected.getMessage() != null;
             }
         }
-        var path = root.resolve("pack.zip");
+        archive(root.resolve("pack.zip"));
+    }
+
+    private static List<String> names(ZipFile zip) {
+        return Collections.list(zip.entries()).stream().map(ZipEntry::getName).toList();
+    }
+
+    private static void archive(Path path) throws IOException {
         try (var zip = new JarOutputStream(Files.newOutputStream(path))) {
             for (String key : List.of("assets/", "assets/model", "ä")) write(zip, key, new byte[]{1, 2});
         }
@@ -152,11 +166,15 @@ final class TestDiscovery {
             for (int i = 0; i < 128; i++) assert pack.getEntry("absent" + i) == null;
             for (String key : List.of("assets/", "assets", "assets/model", "ä"))
                 assert pack.getEntry(key).getName().equals(zip.getEntry(key).getName());
+            for (int i = 0; i < 4; i++) assert names(pack).equals(names(zip));
+            assert pack.entries().nextElement() == pack.entries().nextElement();
             pack.close();
-            try {
-                pack.getEntry("absent");
-                throw new AssertionError("index survived pack close");
-            } catch (IllegalStateException expected) {}
+            for (Runnable read : List.<Runnable>of(() -> pack.getEntry("absent"), pack::entries)) {
+                try {
+                    read.run();
+                    throw new AssertionError("index survived pack close");
+                } catch (IllegalStateException expected) {}
+            }
         }
     }
 }

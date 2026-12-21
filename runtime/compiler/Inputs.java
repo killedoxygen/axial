@@ -20,7 +20,8 @@ final class Inputs {
                    List<FileSpec> libraries, FileSpec official, FileSpec mappings) {}
     record Digests(String client, List<String> patches, List<String> libraries,
                    String official, String mappings) {}
-    record Definition(String archive, String sha256, byte[] bytes) {
+    /** Libraries are never game code, even where they share its packages. */
+    record Definition(String archive, String sha256, byte[] bytes, boolean game) {
         ClassNode parse() {
             ClassNode type = new ClassNode();
             new ClassReader(bytes).accept(type, ClassReader.SKIP_DEBUG);
@@ -28,6 +29,7 @@ final class Inputs {
         }
     }
 
+    private static final String GAME = "net/minecraft/client/Minecraft";
     private static final int MIB = 1 << 20;
     private static final int CLASS_LIMIT = 8 * MIB;
     private long remaining = 768L * MIB;
@@ -37,7 +39,8 @@ final class Inputs {
     private final Set<String> duplicates = new HashSet<>();
     final Digests digests;
     final Names names;
-    final Discovery discovery;
+    /** Whether Minecraft's own names identify the classes in this client. */
+    final boolean labelled;
     final int java;
     final String namespace;
 
@@ -51,15 +54,15 @@ final class Inputs {
         String pg = mapping(root, request.official);
         String secondary = mapping(root, request.mappings);
         names = Names.read(namespace, pg, secondary, classes.keySet());
-        discovery = namespace.equals("named") && pg == null && secondary == null && request.patches.isEmpty()
-            && Discovery.unmapped(classes.keySet()) ? new Discovery(this) : null;
+        labelled = classes.containsKey(names.type(GAME)) && !classes.containsKey(GAME + "Applet")
+            || names.needsIntermediary(classes.keySet());
         if (namespace.equals("intermediary") && names.needsIntermediary(classes.keySet()))
             intermediary(root, request.client, secondary);
         for (FileSpec patch : request.patches) overlays.add(index(root, patch, Layer.PATCH));
         for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
         digests = new Digests(client, overlays, dependencies, digestOf(request.official), digestOf(request.mappings));
         Definition main = classes.get(names.type("net/minecraft/client/main/Main"));
-        if (main == null && discovery != null) main = classes.get("net/minecraft/client/Minecraft");
+        if (main == null) main = classes.get(GAME);
         if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) > java + 44)
             throw new IOException("JAVA_TARGET");
     }
@@ -79,7 +82,7 @@ final class Inputs {
                     if (data.length > CLASS_LIMIT || output.size() >= classes.size() || output.containsKey(key)
                             || !new ClassReader(data).getClassName().equals(key))
                         throw new IllegalArgumentException("INVALID_INTERMEDIARY");
-                    output.put(key, new Definition(client.sha256, digest(data), data));
+                    output.put(key, new Definition(client.sha256, digest(data), data, true));
                 }
             });
         } finally {
@@ -198,7 +201,7 @@ final class Inputs {
                     throw new IOException("INVALID_CLASS_NAME");
                 var reader = new ClassReader(data);
                 if (!reader.getClassName().equals(key)) throw new IOException("CLASS_NAME_MISMATCH");
-                var definition = new Definition(item.sha256, digest(data), data);
+                var definition = new Definition(item.sha256, digest(data), data, layer != Layer.LIBRARY);
                 if (release == 0) {
                     selected.put(key, definition);
                 } else {

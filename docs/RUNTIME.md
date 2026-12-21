@@ -85,6 +85,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [x] **M6 — RC qualification.** [Apple Silicon qualification](#m6c-apple-silicon-qualification) covers seven correctness targets and seven performance profiles. Legacy expansion remains separate.
 - [x] **M7a — Mapped releases.** [Catalog and launcher checks](#m7a-mapped-releases) cover the compatibility expansion. Gameplay qualification remains limited to the evidence below.
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
+- [ ] **M8 — One semantic pipeline.** [The first stage](#m8-semantic-pipeline) replaced separate discovery with one offline program model and pass contract. Live launches, region passes and matching after Mixins remain.
 
 ### M2 verification scope
 
@@ -280,7 +281,7 @@ The compiler passed 115 checks on each of JDK 17 and 21. The Rust workspace and 
 
 ### M7b historical releases
 
-The [launcher](../core/app/src/launch/delivery/enrollment.rs) recognizes vanilla Main and LaunchWrapper installations. With no mappings or overlays, [discovery](../runtime/compiler/Discovery.java) uses the verified client's entry classes to distinguish named and obfuscated builds. It resolves each capability independently. Existing mapped clients and loader companions keep their original binding paths.
+The [launcher](../core/app/src/launch/delivery/enrollment.rs) recognizes vanilla Main and LaunchWrapper installations. With no mappings or overlays, the [inputs](../runtime/compiler/Inputs.java) use the verified client's entry classes to distinguish named and obfuscated builds. The compiler resolves each capability independently. Existing mapped clients and loader companions keep their original binding paths.
 
 On 2026-12-21, all 105 official releases from 1.0 through 26.4.1 produced repeatable compiler output using macOS libraries. All 59 historical clients resolved archive lookup. State construction resolved from 1.8, speech from 1.12, and queued reload, multipart and splash handling from 1.14. Only the earliest texture clients needed the memory-backed ImageIO reader.
 
@@ -316,6 +317,35 @@ The mipmap capability resolved on 12 deliverable clients from 1.7.6 through 1.8.
 | NeoForge 1.21.1, 12 mods | 3 | 8.122 | 5.440 |
 
 Nine of fifteen enabled 1.21.1 launches reached Options in under three seconds. All 48 installed version files retained their identities, modification times and digests. Both packs retained their mod files during launch. The seven vanilla artifacts matched the offline catalog digests. These modern spot checks cover startup only. The gameplay limits recorded in M6c and M7a still apply.
+
+### M8 semantic pipeline
+
+Every client now follows the same path from [inputs](../runtime/compiler/Inputs.java) through the [program model](../runtime/compiler/Program.java), [facts](../runtime/compiler/Facts.java) and [flow](../runtime/compiler/Flow.java) to a [pass](../runtime/compiler/Pass.java). The separate discovery path and the analysis-only `resources_and_models` capability are gone. The remaining capabilities keep their contracts and run through the same emitter and verifier.
+
+Seven passes match library calls instead of Minecraft names. Counts cover the 105 cataloged releases.
+
+| Capability | Releases | Range |
+|---|---:|---|
+| `archive_index` | 105 | 1.0–26.4.1 |
+| `texture_io` | 16 | 1.0–1.5.2 |
+| `mipmap_gamma` | 19 | 1.7.2–1.8.9 |
+| `speech` | 56 | 1.12–26.4.1 |
+| `lazy_dfu` | 26 | 1.13–1.19.3 |
+| `audio_init` | 16 | 1.14–1.17.1 |
+| `screen_narration` | 36 | 1.17–26.4.1 |
+
+Outside each range the client has no matching call. From 1.19.4 the game optimizes only selected data types. From 1.18 it opens a named audio device. The mapped texture reader kept its behavior and is now `texture_pixels`.
+
+On 2026-12-21, these offline checks passed on the pinned compiler using macOS libraries:
+
+- **Names cannot influence a match.** The seven passes read all 46 mapped releases without mappings. The seven 26.x clients carry no mappings, so their names were scrambled first. Every site agreed with an answer key built from Mojang's names.
+- **No capability lost its coverage.** Across 105 releases, 842 emitted game classes had the same normalized methods as the previous compiler. The other changes are the added passes, the rename and removal above, and the rewritten archive and speech edits. Forge 1.20.1, NeoForge 1.21.1, Fabric 1.21.1 and Quilt 1.20.1 requests kept every capability and repeated their companions byte for byte.
+- **Output verified on the game's own Java.** Repeat compilation was identical for all 105. Java 8, 16, 17, 21 and 25 accepted all 2,286 emitted classes with `-Xverify:all`. Changed classes kept their classfile versions. The 26 clients without a verified signer remain on the original path, so their classes were checked in a disposable unsigned copy.
+- **Data conversion is unchanged.** On 1.16.5, 1.17.1, 1.18.2 and 1.19.2, six old records converted to the same content before the warmup, after it started and on the original client. The original warmup used 64–114 CPU seconds in the first 12–29 seconds. Other work shared the machine, so treat these as rough costs and not as a launch saving.
+
+The compiler suite passed 115 checks on each of JDK 17 and 21. Compiling 26.4.1 took about 1.95 s, up from 1.53 s, because each edited class is now verified and the facts index covers the whole client.
+
+**Remaining gaps.** No game ran in this stage. Launch time, audio output and the resumed data warmup need live checks before any performance claim. The warmup resumes from the splash exit, so 1.13–1.13.2 never run it and pay only for each conversion they use. When it does resume, it can overlap an early world load. No loader fixture covers `lazy_dfu` or `audio_init`. The structural roles for clients without names refuse most mapped releases, which use Mojang's names instead. The older capabilities still match some adjacent instructions and local slots. The [loader guard](../runtime/link/Guard.java) still compares contracts and does not match passes against classes after Mixins.
 
 ## Release gates
 

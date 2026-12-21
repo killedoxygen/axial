@@ -7,6 +7,7 @@ import java.util.*;
 import java.util.zip.*;
 
 import org.objectweb.asm.*;
+import org.objectweb.asm.tree.*;
 import static axial.Contracts.*;
 import static axial.Families.Family;
 import static org.objectweb.asm.Opcodes.*;
@@ -93,7 +94,7 @@ public final class TestCompiler {
     }
 
     private void refused(Inputs inputs, Map<String, String> changed, Reason reason) {
-        var plans = Compiler.resolve(inputs, RULES, changed);
+        var plans = Compiler.resolve(inputs, RULES, changed).plans();
         check(plans.get("read").refusalReason().code() == reason);
         check(plans.get("other").refusalReason() == null);
         check(plans.get("next").refusalReason().code() == Reason.MISSING_PREREQUISITE);
@@ -147,16 +148,17 @@ public final class TestCompiler {
 
     private void test() throws Exception {
         mappings();
-        TestDiscovery.verify(folder);
+        TestDelivery.verify(folder);
+        TestPasses.verify(folder);
         var base = jar("", MAIN, "a/Owner");
         var helper = List.of(jar("", "a/Helper"));
         var inputs = index(21, base, List.of(), helper);
-        var plans = Compiler.resolve(inputs, RULES, Map.of());
+        var plans = Compiler.resolve(inputs, RULES, Map.of()).plans();
         check(plans.values().stream().allMatch(p -> p.status().equals("resolved")));
         check(plans.get("read").relationships().size() == 1);
         check(plans.get("read").dependencyClasses().equals(Set.of("a/Helper")));
         var original = inputs.definition("a/Owner").sha256();
-        check(Compiler.resolve(inputs, RULES, Map.of("a/Owner", original)).equals(plans));
+        check(Compiler.resolve(inputs, RULES, Map.of("a/Owner", original)).plans().equals(plans));
         refused(inputs, Map.of("a/Owner", "0".repeat(64)), Reason.OWNERSHIP_CONFLICT);
         refused(inputs, Map.of("a/Helper", "1".repeat(64)), Reason.HELPER_CONFLICT);
         refused(inputs, Collections.singletonMap("a/Helper", null), Reason.HELPER_CONFLICT);
@@ -172,30 +174,28 @@ public final class TestCompiler {
             check(patched.definition("a/Owner").archive().equals(patch.sha256()));
             refused(patched, Map.of(), entry.getValue());
         }
-        var emitting = new Family("read", List.of(), ROOT.resolver(),
-            (i, adapter) -> Map.of("a/Owner", type("a/Owner", "behavior")));
-        var rules = List.of(emitting, NEXT, OTHER);
-        var linked = Compiler.run(inputs, rules, true, Map.of());
-        check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner")));
+        var linked = Compiler.run(inputs, RULES, true, Map.of());
+        check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner", MAIN)));
         check(linked.manifest().packageMembers().get("a/").equals(List.of("a/Helper", "a/Owner")));
-        check(Compiler.run(inputs, rules, false, Map.of()).classes().isEmpty());
-        check(Compiler.run(inputs, rules, true, Map.of("a/Helper", "modified")).classes().isEmpty());
-        check(Compiler.run(inputs, rules, true, Map.of(MAIN, "modified")).classes().size() == 1);
-        var independent = new Family("separate", List.of(), OTHER.resolver(),
-            (i, adapter) -> Map.of(MAIN, type(MAIN, "")));
-        var combined = List.of(emitting, NEXT, independent);
-        check(Compiler.run(inputs, combined, true, Map.of()).classes().size() == 2);
-        var conflict = Compiler.run(inputs, combined, true, Map.of("a/Helper", "modified"));
+        check(Compiler.run(inputs, RULES, false, Map.of()).classes().isEmpty());
+        check(Compiler.run(inputs, RULES, true, Map.of(MAIN, "modified")).classes().keySet().equals(Set.of("a/Owner")));
+        var conflict = Compiler.run(inputs, RULES, true, Map.of("a/Helper", "modified"));
         check(conflict.classes().keySet().equals(Set.of(MAIN)));
-        check(conflict.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
-        var partial = new Family("read", List.of(), ROOT.resolver(), (i, adapter) -> Map.of());
-        invalid("INCOMPLETE_OWNERSHIP", () -> Compiler.run(inputs, List.of(partial), true, Map.of()));
-        var wrong = new Family("read", List.of(), ROOT.resolver(),
-            (i, adapter) -> Map.of("a/Owner", type("a/Different", "")));
-        invalid("INVALID_EMISSION", () -> Compiler.run(inputs, List.of(wrong), true, Map.of()));
+        // An edit that fails verification refuses itself and its dependents only.
+        for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"))) {
+            var broken = new Family("read", List.of(), c -> {
+                var method = c.replace("a/Owner").methods.get(0);
+                method.instructions.insertBefore(method.instructions.getLast(), bad);
+                return ROOT.resolver().apply(c);
+            });
+            var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER), true, Map.of());
+            check(result.classes().keySet().equals(Set.of(MAIN)));
+            check(result.manifest().capabilities().get(0).refusalReason().code() == Reason.UNVERIFIED);
+            check(result.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
+        }
 
         var competing = new Family("second", List.of(), c -> c.owner("a/Owner").name);
-        check(Compiler.resolve(inputs, List.of(ROOT, competing), Map.of()).get("second").refusalReason().code()
+        check(Compiler.resolve(inputs, List.of(ROOT, competing), Map.of()).plans().get("second").refusalReason().code()
              == Reason.OUTPUT_CONFLICT);
         invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT), Map.of()));
         invalid("DUPLICATE_CAPABILITY", () -> Compiler.resolve(inputs, List.of(ROOT, ROOT), Map.of()));
@@ -205,13 +205,11 @@ public final class TestCompiler {
             int major = target + 44;
             var old = jarAt(major, "", MAIN, "a/Owner");
             var classic = index(target, old, List.of(), List.of(jarAt(major, "", "a/Helper")));
-            check(Compiler.resolve(classic, RULES, Map.of()).get("read").refusalReason() == null);
+            check(Compiler.resolve(classic, RULES, Map.of()).plans().get("read").refusalReason() == null);
             refused(index(target, old, List.of(), helper), Map.of(), Reason.JAVA_TARGET);
-            invalid("INVALID_EMISSION", () -> Compiler.run(classic, rules, true, Map.of()));
+            check(new ClassReader(Compiler.run(classic, RULES, true, Map.of()).classes().get("a/Owner")).readInt(4) == major);
             invalid("JAVA_TARGET", () -> index(target - 1, old, List.of(), List.of()));
         }
-        invalid("INVALID_EMISSION", () -> Compiler.run(index(21, jarAt(V1_8, "", MAIN),
-            List.of(), List.of()), List.of(independent), true, Map.of()));
         invalid("DIGEST_MISMATCH", () -> index(21, new Inputs.FileSpec(base.path(), "bad"), List.of(), helper));
         invalid("INVALID_ARCHIVE", () -> index(21, file(new byte[64]), List.of(), helper));
         byte[] zip = Files.readAllBytes(folder.resolve(base.path()));

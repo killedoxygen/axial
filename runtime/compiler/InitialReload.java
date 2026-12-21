@@ -1,8 +1,5 @@
 package axial;
 
-import java.util.ArrayList;
-import java.util.List;
-import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 import static org.objectweb.asm.Opcodes.*;
 
@@ -55,10 +52,9 @@ final class InitialReload {
 
         // The two branches share the existing constructor locals. Only the pack
         // list and the reload handle are live additions at the join.
-        FrameNode status = (FrameNode) next(off, -1, null);
-        List<Object> locals = new ArrayList<>(status.local);
-        VarInsnNode end = store(reload, locals.size() + 1);
-        store(packs, locals.size());
+        int locals = ((FrameNode) next(off, -1, null)).local.size();
+        VarInsnNode end = store(reload, locals + 1);
+        store(packs, locals);
         LabelNode original = new LabelNode();
         LabelNode ready = new LabelNode();
         InsnList early = new InsnList();
@@ -73,20 +69,15 @@ final class InitialReload {
         copy(early, profile, narrator);
         early.add(new InsnNode(ICONST_0));
         early.add(check.clone(null));
-        List<Object> readyLocals = new ArrayList<>(locals);
-        readyLocals.add(Type.getReturnType(packs.desc).getInternalName());
-        readyLocals.add(Type.getReturnType(reload.desc).getInternalName());
         InsnList fallback = new InsnList();
-        overlapProperties(code, early, fallback, narrator, off, locals, readyLocals);
+        overlapProperties(code, early, fallback, narrator, off);
         copy(early, check, reporting);
         copy(early, textures, screen);
         early.add(new JumpInsnNode(GOTO, ready));
         early.add(original);
-        early.add(new FrameNode(F_NEW, locals.size(), locals.toArray(), 0, null));
         early.add(fallback);
         code.insert(profile, early);
         code.insert(end, ready);
-        code.insert(ready, new FrameNode(F_NEW, readyLocals.size(), readyLocals.toArray(), 0, null));
     }
 
     // These clients first join the user-properties request when constructing
@@ -94,8 +85,7 @@ final class InitialReload {
     // the independent reload first. The same constructor performs the join
     // before any screen is installed. No value or completion is synthesized.
     private static void overlapProperties(InsnList code, InsnList early, InsnList fallback,
-                                          AbstractInsnNode narrator, AbstractInsnNode off,
-                                          List<Object> locals, List<Object> readyLocals) {
+                                          AbstractInsnNode narrator, AbstractInsnNode off) {
         FieldInsnNode remote = null;
         for (AbstractInsnNode node : code) {
             if (node.getOpcode() == PUTFIELD && ((FieldInsnNode) node).name.equals("remoteFriendListUpdateHandler"))
@@ -108,7 +98,6 @@ final class InitialReload {
         JumpInsnNode guard = (JumpInsnNode) enabled.getNext();
         if (guard.getOpcode() != IFEQ) throw new IllegalStateException("Unexpected friends guard");
         AbstractInsnNode start = next(guard, INVOKEVIRTUAL, "start");
-        FrameNode after = (FrameNode) next(guard.label, -1, null);
         LabelNode immediate = new LabelNode();
         InsnList pending = new InsnList();
         pending.add(new VarInsnNode(ALOAD, 0));
@@ -118,17 +107,15 @@ final class InitialReload {
         copy(pending, narrator, off);
         pending.add(new JumpInsnNode(IF_ACMPEQ, guard.label));
         pending.add(immediate);
-        pending.add(new FrameNode(F_NEW, after.local.size(), after.local.toArray(), 0, null));
 
         // A setting change during construction must not leave the manager uninitialized.
-        finishSocial(early, readyLocals, remote, social, enabled, guard, start);
-        finishSocial(fallback, locals, remote, social, enabled, guard, start);
+        finishSocial(early, remote, social, enabled, guard, start);
+        finishSocial(fallback, remote, social, enabled, guard, start);
         code.insert(remote, pending);
     }
 
-    private static void finishSocial(InsnList code, List<Object> locals, FieldInsnNode remote,
-                                     FieldInsnNode social, AbstractInsnNode enabled,
-                                     JumpInsnNode guard, AbstractInsnNode start) {
+    private static void finishSocial(InsnList code, FieldInsnNode remote, FieldInsnNode social,
+                                     AbstractInsnNode enabled, JumpInsnNode guard, AbstractInsnNode start) {
         LabelNode done = new LabelNode();
         code.add(new VarInsnNode(ALOAD, 0));
         code.add(new FieldInsnNode(GETFIELD, social.owner, social.name, social.desc));
@@ -137,7 +124,6 @@ final class InitialReload {
         code.add(new JumpInsnNode(IFEQ, done));
         copy(code, guard, start);
         code.add(done);
-        code.add(new FrameNode(F_NEW, locals.size(), locals.toArray(), 0, null));
     }
 
     private static FieldInsnNode field(AbstractInsnNode node, int opcode, Names names, String type, String field, String layout) {
