@@ -3,10 +3,12 @@ package axial.runtime;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.lang.invoke.*;
-import java.nio.ByteBuffer;
+import java.net.*;
+import java.nio.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
+import java.util.zip.*;
 import javax.imageio.ImageIO;
 
 public final class TestPreparation {
@@ -106,6 +108,119 @@ public final class TestPreparation {
                 Startup.check();
             }
         }
+        var last = MethodHandles.lookup().findStatic(TestPreparation.class, "report", MethodType.methodType(void.class));
+        var idle = MethodHandles.empty(MethodType.methodType(void.class));
+        Startup.load("", "", last, idle);
+        assert reports.equals(List.of("Prepare data fixers"));
+        Startup.check();
+        Startup.report(last);
+        Startup.report(last);
+        assert reports.equals(List.of("Prepare data fixers", Thread.currentThread().getName()));
+        // An initializer that failed ends the original start before its report.
+        Startup.load("", broken, last, idle);
+        try {
+            Startup.check();
+            throw new AssertionError();
+        } catch (LinkageError expected) {
+            assert reports.size() == 2;
+        }
+        Startup.load("", "", fail, idle);
+        Startup.check();
+        try {
+            Startup.report(last);
+            throw new AssertionError();
+        } catch (IOException expected) {
+            assert reports.size() == 2;
+        }
+    }
+
+    private static final List<String> reports = Collections.synchronizedList(new ArrayList<>());
+
+    private static void report() { reports.add(Thread.currentThread().getName()); }
+
+    private static URL archive(String name, Object... files) throws IOException {
+        var file = File.createTempFile(name, ".jar");
+        file.deleteOnExit();
+        try (var zip = new ZipOutputStream(new FileOutputStream(file))) {
+            for (int i = 0; i < files.length; i += 2) {
+                zip.putNextEntry(new ZipEntry((String) files[i]));
+                zip.write((byte[]) files[i + 1]);
+            }
+        }
+        return file.toURI().toURL();
+    }
+
+    // The index names the archive that the loader would choose. It declines every path that it cannot see through.
+    private static void assets() throws Exception {
+        byte[] file = {1, 2, 3};
+        var first = archive("first", "assets/a.json", file, "Game.class", file);
+        var second = archive("second", "assets/a.json", file, "assets/dir/", new byte[0], "assets/b c.json", file, "other/a.json", file);
+        var found = new HashMap<String, Assets.Archive>();
+        assert Assets.list(first, found) && Assets.list(second, found) && Assets.list(new URL(first + ".absent"), found);
+        assert found.keySet().equals(Set.of("assets/a.json", "assets/dir", "assets/b c.json"));
+        try (var loader = new URLClassLoader(new URL[]{first, second}, null)) {
+            for (String name : List.of("assets/a.json", "assets/b c.json"))
+                assert new URL(found.get(name).root, name.replace(" ", "%20")).toString().equals(loader.getResource(name).toString());
+        }
+        try (var in = found.get("assets/a.json").open("assets/a.json")) { assert Arrays.equals(in.readAllBytes(), file); }
+        String link = "Manifest-Version: 1.0\r\nClass-Path: " + new File(second.toURI()).getName() + "\r\n\r\n";
+        var folder = new File(first.toURI()).getParentFile().toURI().toURL();
+        assert !Assets.list(folder, found) && !Assets.list(archive("linked", "META-INF/MANIFEST.MF", link.getBytes()), found);
+        assert Assets.list(archive("plain", "META-INF/MANIFEST.MF", link.replace("Class-Path", "Other").getBytes()), found);
+        var damaged = new File(archive("damaged", "assets/a.json", file).toURI());
+        try (var out = new FileOutputStream(damaged, true)) { out.write(0); }
+        assert !Assets.list(damaged.toURI().toURL(), found);
+        for (String inside : List.of("/assets/a.json", "/assets/../a.json", "/assets/A.json", "/other/a.json", "/")) {
+            var path = new File(new File(first.toURI()).getParent() + "/x/../y.jar!" + inside);
+            var url = new File("file:" + path.getPath());
+            assert Assets.getCanonicalPath(url).equals(url.getCanonicalPath()) && Assets.getCanonicalPath(url).equals(url.getCanonicalPath());
+            assert Assets.getCanonicalPath(path).equals(path.getCanonicalPath());
+        }
+        for (String name : List.of("/axial/runtime/Assets.class", "/assets/absent.png", "assets/absent.png"))
+            assert Objects.equals(Assets.getResource(Assets.class, name), Assets.class.getResource(name))
+                && (Assets.getResourceAsStream(Assets.class, name) == null) == (Assets.class.getResource(name) == null);
+    }
+
+    private static final List<Long> closed = Collections.synchronizedList(new ArrayList<>());
+
+    private static boolean close(long device) { return closed.add(device); }
+
+    // A mod can keep the request itself from being edited. Then nobody takes the prepared device.
+    private static void device() throws Throwable {
+        var find = MethodHandles.lookup();
+        var open = MethodHandles.dropArguments(MethodHandles.constant(long.class, 5L), 0, ByteBuffer.class);
+        Audio.prepare(open, find.findStatic(TestPreparation.class, "close", MethodType.methodType(boolean.class, long.class)));
+        Audio.expire(0);
+        Audio.expire(0);
+        assert closed.equals(Runtime.getRuntime().availableProcessors() < 2 ? List.of() : List.of(5L));
+        assert Audio.open((ByteBuffer) null, MethodHandles.dropArguments(MethodHandles.constant(long.class, 6L), 0, ByteBuffer.class)) == 6;
+    }
+
+    // One 2 by 3 sprite in a 16 by 8 atlas with a border of one texel.
+    private static void atlas() {
+        var source = IntBuffer.wrap(new int[]{1, 2, 3, 4, 5, 6});
+        for (int level = 0; level < 2; level++) {
+            var blocks = Atlas.blocks(2, 16, 8);
+            float[] block = {2f / 16, 0, 0, 0, 0, 2f / 8, 0, 0, 0, 0, -1, 0, -1, -1, 0, 1, 4, 0, 0, 0, 0, 5, 0, 0, 0, 0, 1, 0, 3, 2, 0, 1, .5f, 1 / 3f};
+            for (int i = 0; i < block.length; i++) blocks.putFloat(level * Atlas.BLOCK + i * 4, block[i]);
+            blocks.putInt(level * Atlas.BLOCK + block.length * 4, level);
+            var target = IntBuffer.allocate(16 * 8);
+            assert Atlas.place(blocks, level, source, 2, 3, target, 16, 8);
+            int[] rows = {1, 1, 3, 5, 5};
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 16; x++) {
+                boolean inside = x >= 3 && x < 7 && y >= 2 && y < 7;
+                assert target.get(y * 16 + x) == (inside ? rows[y - 2] + (x < 5 ? 0 : 1) : 0);
+            }
+            // Another scale, place, rotation or level belongs to the graphics device.
+            for (int i : new int[]{1, 12, 16, 17, 28, 32}) {
+                float kept = blocks.getFloat(level * Atlas.BLOCK + i * 4);
+                blocks.putFloat(level * Atlas.BLOCK + i * 4, kept + (i == 28 ? 20 : .5f));
+                assert !Atlas.place(blocks, level, source, 2, 3, target, 16, 8);
+                blocks.putFloat(level * Atlas.BLOCK + i * 4, kept);
+            }
+            assert !Atlas.place(blocks, 1 - level, source, 2, 3, target, 16, 8);
+        }
+        assert Atlas.blocks(1, 1 << 14, 1 << 13) == null;
     }
 
     private static CallSite support;
@@ -207,6 +322,9 @@ public final class TestPreparation {
         images();
         roots();
         overlap();
+        assets();
+        atlas();
+        device();
         geometry();
         shaders();
         assert !Presentation.complete(true);
