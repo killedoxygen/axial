@@ -2211,8 +2211,9 @@ impl ManagedDir {
     ) -> Result<(), LoaderError> {
         let name = leaf(name)?;
         self.revalidate()?;
-        let file = self.inner.directory.open_file(&name)?;
-        file.validate_revision_observation(&revision.0)?;
+        self.inner
+            .directory
+            .validate_file_revision_observation(&name, &revision.0)?;
         self.revalidate()
     }
 

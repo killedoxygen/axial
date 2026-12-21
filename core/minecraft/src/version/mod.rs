@@ -104,7 +104,9 @@ impl VersionScanDependencyStamp {
         let valid = publication_read
             .root_identity()
             .is_ok_and(|binding| binding == self.root_binding)
-            && self.facts.is_revalidated(&root)
+            && operation
+                .observe_validated(|| self.facts.is_revalidated(&root))
+                .unwrap_or(false)
             && publication_read.revalidate().is_ok()
             && operation.revalidate().is_ok();
         drop(publication_read);
@@ -221,6 +223,11 @@ pub fn scan_versions_snapshot(
     operation: &ManagedLibraryOperation,
 ) -> io::Result<VersionScanSnapshot> {
     let publication_read = VersionBundleReadGuard::acquire(operation)?;
+    // Finish the read-only window before releasing the publication lease.
+    operation.observe_validated(|| scan_under_lease(&publication_read))?
+}
+
+fn scan_under_lease(publication_read: &VersionBundleReadGuard) -> io::Result<VersionScanSnapshot> {
     let root = publication_read
         .operation
         .managed_directory()
@@ -234,8 +241,7 @@ pub fn scan_versions_snapshot(
                     issues: Vec::new(),
                 },
                 VersionScanDependencyFacts::MissingVersions,
-                operation,
-                &publication_read,
+                publication_read,
             );
         }
         Ok(true) => {}
@@ -250,8 +256,7 @@ pub fn scan_versions_snapshot(
                     )],
                 },
                 VersionScanDependencyFacts::Invalid,
-                operation,
-                &publication_read,
+                publication_read,
             );
         }
     }
@@ -265,8 +270,7 @@ pub fn scan_versions_snapshot(
                     issues: Vec::new(),
                 },
                 VersionScanDependencyFacts::MissingVersions,
-                operation,
-                &publication_read,
+                publication_read,
             );
         }
         Err(_) => {
@@ -280,8 +284,7 @@ pub fn scan_versions_snapshot(
                     )],
                 },
                 VersionScanDependencyFacts::Invalid,
-                operation,
-                &publication_read,
+                publication_read,
             );
         }
     };
@@ -603,15 +606,13 @@ pub fn scan_versions_snapshot(
             issues,
         },
         facts,
-        operation,
-        &publication_read,
+        publication_read,
     )
 }
 
 fn finish_scan_snapshot(
     report: VersionScanReport,
     facts: VersionScanDependencyFacts,
-    operation: &ManagedLibraryOperation,
     publication_read: &VersionBundleReadGuard,
 ) -> io::Result<VersionScanSnapshot> {
     publication_read.revalidate()?;
@@ -631,7 +632,7 @@ fn finish_scan_snapshot(
     Ok(VersionScanSnapshot {
         report,
         dependencies: VersionScanDependencyStamp {
-            library: operation.witness(),
+            library: publication_read.operation.witness(),
             root_binding,
             entries: match &facts {
                 VersionScanDependencyFacts::Invalid
@@ -902,6 +903,12 @@ mod tests {
         assert_eq!(snapshot.report.versions.len(), 2);
         assert_eq!(snapshot.dependencies().entry_count(), 6);
         assert!(snapshot.dependencies().is_revalidated());
+
+        // Rewrite in place so the enclosing directory can stay unchanged.
+        fs::write(versions.join("1.20.1/1.20.1.jar"), b"longer client").unwrap();
+        assert!(!snapshot.dependencies().is_revalidated());
+        let current = super::scan_versions_snapshot(&operation).unwrap();
+        assert!(current.dependencies().is_revalidated());
     }
 
     #[test]
