@@ -250,6 +250,16 @@ Three monitored warm Managed Play requests per configuration on one Apple Silico
 
 The ARM and stock runs under full JVM verification matched on the digest of all 20,342 block-state IDs and descriptions. ARM opened and saved a test world. Stock reopened it, saved and exited. The same ARM package failed on 1.13.2, 1.14.4, 1.16.5 and 1.17.1. Three of these exposed the macOS window-icon error. The 1.14.4 crash reporter obscured the original error. Those releases keep their declared runtimes. Sustained frame pacing, server ticks, audible narration and low-end hardware remain unqualified.
 
+#### M8.1 live checks
+
+The first semantic compiler ran on the same Mac through the Managed Play API. Two prepared 1.18.2 ARM launches reached Options in 3.159 s and 2.801 s. A cold compiler miss used the original Intel installation and took 21.761 s. These are smoke checks. They exclude installation, desktop transport and online authentication. The ARM registry still matched all 20,342 stock state IDs and descriptions.
+
+On 1.14.4, 1.16.5 and 1.17.1 the sound device opened on the preparation thread. On 1.18.2 the named device opened on the render thread. All four reported an active macOS narrator and played a silent OpenAL buffer. Audible output, device changes and narration during play remain unverified.
+
+Stock and deferred data fixers produced identical output for 531 records from a 1.16.5 save converted to 1.18.2. Stock reopened the managed upgrade. The live saves agreed on player and world settings and the biomes of 2,025 chunks. Block states differed in 233 of 529 full chunks, compared with 207 between two stock upgrades. The exact conversion check passed. Live world parity and early gameplay remain open.
+
+Two instrumented 1.21.1 launches per pack measured Fabric discovery at 20–21 ms and NeoForge discovery at 188–189 ms, including manifest and signer checks. NeoForge waited 3–4 ms for its parallel scan. On repeat, each pack reused 3,891 bundled model records. Keep mod discovery, dependency selection, signing and Mixin decisions with each loader.
+
 ### M7a mapped releases
 
 The launcher checks the installed release, entry point, Java target, verified libraries and mapping inputs. A game below Java 17 can use an already installed, independently verified Java 17+ VM for offline compilation. The game keeps its own runtime. Missing hosts, unsupported loader layouts and disabled optimization leave the original launch available. The [compiler](../runtime/README.md) targets Java 8 for embedded helpers and Knot, and Java 17 for the ModLauncher module service.
