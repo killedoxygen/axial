@@ -1,0 +1,112 @@
+package axial;
+
+import java.util.*;
+import org.objectweb.asm.tree.*;
+
+import static axial.Pass.Cardinality.*;
+import static org.objectweb.asm.Opcodes.*;
+
+/** Work that another thread can take from the entry point without a visible difference. */
+final class Startup {
+    static final String MAIN = "net/minecraft/client/main/Main", ENTRY = "main([Ljava/lang/String;)V";
+    /** The composed client carries its class order here. A loader defines classes itself and has none. */
+    static final String CLASSES = "axial/runtime/startup";
+    private static final int SETTLED = 4;
+
+    static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
+        new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
+        (site, e) -> e.enter(site.points().get(0), Edit.helper("Startup", "begin", "()V")));
+
+    /** Shape caches only live while the registries start. */
+    static final Pass REGISTRIES = Edges.movable("registries", EACH, Startup::registries,
+        (site, e) -> site.points().forEach(point -> e.wrap(point, "Geometry", "bootstrap")));
+
+    /** The proof covers the installed classes. Under a loader both helpers only repeat the original order, so they can move. */
+    static final Pass LIBRARIES = Edges.movable("libraries", ONE, Startup::libraries, (site, e) -> {
+        var symbols = site.symbols();
+        var load = site.points().get(0);
+        e.wrap(load, "Startup", "load", names(symbols.subList(2, symbols.size())), names(symbols.subList(0, 2)));
+        e.before(site.points().get(1), Edit.helper("Startup", "check", "()V"));
+    });
+
+    /** The fixers warm up in idle time. A client that loads its resources in place is idle as soon as its start returns. */
+    static final Pass IDLE = new Edges("idle", ONE, p -> Edges.LAZY_DFU.match(p).isEmpty() || Reload.asynchronous(p) ? List.of() : started(p),
+        (site, e) -> e.after(site.points().get(0), Edit.helper("Fixers", "resume", "()V")));
+
+    private static List<Pass.Site> started(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (String type : p.facts().literal("Initializing game")) for (var method : p.code(type).methods) for (var block : method.tryCatchBlocks)
+            if (block.handler != null) for (var node : method.instructions)
+                if (node instanceof LdcInsnNode text && text.cst.equals("Initializing game") && p.flow(type, method).dominates(block.handler, node))
+                    for (var call = block.start.getNext(); call != block.end; call = call.getNext())
+                        if (call instanceof MethodInsnNode start && start.owner.equals(type) && start.desc.equals("()V"))
+                            sites.add(new Pass.Site(type, List.of(new Program.Point(type, method, call)), List.of()));
+        return sites;
+    }
+
+    private static String names(List<Names.Symbol> types) {
+        return String.join(",", types.stream().map(type -> type.owner().replace('/', '.')).toList());
+    }
+
+    private static Optional<MethodNode> entry(Program p) {
+        return p.contains(MAIN) ? p.code(MAIN).methods.stream().filter(m -> (m.name + m.desc).equals(ENTRY)).findFirst() : Optional.empty();
+    }
+
+    private static List<Pass.Site> registries(Program p) {
+        var facts = p.facts();
+        var games = facts.literal("Stopping!");
+        var sites = new ArrayList<Pass.Site>();
+        for (String type : facts.literal("Unable to load registries")) for (var method : p.code(type).methods) {
+            if ((method.access & (ACC_PUBLIC | ACC_STATIC)) != (ACC_PUBLIC | ACC_STATIC) || !method.desc.equals("()V")
+                    || !Facts.mentions(method, "Unable to load registries")) continue;
+            var calls = new LinkedHashMap<String, List<Program.Point>>();
+            for (var call : facts.calls(type, method.name, method.desc))
+                if (call.owner().equals(MAIN) || games.contains(call.owner()))
+                    calls.computeIfAbsent(call.owner(), n -> new ArrayList<>()).add(call);
+            calls.forEach((owner, points) -> sites.add(new Pass.Site(owner, points,
+                List.of(new Names.Symbol(type, method.name, method.desc)))));
+        }
+        return sites;
+    }
+
+    /**
+     * The client loads its native libraries before it first touches the data fixers. Their initializers
+     * move to another thread only when the two regions can neither block nor observe each other.
+     */
+    private static List<Pass.Site> libraries(Program p) {
+        var entry = entry(p).orElse(null);
+        if (entry == null) return List.of();
+        var system = p.facts().users("org/lwjgl/system/Library", "initialize");
+        var builders = p.facts().users("com/mojang/datafixers/DataFixerBuilder", "<init>");
+        var flow = p.flow(MAIN, entry);
+        MethodInsnNode load = null, optimize = null;
+        FieldInsnNode types = null;
+        for (var node : entry.instructions) {
+            if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && call.desc.equals("()V")
+                    && system.contains(call.owner) && load == null) load = call;
+            if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && builders.contains(call.owner)
+                    && call.desc.startsWith("(Ljava/util/Set;)") && flow.definition(call, 0) instanceof FieldInsnNode field
+                    && field.getOpcode() == GETSTATIC) {
+                optimize = call;
+                types = field;
+            }
+        }
+        if (load == null || types == null || !flow.dominates(load, types)) return List.of();
+        var symbols = new ArrayList<>(List.of(initializer(types.owner), initializer(optimize.owner)));
+        var libraries = new Overlap.Method(load.owner, load.name + load.desc);
+        var fixers = symbols.stream().map(type -> new Overlap.Method(type.owner(), type.name() + type.descriptor())).toArray(Overlap.Method[]::new);
+        var overlap = new Overlap(p);
+        overlap.after(MAIN, entry, load);
+        // Start the shared part first when the second region certainly begins with it.
+        while (true) {
+            var conflict = overlap.conflict(libraries, fixers);
+            if (conflict.isEmpty()) break;
+            var shared = overlap.settle(conflict.get(), fixers);
+            if (symbols.size() == 2 + SETTLED || shared.isEmpty()) return List.of();
+            symbols.add(initializer(shared.get()));
+        }
+        return List.of(new Pass.Site(MAIN, List.of(new Program.Point(MAIN, entry, load), new Program.Point(MAIN, entry, types)), symbols));
+    }
+
+    private static Names.Symbol initializer(String type) { return new Names.Symbol(type, "<clinit>", "()V"); }
+}

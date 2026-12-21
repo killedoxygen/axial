@@ -1,96 +1,84 @@
 package axial;
 
 import java.util.*;
+import java.util.stream.Stream;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
-import static axial.Resources.*;
+import static axial.Pass.Cardinality.ONE;
 import static org.objectweb.asm.Opcodes.*;
 
-/** Only shared unbaked roots are coalesced. The bakery still sees every state. */
+/** The bakery still sees every state. Only work with a repeated answer is shared. */
 final class Models {
-    private static final String BASE = "net/minecraft/client/resources/model/";
-    private static final String BLOCK = "net/minecraft/client/renderer/block/model/";
+    private static final String PREDICATE = ")Ljava/util/function/Predicate;";
 
-    static String roots(Contracts c) {
-        boolean modern = c.inputs.definition(c.names.type(BASE + "ModelDiscovery")) != null;
-        var owner = c.replace(BASE + (modern ? "ModelManager" : "ModelBakery"));
-        String simple = modern ? "net/minecraft/client/renderer/block/dispatch/BlockStateModel$SimpleCachedUnbakedRoot" : BLOCK + "MultiVariant";
-        String multi = modern ? "net/minecraft/client/renderer/block/dispatch/multipart/MultiPartModel$Unbaked" : BLOCK + "multipart/MultiPart";
-        int matches = 0;
-        for (var method : owner.methods) {
-            if (!method.name.equals(modern ? "discoverModelDependencies" : "<init>")) continue;
-            for (var node : method.instructions.toArray()) {
-                if (!(node instanceof MethodInsnNode call) || !call.owner.equals("java/util/Collection")
-                        || !call.name.equals("forEach") || !call.desc.equals("(Ljava/util/function/Consumer;)V")) continue;
-                expect(call.getPrevious() instanceof InvokeDynamicInsnNode action && action.name.equals("accept"), owner.name);
-                if (matches++ > 0) continue;
-                for (String root : List.of(simple, multi))
-                    method.instructions.insertBefore(call, new LdcInsnNode(Type.getObjectType(c.type(root).name)));
-                method.instructions.set(call, helper("Models", "roots",
-                    "(Ljava/util/Collection;Ljava/util/function/Consumer;Ljava/lang/Class;Ljava/lang/Class;)V"));
-            }
-        }
-        expect(matches == (modern ? 2 : 1), owner.name);
-        return modern ? "discovery" : "bakery";
-    }
-
-    static String parents(Contracts c) {
-        String owner = BASE + "ModelDiscovery", wrapper = owner + "$ModelWrapper";
-        var type = c.replace(owner);
-        var validate = c.method(owner, "propagateValidity", ACC_PRIVATE | ACC_STATIC, "(Ljava/util/List;)V");
-        for (String field : List.of("parent", "valid")) {
-            var match = c.type(wrapper).fields.stream().filter(f -> f.name.equals(field)).findFirst()
-                .orElseThrow(() -> new Contracts.Refused(Contracts.Reason.MISSING_MEMBER, field));
-            c.reads(owner, validate, wrapper, c.field(wrapper, field, match.access, field.equals("valid") ? "Z" : "L" + wrapper + ";"));
-        }
-        Template.bind(type, method(type, validate), "Parents", Map.of("Model", wrapper));
-        return "ordered_paths";
-    }
-
-    static String faces(Contracts c) {
-        String multimap = "com/google/common/collect/Multimap", faces = "axial/runtime/Models$Faces";
-        var type = c.replace(BASE + "geometry/QuadCollection$Builder");
-        var fields = type.fields.stream().filter(f -> f.desc.equals("L" + multimap + ";")).toList();
-        expect(fields.size() == 1 && (fields.get(0).access & ACC_PRIVATE) != 0, type.name);
-        var field = fields.get(0);
-        field.desc = "L" + faces + ";";
-        field.signature = null;
-        int constructors = 0;
-        for (var method : type.methods) {
-            for (var node : method.instructions.toArray()) {
-                if (node instanceof FieldInsnNode load && load.owner.equals(type.name) && load.name.equals(field.name))
-                    load.desc = field.desc;
-                if (!(node instanceof MethodInsnNode call)) continue;
-                if (call.owner.equals("com/google/common/collect/ArrayListMultimap") && call.name.equals("create")) {
-                    expect(call.desc.equals("()Lcom/google/common/collect/ArrayListMultimap;"), type.name);
-                    method.instructions.set(call, helper("Models$Faces", "create", "()L" + faces + ";"));
-                    constructors++;
-                } else if (call.owner.equals(multimap)) {
-                    expect(Set.of("get(Ljava/lang/Object;)Ljava/util/Collection;", "isEmpty()Z",
-                        "put(Ljava/lang/Object;Ljava/lang/Object;)Z", "putAll(Ljava/lang/Object;Ljava/lang/Iterable;)Z")
-                        .contains(call.name + call.desc), type.name);
-                    method.instructions.set(call, new MethodInsnNode(INVOKEVIRTUAL, faces, call.name, call.desc, false));
+    /** One selector serves many states. The simple condition compiles to a pure property test. */
+    static final Pass CONDITIONS = Edges.movable("multipart_predicates", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (String simple : p.facts().literal("Unknown property '")) for (String condition : p.code(simple).interfaces) {
+            if (!p.game(condition)) continue;
+            for (var method : p.code(condition).methods) {
+                if (!method.desc.matches("\\(L[^;]+;\\)Ljava/util/function/Predicate;") || !p.declares(simple, method.name, method.desc)) continue;
+                for (var call : p.facts().calls(condition, method.name, method.desc)) {
+                    var use = p.flow(call).use(call.at());
+                    if (use != null && use.getOpcode() == ARETURN && call.method().desc.equals(method.desc))
+                        sites.add(new Pass.Site(call.owner(), List.of(call), List.of(new Names.Symbol(simple, method.name, method.desc))));
                 }
             }
         }
-        expect(constructors == 1, type.name);
-        return "direction_buckets";
+        return sites;
+    }, (site, e) -> e.wrap(site.points().get(0), "Models", "compile", Type.getObjectType(site.symbols().get(0).owner())));
+
+    /** Points: the walk over every state's root. Symbols: the resolver that each of the game's own roots declares. */
+    static final Pass ROOTS = Edges.movable("model_roots", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (var walk : p.facts().calls("java/util/Collection", "forEach", "(Ljava/util/function/Consumer;)V")) {
+            var flow = p.flow(walk);
+            if (!Facts.is(flow.definition(walk.at(), 0), "java/util/Map", "values", "()Ljava/util/Collection;")
+                    || !(flow.definition(walk.at(), 1) instanceof InvokeDynamicInsnNode action)) continue;
+            String root = ((Type) action.bsmArgs[2]).getArgumentTypes()[0].getInternalName();
+            var target = (Handle) action.bsmArgs[1];
+            if (!p.game(root) || !p.type(root).isInterface() || !p.game(target.getOwner()) || p.type(target.getOwner()).isInterface()) continue;
+            var resolve = resolver(p, p.method(new Names.Symbol(target.getOwner(), target.getName(), target.getDesc())), root);
+            var owners = resolve == null ? List.<String>of() : p.facts().implementors(root).stream()
+                .filter(type -> p.declares(type, resolve.name, resolve.desc)).toList();
+            if (!owners.isEmpty()) sites.add(new Pass.Site(walk.owner(), List.of(walk),
+                owners.stream().map(type -> new Names.Symbol(type, resolve.name, resolve.desc)).toList()));
+        }
+        return sites;
+    }, (site, e) -> {
+        var walk = site.points().get(0);
+        e.before(walk, e.types(site.symbols().stream().map(Names.Symbol::owner).toList()));
+        e.replace(walk, Edit.helper("Models", "roots", "(Ljava/util/Collection;Ljava/util/function/Consumer;[Ljava/lang/Class;)V"));
+    });
+
+    // The walk hands each root nothing but a function that finds other models.
+    private static MethodInsnNode resolver(Program p, MethodNode action, String root) {
+        for (var node : action.instructions)
+            if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKEINTERFACE && call.desc.matches("\\(L[^;]+;\\)V")
+                    && (call.owner.equals(root) || p.type(root).interfaces().contains(call.owner))) return call;
+        return null;
     }
-    static String multipart(Contracts c) {
-        String base = BLOCK + "multipart/", owner = base + "Selector", condition = base + "Condition";
-        String desc = "(Lnet/minecraft/world/level/block/state/StateDefinition;)Ljava/util/function/Predicate;";
-        var type = c.replace(owner);
-        var get = c.method(owner, "getPredicate", ACC_PUBLIC, desc);
-        c.calls(owner, get, condition, c.method(condition, "getPredicate", ACC_PUBLIC | ACC_ABSTRACT, desc));
-        var code = method(type, get).instructions;
-        var invoke = code.getLast().getPrevious();
-        expect(invoke instanceof MethodInsnNode && invoke.getOpcode() == INVOKEINTERFACE, owner);
-        var call = (MethodInsnNode) invoke;
-        code.insertBefore(call, new LdcInsnNode(Type.getObjectType(c.type(base + "KeyValueCondition").name)));
-        code.insertBefore(call, new LdcInsnNode(new Handle(H_INVOKEINTERFACE, call.owner, call.name, call.desc, true)));
-        code.set(call, helper("Models", "compile",
-            "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Class;" + HANDLE + ")Ljava/util/function/Predicate;"));
-        return "property_test";
-    }
+
+    /** The game marks a model valid once its parent is, and walks the list again until nothing changes. */
+    static final Pass PARENTS = new Edges("parent_chains", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (var method : p.facts().declared("(Ljava/util/List;)V")) {
+            var body = p.method(method);
+            var nodes = Stream.of(body.instructions.toArray()).toList();
+            var fields = nodes.stream().filter(FieldInsnNode.class::isInstance).map(FieldInsnNode.class::cast).toList();
+            if ((body.access & ACC_STATIC) == 0 || fields.size() != 3
+                    || nodes.stream().noneMatch(node -> Facts.is(node, "java/util/Iterator", "remove", "()V"))) continue;
+            var parent = fields.get(0);
+            var valid = fields.get(1);
+            var mark = fields.get(2);
+            if (!parent.desc.equals("L" + parent.owner + ";") || !valid.owner.equals(parent.owner) || !valid.desc.equals("Z")
+                    || valid.getOpcode() != GETFIELD || mark.getOpcode() != PUTFIELD || !mark.name.equals(valid.name)) continue;
+            sites.add(new Pass.Site(method.owner(), List.of(), List.of(), new Template(p, method.owner(), "Parents")
+                .type("Model", parent.owner).member("propagateValidity", method)
+                .member("Model.parent", new Names.Symbol(parent.owner, parent.name, parent.desc))
+                .member("Model.valid", new Names.Symbol(valid.owner, valid.name, valid.desc))));
+        }
+        return sites;
+    }, (site, e) -> e.link(site.template()));
 }

@@ -1,139 +1,121 @@
 package axial;
 
+import java.util.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
-import static axial.Resources.*;
+import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /** Only share the pure shape operations. Each state retains its own full cache. */
 final class Geometry {
-    private static final String BLOCKS = "net/minecraft/world/level/block/";
-    private static final String SHAPES = "net/minecraft/world/phys/shapes/";
-    private static final String SHAPE = "L" + SHAPES + "VoxelShape;";
+    private static final String STREAM = "java/util/stream/Stream", ANY = "(Ljava/util/function/Predicate;)Z";
+    /** Shape factories by the number of coordinates they take. */
+    private static final Map<Integer, String> FACTORIES = Map.of(6, "box", 5, "side", 3, "post");
+    private static final Handle SUPPORT = new Handle(H_INVOKESTATIC, "axial/runtime/Geometry", "support",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+            + Edit.HANDLE + ")Ljava/lang/invoke/CallSite;", false);
 
-    // The cache already takes the enum length in <clinit>. Keep that exact
-    // order for its private read-only loop instead of cloning it for each face.
-    static String cache(Contracts c) {
-        String owner = BLOCKS + "state/BlockBehaviour$BlockStateBase$Cache", support = BLOCKS + "SupportType";
-        var type = c.replace(owner);
-        var init = type.methods.stream().filter(m -> m.name.equals("<init>")).toList();
-        expect(init.size() == 1, owner);
-        var constructor = c.method(owner, "<init>", init.get(0).access & ACC_PRIVATE, "(L" + BLOCKS + "state/BlockState;)V");
-        var values = c.method(support, "values", ACC_PUBLIC | ACC_STATIC, "()[L" + support + ";");
-        var array = values.descriptor().substring(2);
-        String field = "axial$support";
-        expect(type.fields.stream().noneMatch(f -> f.name.equals(field)), owner);
-        type.fields.add(new FieldNode(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, field, array, null, null));
-        int definitions = 0, reads = 0, bounds = 0;
-        for (var method : type.methods) {
-            var code = method.instructions;
-            for (var node : code.toArray()) {
-                if (!(node instanceof MethodInsnNode call)) continue;
-                if (call.owner.equals(c.names.type(support)) && call.name.equals(values.name())
-                        && call.desc.equals(values.descriptor()) && call.getOpcode() == INVOKESTATIC) {
-                    if (method.name.equals("<clinit>")) {
-                        expect(call.getNext().getOpcode() == ARRAYLENGTH, owner);
-                        code.insert(call, new FieldInsnNode(PUTSTATIC, type.name, field, array));
-                        code.insert(call, new InsnNode(DUP));
-                        definitions++;
-                    } else {
-                        expect(method == method(type, constructor) && readOnlyLoop(call.getNext()), owner);
-                        code.set(call, new FieldInsnNode(GETSTATIC, type.name, field, array));
-                        reads++;
-                    }
-                }
-                if (!call.owner.equals("java/util/stream/Stream") || !call.name.equals("anyMatch")) continue;
-                expect(method == method(type, constructor) && call.getOpcode() == INVOKEINTERFACE
-                    && call.desc.equals("(Ljava/util/function/Predicate;)Z")
-                    && call.getPrevious() instanceof InvokeDynamicInsnNode factory
-                    && factory.desc.equals("(L" + type.name + ";)Ljava/util/function/Predicate;")
-                    && factory.getPrevious() instanceof VarInsnNode self && self.getOpcode() == ALOAD && self.var == 0, owner);
-                var stream = call.getPrevious().getPrevious().getPrevious();
-                expect(stream instanceof MethodInsnNode m && m.owner.equals("java/util/Arrays") && m.name.equals("stream")
-                    && m.desc.equals("([Ljava/lang/Object;)Ljava/util/stream/Stream;"), owner);
-                code.remove(stream);
-                code.set(call, helper("Geometry", "any", "([Ljava/lang/Object;Ljava/util/function/Predicate;)Z"));
-                bounds++;
+    /** Points: the axis stream, its test and optionally both copies of the support kinds. */
+    static final Pass STATES = new Edges("state_geometry", ONE, Geometry::states, (site, e) -> {
+        var points = site.points();
+        e.replace(points.get(0));
+        e.replace(points.get(1), Edit.helper("Geometry", "any", "([Ljava/lang/Object;" + ANY.substring(1)));
+        if (points.size() < 4) return;
+        String array = Type.getReturnType(((MethodInsnNode) points.get(2).at()).desc).getDescriptor();
+        var kinds = e.constant("axial$support", array);
+        e.after(points.get(2), new InsnNode(DUP), e.put(kinds));
+        e.replace(points.get(3), e.get(kinds));
+    });
+
+    static final Pass WALLS = new Edges("wall_geometry", ONE, Geometry::walls, (site, e) -> {
+        for (var point : site.points()) e.wrap(point, "Geometry", operation((MethodInsnNode) point.at()));
+    });
+
+    static final Pass FACES = new Edges("face_support", EACH, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (var cache : states(p)) {
+            if (cache.points().size() < 4) continue;
+            for (String kind : p.facts().subclasses(((MethodInsnNode) cache.points().get(2).at()).owner)) {
+                var tests = new ArrayList<Program.Point>();
+                for (var method : p.code(kind).methods) for (var node : method.instructions)
+                    if (node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC && compares(call.desc))
+                        tests.add(new Program.Point(kind, method, call));
+                if (tests.size() == 1) sites.add(new Pass.Site(kind, tests, List.of()));
             }
         }
-        expect(definitions == 1 && reads == 1 && bounds == 1, owner);
-        return "shape_bounds_and_support";
-    }
+        return sites;
+    }, (site, e) -> {
+        var test = (MethodInsnNode) site.points().get(0).at();
+        e.replace(site.points().get(0), new InvokeDynamicInsnNode("support", test.desc, SUPPORT, Edit.handle(test)));
+    });
 
-    private static boolean readOnlyLoop(AbstractInsnNode first) {
-        if (!(first instanceof VarInsnNode array) || first.getOpcode() != ASTORE) return false;
-        int lengths = 0, elements = 0;
-        for (var node = first.getNext(); node != null; node = node.getNext()) {
-            if (!(node instanceof VarInsnNode use) || use.var != array.var) continue;
-            if (use.getOpcode() != ALOAD) return false;
-            var next = use.getNext();
-            if (next.getOpcode() == ARRAYLENGTH) lengths++;
-            else if (next.getOpcode() == ILOAD && next.getNext().getOpcode() == AALOAD) elements++;
-            else return false;
+    // One constructor asks whether any axis reaches outside its own shape. It can also keep a flag for
+    // each support kind. The initializer already takes their number, so both reads share one array.
+    private static List<Pass.Site> states(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var any : p.facts().calls(STREAM, "anyMatch", ANY)) {
+            var flow = p.flow(any);
+            var stream = flow.definition(any.at(), 0);
+            if (!any.method().name.equals("<init>") || !Facts.is(stream, "java/util/Arrays", "stream", "([Ljava/lang/Object;)Ljava/util/stream/Stream;")
+                    || flow.use(stream) != any.at() || !(flow.definition(any.at(), 1) instanceof InvokeDynamicInsnNode test)
+                    || !test.desc.equals("(L" + any.owner() + ";)Ljava/util/function/Predicate;")) continue;
+            var points = new ArrayList<>(List.of(new Program.Point(any.owner(), any.method(), stream), any));
+            for (var counted : kinds(p, any.owner(), "<clinit>", Set.of(ARRAYLENGTH)))
+                for (var walked : kinds(p, any.owner(), "<init>", Set.of(ARRAYLENGTH, AALOAD)))
+                    if (((MethodInsnNode) counted.at()).owner.equals(((MethodInsnNode) walked.at()).owner)) points.addAll(List.of(counted, walked));
+            sites.add(new Pass.Site(any.owner(), points, List.of()));
         }
-        return lengths == 1 && elements == 1;
+        return sites;
     }
 
-    static String walls(Contracts c) {
-        String wall = BLOCKS + "WallBlock", block = BLOCKS + "Block", shapes = SHAPES + "Shapes";
-        var type = c.replace(wall);
-        var make = c.method(wall, "makeShapes", ACC_PRIVATE,
-            "(FFFFFF)Ljava/util/Map;", "(FF)Ljava/util/function/Function;");
-        var factory = method(type, make);
-        boolean rotated = factory.desc.startsWith("(FF)");
-        int boxes = 0, turns = 0, joins = 0;
-        for (var method : type.methods) {
-            var code = method.instructions;
-            for (var node : code.toArray()) {
-                if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC) continue;
-                if (method == factory && matches(c, call, block, "box", "(DDDDDD)" + SHAPE)) {
-                    Edit.wrap(code, call, "Geometry", "box");
-                    boxes++;
-                } else if (method == factory && rotated && matches(c, call, block, "boxZ", "(DDDDD)" + SHAPE)) {
-                    Edit.wrap(code, call, "Geometry", "side");
-                    boxes++;
-                } else if (method == factory && rotated && matches(c, call, block, "column", "(DDD)" + SHAPE)) {
-                    Edit.wrap(code, call, "Geometry", "post");
-                    boxes++;
-                } else if (method == factory && rotated && matches(c, call, shapes, "rotateHorizontal",
-                        "(" + SHAPE + ")Ljava/util/Map;")) {
-                    Edit.wrap(code, call, "Geometry", "rotate");
-                    turns++;
-                } else if (matches(c, call, shapes, "or", "(" + SHAPE + SHAPE + ")" + SHAPE)) {
-                    Edit.wrap(code, call, "Geometry", "union");
-                    joins++;
-                }
-            }
+    /** Fresh copies of enum constants that one method only reads. */
+    private static List<Program.Point> kinds(Program p, String owner, String method, Set<Integer> reads) {
+        var found = new ArrayList<Program.Point>();
+        for (var body : p.code(owner).methods) for (var node : body.instructions)
+            if (body.name.equals(method) && node instanceof MethodInsnNode call && call.getOpcode() == INVOKESTATIC
+                    && call.desc.equals("()[L" + call.owner + ";")
+                    && p.type(call.owner).parent().equals("java/lang/Enum") && !p.flow(owner, body).uses(call).isEmpty()
+                    && p.flow(owner, body).uses(call).stream().allMatch(use -> reads.contains(use.getOpcode())))
+                found.add(new Program.Point(owner, body, call));
+        return found;
+    }
+
+    // Wall outlines come from one factory: six measures and a map of finished shapes, or two and a function.
+    private static List<Pass.Site> walls(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var factory : p.facts().declared("(FFFFFF)Ljava/util/Map;")) sites.add(wall(p, factory, 9, 0, 3));
+        for (var factory : p.facts().declared("(FF)Ljava/util/function/Function;")) sites.add(wall(p, factory, 3, 2, 1));
+        sites.removeIf(Objects::isNull);
+        return sites;
+    }
+
+    private static Pass.Site wall(Program p, Names.Symbol factory, int boxes, int turns, int joins) {
+        var counts = new HashMap<String, Integer>();
+        var points = new ArrayList<Program.Point>();
+        for (var method : p.code(factory.owner()).methods) for (var node : method.instructions) {
+            if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC) continue;
+            String operation = operation(call);
+            if (operation == null || !operation.equals("union") && method != p.method(factory)) continue;
+            counts.merge(FACTORIES.containsValue(operation) ? "box" : operation, 1, Integer::sum);
+            points.add(new Program.Point(factory.owner(), method, call));
         }
-        expect(rotated ? boxes == 3 && turns == 2 && joins == 1 : boxes == 9 && joins == 3, wall);
-        return rotated ? "rotated_walls" : "wall_maps";
+        return counts.equals(turns == 0 ? Map.of("box", boxes, "union", joins) : Map.of("box", boxes, "rotate", turns, "union", joins))
+            ? new Pass.Site(factory.owner(), points, List.of(factory)) : null;
     }
 
-    private static boolean matches(Contracts c, MethodInsnNode call, String owner, String name, String desc) {
-        if (!call.owner.equals(c.names.type(owner)) || !call.desc.equals(c.names.descriptor(desc))
-                || !call.name.equals(c.names.symbol(owner, name, desc).name())) return false;
-        c.method(owner, name, ACC_STATIC | ACC_PUBLIC, desc);
-        return true;
+    private static String operation(MethodInsnNode call) {
+        var arguments = Type.getArgumentTypes(call.desc);
+        var result = Type.getReturnType(call.desc);
+        if (result.getSort() != Type.OBJECT) return null;
+        if (Arrays.stream(arguments).allMatch(Type.DOUBLE_TYPE::equals)) return FACTORIES.get(arguments.length);
+        if (arguments.length == 2 && arguments[0].equals(result) && arguments[1].equals(result)) return "union";
+        return arguments.length == 1 && arguments[0].getSort() == Type.OBJECT && result.getDescriptor().equals("Ljava/util/Map;") ? "rotate" : null;
     }
 
-    static String support(Contracts c, String suffix) {
-        String owner = BLOCKS + "SupportType" + suffix;
-        var type = c.replace(owner);
-        var link = new Handle(H_INVOKESTATIC, "axial/runtime/Geometry", "support",
-            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
-                + HANDLE + ")Ljava/lang/invoke/CallSite;", false);
-        int tests = 0;
-        for (var method : type.methods) {
-            for (var node : method.instructions.toArray()) {
-                if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC
-                        || !matches(c, call, SHAPES + "Shapes", "joinIsNotEmpty",
-                            "(" + SHAPE + SHAPE + "L" + SHAPES + "BooleanOp;)Z")) continue;
-                method.instructions.set(call, new InvokeDynamicInsnNode("support", call.desc, link, Edit.handle(call)));
-                tests++;
-            }
-        }
-        expect(tests == 1, owner);
-        return "face_support";
+    private static boolean compares(String desc) {
+        var arguments = Type.getArgumentTypes(desc);
+        return desc.endsWith(")Z") && arguments.length == 3 && arguments[0].getSort() == Type.OBJECT && arguments[0].equals(arguments[1])
+            && arguments[2].getSort() == Type.OBJECT;
     }
 }

@@ -55,8 +55,8 @@ final class Members {
         }
     }
 
-    private static void dependencies(MethodNode method, String owner, Set<String> names) {
-        for (AbstractInsnNode instruction : method.instructions) {
+    private static void dependencies(Iterable<AbstractInsnNode> code, String owner, Set<String> names) {
+        for (AbstractInsnNode instruction : code) {
             if (instruction instanceof MethodInsnNode) {
                 MethodInsnNode call = (MethodInsnNode) instruction;
                 if (call.owner.equals(owner)) names.add(call.name + call.desc);
@@ -67,7 +67,107 @@ final class Members {
         }
     }
 
-    static String merge(ClassNode live, ClassNode source, ClassNode compiled) {
+    private static List<AbstractInsnNode> code(MethodNode method) {
+        List<AbstractInsnNode> code = new ArrayList<>();
+        for (AbstractInsnNode node : method.instructions) if (node.getOpcode() >= 0) code.add(node);
+        return code;
+    }
+
+    /** Equal keys mean equal instructions. A branch equals nothing. */
+    private static List<Object> key(AbstractInsnNode node) {
+        Object op = node.getOpcode();
+        if (node instanceof MethodInsnNode) {
+            MethodInsnNode call = (MethodInsnNode) node;
+            return Arrays.asList(op, call.owner, call.name, call.desc, call.itf);
+        }
+        if (node instanceof FieldInsnNode) {
+            FieldInsnNode field = (FieldInsnNode) node;
+            return Arrays.asList(op, field.owner, field.name, field.desc);
+        }
+        if (node instanceof InvokeDynamicInsnNode) {
+            InvokeDynamicInsnNode call = (InvokeDynamicInsnNode) node;
+            return Arrays.asList(op, call.name, call.desc, call.bsm, Arrays.asList(call.bsmArgs));
+        }
+        if (node instanceof MultiANewArrayInsnNode) return Arrays.asList(op, ((MultiANewArrayInsnNode) node).desc, ((MultiANewArrayInsnNode) node).dims);
+        if (node instanceof VarInsnNode) return Arrays.asList(op, ((VarInsnNode) node).var);
+        if (node instanceof IntInsnNode) return Arrays.asList(op, ((IntInsnNode) node).operand);
+        if (node instanceof TypeInsnNode) return Arrays.asList(op, ((TypeInsnNode) node).desc);
+        if (node instanceof LdcInsnNode) return Arrays.asList(op, ((LdcInsnNode) node).cst);
+        return node instanceof InsnNode ? Collections.singletonList(op) : Arrays.asList(op, node);
+    }
+
+    /** Where the same straight-line code occurs. No jump or handler range can start or end inside it. */
+    private static List<Integer> occurrences(MethodNode method, List<List<Object>> wanted) {
+        Set<LabelNode> joints = new HashSet<>();
+        for (AbstractInsnNode node : method.instructions) {
+            if (node instanceof JumpInsnNode) joints.add(((JumpInsnNode) node).label);
+            if (node instanceof TableSwitchInsnNode) {
+                joints.addAll(((TableSwitchInsnNode) node).labels);
+                joints.add(((TableSwitchInsnNode) node).dflt);
+            }
+            if (node instanceof LookupSwitchInsnNode) {
+                joints.addAll(((LookupSwitchInsnNode) node).labels);
+                joints.add(((LookupSwitchInsnNode) node).dflt);
+            }
+        }
+        for (TryCatchBlockNode block : method.tryCatchBlocks) joints.addAll(Arrays.asList(block.start, block.end, block.handler));
+        List<List<Object>> keys = new ArrayList<>();
+        BitSet joined = new BitSet();
+        for (AbstractInsnNode node : method.instructions) {
+            if (node.getOpcode() >= 0) keys.add(key(node));
+            else if (node instanceof LabelNode && joints.contains(node)) joined.set(keys.size());
+        }
+        List<Integer> found = new ArrayList<>();
+        for (int at = 0; at + wanted.size() <= keys.size(); at++) {
+            int joint = joined.nextSetBit(at + 1);
+            if ((joint < 0 || joint >= at + wanted.size()) && keys.subList(at, at + wanted.size()).equals(wanted)) found.add(at);
+        }
+        return found;
+    }
+
+    private static int variable(AbstractInsnNode node) {
+        return node instanceof VarInsnNode ? ((VarInsnNode) node).var : node instanceof IincInsnNode ? ((IincInsnNode) node).var : -1;
+    }
+
+    private static long writes(MethodNode method, int variable) {
+        return code(method).stream().filter(node -> variable(node) == variable
+            && (node instanceof IincInsnNode || node.getOpcode() >= ISTORE)).count();
+    }
+
+    /**
+     * Repeat compiled changes in a method that a mod changed elsewhere. Each change needs the exact code of its
+     * operands and call, as often as before, and no new write to a variable that this code reads.
+     */
+    private static MethodNode move(MethodNode source, MethodNode live, MethodNode compiled, int[][] spans, List<AbstractInsnNode> moved) {
+        MethodNode result = new MethodNode(ASM9, live.access, live.name, live.desc, null, null);
+        live.accept(result);
+        List<AbstractInsnNode> before = code(source), after = code(result), edited = code(compiled);
+        int shift = 0;
+        for (int[] span : spans) {
+            int from = span[0], size = span[1] - from, at = 0;
+            List<AbstractInsnNode> replaced = before.subList(from, from + size);
+            List<AbstractInsnNode> added = edited.subList(from + shift, from + shift + span[2]);
+            shift += span[2] - size;
+            if (size > 0) {
+                List<List<Object>> wanted = new ArrayList<>();
+                for (AbstractInsnNode node : replaced) wanted.add(key(node));
+                List<Integer> known = occurrences(source, wanted), found = occurrences(live, wanted);
+                if (!known.contains(from) || known.size() != found.size()) return null;
+                at = found.get(known.indexOf(from));
+            }
+            for (List<AbstractInsnNode> code : Arrays.asList(replaced, added))
+                for (AbstractInsnNode node : code)
+                    if (variable(node) >= 0 && writes(source, variable(node)) != writes(live, variable(node))) return null;
+            for (AbstractInsnNode node : added) result.instructions.insertBefore(after.get(at), node.clone(Collections.emptyMap()));
+            for (AbstractInsnNode node : after.subList(at, at + size)) result.instructions.remove(node);
+            moved.addAll(added);
+        }
+        result.maxStack += compiled.maxStack;
+        return result;
+    }
+
+    /** Movable changes only need their own code intact. Any other change needs its whole method and everything it calls here. */
+    static String merge(ClassNode live, ClassNode source, ClassNode compiled, Map<String, int[][]> movable) {
         if (!live.name.equals(source.name) || !live.name.equals(compiled.name)
                 || live.version != source.version || live.version != compiled.version
                 || !Objects.equals(live.superName, source.superName) || !live.interfaces.containsAll(source.interfaces)
@@ -102,10 +202,19 @@ final class Members {
             } else {
                 if (Arrays.equals(body(prior), body(candidate))) continue;
                 if (active == null || !compatible(prior.access, active.access)) return "method-layout:" + prior.name;
+                int[][] spans = movable.get(key);
+                if (spans != null) {
+                    List<AbstractInsnNode> moved = new ArrayList<>();
+                    MethodNode replacement = move(prior, active, candidate, spans, moved);
+                    if (replacement == null) return "modified-call:" + prior.name;
+                    replacements.put(active, replacement);
+                    dependencies(moved, live.name, required);
+                    continue;
+                }
                 required.add(key);
                 replacements.put(active, candidate);
             }
-            dependencies(candidate, live.name, required);
+            dependencies(candidate.instructions, live.name, required);
         }
         Deque<String> pending = new ArrayDeque<>(required);
         while (!pending.isEmpty()) {
@@ -115,7 +224,7 @@ final class Members {
             MethodNode active = current.get(key);
             if (active == null || !compatible(prior.access, active.access) || !Arrays.equals(body(prior), body(active))) return "modified-method:" + prior.name;
             Set<String> helpers = new HashSet<>();
-            dependencies(prior, live.name, helpers);
+            dependencies(prior.instructions, live.name, helpers);
             for (String helper : helpers) if (required.add(helper)) pending.add(helper);
         }
         // Keep live access flags, annotations and loader-specific method nodes.

@@ -2,6 +2,7 @@ package axial;
 
 import java.io.*;
 import java.util.*;
+import java.util.function.Function;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -24,6 +25,7 @@ final class Program {
     private final Map<String, Type> types = new HashMap<>();
     private final Map<String, ClassNode> code = new HashMap<>();
     private final Map<MethodNode, Flow> flows = new IdentityHashMap<>();
+    private final Map<Class<?>, Object> roles = new HashMap<>();
     private Facts facts;
 
     Program(Inputs inputs) { this.inputs = inputs; }
@@ -44,11 +46,77 @@ final class Program {
         });
     }
 
+    /** One structural answer serves every pass that asks for it. */
+    <T> T role(Class<T> type, Function<Program, T> match) {
+        var known = roles.get(type);
+        if (known == null) roles.put(type, known = match.apply(this));
+        return type.cast(known);
+    }
+
+    MethodNode method(Names.Symbol symbol) {
+        for (var method : code(symbol.owner()).methods)
+            if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor())) return method;
+        throw new Refused(Reason.MISSING_MEMBER, symbol.owner() + "." + symbol.name());
+    }
+
+    /** Whether a class carries its own code for a method. */
+    boolean declares(String type, String name, String desc) {
+        return code(type).methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc) && (m.access & ACC_ABSTRACT) == 0);
+    }
+
+    /** The only member that a class declares with this descriptor. */
+    Names.Symbol only(String owner, String desc) {
+        var type = code(owner);
+        var names = new ArrayList<String>();
+        for (var m : type.methods) if (m.desc.equals(desc) && (m.access & ACC_SYNTHETIC) == 0) names.add(m.name);
+        for (var f : type.fields) if (f.desc.equals(desc) && (f.access & ACC_SYNTHETIC) == 0) names.add(f.name);
+        return new Names.Symbol(owner, Facts.unique(names, n -> true, owner + desc), desc);
+    }
+
     Flow flow(String owner, MethodNode method) {
         return flows.computeIfAbsent(method, body -> new Flow(owner, body));
     }
 
     Flow flow(Point point) { return flow(point.owner, point.method); }
+
+    /** Whether code in one class may name a type or member. Private members need nestmates that agree on both ends. */
+    void accessible(String from, String type, int access, String name) {
+        if (type.equals(from) || (access & ACC_PUBLIC) != 0) return;
+        if (packageOf(type).equals(packageOf(from))) {
+            if ((access & ACC_PRIVATE) == 0) return;
+            var source = code(type);
+            var caller = code(from);
+            if (from.equals(source.nestHostClass) && caller.nestMembers != null && caller.nestMembers.contains(type)) return;
+        }
+        throw new Refused(Reason.ACCESS, type + "." + name);
+    }
+
+    private static String packageOf(String type) { return type.substring(0, type.lastIndexOf('/') + 1); }
+
+    boolean contains(String name) { return inputs.definition(name) != null; }
+
+    /** Whether the program, the helpers or the platform declare a type. */
+    boolean known(String name) {
+        try {
+            type(name);
+            return true;
+        } catch (Refused missing) {
+            return false;
+        }
+    }
+
+    /** Declared methods without their code. */
+    List<MethodNode> members(String name) {
+        var definition = inputs.definition(name);
+        try (var source = definition != null ? new ByteArrayInputStream(definition.bytes()) : platform(name)) {
+            if (source == null) throw new Refused(Reason.MISSING_CLASS, name);
+            var node = new ClassNode();
+            new ClassReader(source).accept(node, ClassReader.SKIP_CODE);
+            return node.methods;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
 
     boolean game(String name) {
         var definition = inputs.definition(name);

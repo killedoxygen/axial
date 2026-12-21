@@ -1,50 +1,61 @@
 package axial.runtime;
 
+import java.io.*;
 import java.lang.invoke.MethodHandle;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.*;
 
-/** Initialize the data fixers while the main thread loads native libraries. */
+/** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
 public final class Startup {
     private static final ThreadLocal<Throwable> failure = new ThreadLocal<>();
 
-    // Loading definitions is side-effect free only under the stock application
-    // loader. Leave the report, memory reserve and all initializers on their owner.
-    public static void preload(MethodHandle original, String names) throws Throwable {
+    /** The first call of the entry point. Everything it starts is optional and stays off the entry thread. */
+    public static void begin() {
+        define();
+        Preparation.start();
+    }
+
+    /**
+     * Define and link classes ahead of their first use. No initializer runs here, so the game keeps its
+     * order. A class that cannot link reports its own error where the game needs it.
+     */
+    private static void define() {
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 4) return;
         ClassLoader loader = Startup.class.getClassLoader();
-        if (loader != ClassLoader.getSystemClassLoader() || Runtime.getRuntime().availableProcessors() < 2) {
-            original.invokeExact();
-            return;
-        }
-        overlap(original, () -> {
-            for (String name : names.split(",")) {
-                try { Class.forName(name, false, loader); }
-                catch (ClassNotFoundException | LinkageError | SecurityException unavailable) { break; }
-            }
-            return null;
-        });
-        failure.remove();
-    }
-
-    public static void load(MethodHandle original) throws Throwable {
-        if (Runtime.getRuntime().availableProcessors() < 2) {
-            original.invokeExact();
-            return;
-        }
-        overlap(original, () -> {
-            Class.forName("net.minecraft.util.datafix.DataFixTypes");
-            Class.forName("net.minecraft.util.datafix.DataFixers");
-            return null;
-        });
-    }
-
-    static void overlap(MethodHandle original, Callable<Void> prepare) throws Throwable {
-        FutureTask<Void> job = new FutureTask<>(prepare);
-        Thread worker;
+        InputStream order = Startup.class.getResourceAsStream("startup");
+        if (order == null) return;
         try {
-            worker = new Thread(job, "Prepare startup classes");
+            Thread worker = new Thread(() -> {
+                try (BufferedReader names = new BufferedReader(new InputStreamReader(order, StandardCharsets.UTF_8))) {
+                    for (String name; (name = names.readLine()) != null;) {
+                        try { Class.forName(name, false, loader).getDeclaredConstructors(); }
+                        catch (ClassNotFoundException | LinkageError unavailable) { /* The game asks again. */ }
+                    }
+                } catch (IOException unavailable) { /* The rest loads on demand. */ }
+            }, "Prepare startup classes");
+            worker.setDaemon(true);
             worker.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) { /* Everything loads on demand. */ }
+    }
+
+    /** Only the application loader defines the classes that the compiler read, without running anyone else's code. */
+    private static boolean stock() { return Startup.class.getClassLoader() == ClassLoader.getSystemClassLoader(); }
+
+    /** Run some initializers beside the original call. Those that both sides need come first. */
+    public static void load(String shared, String types, MethodHandle original) throws Throwable {
+        if (!stock() || Runtime.getRuntime().availableProcessors() < 2) {
+            original.invokeExact();
+            return;
+        }
+        FutureTask<Void> job = new FutureTask<>(() -> initialize(types));
+        Thread worker = new Thread(job, "Prepare data fixers");
+        try {
+            initialize(shared);
+            worker.start();
+        } catch (ClassNotFoundException | LinkageError failed) {
+            failure.set(failed);
+            original.invokeExact();
+            return;
         } catch (SecurityException | OutOfMemoryError unavailable) {
             original.invokeExact();
             return;
@@ -69,7 +80,12 @@ public final class Startup {
         }
     }
 
-    // Report initialization errors in the game's original pre-bootstrap handler.
+    private static Void initialize(String types) throws ClassNotFoundException {
+        if (!types.isEmpty()) for (String type : types.split(",")) Class.forName(type);
+        return null;
+    }
+
+    /** Report an initializer's error where the game would first have met it. */
     public static void check() throws Throwable {
         Throwable error = failure.get();
         failure.remove();

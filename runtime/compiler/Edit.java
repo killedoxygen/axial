@@ -11,22 +11,99 @@ final class Edit {
     static final String HANDLE = "Ljava/lang/invoke/MethodHandle;";
     private static final String OBJECT = "Ljava/lang/Object;", HELPERS = "axial/runtime/";
     final ClassNode type = new ClassNode();
-    private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
+    /** Instructions of a pristine method, from one to before another, and how many replace them. Labels do not count. */
+    record Span(int from, int end, int length) {}
 
-    Edit(ClassNode pristine, byte[] bytes) {
+    private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
+    private final Map<MethodNode, Set<AbstractInsnNode>> changed = new IdentityHashMap<>(), movable = new IdentityHashMap<>();
+    private final Set<MethodNode> entered = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Program program;
+
+    Edit(Program program, ClassNode pristine, byte[] bytes) {
+        this.program = program;
         new ClassReader(bytes).accept(type, ClassReader.SKIP_FRAMES);
         for (int i = 0; i < pristine.methods.size(); i++)
             copies.put(pristine.methods.get(i), type.methods.get(i).instructions.toArray());
     }
 
-    private AbstractInsnNode copy(Program.Point point) {
-        return copies.get(point.method())[point.method().instructions.indexOf(point.at())];
+    private static Set<AbstractInsnNode> set(Map<MethodNode, Set<AbstractInsnNode>> points, MethodNode method) {
+        return points.computeIfAbsent(method, m -> Collections.newSetFromMap(new IdentityHashMap<>()));
     }
 
-    private InsnList code(Program.Point point) {
-        for (var method : type.methods)
-            if (method.name.equals(point.method().name) && method.desc.equals(point.method().desc)) return method.instructions;
-        throw new IllegalArgumentException("UNKNOWN_METHOD");
+    private AbstractInsnNode copy(Program.Point point) {
+        set(changed, point.method()).add(point.at());
+        return copy(point.method(), point.at());
+    }
+
+    private MethodNode find(String name, String desc) {
+        for (var method : type.methods) if (method.name.equals(name) && method.desc.equals(desc)) return method;
+        return null;
+    }
+
+    private MethodNode method(Program.Point point) { return Objects.requireNonNull(find(point.method().name, point.method().desc)); }
+
+    private InsnList code(Program.Point point) { return method(point).instructions; }
+
+    /** Run something first. The point is the entry of its method. */
+    void enter(Program.Point point, AbstractInsnNode... added) {
+        for (var node : added) code(point).insertBefore(copy(point.method(), point.at()), node);
+        entered.add(point.method());
+    }
+
+    /**
+     * The changes at these points hold for any operands and in any surroundings. A loader may repeat them in a
+     * method that a mod changed elsewhere.
+     */
+    void movable(List<Program.Point> points) {
+        for (var point : points) set(movable, point.method()).add(point.at());
+    }
+
+    /** What a loader must find to repeat each change. A method with any other change has no entry. */
+    Map<String, List<Span>> spans() {
+        var result = new TreeMap<String, List<Span>>();
+        for (var method : copies.keySet()) {
+            var points = set(movable, method);
+            if (points.isEmpty() && !entered.contains(method) || !points.containsAll(set(changed, method))) continue;
+            var spans = spans(method, points);
+            if (spans != null) result.put(method.name + method.desc, spans);
+        }
+        return result;
+    }
+
+    private List<Span> spans(MethodNode method, Set<AbstractInsnNode> points) {
+        var flow = program.flow(type.name, method);
+        var before = code(method);
+        var covered = new BitSet();
+        for (var point : points) {
+            // A constant means nothing without the instruction that reads it.
+            var last = point instanceof LdcInsnNode ? flow.use(point) : point;
+            // A return hands over whatever value arrives.
+            boolean leaves = last != null && last.getOpcode() >= IRETURN && last.getOpcode() <= RETURN;
+            var first = last == null || leaves ? last : flow.start(last);
+            if (first == null) return null;
+            covered.set(before.indexOf(first), before.indexOf(last) + 1);
+        }
+        var after = code(find(method.name, method.desc));
+        var spans = new ArrayList<Span>();
+        if (entered.contains(method)) {
+            if (covered.get(0)) return null;
+            spans.add(new Span(0, 0, after.indexOf(copy(method, before.get(0)))));
+        }
+        for (int from = covered.nextSetBit(0), end; from >= 0; from = covered.nextSetBit(end)) {
+            end = covered.nextClearBit(from);
+            int start = from == 0 ? 0 : after.indexOf(copy(method, before.get(from - 1))) + 1;
+            int stop = end == before.size() ? after.size() : after.indexOf(copy(method, before.get(end)));
+            spans.add(new Span(from, end, stop - start));
+        }
+        return spans;
+    }
+
+    private static List<AbstractInsnNode> code(MethodNode method) {
+        return Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();
+    }
+
+    private AbstractInsnNode copy(MethodNode method, AbstractInsnNode node) {
+        return copies.get(method)[method.instructions.indexOf(node)];
     }
 
     void before(Program.Point point, AbstractInsnNode... added) {
@@ -46,6 +123,37 @@ final class Edit {
         code(point).remove(copy(point));
     }
 
+    /** End the method after this point. The match proved that all later code depends on it. */
+    void finish(Program.Point point, AbstractInsnNode... added) {
+        after(point, added);
+        var code = code(point);
+        while (code.getLast() != added[added.length - 1]) code.remove(code.getLast());
+        locals(method(point));
+    }
+
+    /** Install a bound template. Its bodies replace those of the members they name and its helpers join the class. */
+    void link(Template template) {
+        for (var body : template.methods()) {
+            var original = find(body.name, body.desc);
+            if (original == null) {
+                type.methods.add(body);
+                continue;
+            }
+            if (((original.access ^ body.access) & ACC_STATIC) != 0) throw new Contracts.Refused(Contracts.Reason.ACCESS, body.name);
+            original.instructions = body.instructions;
+            original.tryCatchBlocks = body.tryCatchBlocks;
+            original.maxLocals = body.maxLocals;
+            original.maxStack = body.maxStack;
+            locals(original);
+        }
+    }
+
+    // Debug ranges end with the code that they describe.
+    private static void locals(MethodNode method) {
+        method.localVariables = null;
+        method.visibleLocalVariableAnnotations = method.invisibleLocalVariableAnnotations = null;
+    }
+
     /** Create or call the helper type in place of the original, with the same operands. */
     void redirect(Program.Point point, String helper) {
         var node = copy(point);
@@ -53,15 +161,17 @@ final class Edit {
         else ((MethodInsnNode) node).owner = HELPERS + helper;
     }
 
-    void wrap(Program.Point point, String helper, String name) {
-        wrap(code(point), (MethodInsnNode) copy(point), helper, name);
-    }
-
-    /** The helper receives the original operands and a handle to the original call. */
-    static void wrap(InsnList code, MethodInsnNode call, String helper, String name) {
+    /** The helper receives the original operands, any texts, types or handles and a handle to the original call. */
+    void wrap(Program.Point point, String helper, String name, Object... constants) {
+        var code = code(point);
+        var call = (MethodInsnNode) copy(point);
         var arguments = new StringBuilder("(");
         if (call.getOpcode() != INVOKESTATIC) arguments.append(erase(Type.getObjectType(call.owner)));
         for (var argument : Type.getArgumentTypes(call.desc)) arguments.append(erase(argument));
+        for (Object constant : constants) {
+            arguments.append(constant instanceof Type ? "Ljava/lang/Class;" : constant instanceof Handle ? HANDLE : "Ljava/lang/String;");
+            code.insertBefore(call, new LdcInsnNode(constant));
+        }
         Type result = Type.getReturnType(call.desc);
         boolean object = result.getSort() >= Type.ARRAY;
         code.insertBefore(call, new LdcInsnNode(handle(call)));
@@ -74,17 +184,60 @@ final class Edit {
         return type.getSort() < Type.ARRAY || type.getInternalName().startsWith("java/") ? type.getDescriptor() : OBJECT;
     }
 
-    /** A handle to a method that this class declares. */
-    LdcInsnNode handle(Names.Symbol symbol) {
-        for (var method : type.methods)
-            if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor()))
-                return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
-                    type.name, method.name, method.desc, false));
-        throw new IllegalArgumentException("UNKNOWN_METHOD");
+    /** Load a parameter that nothing in the method replaces. */
+    VarInsnNode parameter(Program.Point point, int index) {
+        var arguments = Type.getArgumentTypes(point.method().desc);
+        int slot = (point.method().access & ACC_STATIC) != 0 ? 0 : 1;
+        for (int i = 0; i < index; i++) slot += arguments[i].getSize();
+        for (var node : point.method().instructions)
+            if (node instanceof VarInsnNode store && store.var == slot && store.getOpcode() >= ISTORE || node instanceof IincInsnNode step && step.var == slot)
+                throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, point.toString());
+        return new VarInsnNode(arguments[index].getOpcode(ILOAD), slot);
     }
 
-    FieldInsnNode read(Names.Symbol constant) {
-        return new FieldInsnNode(GETSTATIC, constant.owner(), constant.name(), constant.descriptor());
+    /** An array of class constants. */
+    AbstractInsnNode[] types(List<String> names) {
+        var nodes = new ArrayList<AbstractInsnNode>(List.of(new IntInsnNode(BIPUSH, names.size()), new TypeInsnNode(ANEWARRAY, "java/lang/Class")));
+        for (int i = 0; i < names.size(); i++) {
+            program.accessible(type.name, names.get(i), program.type(names.get(i)).access(), names.get(i));
+            nodes.addAll(List.of(new InsnNode(DUP), new IntInsnNode(BIPUSH, i), new LdcInsnNode(Type.getObjectType(names.get(i))), new InsnNode(AASTORE)));
+        }
+        return nodes.toArray(AbstractInsnNode[]::new);
+    }
+
+    /** A handle to a method that this class declares. */
+    LdcInsnNode handle(Names.Symbol symbol) {
+        var method = Objects.requireNonNull(find(symbol.name(), symbol.descriptor()));
+        return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
+            type.name, method.name, method.desc, false));
+    }
+
+    /** Add state that only this edit uses. */
+    Names.Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
+    Names.Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
+
+    private Names.Symbol field(int access, String name, String desc) {
+        type.fields.add(new FieldNode(access, name, desc, null, null));
+        return new Names.Symbol(type.name, name, desc);
+    }
+
+    FieldInsnNode get(Names.Symbol field) { return access(field, GETSTATIC, GETFIELD); }
+    FieldInsnNode put(Names.Symbol field) { return access(field, PUTSTATIC, PUTFIELD); }
+
+    private FieldInsnNode access(Names.Symbol field, int shared, int instance) {
+        var declared = field.owner().equals(type.name) ? type : program.code(field.owner());
+        boolean constant = declared.fields.stream().anyMatch(f -> (f.access & ACC_STATIC) != 0
+            && f.name.equals(field.name()) && f.desc.equals(field.descriptor()));
+        return new FieldInsnNode(constant ? shared : instance, field.owner(), field.name(), field.descriptor());
+    }
+
+    /** Call a pristine method the way its declaration requires. */
+    MethodInsnNode call(Names.Symbol method) {
+        int access = program.method(method).access;
+        boolean api = program.type(method.owner()).isInterface();
+        int opcode = (access & ACC_STATIC) != 0 ? INVOKESTATIC : (access & ACC_PRIVATE) != 0 || method.name().equals("<init>")
+            ? INVOKESPECIAL : api ? INVOKEINTERFACE : INVOKEVIRTUAL;
+        return new MethodInsnNode(opcode, method.owner(), method.name(), method.descriptor(), api);
     }
 
     static MethodInsnNode helper(String owner, String name, String desc) {

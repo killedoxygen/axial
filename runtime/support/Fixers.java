@@ -21,8 +21,11 @@ public final class Fixers {
         });
     }
 
-    // One low-duty thread keeps cores free for the world that is likely to load next.
-    static void resume() {
+    /**
+     * The game is idle. One low-duty thread keeps cores free for the world that is likely to load next.
+     * It never waits for the game: a world that needs a conversion reuses whatever this thread finished.
+     */
+    public static void resume() {
         synchronized (deferred) {
             if (started) return;
             started = true;

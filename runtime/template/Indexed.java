@@ -13,7 +13,7 @@ final class Indexed {
         this.owner = owner;
         propertiesByName = Sorted.copyOf(keys);
         propertiesCodec = Bindings.createCodec(owner, defaults, propertiesByName);
-        states = StateSpace.axial$build(owner, factory, propertiesByName, propertiesCodec);
+        states = StateSpace.axial$build(owner, factory, propertiesByName.values(), propertiesCodec);
     }
 
     static State axial$create(Object owner, Factory factory, Property[] keys, Comparable<?>[] values,

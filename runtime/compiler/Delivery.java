@@ -105,6 +105,9 @@ final class Delivery {
             if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
             if (unsigned && (signature != null || signer != null || inputs.labelled || inputs.java != 8))
                 throw new IOException("UNSIGNED_CLASS");
+            if (result.classes().containsKey(Startup.MAIN))
+                write(zip, Startup.CLASSES, String.join("\n", ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY)).replace('/', '.')
+                    .getBytes(StandardCharsets.UTF_8), false);
             for (String name : remaining) {
                 if (!name.startsWith("axial/runtime/")) throw new IOException("MISSING_OUTPUT");
                 write(zip, name + ".class", result.classes().get(name), true);
@@ -153,34 +156,48 @@ final class Delivery {
             var libraries = result.manifest().inputs().libraries();
             out.writeInt(libraries.size());
             for (String library : libraries) out.writeUTF(library);
-            out.writeInt(plans.size());
+            // A loader exposes one final class at a time, so each edited class stands alone. Capabilities state what they need.
+            var parts = new HashMap<String, List<String>>();
+            for (var plan : plans) parts.put(plan.id(), plan.ownedClasses().size() == 1 ? List.of(plan.id())
+                : plan.ownedClasses().stream().map(owner -> plan.id() + ":" + owner).toList());
+            out.writeInt(parts.values().stream().mapToInt(List::size).sum());
             for (var plan : plans) {
-                out.writeUTF(plan.id());
-                out.writeInt(plan.requires().size());
-                for (String id : plan.requires()) out.writeUTF(id);
-                out.writeInt(plan.ownedClasses().size());
+                int part = 0;
                 for (String owner : plan.ownedClasses()) {
+                    out.writeUTF(parts.get(plan.id()).get(part++));
+                    var requires = plan.requires().stream().flatMap(id -> parts.get(id).stream()).toList();
+                    out.writeInt(requires.size());
+                    for (String id : requires) out.writeUTF(id);
                     out.writeUTF(owner);
                     out.writeUTF(result.manifest().emitted().get(owner).sha256());
-                }
-                out.writeInt(plan.conflictContracts().size());
-                for (var entry : plan.conflictContracts().entrySet()) {
-                    out.writeUTF(entry.getKey());
-                    out.writeUTF(entry.getValue().sha256());
-                    var members = entry.getValue().members().values();
-                    out.writeInt(members.size());
-                    for (var member : members) {
-                        out.writeUTF(member.name());
-                        out.writeUTF(member.descriptor());
+                    var movable = plan.movable().get(owner);
+                    out.writeInt(movable.size());
+                    for (var method : movable.entrySet()) {
+                        out.writeUTF(method.getKey());
+                        out.writeInt(method.getValue().size());
+                        for (var span : method.getValue()) for (int value : new int[] {span.from(), span.end(), span.length()}) out.writeInt(value);
                     }
+                    var needed = plan.conflictContracts().entrySet().stream()
+                        .filter(e -> e.getKey().equals(owner) || plan.dependencyClasses().contains(e.getKey())).toList();
+                    out.writeInt(needed.size());
+                    for (var entry : needed) {
+                        out.writeUTF(entry.getKey());
+                        out.writeUTF(entry.getValue().sha256());
+                        var members = entry.getValue().members().values();
+                        out.writeInt(members.size());
+                        for (var member : members) {
+                            out.writeUTF(member.name());
+                            out.writeUTF(member.descriptor());
+                        }
+                    }
+                    // Widening cannot affect dispatch of a public static helper.
+                    var publicApi = needed.stream()
+                        .filter(e -> e.getValue().members().values().stream().allMatch(member ->
+                            member.descriptor().startsWith("(") && (member.access() & (ACC_PUBLIC | ACC_STATIC)) == (ACC_PUBLIC | ACC_STATIC)))
+                        .map(Map.Entry::getKey).toList();
+                    out.writeInt(publicApi.size());
+                    for (String name : publicApi) out.writeUTF(name);
                 }
-                // Widening cannot affect dispatch of a public static helper.
-                var publicApi = plan.conflictContracts().entrySet().stream()
-                    .filter(e -> e.getValue().members().values().stream().allMatch(member ->
-                        member.descriptor().startsWith("(") && (member.access() & (ACC_PUBLIC | ACC_STATIC)) == (ACC_PUBLIC | ACC_STATIC)))
-                    .map(Map.Entry::getKey).toList();
-                out.writeInt(publicApi.size());
-                for (String name : publicApi) out.writeUTF(name);
             }
         }
         content.put("axial/link/contract.bin", contract.toByteArray());

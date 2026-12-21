@@ -4,49 +4,50 @@ import axial.runtime.Packing;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.zip.*;
 
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 import static axial.Contracts.*;
 import static axial.Families.Family;
+import static axial.Pass.Cardinality.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /** Small generated archives exercise the production index, resolver, and refusal boundaries. */
 public final class TestCompiler {
     private static final String MAIN = "net/minecraft/client/main/Main";
-    private static final Family ROOT = new Family("read", List.of(), c -> {
-        c.owner("a/Owner");
-        c.hierarchy("a/Owner", "java/lang/Object");
-        var field = c.field("a/Owner", "count", ACC_PRIVATE, "I");
-        var method = c.method("a/Owner", "read", ACC_PUBLIC, "()I", "(I)I");
-        c.reads("a/Owner", method, "a/Owner", field);
-        c.type("a/Helper");
-        return "direct";
-    });
-    private static final Family NEXT = new Family("next", List.of("read"), c -> "next");
-    private static final Family OTHER = new Family("other", List.of(), c -> c.owner(MAIN).name);
+    private static final Names.Symbol HELPER = new Names.Symbol("a/Helper", "read", "()I");
+    private static final Family ROOT = family("read", "a/Owner", List.of(HELPER), e -> {});
+    private static final Family NEXT = new Family("next", List.of("read"), List.of(new Edges("next", EACH, p -> List.of(
+        new Pass.Site("a/Next", List.of(), List.of())), (site, e) -> {})));
+    private static final Family OTHER = family("other", MAIN, List.of(), e -> {});
     private static final List<Family> RULES = List.of(NEXT, ROOT, OTHER);
+
+    /** Match the methods that answer with a counter. */
+    private static Family family(String id, String owner, List<Names.Symbol> symbols, Consumer<Edit> edit) {
+        return new Family(id, List.of(), List.of(new Edges(id, ONE, p -> {
+            var sites = new ArrayList<Pass.Site>();
+            for (var method : p.code(owner).methods) for (var node : method.instructions)
+                if (node.getOpcode() == IRETURN && p.flow(owner, method).definition(node, 0) instanceof FieldInsnNode)
+                    sites.add(new Pass.Site(owner, List.of(new Program.Point(owner, method, node)), symbols));
+            return sites;
+        }, (site, e) -> edit.accept(e))));
+    }
+
     private final Path folder;
     private int checks;
 
     private TestCompiler(Path folder) { this.folder = folder; }
 
     private static byte[] type(String name, String change) {
-        ClassWriter writer = new ClassWriter(0);
-        String parent = change.equals("parent") ? "a/Base" : "java/lang/Object";
-        int flags = change.equals("class-access") ? ACC_FINAL : ACC_PUBLIC;
-        String[] interfaces = change.equals("interface") ? new String[]{"java/io/Serializable"} : null;
-        writer.visit(V21, flags, name, null, parent, interfaces);
-        int field = change.equals("field-access") ? ACC_PUBLIC : ACC_PRIVATE;
-        String desc = change.equals("field-type") ? "F" : "I";
-        writer.visitField(field, "count", desc, null, null).visitEnd();
-        for (String signature : List.of("()I", "(I)I")) {
-            if (signature.equals("(I)I") && !change.equals("ambiguous")) continue;
-            int access = change.equals("method-access") ? ACC_PRIVATE : ACC_PUBLIC;
-            var method = writer.visitMethod(access, "read", change.equals("method-type") ? "(II)I" : signature, null, null);
+        var writer = new ClassWriter(0);
+        writer.visit(V21, ACC_PUBLIC, name, null, "java/lang/Object", null);
+        writer.visitField(ACC_PRIVATE, "count", "I", null, null).visitEnd();
+        for (String signature : change.equals("ambiguous") ? List.of("()I", "(I)I") : List.of("()I")) {
+            var method = writer.visitMethod(ACC_PUBLIC, "read", signature, null, null);
             method.visitCode();
-            if (change.equals("behavior") || desc.equals("F")) method.visitInsn(ICONST_0);
+            if (change.equals("behavior")) method.visitInsn(ICONST_0);
             else {
                 method.visitVarInsn(ALOAD, 0);
                 method.visitFieldInsn(GETFIELD, name, "count", "I");
@@ -150,12 +151,13 @@ public final class TestCompiler {
         mappings();
         TestDelivery.verify(folder);
         TestPasses.verify(folder);
-        var base = jar("", MAIN, "a/Owner");
+        TestStartup.verify(folder);
+        visibility();
+        var base = jar("", MAIN, "a/Owner", "a/Next");
         var helper = List.of(jar("", "a/Helper"));
         var inputs = index(21, base, List.of(), helper);
         var plans = Compiler.resolve(inputs, RULES, Map.of()).plans();
         check(plans.values().stream().allMatch(p -> p.status().equals("resolved")));
-        check(plans.get("read").relationships().size() == 1);
         check(plans.get("read").dependencyClasses().equals(Set.of("a/Helper")));
         var original = inputs.definition("a/Owner").sha256();
         check(Compiler.resolve(inputs, RULES, Map.of("a/Owner", original)).plans().equals(plans));
@@ -165,36 +167,30 @@ public final class TestCompiler {
         refused(index(21, base, List.of(), List.of()), Map.of(), Reason.MISSING_CLASS);
         var changed = jar("behavior", "a/Owner");
         refused(index(21, base, List.of(), List.of(changed)), Map.of(), Reason.AMBIGUOUS_CLASS);
-        for (var entry : Map.of("ambiguous", Reason.AMBIGUOUS_MEMBER, "parent", Reason.HIERARCHY,
-                "class-access", Reason.ACCESS, "interface", Reason.HIERARCHY,
-                "method-access", Reason.ACCESS, "field-access", Reason.ACCESS, "field-type", Reason.DESCRIPTOR,
-                "method-type", Reason.DESCRIPTOR, "behavior", Reason.BEHAVIOR).entrySet()) {
+        for (var entry : Map.of("ambiguous", Reason.AMBIGUOUS, "behavior", Reason.MISSING).entrySet()) {
             var patch = jar(entry.getKey(), "a/Owner");
             var patched = index(21, base, List.of(patch), helper);
             check(patched.definition("a/Owner").archive().equals(patch.sha256()));
             refused(patched, Map.of(), entry.getValue());
         }
         var linked = Compiler.run(inputs, RULES, true, Map.of());
-        check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner", MAIN)));
-        check(linked.manifest().packageMembers().get("a/").equals(List.of("a/Helper", "a/Owner")));
+        check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner", "a/Next", MAIN)));
+        check(linked.manifest().packageMembers().get("a/").equals(List.of("a/Helper", "a/Next", "a/Owner")));
         check(Compiler.run(inputs, RULES, false, Map.of()).classes().isEmpty());
-        check(Compiler.run(inputs, RULES, true, Map.of(MAIN, "modified")).classes().keySet().equals(Set.of("a/Owner")));
+        check(Compiler.run(inputs, RULES, true, Map.of(MAIN, "modified")).classes().keySet().equals(Set.of("a/Owner", "a/Next")));
         var conflict = Compiler.run(inputs, RULES, true, Map.of("a/Helper", "modified"));
         check(conflict.classes().keySet().equals(Set.of(MAIN)));
         // An edit that fails verification refuses itself and its dependents only.
         for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"))) {
-            var broken = new Family("read", List.of(), c -> {
-                var method = c.replace("a/Owner").methods.get(0);
-                method.instructions.insertBefore(method.instructions.getLast(), bad);
-                return ROOT.resolver().apply(c);
-            });
+            var broken = family("read", "a/Owner", List.of(), e -> e.type.methods.get(0).instructions.insertBefore(
+                e.type.methods.get(0).instructions.getLast(), bad));
             var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER), true, Map.of());
             check(result.classes().keySet().equals(Set.of(MAIN)));
             check(result.manifest().capabilities().get(0).refusalReason().code() == Reason.UNVERIFIED);
             check(result.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
         }
 
-        var competing = new Family("second", List.of(), c -> c.owner("a/Owner").name);
+        var competing = family("second", "a/Owner", List.of(), e -> {});
         check(Compiler.resolve(inputs, List.of(ROOT, competing), Map.of()).plans().get("second").refusalReason().code()
              == Reason.OUTPUT_CONFLICT);
         invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT), Map.of()));
@@ -203,7 +199,7 @@ public final class TestCompiler {
         invalid("JAVA_TARGET", () -> index(26, base, List.of(), helper));
         for (int target : List.of(8, 16, 17)) {
             int major = target + 44;
-            var old = jarAt(major, "", MAIN, "a/Owner");
+            var old = jarAt(major, "", MAIN, "a/Owner", "a/Next");
             var classic = index(target, old, List.of(), List.of(jarAt(major, "", "a/Helper")));
             check(Compiler.resolve(classic, RULES, Map.of()).plans().get("read").refusalReason() == null);
             refused(index(target, old, List.of(), helper), Map.of(), Reason.JAVA_TARGET);
@@ -217,25 +213,37 @@ public final class TestCompiler {
         System.out.println("Compiler checks passed: " + checks);
     }
 
-    private static void visibility() {
-        var caller = new org.objectweb.asm.tree.ClassNode();
-        var source = new org.objectweb.asm.tree.ClassNode();
-        caller.name = "level/Traversal";
-        source.name = "shapes/Voxel";
-        Methods.accessible(caller, source, ACC_PUBLIC, "min");
-        for (int flags : new int[]{ACC_PRIVATE, ACC_PROTECTED, 0}) {
-            try {
-                Methods.accessible(caller, source, flags, "shape");
-                throw new AssertionError("inaccessible shape");
-            } catch (Refused refusal) {
-                assert refusal.reason.code() == Reason.ACCESS;
+    private byte[] nested(String name, String host, String member) {
+        var writer = new ClassWriter(0);
+        writer.visit(V21, 0, name, null, "java/lang/Object", null);
+        if (host != null) writer.visitNestHost(host);
+        if (member != null) writer.visitNestMember(member);
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private void visibility() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            for (var type : List.of(nested("shapes/Voxel", "shapes/Queries", null), nested("shapes/Queries", null, "shapes/Voxel"),
+                    nested("shapes/Other", null, null), nested("level/Traversal", null, null))) {
+                zip.putNextEntry(new ZipEntry(new ClassReader(type).getClassName() + ".class"));
+                zip.write(type);
             }
         }
-        caller.name = "shapes/Queries";
-        Methods.accessible(caller, source, ACC_PROTECTED, "shape");
-        source.nestHostClass = caller.name;
-        caller.nestMembers = List.of(source.name);
-        Methods.accessible(caller, source, ACC_PRIVATE, "data");
+        var program = new Program(index(21, file(bytes.toByteArray()), List.of(), List.of()));
+        for (var from : Map.of("level/Traversal", 1, "shapes/Other", 3, "shapes/Queries", 4, "shapes/Voxel", 4).entrySet()) {
+            int allowed = 0;
+            for (int access : new int[]{ACC_PUBLIC, ACC_PROTECTED, 0, ACC_PRIVATE}) {
+                try {
+                    program.accessible(from.getKey(), "shapes/Voxel", access, "shape");
+                    allowed++;
+                } catch (Refused refusal) {
+                    check(refusal.reason.code() == Reason.ACCESS);
+                }
+            }
+            check(allowed == from.getValue());
+        }
     }
 
     private static void packing() {
@@ -275,7 +283,6 @@ public final class TestCompiler {
     }
 
     public static void main(String[] args) throws Throwable {
-        visibility();
         packing();
         axial.link.TestMembers.run();
         axial.runtime.TestPreparation.verify();

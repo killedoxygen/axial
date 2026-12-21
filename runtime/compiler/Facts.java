@@ -13,9 +13,12 @@ final class Facts {
     private final NavigableMap<String, List<String>> users = new TreeMap<>(), strings = new TreeMap<>();
     private final NavigableMap<String, List<Names.Symbol>> members = new TreeMap<>();
     private final Map<String, List<String>> implementors = new HashMap<>();
+    private final Inputs inputs;
+    private Map<String, List<String>> subclasses;
 
     Facts(Program program, Inputs inputs) {
         this.program = program;
+        this.inputs = inputs;
         for (String name : inputs.types()) {
             var definition = inputs.definition(name);
             if (definition.game()) index(name, new ClassReader(definition.bytes()));
@@ -64,6 +67,15 @@ final class Facts {
 
     List<String> implementors(String api) { return implementors.getOrDefault(api, List.of()); }
 
+    /** Direct subclasses, including those that a loader adds. */
+    List<String> subclasses(String parent) {
+        if (subclasses == null) {
+            subclasses = new HashMap<>();
+            for (String name : inputs.types()) add(subclasses, program.type(name).parent(), name);
+        }
+        return subclasses.getOrDefault(parent, List.of());
+    }
+
     /** Classes that refer to any overload of a method. */
     Set<String> users(String owner, String name) { return union(users, key(owner, name, "(")); }
 
@@ -84,6 +96,11 @@ final class Facts {
                 for (var node : method.instructions)
                     if (is(node, owner, name, desc)) found.add(new Program.Point(user, method, node));
         return found;
+    }
+
+    static boolean mentions(MethodNode method, String text) {
+        for (var node : method.instructions) if (node instanceof LdcInsnNode constant && text.equals(constant.cst)) return true;
+        return false;
     }
 
     static boolean is(AbstractInsnNode node, String owner, String name, String desc) {
