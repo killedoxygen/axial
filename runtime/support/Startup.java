@@ -9,12 +9,18 @@ import java.util.concurrent.*;
 public final class Startup {
     private static final ThreadLocal<Throwable> failure = new ThreadLocal<>();
 
+    /** The first call of the entry point. Everything it starts is optional and stays off the entry thread. */
+    public static void begin() {
+        define();
+        Preparation.start();
+    }
+
     /**
      * Define and link classes ahead of their first use. No initializer runs here, so the game keeps its
      * order. A class that cannot link reports its own error where the game needs it. Only the stock
      * application loader defines classes without running anyone else's code.
      */
-    public static void define() {
+    private static void define() {
         ClassLoader loader = Startup.class.getClassLoader();
         if (loader != ClassLoader.getSystemClassLoader() || Runtime.getRuntime().availableProcessors() < 4) return;
         InputStream order = Startup.class.getResourceAsStream("startup");

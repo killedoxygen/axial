@@ -64,7 +64,9 @@ final class Contracts {
         replacements.put(site.owner(), edit.type);
         for (var point : site.points())
             record(point.owner(), point.method().name, point.method().desc, point.method().access);
-        for (var symbol : site.symbols()) {
+        var symbols = new LinkedHashSet<>(site.symbols());
+        if (site.template() != null) symbols.addAll(site.template().evidence());
+        for (var symbol : symbols) {
             for (var m : physical(symbol.owner()).methods)
                 if (m.name.equals(symbol.name()) && m.desc.equals(symbol.descriptor())) record(symbol.owner(), m.name, m.desc, m.access);
             for (var f : physical(symbol.owner()).fields)

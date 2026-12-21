@@ -7,7 +7,9 @@ interface Pass {
     enum Cardinality { ONE, EACH }
 
     /** All edits to one class. Each pass fixes the order and meaning of its points and symbols. */
-    record Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols) {}
+    record Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols, Template template) {
+        Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols) { this(owner, points, symbols, null); }
+    }
 
     String id();
     Cardinality expects();

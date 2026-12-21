@@ -4,8 +4,8 @@ import java.util.*;
 
 /** A mixed-radix state number preserves sorted property order, last axis varying fastest. */
 final class StateSpace {
-    static Frozen axial$build(Object owner, Factory factory, Map<String, Property> sorted, Codec codec) {
-        Property[] keys = sorted.values().toArray(new Property[0]);
+    static Frozen axial$build(Object owner, Factory factory, Collection<Property> properties, Codec codec) {
+        Property[] keys = properties.toArray(new Property[0]);
         Comparable<?>[][] domains = new Comparable<?>[keys.length][];
         int[] stride = new int[keys.length];
         int size = 1;

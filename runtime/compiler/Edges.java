@@ -2,6 +2,7 @@ package axial;
 
 import java.util.*;
 import java.util.function.*;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
 
 import static axial.Pass.Cardinality.*;
@@ -13,6 +14,8 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static final String BUILDER = "com/mojang/datafixers/DataFixerBuilder";
     private static final String RULES = "(Ljava/util/concurrent/Executor;)Lcom/mojang/datafixers/DataFixer;";
     private static final String ZIP = "java/util/zip/ZipFile";
+    private static final String FILES = "java/nio/file/Files";
+    private static final String LIST = "(Ljava/nio/file/Path;ILjava/util/function/BiPredicate;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
     private static final String IMAGE = "javax/imageio/ImageIO", GL = "org/lwjgl/opengl/GL11";
     private static final String READ = "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;";
     private static final String DEVICE = "org/lwjgl/openal/ALC10";
@@ -22,6 +25,11 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
 
     static final Pass ARCHIVE_INDEX = new Edges("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
+
+    /** The helper needs the class whose archive it may index. */
+    static final Pass PACK_PATHS = new Edges("pack_paths", ONE, Edges::listings, (site, e) -> e.replace(site.points().get(0),
+        new LdcInsnNode(Type.getObjectType(site.owner())),
+        Edit.helper("PackIndex", "find", LIST.replace(")", "Ljava/lang/Class;)"))));
 
     static final Pass TEXTURE_IO = new Edges("texture_io", ONE, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
@@ -56,6 +64,13 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
             sites.add(new Site(open.owner(), List.of(new Program.Point(open.owner(), open.method(), created), open), List.of()));
         }
         return sites;
+    }
+
+    // Resource packs list their files through one method. It fills in names, a root and a path.
+    private static List<Site> listings(Program p) {
+        var owners = p.facts().declared("(Ljava/lang/String;Ljava/nio/file/Path;Ljava/util/List;L");
+        return p.facts().calls(FILES, "find", LIST).stream().filter(call -> owners.contains(
+            new Names.Symbol(call.owner(), call.method().name, call.method().desc))).map(call -> new Site(call.owner(), List.of(call), List.of())).toList();
     }
 
     // Clients that configure the image cache already avoid temporary files.

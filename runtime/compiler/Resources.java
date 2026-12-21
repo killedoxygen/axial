@@ -57,34 +57,6 @@ final class Resources {
         return "pristine_spirv";
     }
 
-    static String reader(Contracts c) {
-        String owner = PACK + "resources/Resource";
-        var type = c.replace(owner);
-        var open = c.method(owner, "openAsReader", ACC_PUBLIC, "()Ljava/io/BufferedReader;");
-        var reader = method(type, open);
-        c.calls(owner, open, owner, c.method(owner, "open", ACC_PUBLIC, "()Ljava/io/InputStream;"));
-        int matches = 0;
-        for (var node : reader.instructions)
-            if (node instanceof MethodInsnNode call && call.owner.equals("java/io/BufferedReader")
-                    && call.name.equals("<init>") && call.desc.equals("(Ljava/io/Reader;)V")) {
-                reader.instructions.insertBefore(call, new IntInsnNode(SIPUSH, 512));
-                call.desc = "(Ljava/io/Reader;I)V";
-                matches++;
-            }
-        expect(matches == 1, owner);
-        var supplier = c.field(owner, "streamSupplier", ACC_PRIVATE | ACC_FINAL, "L" + PACK + "resources/IoSupplier;");
-        var end = reader.instructions.getLast();
-        expect(end.getOpcode() == ARETURN, owner);
-        reader.instructions.insertBefore(end, new InsnNode(DUP));
-        reader.instructions.insertBefore(end, new VarInsnNode(ALOAD, 0));
-        reader.instructions.insertBefore(end, new FieldInsnNode(GETFIELD, type.name, supplier.name(), supplier.descriptor()));
-        reader.instructions.insertBefore(end, new VarInsnNode(ALOAD, 0));
-        reader.instructions.insertBefore(end, new LdcInsnNode(Type.getObjectType(type.name)));
-        reader.instructions.insertBefore(end, helper("PackIndex", "opened",
-            "(Ljava/io/BufferedReader;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Class;)V"));
-        return "utf8";
-    }
-
     static String textures(Contracts c) {
         String owner = PLATFORM + "TextureUtil";
         var type = c.replace(owner);
@@ -96,13 +68,13 @@ final class Resources {
             && call.key().equals(channel.name() + channel.descriptor())).count() == 2, owner);
         String image = PLATFORM + "NativeImage";
         var bindings = Map.of("Image", c.names.type(image));
-        Template.bind(type, read, "Pixels", bindings);
+        LegacyTemplate.bind(type, read, "Pixels", bindings);
         if (type.methods.stream().noneMatch(m -> m.name.equals("solidify"))) return "zip_stream";
         var solidify = c.method(owner, "solidify", ACC_PUBLIC | ACC_STATIC, "(L" + image + ";)V");
         c.method(image, "getPixels", ACC_PUBLIC, "()[I");
         c.calls(owner, solidify, image, c.method(image, "setPixel", ACC_PUBLIC, "(III)V"));
         c.calls(owner, solidify, image, c.method(image, "getWidth", ACC_PUBLIC, "()I"));
-        Template.bind(type, method(type, solidify), "Pixels", bindings);
+        LegacyTemplate.bind(type, method(type, solidify), "Pixels", bindings);
         return "zip_stream_and_solidify";
     }
 
@@ -113,7 +85,7 @@ final class Resources {
         for (String size : List.of("getWidth", "getHeight"))
             c.calls(owner, coverage, image, c.method(image, size, ACC_PUBLIC, "()I"));
         c.calls(owner, coverage, image, c.method(image, "getPixel", ACC_PUBLIC, "(II)I"));
-        Template.bind(type, method(type, coverage), "Pixels", Map.of("Image", c.names.type(image)));
+        LegacyTemplate.bind(type, method(type, coverage), "Pixels", Map.of("Image", c.names.type(image)));
         return "bilinear_4x4";
     }
 

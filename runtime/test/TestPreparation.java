@@ -76,20 +76,6 @@ public final class TestPreparation {
         assert Winding.rectangle(0, 1, 3) >= 0;
         assert Winding.rectangle(0, 1, 2) < 0;
         assert Winding.extent(Float.NaN, 1, 2, 3) < 0;
-        assert ModelRecipe.decode(new byte[]{'o', 0, 1}) == null;
-    }
-
-    private static void readers() throws Throwable {
-        // The resource name alone cannot authorize a recipe. A freshly opened
-        // override must reach the original parser with its own reader intact.
-        var cache = new Preparation();
-        Preparation.active = cache;
-        var source = new StringReader("override");
-        var parser = MethodHandles.dropArguments(MethodHandles.identity(Reader.class), 0, Object.class);
-        parser = MethodHandles.dropArguments(parser, 2, Class.class);
-        assert ModelRecipe.read(null, source, String.class, parser) == source;
-        assert source.read() == 'o';
-        Preparation.active = null;
     }
 
     private static void providers() throws Throwable {
@@ -221,7 +207,6 @@ public final class TestPreparation {
         exchange();
         glyphs();
         masks();
-        readers();
         providers();
         overlap();
         geometry();

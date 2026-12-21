@@ -33,10 +33,16 @@ final class Plain {
     protected Plain(Object owner, Factory factory, Map<String, Property> keys) {
         this.owner = owner;
         propertiesByName = Sorted.copyOf(keys);
-        states = StateSpace.axial$build(owner, factory, propertiesByName, null);
+        states = StateSpace.axial$build(owner, factory, propertiesByName.values(), null);
     }
 
     static State axial$create(Object owner, Factory factory, Property[] keys, Comparable<?>[] values, Codec codec) {
         return factory.create(owner, ImmutableValues.axial$values(keys, values));
+    }
+}
+
+final class Classic {
+    static State axial$create(Object owner, Factory factory, Property[] keys, Comparable<?>[] values, Codec codec) {
+        return new Direct((Block) owner, ImmutableValues.axial$values(keys, values), null);
     }
 }

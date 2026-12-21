@@ -7,10 +7,15 @@ import java.util.function.*;
 interface Domain extends Collection<Comparable<?>> {}
 abstract class Property { abstract Domain getPossibleValues(); }
 interface Values {}
-abstract class State {
-    abstract Values getValues();
-    abstract void populateNeighbours(Map<?, State> states);
-    abstract void initializeNeighbors(Object[][] transitions);
+class State {
+    native Values getValues();
+    native void populateNeighbours(Map<?, State> states);
+    native void initializeNeighbors(Object[][] transitions);
+}
+interface Block {}
+interface Hidden {}
+class Direct extends State {
+    Direct(Block owner, Immutable values, Hidden marker) {}
 }
 interface Factory {
     State create(Object owner, Immutable values);

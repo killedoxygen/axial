@@ -25,11 +25,14 @@ final class Edit {
         return copies.get(point.method())[point.method().instructions.indexOf(point.at())];
     }
 
-    private InsnList code(Program.Point point) {
-        for (var method : type.methods)
-            if (method.name.equals(point.method().name) && method.desc.equals(point.method().desc)) return method.instructions;
-        throw new IllegalArgumentException("UNKNOWN_METHOD");
+    private MethodNode find(String name, String desc) {
+        for (var method : type.methods) if (method.name.equals(name) && method.desc.equals(desc)) return method;
+        return null;
     }
+
+    private MethodNode method(Program.Point point) { return Objects.requireNonNull(find(point.method().name, point.method().desc)); }
+
+    private InsnList code(Program.Point point) { return method(point).instructions; }
 
     void before(Program.Point point, AbstractInsnNode... added) {
         for (var node : added) code(point).insertBefore(copy(point), node);
@@ -48,6 +51,37 @@ final class Edit {
         code(point).remove(copy(point));
     }
 
+    /** End the method after this point. The match proved that all later code depends on it. */
+    void finish(Program.Point point, AbstractInsnNode... added) {
+        after(point, added);
+        var code = code(point);
+        while (code.getLast() != added[added.length - 1]) code.remove(code.getLast());
+        locals(method(point));
+    }
+
+    /** Install a bound template. Its bodies replace those of the members they name and its helpers join the class. */
+    void link(Template template) {
+        for (var body : template.methods()) {
+            var original = find(body.name, body.desc);
+            if (original == null) {
+                type.methods.add(body);
+                continue;
+            }
+            if (((original.access ^ body.access) & ACC_STATIC) != 0) throw new Contracts.Refused(Contracts.Reason.ACCESS, body.name);
+            original.instructions = body.instructions;
+            original.tryCatchBlocks = body.tryCatchBlocks;
+            original.maxLocals = body.maxLocals;
+            original.maxStack = body.maxStack;
+            locals(original);
+        }
+    }
+
+    // Debug ranges end with the code that they describe.
+    private static void locals(MethodNode method) {
+        method.localVariables = null;
+        method.visibleLocalVariableAnnotations = method.invisibleLocalVariableAnnotations = null;
+    }
+
     /** Create or call the helper type in place of the original, with the same operands. */
     void redirect(Program.Point point, String helper) {
         var node = copy(point);
@@ -55,12 +89,10 @@ final class Edit {
         else ((MethodInsnNode) node).owner = HELPERS + helper;
     }
 
-    void wrap(Program.Point point, String helper, String name, String... constants) {
-        wrap(code(point), (MethodInsnNode) copy(point), helper, name, constants);
-    }
-
     /** The helper receives the original operands, any constants and a handle to the original call. */
-    static void wrap(InsnList code, MethodInsnNode call, String helper, String name, String... constants) {
+    void wrap(Program.Point point, String helper, String name, String... constants) {
+        var code = code(point);
+        var call = (MethodInsnNode) copy(point);
         var arguments = new StringBuilder("(");
         if (call.getOpcode() != INVOKESTATIC) arguments.append(erase(Type.getObjectType(call.owner)));
         for (var argument : Type.getArgumentTypes(call.desc)) arguments.append(erase(argument));
@@ -82,11 +114,9 @@ final class Edit {
 
     /** A handle to a method that this class declares. */
     LdcInsnNode handle(Names.Symbol symbol) {
-        for (var method : type.methods)
-            if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor()))
-                return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
-                    type.name, method.name, method.desc, false));
-        throw new IllegalArgumentException("UNKNOWN_METHOD");
+        var method = Objects.requireNonNull(find(symbol.name(), symbol.descriptor()));
+        return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
+            type.name, method.name, method.desc, false));
     }
 
     /** Add state that only this edit uses. */

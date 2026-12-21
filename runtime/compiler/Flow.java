@@ -118,6 +118,13 @@ final class Flow {
         return above(dominators, code.indexOf(first), code.indexOf(later));
     }
 
+    /** Whether everything behind this instruction can only follow it. */
+    boolean owns(AbstractInsnNode first) {
+        for (var node = first; node != null; node = node.getNext())
+            if (node.getOpcode() >= 0 && !dominates(first, node)) return false;
+        return true;
+    }
+
     // An edge dominates only what its target dominates, and only while no other edge enters the target.
     boolean guards(JumpInsnNode branch, boolean taken, AbstractInsnNode later) {
         var target = successor(branch, taken);

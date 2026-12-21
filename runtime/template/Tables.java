@@ -17,7 +17,7 @@ final class Tables {
         Map<String, Property> sorted = propertiesByName;
         for (var entry : sorted.entrySet())
             codec = Bindings.appendPropertyCodec(codec, initial, entry.getKey(), entry.getValue());
-        states = StateSpace.axial$build(owner, factory, sorted, codec);
+        states = StateSpace.axial$build(owner, factory, sorted.values(), codec);
     }
 }
 
@@ -30,9 +30,9 @@ final class GridNeighbours {
         VarHandle field;
         try {
             var lookup = MethodHandles.privateLookupIn(State.class, MethodHandles.lookup());
-            field = lookup.findVarHandle(State.class, "neighbours", Table.class);
+            field = lookup.findVarHandle(State.class, "State.neighbours", Table.class);
             Class<?> type = states.get(0).getClass();
-            if (type.getMethod("populateNeighbours", Map.class).getDeclaringClass() != State.class)
+            if (type.getMethod("State.populateNeighbours", Map.class).getDeclaringClass() != State.class)
                 field = null;
             for (State state : states) {
                 if (field == null || state.getClass() != type || field.get(state) != null) {

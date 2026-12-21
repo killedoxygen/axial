@@ -13,7 +13,7 @@ import java.util.zip.*;
 public final class Preparation {
     // Append new sections. A recipe change expires only its own section.
     enum Kind {
-        PACK(1), MODEL(3), FONT(1), PIXELS(2), WINDING(2);
+        PACK(1), FONT(1), PIXELS(2), WINDING(2);
 
         final int schema;
         Kind(int schema) { this.schema = schema; }
@@ -46,7 +46,7 @@ public final class Preparation {
 
     static final int LIMIT = 9 << 20;
     private static final int WIRE_LIMIT = 6 << 20;
-    private static final int FORMAT = 0x41585001;
+    private static final int FORMAT = 0x41585002;
     private static final int MAX_ENTRIES = 12000;
     private static Thread worker;
     private static final CompletableFuture<Boolean> done = new CompletableFuture<>();
@@ -54,7 +54,6 @@ public final class Preparation {
     private int remaining = LIMIT;
     private boolean changed;
     private volatile Winding winding;
-    final PackIndex packs = new PackIndex();
     final Models.Predicates predicates = new Models.Predicates();
 
     Winding winding() {

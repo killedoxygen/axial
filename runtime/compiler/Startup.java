@@ -15,7 +15,7 @@ final class Startup {
 
     static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
         new Pass.Site(MAIN, List.of(new Program.Point(MAIN, method, Flow.entry(method))), List.of())).toList(),
-        (site, e) -> e.before(site.points().get(0), Edit.helper("Startup", "define", "()V")));
+        (site, e) -> e.before(site.points().get(0), Edit.helper("Startup", "begin", "()V")));
 
     /** Shape caches only live while the registries start. */
     static final Pass REGISTRIES = new Edges("registries", EACH, Startup::registries,

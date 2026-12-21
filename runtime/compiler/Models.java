@@ -44,7 +44,7 @@ final class Models {
                 .orElseThrow(() -> new Contracts.Refused(Contracts.Reason.MISSING_MEMBER, field));
             c.reads(owner, validate, wrapper, c.field(wrapper, field, match.access, field.equals("valid") ? "Z" : "L" + wrapper + ";"));
         }
-        Template.bind(type, method(type, validate), "Parents", Map.of("Model", wrapper));
+        LegacyTemplate.bind(type, method(type, validate), "Parents", Map.of("Model", wrapper));
         return "ordered_paths";
     }
 

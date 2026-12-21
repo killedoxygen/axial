@@ -10,47 +10,11 @@ import java.util.stream.Stream;
 
 /** Only the immutable client archive is indexed. Never cache a user pack or directory. */
 public final class PackIndex {
-    private volatile FileSystem archive;
-    private final Map<Object, Path> models = Collections.synchronizedMap(new IdentityHashMap<>());
-
-    // Track the exact supplier created by the vanilla archive enumeration.
-    // Resource overrides, debug wrappers and other packs have distinct identities.
-    public static void track(Object supplier, Path path) {
-        Preparation cache = Preparation.active;
-        if (cache == null || path.getFileSystem() != cache.packs.archive) return;
-        path = path.toAbsolutePath();
-        if (!path.startsWith("/assets/minecraft/models")) return;
-        Map<Object, Path> entries = cache.packs.models;
-        synchronized (entries) {
-            if (entries.size() < 8192) entries.put(supplier, path);
-        }
-    }
-
-    private final Map<Reader, Preparation.Key> readers = Collections.synchronizedMap(new WeakHashMap<>());
-
-    public static void opened(BufferedReader reader, Object supplier, Object resource, Class<?> base) {
-        Preparation cache = Preparation.active;
-        if (cache == null || resource.getClass() != base || reader.getClass() != BufferedReader.class) return;
-        Preparation.Key key = cache.packs.model(supplier);
-        if (key != null) cache.packs.readers.put(reader, key);
-    }
-
-    Preparation.Key take(Reader reader) {
-        return reader.getClass() == BufferedReader.class ? readers.remove(reader) : null;
-    }
-
-    private Preparation.Key model(Object supplier) {
-        Path path = models.remove(supplier);
-        if (path == null) return null;
-        return new Preparation.Key(Preparation.Kind.MODEL, path.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
     public static Stream<Path> find(Path root, int depth, BiPredicate<Path, BasicFileAttributes> test,
                                     FileVisitOption[] options, Class<?> owner) throws IOException {
         Preparation cache = Preparation.active;
         if (cache == null || depth != Integer.MAX_VALUE || options.length != 0 || !bundled(root, owner))
             return Files.find(root, depth, test, options);
-        cache.packs.archive = root.getFileSystem();
         Preparation.Key key = new Preparation.Key(Preparation.Kind.PACK,
             root.toString().getBytes(StandardCharsets.UTF_8));
         byte[] bytes = cache.get(key);

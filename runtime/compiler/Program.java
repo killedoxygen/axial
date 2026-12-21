@@ -64,6 +64,15 @@ final class Program {
         return code(type).methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc) && (m.access & ACC_ABSTRACT) == 0);
     }
 
+    /** The only member that a class declares with this descriptor. */
+    Names.Symbol only(String owner, String desc) {
+        var type = code(owner);
+        var names = new ArrayList<String>();
+        for (var m : type.methods) if (m.desc.equals(desc) && (m.access & ACC_SYNTHETIC) == 0) names.add(m.name);
+        for (var f : type.fields) if (f.desc.equals(desc) && (f.access & ACC_SYNTHETIC) == 0) names.add(f.name);
+        return new Names.Symbol(owner, Facts.unique(names, n -> true, owner + desc), desc);
+    }
+
     Flow flow(String owner, MethodNode method) {
         return flows.computeIfAbsent(method, body -> new Flow(owner, body));
     }
