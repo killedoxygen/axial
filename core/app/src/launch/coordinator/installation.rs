@@ -107,7 +107,8 @@ impl LaunchCoordinator {
                 .await?;
             Ok::<_, LaunchError>((installed, installed_versions, game_libraries))
         };
-        let (installed, early) = tokio::join!(installed, early);
+        // The search for Java only runs while every worker is free, so it goes first.
+        let (early, installed) = tokio::join!(early, installed);
         let (installed, installed_versions, game_libraries) = installed?;
         let (composition, files, java) = tokio::join!(
             stages.time("composition", "Managed files", async {

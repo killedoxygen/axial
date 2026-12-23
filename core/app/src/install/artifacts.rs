@@ -1141,7 +1141,7 @@ impl InventoryEvidence {
         &self,
         workers: &PhysicalWorkParallelism,
     ) -> Result<(), super::queue::InstallError> {
-        self.revalidate_after(workers, None)
+        self.revalidate_files(workers, |_| true)
     }
 
     /// Adjacent versions often share libraries. Only reuse a check within this
@@ -1152,21 +1152,23 @@ impl InventoryEvidence {
     ) -> Result<(), super::queue::InstallError> {
         let mut previous = None;
         for inventory in inventories {
-            inventory.revalidate_after(workers, previous)?;
+            let prior = previous.filter(|other: &&Self| {
+                other.pin.generation() == inventory.pin.generation()
+                    && other.pin.library_id() == inventory.pin.library_id()
+            });
+            inventory.revalidate_files(workers, |guard| {
+                prior.and_then(|prior| prior.guard(guard.0.as_str())) != Some(guard)
+            })?;
             previous = Some(inventory);
         }
         Ok(())
     }
 
-    fn revalidate_after(
+    fn revalidate_files(
         &self,
         workers: &PhysicalWorkParallelism,
-        previous: Option<&Self>,
+        checks: impl Fn(&FileGuard) -> bool,
     ) -> Result<(), super::queue::InstallError> {
-        let previous = previous.filter(|other| {
-            other.pin.generation() == self.pin.generation()
-                && other.pin.library_id() == self.pin.library_id()
-        });
         use super::queue::InstallError;
         let measured = tracing::enabled!(tracing::Level::DEBUG);
         let started = measured.then(Instant::now);
@@ -1177,16 +1179,14 @@ impl InventoryEvidence {
             }
             Ok(())
         })?;
-        let parallelism = verification_workers(self.guards.len());
-        let completed = inventory_ranges(workers, self.guards.len(), parallelism, |range| {
+        let guards: Vec<_> = self.guards.iter().filter(|guard| checks(guard)).collect();
+        let parallelism = verification_workers(guards.len());
+        let completed = inventory_ranges(workers, guards.len(), parallelism, |range| {
             let started = measured.then(Instant::now);
             let (first, end) = (range.start, range.end);
             observe_inventory(&self.operation, || {
-                let files = self.guards[range]
+                let files = guards[range]
                     .iter()
-                    .filter(|guard| {
-                        previous.and_then(|prior| prior.guard(guard.0.as_str())) != Some(*guard)
-                    })
                     .map(|(path, revision)| (path, revision));
                 self.operation
                     .file_batch()
@@ -1204,7 +1204,7 @@ impl InventoryEvidence {
         })?;
         if let Some(started) = started {
             tracing::debug!(
-                stage = "inventory_revalidation", entries = self.guards.len(),
+                stage = "inventory_revalidation", entries = guards.len(),
                 completed_ranges = completed.len(), elapsed_us = %started.elapsed().as_micros(),
                 "Inventory revalidation completed."
             );
@@ -1362,6 +1362,17 @@ impl InstalledVersionReceipt {
         workers: &PhysicalWorkParallelism,
     ) -> Result<(), super::queue::InstallError> {
         self.evidence.revalidate(workers)
+    }
+
+    /// Checks again what runs. The sounds and textures of the game only had to be
+    /// whole when the launch began, and they are most of the files.
+    pub(crate) fn revalidate_code(
+        &self,
+        workers: &PhysicalWorkParallelism,
+    ) -> Result<(), super::queue::InstallError> {
+        self.evidence.revalidate_files(workers, |(path, _)| {
+            !path.as_str().starts_with("assets/objects/")
+        })
     }
 
     pub(crate) async fn prepare_game_libraries(

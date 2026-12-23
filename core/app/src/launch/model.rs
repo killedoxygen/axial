@@ -168,7 +168,7 @@ impl ValidatedLaunchCommand {
                 .map_err(|_| LaunchPlanError::RuntimeChanged)?;
         }
         self.installed
-            .revalidate(workers)
+            .revalidate_code(workers)
             .map_err(|_| LaunchPlanError::ArtifactChanged)?;
         if let Some(natives) = &self.prepared_natives {
             natives
