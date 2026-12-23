@@ -8384,3 +8384,39 @@ fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     drop((restored, authority, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
+
+#[test]
+fn a_sample_leaves_out_what_is_removed_and_refuses_links() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root");
+    let folder = temporary.path().join("folder");
+    std::fs::create_dir_all(folder.join("inner")).expect("folders");
+    std::fs::write(folder.join("file"), b"sampled").expect("file");
+    let (folder_name, file_name) = (OsStr::new("folder"), OsStr::new("file"));
+
+    let live = root.sample().expect("sample");
+    let sampled = live
+        .directory(folder_name)
+        .expect("open folder")
+        .expect("present folder");
+    assert_eq!(sampled.entries(8).expect("entries").len(), 2);
+    assert_eq!(sampled.entries(1).expect("bounded entries").len(), 1);
+    assert_eq!(sampled.file_size(file_name).expect("size"), Some(7));
+
+    std::fs::hard_link(folder.join("file"), folder.join("link")).expect("hard link");
+    let linked = sampled.file_size(file_name).expect_err("second link");
+    assert_eq!(linked.kind(), io::ErrorKind::InvalidData);
+    let misnamed = sampled
+        .file_size(OsStr::new("inner"))
+        .expect_err("folder as file");
+    assert_eq!(misnamed.kind(), io::ErrorKind::InvalidData);
+
+    std::fs::remove_dir_all(&folder).expect("remove folder");
+    assert_eq!(sampled.file_size(file_name).expect("removed file"), None);
+    assert!(sampled.entries(8).expect("removed folder").is_empty());
+    assert!(live.directory(folder_name).expect("reopen").is_none());
+
+    drop(root);
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}

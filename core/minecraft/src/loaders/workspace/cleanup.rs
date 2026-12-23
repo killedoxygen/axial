@@ -355,7 +355,7 @@ impl ProcessorWorkspace {
                 LoaderError::Io(error) => (Some(error.kind()), error.raw_os_error()),
                 _ => (None, None),
             };
-            tracing::debug!(
+            tracing::warn!(
                 stage,
                 ?io_kind,
                 ?native_code,
@@ -380,7 +380,7 @@ impl ProcessorWorkspace {
             runtime.entries() <= entries && runtime.bytes() <= bytes
         });
         if !whole {
-            tracing::debug!(
+            tracing::warn!(
                 stage = "aggregate_bound",
                 entries = stage
                     .entries()
@@ -595,6 +595,63 @@ mod tests {
             failure.is_none(),
             "in-bounds content writes were rejected: {failure:?}"
         );
+    }
+
+    #[test]
+    fn live_bounds_admits_files_and_folders_that_come_and_go() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let owner = prepare_ephemeral_processor_workspace("forge-version", "1.21.5")
+            .expect("processor workspace");
+        drop(
+            owner
+                .temporary_root
+                .create_child_new("runtime")
+                .expect("empty runtime"),
+        );
+        let temporary = owner.workspace().temp_path().to_path_buf();
+        // Settled files that a sample reads after the changing ones.
+        for index in 0..64 {
+            fs::write(temporary.join(format!("settled-{index}")), b"settled").expect("settled");
+        }
+        let stop = AtomicBool::new(false);
+        let rounds = AtomicUsize::new(0);
+        let (writer, failure, overlapping) = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| -> std::io::Result<()> {
+                let folder = temporary.join("changing");
+                let (part, output) = (folder.join("output.part"), folder.join("output"));
+                while !stop.load(Ordering::Relaxed) {
+                    fs::create_dir(&folder)?;
+                    fs::write(&output, b"first")?;
+                    fs::write(&part, b"second")?;
+                    fs::rename(&part, &output)?;
+                    fs::remove_file(&output)?;
+                    fs::remove_dir(&folder)?;
+                    rounds.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            });
+            let mut failure = None;
+            let mut overlapping = 0;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while failure.is_none()
+                && overlapping < 256
+                && !writer.is_finished()
+                && Instant::now() < deadline
+            {
+                let before = rounds.load(Ordering::Relaxed);
+                failure = owner.workspace().validate_live_bounds().err();
+                overlapping += usize::from(rounds.load(Ordering::Relaxed) > before);
+            }
+            stop.store(true, Ordering::Relaxed);
+            (writer.join(), failure, overlapping)
+        });
+        owner.cleanup().expect("ephemeral cleanup");
+
+        writer.expect("joined writer").expect("undisturbed writer");
+        assert!(failure.is_none(), "a change was refused: {failure:?}");
+        assert!(overlapping > 0, "observe changes");
     }
 
     #[test]

@@ -24,6 +24,8 @@ const FILE_WRITE_DATA_ACCESS: u32 = 0x0002;
 const FILE_TRAVERSE_ACCESS: u32 = 0x0020;
 const ERROR_NO_MORE_FILES: i32 = 18;
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_DELETE_PENDING: i32 = 303;
+const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 pub(crate) const MAX_TREE_CLEAR_DEPTH: usize = 128;
 const MAX_TREE_CLEAR_ENTRIES: usize = 1_000_000;
@@ -896,7 +898,7 @@ pub(crate) fn open_or_create_root(path: &Path) -> Result<RootConstruction, RootC
     })
 }
 
-fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<DirectoryHandle> {
+pub(crate) fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<DirectoryHandle> {
     let handle = directory.try_clone_shared_cursor()?;
     require_directory(&handle)?;
     Ok(handle)
@@ -1813,6 +1815,50 @@ pub(crate) fn open_file_with_identity(
     let file = open_file(parent, name)?;
     let identity = object_identity(&file)?;
     Ok((file, identity))
+}
+
+/// Whether an entry that was listed before is gone, or is about to be.
+pub(crate) fn entry_removed(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ERROR_DELETE_PENDING)
+}
+
+pub(crate) fn directory_removed(directory: &DirectoryHandle) -> io::Result<bool> {
+    query_standard(directory).map(|standard| removed(&standard))
+}
+
+fn removed(standard: &FILE_STANDARD_INFO) -> bool {
+    standard.DeletePending || standard.NumberOfLinks == 0
+}
+
+/// Reads the size of a file that another process may be changing. Reading only
+/// attributes neither meets that process's sharing mode nor restricts it.
+pub(crate) fn sample_file_size(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Option<u64>> {
+    let handle = match nt_open_relative(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE_ACCESS,
+        ntapi::ntioapi::FILE_OPEN,
+        ntapi::ntioapi::FILE_OPEN_REPARSE_POINT | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    ) {
+        Ok(handle) => handle,
+        Err(error) if entry_removed(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let basic = query_basic(&handle)?;
+    let standard = query_standard(&handle)?;
+    if removed(&standard) {
+        return Ok(None);
+    }
+    if !is_single_link_file(&basic, &standard) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sampled entry is not a single-link regular file",
+        ));
+    }
+    u64::try_from(standard.EndOfFile)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "sampled file size is negative"))
 }
 
 pub(crate) fn open_recoverable_stage(
@@ -3825,8 +3871,13 @@ fn nt_open_relative_with_information(
         )
     };
     if result < 0 {
-        let win32 = unsafe { RtlNtStatusToDosError(result) };
-        Err(io::Error::from_raw_os_error(win32 as i32))
+        // The system's own translation turns a pending deletion into a denied access.
+        let win32 = if result == STATUS_DELETE_PENDING {
+            ERROR_DELETE_PENDING
+        } else {
+            unsafe { RtlNtStatusToDosError(result) as i32 }
+        };
+        Err(io::Error::from_raw_os_error(win32))
     } else if handle.is_null() {
         Err(io::Error::other(
             "NtCreateFile succeeded without returning a handle",

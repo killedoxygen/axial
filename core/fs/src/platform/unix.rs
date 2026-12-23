@@ -829,7 +829,7 @@ fn create_and_publish_root_directory(
     )))
 }
 
-fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<DirectoryHandle> {
+pub(crate) fn clone_directory_handle(directory: &DirectoryHandle) -> io::Result<DirectoryHandle> {
     Ok(rfs::openat(
         directory,
         ".",
@@ -1651,6 +1651,36 @@ pub(crate) fn open_file_with_identity(
     )?;
     let stat = require_regular_file(&handle)?;
     Ok((File::from(handle), identity_from_stat(stat)))
+}
+
+/// Whether an entry that was listed before is gone.
+pub(crate) fn entry_removed(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
+pub(crate) fn directory_removed(directory: &DirectoryHandle) -> io::Result<bool> {
+    // A removed directory has no entry for itself either.
+    match rfs::statat(directory, ".", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(false),
+        Err(rustix::io::Errno::NOENT) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reads the size of a file that another process may be changing.
+pub(crate) fn sample_file_size(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Option<u64>> {
+    let stat = match rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sampled entry is not a single-link regular file",
+        ));
+    }
+    Ok((stat.st_nlink == 1).then_some(stat.st_size as u64))
 }
 
 pub(crate) fn open_recoverable_stage(
