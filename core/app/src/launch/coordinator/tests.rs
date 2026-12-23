@@ -1,4 +1,4 @@
-use super::*;
+use super::{installation::adopt, *};
 
 #[test]
 fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_setting() {

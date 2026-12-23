@@ -2,6 +2,7 @@
 //! prepared session; transport input never contains executable paths or args.
 
 mod error;
+mod installation;
 mod intents;
 mod preflight;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod tests;
 use error::*;
 pub use error::{LaunchError, LaunchErrorResponse};
 pub(super) use error::{install_read_error, physical_work_error};
+use installation::{Installation, Java, Preparing};
 #[cfg(all(test, unix))]
 pub(super) use intents::accepted_for_test;
 use intents::*;
@@ -447,259 +449,37 @@ impl LaunchCoordinator {
         let version_guard = axial_minecraft::VersionBundleReadGuard::acquire(&library_operation)
             .map_err(|_| LaunchError::InstallUnavailable)?;
         stages.since("capture", "Settings and heap", began);
-        // Only the verified version names its runtime. Until it does, verify the
-        // installed one that this release usually needs beside the installation check.
-        let expected = effective
-            .java_path
-            .trim()
-            .is_empty()
-            .then(|| axial_minecraft::launch::expected_java(&instance.minecraft_version));
-
-        let account = stages.time("account", "Account", async {
-            match selection.account() {
-                Some(account) => {
-                    let (account, auth, secrets, expires) =
-                        self.prepare_auth(account.clone()).await?;
-                    Ok::<_, LaunchError>((
-                        CapturedSelection::from_account(account),
-                        auth,
-                        secrets,
-                        expires,
-                    ))
-                }
-                None => {
-                    selection
-                        .validate(&self.accounts)
-                        .map_err(|_| LaunchError::AccountChanged)?;
-                    Ok((
-                        selection.clone(),
-                        LaunchAuthContext::offline(player_name.clone()),
-                        Vec::new(),
-                        None,
-                    ))
-                }
-            }
-        });
-        let installation = async {
-            let early = async {
-                let java = expected?;
-                let found = stages
-                    .time("java_early", "Find installed Java", async {
-                        Ok::<_, std::convert::Infallible>(
-                            self.runtime_discovery(&effective, &java)
-                                .find_installed(&java, cancellation)
-                                .await,
-                        )
-                    })
-                    .await
-                    .ok()??;
-                Some((java, found))
-            };
-            let installation = async {
-                let (installed, installed_versions) = stages
-                    .time("installation", "Installed game files", async {
-                        let (installed, installed_versions) = tokio::join!(
-                            self.installs
-                                .ready_version(admitted.generation(), &instance.version_id),
-                            crate::catalog::installed_snapshot(admitted.generation()),
-                        );
-                        let installed = installed.map_err(install_read_error)?;
-                        let installed_versions =
-                            installed_versions.map_err(|_| LaunchError::LibraryUnavailable)?;
-                        if !installed_versions.admits_target(&instance.version_id) {
-                            return Err(LaunchError::InstalledVersionsDegraded);
-                        }
-                        Ok((installed, installed_versions))
-                    })
-                    .await?;
-                let (installed, game_libraries) = stages
-                    .time("game_libraries", "Game library inputs", async {
-                        installed
-                            .prepare_game_libraries(None)
-                            .await
-                            .map_err(game_libraries_error)
-                    })
-                    .await?;
-                Ok::<_, LaunchError>((installed, installed_versions, game_libraries))
-            };
-            let (installation, early) = tokio::join!(installation, early);
-            let (installed, installed_versions, game_libraries) = installation?;
-            let version = installed.version();
-            let required = version.java_for(&instance.minecraft_version);
-            let environment = super::plan::environment(options.resolution.is_some());
-            let optimizes = optimizes(&effective, &options);
-            let java = async {
-                let mods = match optimizes {
-                    true => ModSet::of(&instance, admitted.game_directory()).await,
-                    false => None,
-                };
-                // The mods decide which Java runs them.
-                let newer = match optimizes {
-                    true => self
-                        .newer_java(&options, &instance, &installed, mods.as_ref(), cancellation)
-                        .await
-                        .filter(NewerJava::runs),
-                    false => None,
-                };
-                let runtime = stages.time("runtime", "Java runtime", async {
-                    // Provisioning holds the entire download pipeline across yields.
-                    // Keep it off the nested launch and installation join frames.
-                    let discovery = self.runtime_discovery(&effective, &required);
-                    let newer = newer.as_ref().map(|newer| newer.runtime.clone());
-                    let runtime = stages
-                        .time(
-                            "java_discovery",
-                            "Select and verify Java",
-                            Box::pin(async {
-                                match newer.or_else(|| adopt(early, &required)) {
-                                    Some(_) if cancellation.is_cancelled() => {
-                                        Err(JavaDiscoveryError::Cancelled)
-                                    }
-                                    Some(found) => Ok(found),
-                                    None => {
-                                        discovery
-                                            .prepare_for_launch(
-                                                &required,
-                                                &effective.java_path,
-                                                cancellation,
-                                            )
-                                            .await
-                                    }
-                                }
-                            }),
-                        )
-                        .await
-                        .map_err(LaunchError::RuntimeFailure)?;
-                    let launcher_args = super::jvm::proven_launcher_args(
-                        options.performance_mode,
-                        &options.jvm_preset,
-                        &runtime.probe,
-                        runtime.managed.is_some(),
-                        cancellation.cancelled(),
-                    )
-                    .await;
-                    if cancellation.is_cancelled() {
-                        return Err(LaunchError::Cancelled);
-                    }
-                    let launcher_args = launcher_args.map_err(|error| {
-                        tracing::warn!(?error, stage = "launcher_args", "Launch plan rejected.");
-                        LaunchError::PlanRejected
-                    })?;
-                    Ok::<_, LaunchError>((runtime, launcher_args))
-                });
-                let natives = async {
-                    let offer = stages
-                        .time("runtime_selection", "Runtime selection", async {
-                            let (true, Some(storage)) = (optimizes, &self.intents.storage) else {
-                                return Ok(Offer::default());
-                            };
-                            let offer = Offer::lookup(
-                                storage,
-                                &instance,
-                                mods.clone(),
-                                &installed,
-                                &library_dir,
-                                &environment,
-                                &library_operation,
-                            );
-                            Ok::<_, LaunchError>(offer.await.unwrap_or_default())
-                        })
-                        .await?;
-                    let natives = stages
-                        .time("natives", "Native libraries", async {
-                            let natives = installed
-                                .prepare_natives(
-                                    &library_operation,
-                                    &library_dir,
-                                    &environment,
-                                    Some(self.installs.natives()),
-                                    if offer.ready.is_some() {
-                                        crate::install::vanilla::NativeUse::Optimized
-                                    } else {
-                                        crate::install::vanilla::NativeUse::Launch
-                                    },
-                                )
-                                .await
-                                .map_err(|_| LaunchError::InstallUnavailable)?
-                                .map(Arc::new);
-                            // Retained before any sibling result is read: every
-                            // later refusal settles this exact directory.
-                            *native_retention
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner()) = natives.clone();
-                            Ok::<_, LaunchError>(natives)
-                        })
-                        .await?;
-                    Ok::<_, LaunchError>((natives, offer))
-                };
-                let (runtime, natives) = tokio::join!(runtime, natives);
-                let (runtime, (natives, offer)) = (runtime?, natives?);
-                Ok::<_, LaunchError>((runtime, natives, mods, newer, offer))
-            };
-            let (composition, files, java) = tokio::join!(
-                stages.time("composition", "Managed files", async {
-                    self.compositions
-                        .settled_for_launch(&admitted)
-                        .await
-                        .map_err(composition_error)
-                }),
-                stages.time("game_files", "Game libraries and assets", async {
-                    let game_libraries = match game_libraries {
-                        Some(inputs) => Some(
-                            super::libraries::prepare(
-                                inputs,
-                                &library_operation,
-                                library_retention.clone(),
-                                cancellation,
-                            )
-                            .await?,
-                        ),
-                        None => None,
-                    };
-                    let game_assets = super::assets::prepare(
-                        &installed,
-                        &library_operation,
-                        &library_dir,
-                        &game_dir,
-                        library_retention.clone(),
-                        cancellation,
-                    )
-                    .await?;
-                    Ok::<_, LaunchError>((game_libraries, game_assets))
-                }),
-                java,
-            );
-            let composition = composition?;
-            let (runtime, natives, mods, newer, offer) = java?;
-            let (game_libraries, game_assets) = files?;
-            Ok::<_, LaunchError>((
-                composition,
-                installed,
-                installed_versions,
-                runtime,
-                game_libraries,
-                game_assets,
-                natives,
-                mods,
-                newer,
-                offer,
-            ))
+        let account = stages.time("account", "Account", self.signed_in(selection, player_name));
+        let preparing = Preparing {
+            admitted: &admitted,
+            settings: &effective,
+            options: &options,
+            library: &library_operation,
+            library_dir: &library_dir,
+            game_dir: &game_dir,
+            stages: &stages,
+            cancellation,
+            natives: native_retention,
+            libraries: library_retention,
         };
-        let (account, installation) = tokio::join!(account, Box::pin(installation));
-        let (
+        let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
+        let Installation {
             composition,
             installed,
             installed_versions,
-            runtime,
+            java,
             game_libraries,
             game_assets,
-            prepared_natives,
+        } = installation?;
+        let Java {
+            runtime,
+            launcher_args,
+            natives: prepared_natives,
             mods,
             newer,
             offer,
-        ) = installation?;
+        } = java;
         let (selection, auth, secrets, credential_expires_at) = account?;
-        let (runtime, launcher_args) = runtime;
         options.launcher_args = launcher_args;
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
@@ -829,6 +609,35 @@ impl LaunchCoordinator {
         Box::pin(find).await
     }
 
+    async fn signed_in(
+        &self,
+        selection: CapturedSelection,
+        player_name: String,
+    ) -> Result<
+        (
+            CapturedSelection,
+            LaunchAuthContext,
+            Vec<String>,
+            Option<u64>,
+        ),
+        LaunchError,
+    > {
+        let Some(account) = selection.account() else {
+            selection
+                .validate(&self.accounts)
+                .map_err(|_| LaunchError::AccountChanged)?;
+            let auth = LaunchAuthContext::offline(player_name);
+            return Ok((selection, auth, Vec::new(), None));
+        };
+        let (account, auth, secrets, expires) = self.prepare_auth(account.clone()).await?;
+        Ok((
+            CapturedSelection::from_account(account),
+            auth,
+            secrets,
+            expires,
+        ))
+    }
+
     async fn prepare_auth(
         &self,
         mut capture: CapturedAccount,
@@ -893,16 +702,6 @@ impl LaunchCoordinator {
 /// Optional products cover the settings that Axial chooses itself.
 pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
     effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
-}
-
-/// A runtime found before the version was verified serves only the requirement that the version names.
-fn adopt<T>(
-    found: Option<(axial_minecraft::JavaVersion, T)>,
-    required: &axial_minecraft::JavaVersion,
-) -> Option<T> {
-    found
-        .filter(|(expected, _)| expected == required)
-        .map(|(_, runtime)| runtime)
 }
 
 fn capture_after_profile(
