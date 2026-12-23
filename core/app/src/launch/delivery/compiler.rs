@@ -6,6 +6,7 @@ const MAX_REPORT: u64 = 64 << 10;
 
 #[path = "enrollment.rs"]
 pub(crate) mod enrollment;
+use crate::launch::linking::java_path;
 use axial_minecraft::VersionJson;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -101,6 +102,15 @@ impl Build {
     fn run(&self, java: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
         let mut request = self.request.clone();
         request.libraries.extend_from_slice(&self.loader_libraries);
+        let files = [&mut request.client]
+            .into_iter()
+            .chain(&mut request.patches);
+        let files = files
+            .chain(&mut request.libraries)
+            .chain(&mut request.official);
+        for file in files.chain(&mut request.mappings) {
+            file.path = java_path(&file.path)?.into();
+        }
         let request = serde_json::to_vec(&request)?;
         if request.len() > 1 << 20 {
             return Err(refused());
@@ -111,7 +121,7 @@ impl Build {
         }
         let mut child = process
             .args(["-Xmx1536m", "-jar"])
-            .arg(&self.compiler.path)
+            .arg(java_path(&self.compiler.path)?)
             .args(["deliver", self.backend.key()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

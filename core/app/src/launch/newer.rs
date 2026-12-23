@@ -4,6 +4,7 @@
 
 use super::{
     delivery::{ModSet, compiler_digest, compiler_path, enrollment},
+    linking::java_path,
     model::LaunchOptions,
     tool,
 };
@@ -147,18 +148,18 @@ impl NewerJava {
             return Ok(());
         };
         let home = |java: &Path| {
-            let home = java.parent().and_then(Path::parent).map(Path::to_owned);
-            home.ok_or(io::ErrorKind::NotFound)
+            let home = java.parent().and_then(Path::parent);
+            java_path(home.ok_or(io::ErrorKind::NotFound)?)
         };
         let mut command = tool::java(compiler);
         command
             .arg("-Xmx512m")
             .arg("-jar")
-            .arg(compiler_path(library))
+            .arg(java_path(&compiler_path(library))?)
             .arg("newer")
             .arg(home(old)?)
             .arg(home(self.runtime.probe.executable())?)
-            .arg(mods.directory()?);
+            .arg(java_path(&mods.directory()?)?);
         let checked = tool::run(command, Duration::from_secs(60), stop).await;
         if !mods.valid() {
             return Err(io::ErrorKind::Interrupted.into());

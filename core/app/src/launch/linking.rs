@@ -79,6 +79,11 @@ const LOADERS: [&str; 8] = [
 ];
 const SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
+/// Java cannot use every path that this system can open.
+pub(super) fn java_path(path: &Path) -> io::Result<String> {
+    java_path_argument(path).map_err(io::Error::other)
+}
+
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
 }
@@ -121,8 +126,7 @@ impl Output {
     }
 
     fn path(&self, library: &Path, extension: &str) -> io::Result<String> {
-        java_path_argument(&library.join("compiled").join(self.name(extension)))
-            .map_err(|_| refused())
+        java_path(&library.join("compiled").join(self.name(extension)))
     }
 }
 
@@ -363,9 +367,9 @@ impl Launch {
         })
     }
 
-    fn home(&self) -> io::Result<&Path> {
+    fn home(&self) -> io::Result<String> {
         let folder = self.program.parent().and_then(Path::parent);
-        folder.ok_or_else(refused)
+        java_path(folder.ok_or_else(refused)?)
     }
 }
 
@@ -921,14 +925,19 @@ impl Preparation {
         Ok(())
     }
 
-    fn compiler(&self, memory_mb: u64, properties: &[String]) -> tokio::process::Command {
+    fn compiler(
+        &self,
+        memory_mb: u64,
+        properties: &[String],
+    ) -> io::Result<tokio::process::Command> {
+        let jar = super::delivery::compiler_path(&self.command.library_dir);
         let mut command = tool::java(&self.host);
         command
             .arg(format!("-Xmx{memory_mb}m"))
             .args(properties)
             .arg("-jar")
-            .arg(super::delivery::compiler_path(&self.command.library_dir));
-        command
+            .arg(java_path(&jar)?);
+        Ok(command)
     }
 
     /// A verdict on a newer Java sends the launch back to the one of its release.
@@ -966,7 +975,7 @@ impl Preparation {
         })
         .await?;
 
-        let mut command = own.compiler(512, &[]);
+        let mut command = own.compiler(512, &[])?;
         command.args(["loader", &original, &digest]);
         let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
         let source = this.clone();
@@ -981,15 +990,14 @@ impl Preparation {
         })
         .await?;
 
-        let mut command = own.compiler(512, &[]);
-        let watch = folder.join("watch.jar");
+        let mut command = own.compiler(512, &[])?;
+        let watch = java_path(&folder.join("watch.jar"))?;
         command.arg("watch").arg(launch.home()?).arg(&watch);
         tool::run(command, Duration::from_secs(30), &own.stop).await?;
 
         let mut args = launch.args.clone();
         replace(&mut args, &original, &loader.path(&library, "jar")?)?;
-        let path = |path: PathBuf| java_path_argument(&path).map_err(|_| refused());
-        let watch = path(watch)?;
+        let path = |path: PathBuf| java_path(&path);
         let sources = [
             library.join("libraries"),
             library.join("versions"),
@@ -1045,11 +1053,12 @@ impl Preparation {
         })
         .await?;
 
-        let mut command = own.compiler(own.memory_mb, &[format!("-Daxial.java={}", launch.java)]);
+        let mut command =
+            own.compiler(own.memory_mb, &[format!("-Daxial.java={}", launch.java)])?;
         command
             .arg("table")
-            .arg(folder.join("record"))
-            .arg(folder.join("table"));
+            .arg(path(folder.join("record"))?)
+            .arg(path(folder.join("table"))?);
         if let Err(error) = tool::run(command, Duration::from_secs(180), &own.stop).await {
             return Err(own.refuse_java(error).await?);
         }
@@ -1095,17 +1104,15 @@ impl Preparation {
         let library = own.command.library_dir.clone();
         let folder = library.join(ManagedLibraryOperation::WORKSPACE);
         let table = match table {
-            Some(table) => PathBuf::from(table.path(&library, "tab")?),
-            None => folder.join("no-table"),
+            Some(table) => table.path(&library, "tab")?,
+            None => java_path(&folder.join("no-table"))?,
         };
-        let mut command = own.compiler(
-            own.memory_mb,
-            &[format!("-Daxial.home={}", launch.home()?.display())],
-        );
+        let mut command =
+            own.compiler(own.memory_mb, &[format!("-Daxial.home={}", launch.home()?)])?;
         command
             .arg("image")
             .arg(table)
-            .arg(&folder)
+            .arg(java_path(&folder)?)
             .arg(dump.archives);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
         let mut command = tool::java(&launch.program);
@@ -1116,11 +1123,11 @@ impl Preparation {
             .args(dump.modules)
             .arg(format!(
                 "-XX:SharedClassListFile={}",
-                folder.join("classes.lst").display()
+                java_path(&folder.join("classes.lst"))?
             ))
             .arg(format!(
                 "-XX:SharedArchiveFile={}",
-                folder.join("image").display()
+                java_path(&folder.join("image"))?
             ))
             .args(["-cp", &dump.class_path]);
         tool::run(command, Duration::from_secs(600), &own.stop).await?;
