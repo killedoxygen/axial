@@ -69,7 +69,7 @@ def dependency(name, url, expected):
 
 def loader_apis():
     for name, (artifact, expected) in APIS.items():
-        yield dependency(name, "https://maven.minecraftforge.net/" + artifact, expected)
+        yield dependency(name, "https://maven.neoforged.net/releases/" + artifact, expected)
     yield dependency("launchwrapper", *WRAPPER)
     yield dependency("fancymodloader", *FANCY)
 
