@@ -182,8 +182,6 @@ pub enum JavaRuntimeLookupError {
     RuntimeSource(RuntimeSourceFailure),
     #[error("java runtime {component} is not available for {platform}")]
     UnsupportedPlatform { component: String, platform: String },
-    #[error("java runtime {component} needs Rosetta 2 on this Mac")]
-    RosettaRequired { component: String },
     #[error("java runtime probe timed out")]
     ProbeTimedOut,
     #[error("failed to probe java runtime: {0}")]
@@ -198,8 +196,8 @@ pub const JAVA_8_MINIMUM_UPDATE: u32 = 312;
 /// The Java a launch or loader processor may run, and the build managed
 /// acquisition may provision: the exact major, Java 8 at update
 /// [`JAVA_8_MINIMUM_UPDATE`] or newer, and the host architecture or x86_64
-/// where this host translates it (Rosetta 2 on Apple silicon, x64 emulation on
-/// Windows on Arm).
+/// where Windows on Arm translates it. The Apple silicon library set is native,
+/// so an Intel Java cannot load it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JavaRequirement {
     pub major: u32,
@@ -227,35 +225,15 @@ impl JavaRequirement {
         Self {
             major,
             architecture: super::probe::JavaArchitecture::parse(std::env::consts::ARCH),
-            translates_x86_64: cfg!(all(
-                any(target_os = "macos", target_os = "windows"),
-                target_arch = "aarch64"
-            )),
+            translates_x86_64: cfg!(all(target_os = "windows", target_arch = "aarch64")),
         }
     }
 
     pub fn for_game(java: &JavaVersion) -> Result<Self, JavaRequirementRefusal> {
-        use crate::launch::{JAVA_RUNTIME_ALPHA, JAVA_RUNTIME_BETA, JAVA_RUNTIME_LEGACY};
-        let major = java
-            .major_version
+        java.major_version
             .try_into()
-            .map_err(|_| JavaRequirementRefusal::InvalidVersion)?;
-        let mut requirement = Self::for_current_host(major);
-        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && matches!(
-                java.component.as_str(),
-                JAVA_RUNTIME_LEGACY | JAVA_RUNTIME_ALPHA | JAVA_RUNTIME_BETA
-            )
-        {
-            requirement.architecture = super::probe::JavaArchitecture::X86_64;
-        }
-        Ok(requirement)
-    }
-
-    pub fn needs_rosetta(&self) -> bool {
-        use super::rosetta::{MachOArm64Compatibility, requires_rosetta};
-        self.architecture == super::probe::JavaArchitecture::X86_64
-            && requires_rosetta(|| MachOArm64Compatibility::LacksArm64Slice)
+            .map(Self::for_current_host)
+            .map_err(|_| JavaRequirementRefusal::InvalidVersion)
     }
 
     /// The version alone, as published metadata states it before download.

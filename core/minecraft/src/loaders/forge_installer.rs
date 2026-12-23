@@ -1306,8 +1306,14 @@ pub(crate) fn plan_authenticated_installer(
         (None, Some(profile)) => extract_legacy_version_info(profile)?,
         (None, None) => return Err(ForgeInstallerError::MissingVersionJson),
     };
-    let version_fragment =
+    let mut version_fragment =
         serde_json::from_slice::<LoaderProfileFragment>(&effective_version_json)?;
+    crate::launch::replace_libraries(
+        &mut version_fragment.libraries,
+        version_fragment.arguments.as_mut(),
+        &mut version_fragment.minecraft_arguments,
+        &default_environment(),
+    );
     let install_info = install_profile_json
         .as_deref()
         .map(serde_json::from_slice::<InstallProfileDeclarations>)

@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+mod replacements;
+pub(crate) use replacements::{bundled as bundled_library, replace_libraries};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionJson {
     pub id: String,
@@ -62,11 +65,25 @@ impl VersionJson {
 
     /// Derive the launch inputs from the original metadata. Any substituted
     /// artifact must also be present in the activated inventory on reopen.
-    pub fn apply_launch_defaults(&mut self, os: &str) -> Option<&LibraryArtifact> {
+    pub fn apply_launch_defaults(&mut self, env: &Environment) -> Vec<LibraryArtifact> {
         if self.asset_index.id.is_empty() {
             self.asset_index.id.clone_from(&self.assets);
         }
         self.java_version = effective_java_version_for(&self.id, &self.kind, &self.java_version);
+        let mut replaced = replace_libraries(
+            &mut self.libraries,
+            self.arguments.as_mut(),
+            &mut self.minecraft_arguments,
+            env,
+        );
+        if env.os_name != "osx" || env.os_arch != "arm64" {
+            replaced.extend(self.repair_snapshot(&env.os_name).cloned());
+        }
+        replaced
+    }
+
+    /// Replaces the one library that keeps a snapshot from starting on this system.
+    fn repair_snapshot(&mut self, os: &str) -> Option<&LibraryArtifact> {
         if self.kind != "snapshot" {
             return None;
         }
@@ -803,15 +820,6 @@ pub fn effective_java_version_for(
     raw_kind: &str,
     declared: &JavaVersion,
 ) -> JavaVersion {
-    // These two manifests request gamma but only ship x64 macOS LWJGL.
-    // Beta supplies the same Intel Java 17 without replacing native gamma.
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && matches!(version_id, "22w18a" | "22w19a")
-        && declared.component == JAVA_RUNTIME_GAMMA
-        && declared.major_version == 17
-    {
-        return java_version(JAVA_RUNTIME_BETA, 17);
-    }
     let inferred = || inferred_java_version_for(version_id, raw_kind);
     let declared_component = declared.component.trim();
     let component_major = java_major_for_component(declared_component);
@@ -828,6 +836,12 @@ pub fn effective_java_version_for(
     } else {
         declared_component.to_string()
     };
+    // Mojang has neither runtime for Apple silicon. Its Java 17 runs the same clients.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && matches!(component.as_str(), JAVA_RUNTIME_ALPHA | JAVA_RUNTIME_BETA)
+    {
+        return java_version(JAVA_RUNTIME_GAMMA, 17);
+    }
 
     JavaVersion {
         component,
@@ -968,7 +982,7 @@ pub(crate) fn resolve_version(mc_dir: &Path, version_id: &str) -> std::io::Resul
         .join(version_id)
         .join(format!("{version_id}.json"));
     let mut version: VersionJson = serde_json::from_slice(&std::fs::read(path)?)?;
-    version.apply_launch_defaults(crate::rules::current_os_name());
+    version.apply_launch_defaults(&crate::rules::default_environment());
     Ok(version)
 }
 
@@ -1137,18 +1151,18 @@ mod tests {
             }]
         }))
         .unwrap();
-        assert!(v.apply_launch_defaults("linux").is_none());
+        assert!(v.repair_snapshot("linux").is_none());
         let mut other = v.clone();
         other.id = "17w18a".into();
-        assert!(other.apply_launch_defaults("windows").is_none());
+        assert!(other.repair_snapshot("windows").is_none());
         other.id.clone_from(&v.id);
         let downloads = other.libraries[0].downloads.as_mut().unwrap();
         downloads.artifact.as_mut().unwrap().size += 1;
-        assert!(other.apply_launch_defaults("windows").is_none());
-        let jar = v.apply_launch_defaults("windows").unwrap();
+        assert!(other.repair_snapshot("windows").is_none());
+        let jar = v.repair_snapshot("windows").unwrap();
         assert_eq!(jar.sha1, "cb208278274bf12ebdb56c61bd7407e6f774d65a");
         assert_eq!(v.libraries[0].name, "net.java.dev.jna:jna:4.4.0");
-        assert!(v.apply_launch_defaults("windows").is_none());
+        assert!(v.repair_snapshot("windows").is_none());
     }
 
     #[test]
@@ -1183,17 +1197,17 @@ mod tests {
                 }]
             }))
             .unwrap();
-            assert!(v.apply_launch_defaults("windows").is_none());
+            assert!(v.repair_snapshot("windows").is_none());
             let mut other = v.clone();
             for neighbor in ["1.13-pre2", "1.13-pre6"] {
                 other.id = neighbor.into();
-                assert!(other.apply_launch_defaults("osx").is_none());
+                assert!(other.repair_snapshot("osx").is_none());
             }
             other.id.clone_from(&v.id);
             let jars = &mut other.libraries[0].downloads.as_mut().unwrap().classifiers;
             jars.get_mut("natives-macos").unwrap().sha1.clear();
-            assert!(other.apply_launch_defaults("osx").is_none());
-            let jar = v.apply_launch_defaults("osx").unwrap();
+            assert!(other.repair_snapshot("osx").is_none());
+            let jar = v.repair_snapshot("osx").unwrap();
             assert_eq!(jar.sha1, "87bbcaded8ba9821991bd096d43f55e6626f1e17");
             let env = Environment {
                 os_name: "osx".into(),
@@ -1210,7 +1224,7 @@ mod tests {
             let native = "glfw-3.3.9.bin.MACOS.zip";
             assert!(libs[0].is_native && libs[0].abs_path.ends_with(native));
             assert!(!libs[1].is_native && libs[1].abs_path.ends_with("bindings.jar"));
-            assert!(v.apply_launch_defaults("osx").is_none());
+            assert!(v.repair_snapshot("osx").is_none());
         }
     }
 
@@ -1345,15 +1359,21 @@ mod tests {
         }
         assert_eq!(java_component_for_major(17), Some(JAVA_RUNTIME_GAMMA));
         assert_eq!(java_component_for_major(25), Some(JAVA_RUNTIME_EPSILON));
-        let gamma = java_version(JAVA_RUNTIME_GAMMA, 17);
-        let intel = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-        for id in ["22w18a", "22w19a", "1.19-pre1"] {
-            let java = effective_java_version_for(id, "snapshot", &gamma);
+        let native = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (component, major) in [(JAVA_RUNTIME_ALPHA, 16), (JAVA_RUNTIME_BETA, 17)] {
+            let declared = java_version(component, major);
+            let expected = if native {
+                java_version(JAVA_RUNTIME_GAMMA, 17)
+            } else {
+                declared.clone()
+            };
             assert_eq!(
-                java.component == JAVA_RUNTIME_BETA,
-                intel && id != "1.19-pre1"
+                effective_java_version_for("1.17.1", "release", &declared),
+                expected
             );
         }
+        let inferred = effective_java_version_for("1.17", "release", &JavaVersion::default());
+        assert_eq!(inferred.major_version, if native { 17 } else { 16 });
     }
 
     #[test]

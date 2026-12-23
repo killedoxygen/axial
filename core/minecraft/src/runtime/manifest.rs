@@ -68,24 +68,13 @@ async fn fetch_bounded_runtime_bytes(
     Err(runtime_source_failure(component, kind, detail))
 }
 
-fn require_intel_support(component: &RuntimeId) -> Result<(), JavaRuntimeLookupError> {
-    use super::rosetta::{MachOArm64Compatibility, requires_rosetta};
-    if requires_rosetta(|| MachOArm64Compatibility::LacksArm64Slice) {
-        return Err(JavaRuntimeLookupError::RosettaRequired {
-            component: component.as_str().into(),
-        });
-    }
-    Ok(())
-}
-
 pub(super) async fn acquire_runtime_source(
     component: &super::model::RuntimeId,
     primary_platform: &str,
 ) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
     // Mojang's legacy runtime is older than the admitted Java 8 floor.
-    if component.as_str() == super::temurin::COMPONENT {
-        require_intel_support(component)?;
-        return super::temurin::acquire().await;
+    if component.as_str() == super::zulu::COMPONENT {
+        return super::zulu::acquire().await;
     }
     acquire_runtime_source_from_catalog(component, primary_platform, RUNTIME_MANIFEST_URL).await
 }
@@ -113,10 +102,7 @@ async fn acquire_runtime_source_from_catalog(
             error.to_string(),
         )
     })?;
-    let (platform, expected) = select_runtime_manifest(&catalog, component, primary_platform)?;
-    if platform == "mac-os" {
-        require_intel_support(component)?;
-    }
+    let (_, expected) = select_runtime_manifest(&catalog, component, primary_platform)?;
     acquire_runtime_source_from_descriptor(component.clone(), expected.clone()).await
 }
 
@@ -238,7 +224,7 @@ pub struct RuntimeSourceReceipt {
     manifest: ComponentManifest,
     /// File bytes of a digest-verified archive source; absent for sources
     /// whose files are fetched individually.
-    archive: Option<Arc<super::temurin::RuntimeArchive>>,
+    archive: Option<Arc<super::zulu::RuntimeArchive>>,
 }
 
 impl RuntimeSourceReceipt {
@@ -247,7 +233,7 @@ impl RuntimeSourceReceipt {
         expected: RuntimeDownloadManifest,
         bytes: Vec<u8>,
         manifest: ComponentManifest,
-        archive: Arc<super::temurin::RuntimeArchive>,
+        archive: Arc<super::zulu::RuntimeArchive>,
     ) -> Self {
         Self {
             component,
@@ -258,7 +244,7 @@ impl RuntimeSourceReceipt {
         }
     }
 
-    pub(super) fn archive(&self) -> Option<&Arc<super::temurin::RuntimeArchive>> {
+    pub(super) fn archive(&self) -> Option<&Arc<super::zulu::RuntimeArchive>> {
         self.archive.as_ref()
     }
 

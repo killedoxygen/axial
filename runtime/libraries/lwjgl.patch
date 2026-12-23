@@ -1,0 +1,263 @@
+diff --git a/src/native/macosx/context.h b/src/native/macosx/context.h
+index 2753d3e5..ba4b55a1 100644
+--- a/src/native/macosx/context.h
++++ b/src/native/macosx/context.h
+@@ -156,5 +156,14 @@ typedef struct {
+ - (BOOL)canBecomeKeyWindow;
+ @end
+ 
++// AppKit refuses these calls from any other thread
++static inline void onMainThread(dispatch_block_t work) {
++	if ([NSThread isMainThread]) {
++		work();
++	} else {
++		dispatch_sync(dispatch_get_main_queue(), work);
++	}
++}
++
+ NSOpenGLPixelFormat *choosePixelFormat(JNIEnv *env, jobject pixel_format, bool gl32, bool use_display_bpp, bool support_window, bool support_pbuffer, bool double_buffered);
+ #endif
+diff --git a/src/native/macosx/context.m b/src/native/macosx/context.m
+index 1bc8c359..a55b4aec 100644
+--- a/src/native/macosx/context.m
++++ b/src/native/macosx/context.m
+@@ -102,9 +102,9 @@ void extgl_Close(void)
+ 			else if(CFStringCompare(pixEnc, CFSTR(IO8BitIndexedPixels), kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+ 				bpp = 8;
+ 			else
+-				bpp = CGDisplayBitsPerPixel(kCGDirectMainDisplay);
++				bpp = 32;
+ 		} else {
+-			bpp = CGDisplayBitsPerPixel(kCGDirectMainDisplay);
++			bpp = 32;
+ 		}
+ 	}
+ 	else
+diff --git a/src/native/macosx/macosx_al.c b/src/native/macosx/macosx_al.c
+index d143ab38..c6fdae04 100644
+--- a/src/native/macosx/macosx_al.c
++++ b/src/native/macosx/macosx_al.c
+@@ -33,7 +33,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <mach-o/dyld.h>
++#include <dlfcn.h>
++#include <limits.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <CoreFoundation/CoreFoundation.h>
+@@ -49,22 +50,13 @@
+  * @version $Revision$
+  */
+ 
+-static const struct mach_header* handleOAL = NULL;
++static void *handleOAL = NULL;
+ static CFBundleRef openal_bundle = NULL;
+ 
+ void *extal_NativeGetFunctionPointer(const char *function) {
+ 	void *address = NULL;
+ 	if (handleOAL != NULL) {
+-		char *mac_symbol_name = (char *)malloc((strlen(function) + 2)*sizeof(char));
+-		if (mac_symbol_name == NULL)
+-			return NULL;
+-		mac_symbol_name[0] = '_';
+-		strcpy(&(mac_symbol_name[1]), function);
+-		NSSymbol symbol = NSLookupSymbolInImage(handleOAL, mac_symbol_name, NSLOOKUPSYMBOLINIMAGE_OPTION_RETURN_ON_ERROR);
+-		free(mac_symbol_name);
+-		if (symbol != NULL) {
+-			address = NSAddressOfSymbol(symbol);
+-		}
++		address = dlsym(handleOAL, function);
+ 	} else if (openal_bundle != NULL) {
+ 		CFStringRef cf_function = CFStringCreateWithCString(NULL, function, kCFStringEncodingUTF8);
+ 		address = CFBundleGetFunctionPointerForName(openal_bundle, cf_function);
+@@ -89,10 +81,21 @@ static CFBundleRef tryLoadFramework(JNIEnv *env) {
+ 	return openal_bundle;
+ }
+ 
++static void *openLibrary(const char *path) {
++	char other[PATH_MAX];
++	const char *name = strrchr(path, '/');
++	void *library = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
++	if (library != NULL || name == NULL)
++		return library;
++	// OpenAL Soft keeps its own file name in the archives that carry it.
++	int length = snprintf(other, sizeof(other), "%.*s/libopenal.dylib", (int)(name - path), path);
++	return length < (int)sizeof(other) ? dlopen(other, RTLD_LAZY | RTLD_LOCAL) : NULL;
++}
++
+ void extal_LoadLibrary(JNIEnv *env, jstring path) {
+ 	const char *path_str = (*env)->GetStringUTFChars(env, path, NULL);
+ 	printfDebugJava(env, "Testing '%s'", path_str);
+-	handleOAL = NSAddImage(path_str, NSADDIMAGE_OPTION_RETURN_ON_ERROR);
++	handleOAL = openLibrary(path_str);
+ 	if (handleOAL != NULL) {
+ 		printfDebugJava(env, "Found OpenAL at '%s'", path_str);
+ 	} else {
+diff --git a/src/native/macosx/macosx_cl.c b/src/native/macosx/macosx_cl.c
+index aeca29f8..2fc26b5f 100644
+--- a/src/native/macosx/macosx_cl.c
++++ b/src/native/macosx/macosx_cl.c
+@@ -33,7 +33,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include <mach-o/dyld.h>
++#include <dlfcn.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <CoreFoundation/CoreFoundation.h>
+@@ -43,22 +43,13 @@
+ /**
+  * OpenCL library management
+  */
+-static const struct mach_header* handleOCL = NULL;
++static void *handleOCL = NULL;
+ static CFBundleRef opencl_bundle = NULL;
+ 
+ void *extcl_NativeGetFunctionPointer(const char *function) {
+ 	void *address = NULL;
+ 	if (handleOCL != NULL) {
+-		char *mac_symbol_name = (char *)malloc((strlen(function) + 2)*sizeof(char));
+-		if (mac_symbol_name == NULL)
+-			return NULL;
+-		mac_symbol_name[0] = '_';
+-		strcpy(&(mac_symbol_name[1]), function);
+-		NSSymbol symbol = NSLookupSymbolInImage(handleOCL, mac_symbol_name, NSLOOKUPSYMBOLINIMAGE_OPTION_RETURN_ON_ERROR);
+-		free(mac_symbol_name);
+-		if (symbol != NULL) {
+-			address = NSAddressOfSymbol(symbol);
+-		}
++		address = dlsym(handleOCL, function);
+ 	} else if (opencl_bundle != NULL) {
+ 		CFStringRef cf_function = CFStringCreateWithCString(NULL, function, kCFStringEncodingUTF8);
+ 		address = CFBundleGetFunctionPointerForName(opencl_bundle, cf_function);
+@@ -86,7 +77,7 @@ static CFBundleRef tryLoadFramework(JNIEnv *env) {
+ void extcl_LoadLibrary(JNIEnv *env, jstring path) {
+ 	const char *path_str = (*env)->GetStringUTFChars(env, path, NULL);
+ 	printfDebugJava(env, "Testing '%s'", path_str);
+-	handleOCL = NSAddImage(path_str, NSADDIMAGE_OPTION_RETURN_ON_ERROR);
++	handleOCL = dlopen(path_str, RTLD_LAZY | RTLD_LOCAL);
+ 	if (handleOCL != NULL) {
+ 		printfDebugJava(env, "Found OpenCL at '%s'", path_str);
+ 	} else {
+diff --git a/src/native/macosx/org_lwjgl_opengl_Display.m b/src/native/macosx/org_lwjgl_opengl_Display.m
+index 35d0afd6..b7ca62b0 100644
+--- a/src/native/macosx/org_lwjgl_opengl_Display.m
++++ b/src/native/macosx/org_lwjgl_opengl_Display.m
+@@ -78,8 +78,7 @@ + (void) createWindow {
+ 	[window_info->view setParent:window_info];
+ 	
+ 	if (window_info->enableHighDPI) {
+-		// call method using runtime selector as its a 10.7+ api and allows compiling on older SDK's
+-		[window_info->view performSelector:NSSelectorFromString(@"setWantsBestResolutionOpenGLSurface:") withObject:YES];
++		[window_info->view setWantsBestResolutionOpenGLSurface:YES];
+ 	}
+ 	
+ 	// set nsapp delegate for catching app quit events
+@@ -593,8 +592,10 @@ JNIEXPORT jboolean JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nIsFocused(JNIEnv
+ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nResizeWindow(JNIEnv *env, jobject this, jobject window_handle, jint x, jint y, jint width, jint height) {
+ 	MacOSXWindowInfo *window_info = (MacOSXWindowInfo *)(*env)->GetDirectBufferAddress(env, window_handle);
+ 	window_info->display_rect = NSMakeRect(x, y, width, height);
+-	[window_info->window setFrame:window_info->display_rect display:false];
+-	[window_info->view update];
++	onMainThread(^{
++		[window_info->window setFrame:window_info->display_rect display:false];
++		[window_info->view update];
++	});
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nWasResized(JNIEnv *env, jobject this, jobject window_handle) {
+@@ -618,6 +619,7 @@ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nGetHeight(JNIEnv *en
+ 
+ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nSetResizable(JNIEnv *env, jobject this, jobject window_handle, jboolean resizable) {
+ 	MacOSXWindowInfo *window_info = (MacOSXWindowInfo *)(*env)->GetDirectBufferAddress(env, window_handle);
++	onMainThread(^{
+ 	NSUInteger style_mask = [window_info->window styleMask];
+ 	if (resizable == true) {
+ 		style_mask |= NSResizableWindowMask;
+@@ -643,6 +645,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nSetResizable(JNIEnv
+ 			[window_info->window setCollectionBehavior:NSWindowCollectionBehaviorDefault];
+ 		}
+ 	}
++	});
+ }
+ 
+ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_MacOSXDisplay_nGetX(JNIEnv *env, jobject this, jobject window_handle) {
+diff --git a/src/native/macosx/org_lwjgl_opengl_MacOSXCanvasPeerInfo.m b/src/native/macosx/org_lwjgl_opengl_MacOSXCanvasPeerInfo.m
+index 203e1cc0..7e12b3ad 100644
+--- a/src/native/macosx/org_lwjgl_opengl_MacOSXCanvasPeerInfo.m
++++ b/src/native/macosx/org_lwjgl_opengl_MacOSXCanvasPeerInfo.m
+@@ -80,8 +80,9 @@
+ 			peer_info->glLayer->window_info = peer_info->window_info;
+ 			peer_info->glLayer->autoResizable = autoResizable;
+ 
+-			/* we set bounds as requested w/ frame function */
+-                        peer_info->glLayer.frame = CGRectMake(x, y, surface->dsi->bounds.width, surface->dsi->bounds.height);
++			peer_info->glLayer->canvasBounds = (JAWT_Rectangle)surface->dsi->bounds;
++			// Java 8 and later place the parent layer on the canvas already, so fill that one
++			peer_info->glLayer.frame = CGRectMake(autoResizable ? 0 : x, autoResizable ? 0 : y, surface->dsi->bounds.width, surface->dsi->bounds.height);
+ 			
+ 			[peer_info->glLayer performSelectorOnMainThread:@selector(createWindow:) withObject:peer_info->pixel_format waitUntilDone:YES];
+ 			
+@@ -328,11 +329,16 @@ - (void)releaseCGLContext:(CGLContextObj)glContext {
+ }
+ 
+ - (CGLPixelFormatObj)copyCGLPixelFormatForDisplayMask:(uint32_t)mask {
+-	return CGLGetPixelFormat([window_info->context CGLContextObj]);
++	// the window may have ten bits per color, which a layer shows with red and blue swapped
++	CGLPixelFormatAttribute attribs[] = { kCGLPFAAccelerated, kCGLPFAColorSize, 24, kCGLPFAAlphaSize, 8, kCGLPFADisplayMask, mask, 0 };
++	CGLPixelFormatObj format = NULL;
++	GLint count;
++	CGLChoosePixelFormat(attribs, &format, &count);
++	return format;
+ }
+ 
+ - (void)releaseCGLPixelFormat:(CGLPixelFormatObj)pixelFormat {
+-	
++	CGLReleasePixelFormat(pixelFormat);
+ }
+ 
+ @end
+\ No newline at end of file
+diff --git a/src/native/macosx/org_lwjgl_opengl_MacOSXContextImplementation.m b/src/native/macosx/org_lwjgl_opengl_MacOSXContextImplementation.m
+index 20cd7a5d..b10c3c37 100644
+--- a/src/native/macosx/org_lwjgl_opengl_MacOSXContextImplementation.m
++++ b/src/native/macosx/org_lwjgl_opengl_MacOSXContextImplementation.m
+@@ -132,7 +132,7 @@
+   (JNIEnv *env, jclass clazz, jobject context_handle) {
+ 	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+ 	MacOSXContext *context_info = (MacOSXContext *)(*env)->GetDirectBufferAddress(env, context_handle);
+-	[context_info->context update];
++	onMainThread(^{ [context_info->context update]; });
+ 	[pool release];
+ }
+ 
+@@ -140,7 +140,7 @@
+ (JNIEnv *env, jclass clazz, jobject context_handle) {
+ 	NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+ 	MacOSXContext *context_info = (MacOSXContext *)(*env)->GetDirectBufferAddress(env, context_handle);
+-	[context_info->context clearDrawable];
++	onMainThread(^{ [context_info->context clearDrawable]; });
+ 	[pool release];
+ }
+ 
+@@ -163,7 +163,7 @@
+ 			peer_info->glLayer->setViewport = YES;
+ 		}
+ 		
+-		[context_info->context setView: peer_info->window_info->view];
++		onMainThread(^{ [context_info->context setView: peer_info->window_info->view]; });
+ 	}
+ 	else {
+ 		[context_info->context setPixelBuffer:peer_info->pbuffer cubeMapFace:0 mipMapLevel:0 currentVirtualScreen:0];
+@@ -224,7 +224,7 @@
+         [context_info->context retain];
+ 	}
+ 	
+-	[context_info->context clearDrawable];
++	onMainThread(^{ [context_info->context clearDrawable]; });
+ 	
+ 	if (context_info->peer_info->isWindowed) {
+         [context_info->peer_info->window_info->view setOpenGLContext:nil];

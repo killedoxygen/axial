@@ -10,7 +10,6 @@ use super::model::{
     JavaRuntimeInfo, JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, RuntimeInstallState,
     RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
 };
-use super::rosetta::binary_requires_rosetta;
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
@@ -398,14 +397,6 @@ fn inspect_axial_cached_runtime(
         RuntimeInstallState::Broken
     };
     let java_exe = authority.java_executable_path();
-    authority
-        .validate_projection()
-        .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    if state == RuntimeInstallState::Ready && binary_requires_rosetta(&java_exe) {
-        return Err(JavaRuntimeLookupError::RosettaRequired {
-            component: component.to_string(),
-        });
-    }
     authority
         .validate_projection()
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;

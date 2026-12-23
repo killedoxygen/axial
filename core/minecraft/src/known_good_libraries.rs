@@ -1011,7 +1011,7 @@ pub(crate) fn seal_vanilla_exact_library_declarations(
 ) -> Result<AuthenticatedVanillaLibraryDeclarationSource, SealedLibraryDeclarationError> {
     let mut authenticated = serde_json::from_slice::<VersionJson>(source.bytes())
         .map_err(|_| SealedLibraryDeclarationError::AncestorMismatch)?;
-    authenticated.apply_launch_defaults(&environment.os_name);
+    authenticated.apply_launch_defaults(environment);
     if authenticated != *resolved {
         return Err(SealedLibraryDeclarationError::AncestorMismatch);
     }

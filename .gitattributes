@@ -1,2 +1,4 @@
 # Byte-checked manifests, hashes and generated files must match on every platform.
 * text=auto eol=lf
+# A patch matches the line endings of the files it changes.
+*.patch -text

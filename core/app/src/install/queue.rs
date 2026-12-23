@@ -161,8 +161,6 @@ pub enum InstallError {
     Closed,
     #[error("Installation resolution was cancelled.")]
     Cancelled,
-    #[error("This version needs Rosetta 2. After installing it, click Retry.")]
-    RosettaRequired,
     #[error("No Java runtime for this version is published for this computer.")]
     RuntimeUnavailable,
     #[error("Loader preparation failed before installation could finish.")]
@@ -184,7 +182,6 @@ trait InstallFailureCause {
 impl InstallFailureCause for DownloadError {
     fn cause(&self) -> InstallError {
         match self {
-            DownloadError::RuntimeRosettaRequired { .. } => InstallError::RosettaRequired,
             DownloadError::RuntimeUnavailableForPlatform { .. } => InstallError::RuntimeUnavailable,
             DownloadError::Cancelled => InstallError::Cancelled,
             _ if self.file_failure_class()
@@ -3652,7 +3649,6 @@ fn download_failure_diagnostic(error: &DownloadError) -> DownloadFailureDiagnost
             DownloadError::PrepareRuntime(_) => "prepare_runtime",
             DownloadError::RuntimeSource(_) => "runtime_source",
             DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
-            DownloadError::RuntimeRosettaRequired { .. } => "runtime_rosetta_required",
             DownloadError::Integrity(_) => "integrity",
             DownloadError::PublicationIndeterminate(_) => "publication_indeterminate",
             DownloadError::LibraryPlan(_) => "library_plan",
@@ -3961,10 +3957,6 @@ fn content_failure(error: &MutationError) -> InstallError {
 }
 
 fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureViewModel {
-    let (state_id, title) = match error {
-        InstallError::RosettaRequired => ("rosetta_required", "Rosetta 2 required"),
-        _ => ("failed", "Installation failed"),
-    };
     let disabled_reason = match error {
         InstallError::ContentRequired | InstallError::ContentIncompatible => {
             Some("Change the instance's content first.".into())
@@ -3975,8 +3967,8 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
         _ => None,
     };
     InstallFailureViewModel {
-        state_id: state_id.into(),
-        title: title.into(),
+        state_id: "failed".into(),
+        title: "Installation failed".into(),
         tone: Tone::Err,
         summary: error.to_string(),
         detail,
@@ -4117,13 +4109,6 @@ pub(crate) mod tests {
     fn settled_failures_keep_the_safe_platform_cause_and_truthful_retry() {
         for (error, expected, retry) in [
             (
-                DownloadError::RuntimeRosettaRequired {
-                    component: "jre-legacy".into(),
-                },
-                InstallError::RosettaRequired,
-                true,
-            ),
-            (
                 DownloadError::RuntimeUnavailableForPlatform {
                     component: "jre-legacy".into(),
                     platform: "linux-i386".into(),
@@ -4147,16 +4132,9 @@ pub(crate) mod tests {
             let view = serde_json::to_value(failure_view(cause, None)).unwrap();
             let summary = view["summary"].as_str().unwrap();
             assert_eq!(summary, expected.to_string());
-            assert_eq!(
-                view["state_id"] == "rosetta_required",
-                expected == InstallError::RosettaRequired
-            );
             assert!(!summary.contains("/private"), "{summary}");
             assert_eq!(view["retry_action"]["enabled"], retry, "{summary}");
         }
-        let guidance = InstallError::RosettaRequired.to_string();
-        assert!(guidance.contains("Rosetta 2"));
-        assert!(!guidance.contains("connection"));
     }
     use crate::library::LibraryOpenOutcome;
 

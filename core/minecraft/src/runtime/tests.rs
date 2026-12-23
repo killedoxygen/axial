@@ -1,24 +1,24 @@
 use super::file_download::component_manifest_link_target_path;
 use super::{
     ComponentManifest, ComponentManifestDownload, ComponentManifestDownloads,
-    ComponentManifestFile, JavaRuntimeLookupError, MachOArm64Compatibility, ManagedRuntimeCache,
-    ManagedRuntimeComponent, ManagedRuntimeRebuildError, RuntimeDownloadActual,
-    RuntimeDownloadEvidence, RuntimeDownloadIntegrityError, RuntimeDownloadManifest,
-    RuntimeEnsureEvent, RuntimeId, RuntimeManifest, RuntimeMaterializationCancellation,
-    RuntimeSourceFailure, RuntimeSourceFailureKind, RuntimeSourceReceipt,
-    acquire_runtime_source_for_test, authenticated_runtime_source_from_manifest_for_test,
+    ComponentManifestFile, JavaRuntimeLookupError, ManagedRuntimeCache, ManagedRuntimeComponent,
+    ManagedRuntimeRebuildError, RuntimeDownloadActual, RuntimeDownloadEvidence,
+    RuntimeDownloadIntegrityError, RuntimeDownloadManifest, RuntimeEnsureEvent, RuntimeId,
+    RuntimeManifest, RuntimeMaterializationCancellation, RuntimeSourceFailure,
+    RuntimeSourceFailureKind, RuntimeSourceReceipt, acquire_runtime_source_for_test,
+    authenticated_runtime_source_from_manifest_for_test,
     block_runtime_before_publication_claim_for_test, block_runtime_decompression_for_test,
     block_runtime_publication_for_test, component_manifest_destination,
     component_manifest_proof_bytes, discard_staged_managed_runtime,
     fetch_runtime_manifest_bytes_for_test, install_runtime_manifest_file,
     install_runtime_manifest_files, java_executable, java_executable_for_os,
-    materialize_missing_runtime_source, parse_mach_o_arm64_compatibility,
-    publish_staged_managed_runtime, publish_staged_managed_runtime_and_finalize,
+    materialize_missing_runtime_source, publish_staged_managed_runtime,
+    publish_staged_managed_runtime_and_finalize,
     publish_staged_managed_runtime_with_displacement_failure_for_test,
     publish_staged_managed_runtime_with_finalization_failure_for_test,
     publish_staged_managed_runtime_with_promotion_failure_for_test,
     publish_staged_managed_runtime_with_restoration_failure_for_test,
-    publish_staged_managed_runtime_with_rotation_failure_for_test, rosetta_required,
+    publish_staged_managed_runtime_with_rotation_failure_for_test,
     runtime_file_download_concurrency_for, runtime_materialization_control, runtime_os_arch_for,
     runtime_publication_lock_available_for_test, runtime_windows_verbatim_path_string,
     select_runtime_manifest, stage_managed_runtime, stage_managed_runtime_until_cancelled,
@@ -2429,16 +2429,20 @@ fn runtime_manifest_selection_prefers_native_then_fallback_platform() {
     };
     let none = serde_json::json!([]);
     for (native, fallback, expected) in [
-        (entry("mac-os-arm64"), entry("mac-os"), Some("mac-os-arm64")),
-        (none.clone(), entry("mac-os"), Some("mac-os")),
+        (
+            entry("windows-arm64"),
+            entry("windows-x64"),
+            Some("windows-arm64"),
+        ),
+        (none.clone(), entry("windows-x64"), Some("windows-x64")),
         (none.clone(), none.clone(), None),
     ] {
         let manifest = runtime_manifest_fixture(serde_json::json!({
-            "mac-os-arm64": { "jre-legacy": native },
-            "mac-os": { "jre-legacy": fallback },
+            "windows-arm64": { "jre-legacy": native },
+            "windows-x64": { "jre-legacy": fallback },
         }));
         let selected =
-            select_runtime_manifest(&manifest, &RuntimeId::from("jre-legacy"), "mac-os-arm64");
+            select_runtime_manifest(&manifest, &RuntimeId::from("jre-legacy"), "windows-arm64");
         match (selected, expected) {
             (Ok((selected, descriptor)), Some(platform)) => {
                 assert_eq!(selected, platform);
@@ -2450,99 +2454,11 @@ fn runtime_manifest_selection_prefers_native_then_fallback_platform() {
             (Err(error), None) => assert!(matches!(
                 error,
                 JavaRuntimeLookupError::UnsupportedPlatform { component, platform }
-                    if component == "jre-legacy" && platform == "mac-os-arm64"
+                    if component == "jre-legacy" && platform == "windows-arm64"
             )),
             (selected, expected) => panic!("{expected:?}: {selected:?}"),
         }
     }
-}
-
-#[test]
-fn mach_o_sniff_classifies_arm64_compatibility() {
-    let thin = |cpu: u32| {
-        let mut bytes = Vec::new();
-        bytes.extend(0xfeed_facfu32.to_le_bytes());
-        bytes.extend(cpu.to_le_bytes());
-        bytes.extend([0u8; 24]);
-        bytes
-    };
-    let fat = |magic: u32, arches: &[&[u8]]| {
-        let mut bytes = Vec::new();
-        bytes.extend(magic.to_be_bytes());
-        bytes.extend(u32::try_from(arches.len()).unwrap().to_be_bytes());
-        for arch in arches {
-            bytes.extend_from_slice(arch);
-        }
-        bytes
-    };
-    for (case, bytes, expected) in [
-        (
-            "thin arm64",
-            thin(0x0100_000c),
-            MachOArm64Compatibility::HasArm64Slice,
-        ),
-        (
-            "thin x86_64",
-            thin(0x0100_0007),
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        (
-            "fat with arm64",
-            fat(
-                0xcafe_babe,
-                &[&fat_arch32_be(0x0100_0007), &fat_arch32_be(0x0100_000c)],
-            ),
-            MachOArm64Compatibility::HasArm64Slice,
-        ),
-        (
-            "fat without arm64",
-            fat(0xcafe_babe, &[&fat_arch32_be(0x0100_0007)]),
-            MachOArm64Compatibility::LacksArm64Slice,
-        ),
-        (
-            "fat64 with arm64",
-            fat(
-                0xcafe_babf,
-                &[&fat_arch64_be(0x0100_0007), &fat_arch64_be(0x0100_000c)],
-            ),
-            MachOArm64Compatibility::HasArm64Slice,
-        ),
-        (
-            "garbage",
-            b"not a mach-o".to_vec(),
-            MachOArm64Compatibility::UnknownCompatible,
-        ),
-    ] {
-        assert_eq!(parse_mach_o_arm64_compatibility(&bytes), expected, "{case}");
-    }
-}
-
-#[test]
-fn rosetta_is_required_only_for_intel_binaries_on_untranslated_apple_silicon() {
-    use MachOArm64Compatibility::{HasArm64Slice, LacksArm64Slice, UnknownCompatible};
-    for (os, arch, present, binary, required) in [
-        ("macos", "aarch64", false, LacksArm64Slice, true),
-        ("macos", "aarch64", true, LacksArm64Slice, false),
-        ("macos", "aarch64", false, HasArm64Slice, false),
-        ("macos", "aarch64", false, UnknownCompatible, false),
-        ("macos", "x86_64", false, LacksArm64Slice, false),
-        ("linux", "aarch64", false, LacksArm64Slice, false),
-        ("windows", "aarch64", false, LacksArm64Slice, false),
-    ] {
-        assert_eq!(rosetta_required(os, arch, || present, || binary), required);
-    }
-}
-
-fn fat_arch32_be(cputype: u32) -> [u8; 20] {
-    let mut arch = [0u8; 20];
-    arch[0..4].copy_from_slice(&cputype.to_be_bytes());
-    arch
-}
-
-fn fat_arch64_be(cputype: u32) -> [u8; 32] {
-    let mut arch = [0u8; 32];
-    arch[0..4].copy_from_slice(&cputype.to_be_bytes());
-    arch
 }
 
 #[tokio::test]
@@ -2571,10 +2487,10 @@ async fn fallback_selected_runtime_install_is_ready_with_manifest_proof() {
         serde_json::to_vec(&component_manifest).expect("component manifest json");
     let component_manifest_url = serve_body(&component_manifest_bytes).await;
     let manifest = runtime_manifest_fixture(serde_json::json!({
-        "mac-os-arm64": {
+        "windows-arm64": {
             "jre-legacy": []
         },
-        "mac-os": {
+        "windows-x64": {
             "jre-legacy": [
                 { "manifest": {
                     "url": component_manifest_url,
@@ -2584,7 +2500,7 @@ async fn fallback_selected_runtime_install_is_ready_with_manifest_proof() {
             ]
         }
     }));
-    let (_, descriptor) = select_runtime_manifest(&manifest, &component, "mac-os-arm64")
+    let (_, descriptor) = select_runtime_manifest(&manifest, &component, "windows-arm64")
         .expect("fallback manifest descriptor");
     let receipt = acquire_runtime_source_for_test(component.clone(), descriptor.clone())
         .await
@@ -3611,15 +3527,15 @@ async fn serve_bodies(body: &[u8], count: usize) -> Server {
 }
 
 #[tokio::test]
-#[ignore = "downloads the real Temurin 8 JRE from Adoptium"]
-async fn real_temurin_java8_source_publishes_a_verified_legacy_runtime() {
+#[ignore = "downloads the real Zulu 8 JRE from Azul"]
+async fn real_zulu_source_publishes_a_verified_legacy_runtime() {
     let java_version = JavaVersion {
         component: "jre-legacy".into(),
         major_version: 8,
     };
-    let source = super::temurin::acquire()
+    let source = super::zulu::acquire()
         .await
-        .expect("authenticated Temurin 8 source");
+        .expect("authenticated Zulu 8 source");
     assert!(source.archive().is_some());
     let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
     let (_cancel, mut control) = runtime_materialization_control();
@@ -3631,7 +3547,7 @@ async fn real_temurin_java8_source_publishes_a_verified_legacy_runtime() {
         &mut control,
     )
     .await
-    .expect("published Temurin runtime")
+    .expect("published Zulu runtime")
     .expect("publication receipt");
     let component = RuntimeId::from("jre-legacy".to_string());
     assert!(receipt.revalidate(&cache, &component).await.unwrap());

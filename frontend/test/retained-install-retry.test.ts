@@ -27,7 +27,7 @@ function nodes(value: unknown): Node[] {
   const node = value as Node;
   if (
     typeof node.type === 'function' &&
-    ['Row', 'FailureRow', 'InstallRecovery', 'Lead', 'Target'].includes(node.type.name)
+    ['Row', 'FailureRow', 'RetryInstall', 'Lead', 'Target'].includes(node.type.name)
   )
     return nodes(node.type(node.props));
   return [node, ...nodes(node.props.children)];
@@ -138,14 +138,6 @@ function harness() {
     'ui/Face': { Face: 'Face' },
     'ui/motion': { glideThumb() {}, settleWidth() {} },
   });
-  const commands: string[] = [];
-  const native = loadSource(
-    'platform/native.ts',
-    {},
-    {
-      window: { __TAURI__: { core: { invoke: async (name: string) => commands.push(name) } } },
-    },
-  );
   const view = loadSource<typeof import('../src/install/DownloadsView')>('install/DownloadsView.tsx', {
     'preact/jsx-runtime': jsx,
     'ui/Atoms': atoms,
@@ -160,18 +152,14 @@ function harness() {
     'install/queue': machine,
     'install/DownloadFailureNotice': loadSource('install/DownloadFailureNotice.tsx', {
       'preact/jsx-runtime': jsx,
-      'preact/hooks': { useState: () => [undefined, () => {}], useEffect() {} },
       'ui/Atoms': atoms,
       'install/queue': machine,
-      'ui/Modal': { Modal: 'Modal', ModalContent: 'ModalContent', ModalTitle: 'ModalTitle' },
-      'platform/native': native,
     }),
     'instances/state': store,
   });
   return {
     machine,
     notices,
-    commands,
     calls,
     errors,
     store,
@@ -372,7 +360,7 @@ for (const delivery of ['response', 'reconciliation'] as const) {
   });
 }
 
-test('Rosetta setup is explicit and retry and removal keep their exact items', async () => {
+test('Retry and removal keep their exact items', async () => {
   const h = harness();
   const failed = queue(null);
   failed.failures = [
@@ -396,15 +384,7 @@ test('Rosetta setup is explicit and retry and removal keep their exact items', a
   ];
   await h.load(failed);
   assert.equal(h.retryButton(), undefined);
-  assert.ok(!h.view().some((node) => node.props.children === 'Set up Rosetta…'));
-  failed.failures[0].failure_view_model.state_id = 'rosetta_required';
-  await h.load({ ...failed, revision: 2 });
   const failureView = h.view();
-  const setup = failureView.find((node) => node.props.children === 'Set up Rosetta…');
-  assert.ok(setup);
-  assert.deepEqual(h.commands, []);
-  await (setup.props.onClick as () => Promise<void>)();
-  assert.deepEqual(h.commands, ['open_rosetta_installer']);
   assert.ok(!h.calls.some((call) => call.method === 'POST'));
   const notice = failureView.find(
     (node) => node.props.children === 'Retry' && typeof node.props.onClick === 'function',

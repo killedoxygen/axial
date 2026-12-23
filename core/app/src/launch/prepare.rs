@@ -451,7 +451,7 @@ pub(super) mod tests {
         let java = root.path().join("java");
         std::fs::write(&java, format!(
             "#!/bin/sh\nprintf 'java.version = {java_version}\\nos.arch = {}\\njava.vendor = Eclipse Adoptium\\n' >&2\n",
-            if legacy && cfg!(target_os = "macos") { "x86_64" } else { std::env::consts::ARCH },
+            std::env::consts::ARCH,
         )).unwrap();
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
         let runtime = axial_minecraft::probe_java(&java, None, std::future::pending())

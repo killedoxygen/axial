@@ -266,7 +266,7 @@ function detailHarness(inst: EnrichedInstance) {
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
       'launch/controller': { warmGame: () => undefined },
       'install/queue': {},
-      'install/DownloadFailureNotice': { InstallRecovery: 'InstallRecovery' },
+      'install/DownloadFailureNotice': { RetryInstall: 'RetryInstall' },
       'app/toast': { errMessage: (error: Error) => error.message },
       'ui/format': { fmtRelative: () => 'Never' },
       'install/status': h,
@@ -389,7 +389,7 @@ test('the real instance header follows installation and backend readiness instea
   const failedPage = h.render();
   assert.ok(!failedPage.some((node) => node.type === 'LaunchSplitButton'));
   assert.equal(
-    failedPage.find((node) => node.type === 'InstallRecovery')?.props.failure,
+    failedPage.find((node) => node.type === 'RetryInstall')?.props.failure,
     h.downloads.downloadFailures.value[0],
   );
   assert.equal(

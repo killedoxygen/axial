@@ -13,8 +13,7 @@ mod layout;
 mod manifest;
 mod model;
 mod probe;
-mod rosetta;
-mod temurin;
+mod zulu;
 
 pub use discovery::{
     ManagedRuntimeMarkerState, is_known_runtime_component, list_java_runtimes,
@@ -168,8 +167,6 @@ use manifest::{
     fetch_runtime_manifest_bytes_for_test, select_runtime_manifest,
     validate_runtime_file_source_urls_for_test,
 };
-#[cfg(test)]
-use rosetta::{MachOArm64Compatibility, parse_mach_o_arm64_compatibility, rosetta_required};
 
 #[cfg(test)]
 mod tests;

@@ -1,14 +1,16 @@
-//! Eclipse Temurin 8 JRE as the managed `jre-legacy` source.
+//! Azul Zulu 8, the managed Java 8 on every platform.
 //!
 //! Mojang's legacy runtime predates the Java 8 update the launcher requires
-//! (8u312), so every Java 8 game and loader processor would be provisioned a
-//! runtime that admission then refuses. This source takes the latest Temurin 8
-//! JRE from Adoptium's metadata, admits the archive only when its size and
-//! SHA-256 match that metadata, and expands it in memory within the managed
-//! runtime tree bounds. The result is an ordinary component manifest: files
-//! are published, verified and later reverified exactly like Mojang's.
+//! (8u312) and has no build for Apple silicon. Azul publishes one release for
+//! every supported host. On Apple silicon its compiler also survives native
+//! methods whose arguments spill to the stack, which stop the one in Corretto 8.
 //!
-//! Process scratch is reserved before each fetch and before every expansion
+//! The archive is admitted by its pinned size and SHA-256 and expanded in
+//! memory within the managed runtime tree bounds. The result is an ordinary
+//! component manifest: files are published, verified and later reverified
+//! exactly like Mojang's.
+//!
+//! Process scratch is reserved before the fetch and before every expansion
 //! allocation, and the digest and expansion run under a physical work
 //! admission. The expanded bytes keep their reservation for the lifetime of
 //! the archive that holds them.
@@ -24,17 +26,12 @@ use axial_resource::{
     PhysicalIoClass, PhysicalScratchPermit, PhysicalWorkOwner, PhysicalWorkRequest,
     process_physical_work,
 };
-use serde::Deserialize;
 use sha1::Digest as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::sync::Arc;
 
 pub(crate) const COMPONENT: &str = "jre-legacy";
-const API: &str = "https://api.adoptium.net/v3/assets/latest/8/hotspot";
-const ARCHIVE_PREFIX: &str = "https://github.com/adoptium/temurin8-binaries/releases/download/";
-const MAX_METADATA_BYTES: u64 = 512 << 10;
-const MAX_ARCHIVE_BYTES: u64 = 128 << 20;
 const MAX_EXPANDED_BYTES: u64 = 512 << 20;
 const MAX_ENTRIES: usize = 4096;
 /// Archive headers scanned, including the top-level directory and PAX records.
@@ -74,30 +71,53 @@ impl std::fmt::Debug for RuntimeArchive {
     }
 }
 
-#[derive(Deserialize)]
-struct Release {
-    binary: Binary,
-    version: ReleaseVersion,
-}
-
-/// Adoptium's version of the release; `security` is Java 8's update.
-#[derive(Deserialize)]
-struct ReleaseVersion {
-    major: u32,
-    security: u32,
-}
-
-#[derive(Deserialize)]
-struct Binary {
-    package: Package,
-}
-
-#[derive(Deserialize)]
+/// One published build of [`RELEASE`], named with its exact size and digest so
+/// that no metadata service decides which Java an install receives.
+#[derive(Clone, Copy)]
 struct Package {
-    link: String,
-    checksum: String,
+    file: &'static str,
     size: u64,
-    name: String,
+    sha256: &'static str,
+}
+
+const RELEASE: &str = "https://cdn.azul.com/zulu/bin/zulu8.98.0.201-ca-jre8.0.514-";
+
+/// Windows on Arm translates the x64 build; Azul has no Java 8 for it.
+fn package(os: &str, arch: &str) -> Option<Package> {
+    let (file, size, sha256) = match (os, arch) {
+        ("macos", "aarch64") => (
+            "macosx_aarch64.tar.gz",
+            40_179_331,
+            "1731820c55382fdf2cc49e99b90817b98035e3936f8a785670263820e0ea3fa3",
+        ),
+        ("macos", "x86_64") => (
+            "macosx_x64.tar.gz",
+            40_812_758,
+            "f5dd49108904aa8735646156404c64b69428c5e4859664af15399f90b9362613",
+        ),
+        ("linux", "x86_64") => (
+            "linux_x64.tar.gz",
+            41_989_981,
+            "44f6fcb843c544c0537fdfbc0a065ce563198e2e911c12babb740e5555a9c54a",
+        ),
+        ("linux", "aarch64") => (
+            "linux_aarch64.tar.gz",
+            42_140_371,
+            "6741542fe97079f9ccc030f018cd0c8f8a0af681507ea9821c28dfd83064c1aa",
+        ),
+        ("windows", "x86_64" | "aarch64") => (
+            "win_x64.zip",
+            40_170_253,
+            "680069ab8e2f2a69f505314942d4e018f5a32161b96ba0281f473248512cf32d",
+        ),
+        ("windows", "x86") => (
+            "win_i686.zip",
+            38_401_982,
+            "ee98339ce75ba1f7c02d1cfc389c8e79b326e9dfdcd430ec16e6771ce72bddbe",
+        ),
+        _ => return None,
+    };
+    Some(Package { file, size, sha256 })
 }
 
 #[derive(Clone, Copy)]
@@ -106,30 +126,11 @@ enum Format {
     TarGz,
 }
 
-/// Adoptium's `(os, architecture)` for this host. ARM macOS and Windows run
-/// the x64 build under translation, as Mojang's legacy runtime does.
-fn host_target() -> Option<(&'static str, &'static str, Format)> {
-    let (os, format) = match std::env::consts::OS {
-        "windows" => ("windows", Format::Zip),
-        "macos" => ("mac", Format::TarGz),
-        "linux" => ("linux", Format::TarGz),
-        _ => return None,
-    };
-    let arch = match (os, std::env::consts::ARCH) {
-        (_, "x86_64") => "x64",
-        ("windows", "x86") => "x86",
-        ("windows" | "mac", "aarch64") => "x64",
-        ("linux", "aarch64") => "aarch64",
-        _ => return None,
-    };
-    Some((os, arch, format))
-}
-
 fn failure(kind: RuntimeSourceFailureKind, detail: impl Into<String>) -> JavaRuntimeLookupError {
     super::install::runtime_source_failure(&RuntimeId::from(COMPONENT), kind, detail.into())
 }
 
-fn fetch_failure(error: &FetchError, what: &str) -> JavaRuntimeLookupError {
+fn fetch_failure(error: &FetchError) -> JavaRuntimeLookupError {
     let kind = match error {
         FetchError::Refused | FetchError::TooLarge { .. } | FetchError::Allocation => {
             RuntimeSourceFailureKind::PolicyRejected
@@ -145,39 +146,26 @@ fn fetch_failure(error: &FetchError, what: &str) -> JavaRuntimeLookupError {
         }
         _ => RuntimeSourceFailureKind::Unavailable,
     };
-    failure(kind, format!("{what} could not be fetched"))
+    failure(kind, "Java 8 archive could not be fetched")
 }
 
-/// Acquires and authenticates the Temurin 8 JRE for this host.
+/// Acquires and authenticates the Java 8 runtime for this host.
 pub(super) async fn acquire() -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
-    let (os, arch, format) =
-        host_target().ok_or_else(|| JavaRuntimeLookupError::UnsupportedPlatform {
+    let package = package(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        JavaRuntimeLookupError::UnsupportedPlatform {
             component: COMPONENT.into(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        })?;
-    let url = format!("{API}?architecture={arch}&image_type=jre&os={os}&vendor=eclipse");
+        }
+    })?;
+    let link = format!("{RELEASE}{}", package.file);
     let work = process_physical_work();
-    let metadata_scratch = work
-        .reserve_scratch(MAX_METADATA_BYTES)
-        .await
-        .map_err(|_| capacity_failure())?;
-    let metadata = http::fetch(
-        http::client(),
-        &url,
-        MAX_METADATA_BYTES,
-        http::Expected::default(),
-    )
-    .await
-    .map_err(|error| fetch_failure(&error, "Temurin 8 metadata"))?;
-    let package = select_package(&metadata.bytes, format)?;
-    drop((metadata, metadata_scratch));
     let archive_scratch = work
         .reserve_scratch(package.size)
         .await
         .map_err(|_| capacity_failure())?;
     let archive = http::fetch(
         http::client(),
-        &package.link,
+        &link,
         package.size,
         http::Expected {
             size: Some(package.size),
@@ -185,7 +173,7 @@ pub(super) async fn acquire() -> Result<RuntimeSourceReceipt, JavaRuntimeLookupE
         },
     )
     .await
-    .map_err(|error| fetch_failure(&error, "Temurin 8 archive"))?;
+    .map_err(|error| fetch_failure(&error))?;
     let admission = work
         .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, 0))
         .await
@@ -193,25 +181,33 @@ pub(super) async fn acquire() -> Result<RuntimeSourceReceipt, JavaRuntimeLookupE
     admission
         .run(move |_| {
             let _archive_scratch = archive_scratch;
-            let digest = hex::encode(sha2::Sha256::digest(&archive.bytes));
-            if !digest.eq_ignore_ascii_case(&package.checksum) {
-                return Err(failure(
-                    RuntimeSourceFailureKind::IntegrityMismatch,
-                    "Temurin 8 archive did not match its published SHA-256",
-                ));
-            }
-            let expansion = expand(
-                &archive.bytes,
-                format,
-                LIMITS,
-                Capacity::new(work),
-                &package.link,
-            )?;
-            drop(archive);
-            receipt(&package.link, expansion)
+            unpack(package, &link, archive.bytes, Capacity::new(work))
         })
         .await
         .map_err(|_| capacity_failure())?
+}
+
+/// Authenticates one downloaded package and expands it into a component.
+fn unpack(
+    package: Package,
+    link: &str,
+    archive: Vec<u8>,
+    capacity: Capacity,
+) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
+    if hex::encode(sha2::Sha256::digest(&archive)) != package.sha256 {
+        return Err(failure(
+            RuntimeSourceFailureKind::IntegrityMismatch,
+            "Java 8 archive did not match its published SHA-256",
+        ));
+    }
+    let format = if package.file.ends_with(".zip") {
+        Format::Zip
+    } else {
+        Format::TarGz
+    };
+    let expansion = expand(&archive, format, LIMITS, capacity, link)?;
+    drop(archive);
+    receipt(link, expansion)
 }
 
 fn capacity_failure() -> JavaRuntimeLookupError {
@@ -219,64 +215,6 @@ fn capacity_failure() -> JavaRuntimeLookupError {
         RuntimeSourceFailureKind::Unavailable,
         "runtime expansion capacity is unavailable",
     )
-}
-
-fn select_package(bytes: &[u8], format: Format) -> Result<Package, JavaRuntimeLookupError> {
-    let mut releases = serde_json::from_slice::<Vec<Release>>(bytes).map_err(|_| {
-        failure(
-            RuntimeSourceFailureKind::MetadataInvalid,
-            "Temurin 8 metadata is invalid",
-        )
-    })?;
-    let extension = match format {
-        Format::Zip => ".zip",
-        Format::TarGz => ".tar.gz",
-    };
-    let package = match releases.as_mut_slice() {
-        [release]
-            if super::model::JavaRequirement::for_current_host(8)
-                .admits_version(release.version.major, release.version.security)
-                .is_err() =>
-        {
-            return Err(failure(
-                RuntimeSourceFailureKind::PolicyRejected,
-                "Temurin 8 metadata names a release below the required Java 8 update",
-            ));
-        }
-        [release] => std::mem::replace(
-            &mut release.binary.package,
-            Package {
-                link: String::new(),
-                checksum: String::new(),
-                size: 0,
-                name: String::new(),
-            },
-        ),
-        _ => {
-            return Err(failure(
-                RuntimeSourceFailureKind::MetadataInvalid,
-                "Temurin 8 metadata must name exactly one release",
-            ));
-        }
-    };
-    let file_name = package.link.rsplit('/').next().unwrap_or_default();
-    if !package.link.starts_with(ARCHIVE_PREFIX)
-        || file_name != package.name
-        || !package.name.ends_with(extension)
-        || package.size == 0
-        || package.size > MAX_ARCHIVE_BYTES
-        || package.checksum.len() != 64
-        || !package
-            .checksum
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(failure(
-            RuntimeSourceFailureKind::PolicyRejected,
-            "Temurin 8 metadata names an unadmitted package",
-        ));
-    }
-    Ok(package)
 }
 
 enum Entry {
@@ -347,7 +285,7 @@ fn policy(detail: &'static str) -> JavaRuntimeLookupError {
 fn unreadable() -> JavaRuntimeLookupError {
     failure(
         RuntimeSourceFailureKind::MetadataInvalid,
-        "Temurin 8 archive is unreadable",
+        "Java 8 archive is unreadable",
     )
 }
 
@@ -376,19 +314,19 @@ impl Expansion {
     ) -> Result<Option<String>, JavaRuntimeLookupError> {
         self.headers += 1;
         if self.headers > self.limits.archive_entries {
-            return Err(policy("Temurin 8 archive has too many entries"));
+            return Err(policy("Java 8 archive has too many entries"));
         }
         self.scanned = self
             .scanned
             .checked_add(size)
             .filter(|scanned| *scanned <= self.limits.expanded_bytes)
-            .ok_or_else(|| policy("Temurin 8 archive is too large"))?;
+            .ok_or_else(|| policy("Java 8 archive is too large"))?;
         let path = archive_path.trim_end_matches('/');
         let (top, rest) = path.split_once('/').unwrap_or((path, ""));
         match &self.prefix {
             Some(prefix) if prefix != top => {
                 return Err(policy(
-                    "Temurin 8 archive has more than one top-level directory",
+                    "Java 8 archive has more than one top-level directory",
                 ));
             }
             Some(_) => {}
@@ -416,22 +354,22 @@ impl Expansion {
         }
         for ancestor in ancestors.into_iter().rev() {
             let key = PortableRelativePath::new_exact(ancestor)
-                .map_err(|_| policy("Temurin 8 archive has an unsafe path"))?
+                .map_err(|_| policy("Java 8 archive has an unsafe path"))?
                 .key();
             match self.keys.get(&key) {
                 Some(true) => {}
                 Some(false) => {
-                    return Err(policy("Temurin 8 archive has an entry below a file"));
+                    return Err(policy("Java 8 archive has an entry below a file"));
                 }
                 None => self.record(ancestor.to_owned(), key, Entry::Directory)?,
             }
         }
         let key = PortableRelativePath::new_exact(&path)
-            .map_err(|_| policy("Temurin 8 archive has an unsafe path"))?
+            .map_err(|_| policy("Java 8 archive has an unsafe path"))?
             .key();
         match self.keys.get(&key) {
             Some(true) if directory => Ok(()),
-            Some(_) => Err(policy("Temurin 8 archive has colliding entries")),
+            Some(_) => Err(policy("Java 8 archive has colliding entries")),
             None => self.record(path, key, entry),
         }
     }
@@ -443,7 +381,7 @@ impl Expansion {
         entry: Entry,
     ) -> Result<(), JavaRuntimeLookupError> {
         if self.entries.len() >= self.limits.entries {
-            return Err(policy("Temurin 8 archive has too many entries"));
+            return Err(policy("Java 8 archive has too many entries"));
         }
         let link = if matches!(entry, Entry::File { .. }) {
             self.link
@@ -464,10 +402,10 @@ impl Expansion {
     /// Reads a file's declared bytes into retained storage reserved first.
     fn read(&mut self, reader: impl Read, size: u64) -> Result<Arc<[u8]>, JavaRuntimeLookupError> {
         if self.entries.len() >= self.limits.entries {
-            return Err(policy("Temurin 8 archive has too many entries"));
+            return Err(policy("Java 8 archive has too many entries"));
         }
         self.capacity.charge(size)?;
-        let length = usize::try_from(size).map_err(|_| policy("Temurin 8 entry is too large"))?;
+        let length = usize::try_from(size).map_err(|_| policy("Java 8 entry is too large"))?;
         let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
         let mut reader = reader.take(size + 1);
         reader
@@ -476,7 +414,7 @@ impl Expansion {
         if reader.read(&mut [0]).map_err(|_| unreadable())? != 0 {
             return Err(failure(
                 RuntimeSourceFailureKind::MetadataInvalid,
-                "Temurin 8 entry size changed",
+                "Java 8 entry size changed",
             ));
         }
         Ok(bytes)
@@ -505,7 +443,7 @@ fn expand(
             let mut zip =
                 zip::ZipArchive::new(std::io::Cursor::new(archive)).map_err(|_| unreadable())?;
             if zip.len() > limits.archive_entries {
-                return Err(policy("Temurin 8 archive has too many entries"));
+                return Err(policy("Java 8 archive has too many entries"));
             }
             for index in 0..zip.len() {
                 let file = zip.by_index(index).map_err(|_| unreadable())?;
@@ -513,7 +451,7 @@ fn expand(
                 let size = if file.is_file() { file.size() } else { 0 };
                 let Some(path) = expansion.scan(&name, size)? else {
                     if !file.is_dir() {
-                        return Err(policy("Temurin 8 archive has a top-level file"));
+                        return Err(policy("Java 8 archive has a top-level file"));
                     }
                     continue;
                 };
@@ -546,7 +484,7 @@ fn expand(
                 let size = header.size().map_err(|_| unreadable())?;
                 let Some(path) = expansion.scan(&name, size)? else {
                     if !kind.is_dir() {
-                        return Err(policy("Temurin 8 archive has a top-level file"));
+                        return Err(policy("Java 8 archive has a top-level file"));
                     }
                     continue;
                 };
@@ -624,7 +562,7 @@ fn receipt(
     if !files.contains_key(super::layout::runtime_java_relative_path()) {
         return Err(failure(
             RuntimeSourceFailureKind::MetadataInvalid,
-            "Temurin 8 archive has no Java executable",
+            "Java 8 archive has no Java executable",
         ));
     }
     let manifest = ComponentManifest { files };
@@ -685,7 +623,7 @@ mod tests {
         let archive = tar_gz(
             &[
                 (&java, b"java", 0o755),
-                ("jdk8u512-b09-jre/lib/jvm.cfg", b"jvm", 0o644),
+                ("zulu8-jre/lib/jvm.cfg", b"jvm", 0o644),
             ],
             None,
         );
@@ -778,59 +716,43 @@ mod tests {
     }
 
     #[test]
-    fn metadata_admits_only_one_digest_bound_temurin_package() {
-        let package = |link: &str, checksum: &str, size: u64| {
-            serde_json::json!([{ "binary": { "package": {
-                "link": link, "checksum": checksum, "size": size,
-                "name": link.rsplit('/').next().unwrap(),
-            }}, "version": { "major": 8, "minor": 0, "security": 512 }}])
-            .to_string()
-        };
-        let good =
-            format!("{ARCHIVE_PREFIX}jdk8u512-b09/OpenJDK8U-jre_x64_linux_hotspot_8u512b09.tar.gz");
-        let digest = "a".repeat(64);
-        assert!(select_package(package(&good, &digest, 10).as_bytes(), Format::TarGz).is_ok());
-        for (link, checksum, size, format) in [
-            (
-                "https://example.com/OpenJDK8U.tar.gz",
-                digest.as_str(),
-                10,
-                Format::TarGz,
-            ),
-            (good.as_str(), "not-a-digest", 10, Format::TarGz),
-            (good.as_str(), digest.as_str(), 0, Format::TarGz),
-            (
-                good.as_str(),
-                digest.as_str(),
-                MAX_ARCHIVE_BYTES + 1,
-                Format::TarGz,
-            ),
-            (good.as_str(), digest.as_str(), 10, Format::Zip),
+    fn every_supported_host_has_one_exact_package() {
+        for (os, arch, file) in [
+            ("macos", "aarch64", "macosx_aarch64.tar.gz"),
+            ("macos", "x86_64", "macosx_x64.tar.gz"),
+            ("linux", "x86_64", "linux_x64.tar.gz"),
+            ("linux", "aarch64", "linux_aarch64.tar.gz"),
+            ("windows", "x86_64", "win_x64.zip"),
+            ("windows", "aarch64", "win_x64.zip"),
+            ("windows", "x86", "win_i686.zip"),
         ] {
-            assert!(
-                select_package(package(link, checksum, size).as_bytes(), format).is_err(),
-                "{link}"
-            );
+            let package = package(os, arch).unwrap();
+            assert_eq!(package.file, file);
+            assert!(package.size > 0 && package.size < 64 << 20);
+            assert_eq!(hex::decode(package.sha256).unwrap().len(), 32);
         }
-        assert!(select_package(b"[]", Format::TarGz).is_err());
-        let release = |major: u32, security: u32| {
-            let mut value: serde_json::Value =
-                serde_json::from_str(&package(&good, &digest, 10)).unwrap();
-            value[0]["version"] = serde_json::json!({ "major": major, "security": security });
-            value.to_string()
+        assert!(package("linux", "x86").is_none());
+        assert!(package("freebsd", "x86_64").is_none());
+    }
+
+    #[test]
+    fn changed_archive_bytes_are_refused_before_they_are_expanded() {
+        let work = PhysicalWorkOwner::isolated_for_test();
+        let java = runtime_java_relative_path_in_archive();
+        let archive = tar_gz(&[(&java, b"java", 0o755)], None);
+        let package = Package {
+            file: "fixture.tar.gz",
+            size: archive.len() as u64,
+            sha256: Box::leak(hex::encode(sha2::Sha256::digest(&archive)).into_boxed_str()),
         };
-        assert!(select_package(release(8, 312).as_bytes(), Format::TarGz).is_ok());
-        for (major, security) in [(8, 311), (11, 512), (0, 0)] {
-            assert!(
-                select_package(release(major, security).as_bytes(), Format::TarGz).is_err(),
-                "{major}u{security}"
-            );
-        }
-        let unversioned = serde_json::json!([{ "binary": { "package": {
-            "link": good, "checksum": digest, "size": 10,
-            "name": good.rsplit('/').next().unwrap(),
-        }}}]);
-        assert!(select_package(unversioned.to_string().as_bytes(), Format::TarGz).is_err());
+        let unpack = |archive| unpack(package, LINK, archive, Capacity::new(work.clone()));
+        let mut changed = archive.clone();
+        changed.push(0);
+        assert_eq!(
+            unpack(changed).map_err(kind),
+            Err(RuntimeSourceFailureKind::IntegrityMismatch)
+        );
+        assert_eq!(unpack(archive).unwrap().component().as_str(), COMPONENT);
     }
 
     const LINK: &str = "https://example.invalid/jre.tar.gz";
@@ -880,9 +802,9 @@ mod tests {
         let archive = tar_gz(
             &[
                 (&java, b"java", 0o755),
-                ("jdk8u512-b09-jre/lib/rt.jar", b"classes", 0o644),
+                ("zulu8-jre/lib/rt.jar", b"classes", 0o644),
             ],
-            Some(("jdk8u512-b09-jre/lib/link", "rt.jar")),
+            Some(("zulu8-jre/lib/link", "rt.jar")),
         );
         let expansion = expand_with(&archive, Format::TarGz, LIMITS, &work).unwrap();
         let source = receipt(LINK, expansion).unwrap();
@@ -911,7 +833,7 @@ mod tests {
 
         let unsafe_archive = tar_gz_raw_path("jdk/../../escape", b"x");
         assert!(expand_with(&unsafe_archive, Format::TarGz, LIMITS, &work).is_err());
-        let missing = tar_gz(&[("jdk8u512-b09-jre/lib/rt.jar", b"classes", 0o644)], None);
+        let missing = tar_gz(&[("zulu8-jre/lib/rt.jar", b"classes", 0o644)], None);
         let missing = expand_with(&missing, Format::TarGz, LIMITS, &work).unwrap();
         assert!(receipt(LINK, missing).is_err());
     }
@@ -1024,7 +946,7 @@ mod tests {
     fn runtime_java_relative_path_in_archive() -> String {
         let managed = super::super::layout::runtime_java_relative_path();
         let inner = managed.strip_prefix("jre.bundle/").unwrap_or(managed);
-        format!("jdk8u512-b09-jre/{inner}")
+        format!("zulu8-jre/{inner}")
     }
 
     fn tar_gz_raw_path(path: &str, bytes: &[u8]) -> Vec<u8> {

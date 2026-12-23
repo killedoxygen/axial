@@ -1136,11 +1136,9 @@ impl SetupService {
             .find(|entry| entry.id == instance.version_id);
         let mut install_target = install_target_for_instance(&instance, version);
         use crate::launch::coordinator::LaunchError;
-        use crate::runtime::model::JavaDiscoveryError::RosettaRequired;
         use LaunchPrimaryAction::{Blocked, Install, Launch};
         let refusal = preflight.error.as_ref().map(|error| &error.code);
         let repair_install = refusal == Some(&LaunchError::InstallUnavailable);
-        let needs_rosetta = matches!(refusal, Some(LaunchError::RuntimeFailure(RosettaRequired)));
         let (setup_pending, setup_available) =
             match has_pending(self.instances.registry().storage(), &instance.id) {
                 Ok(pending) => (pending, true),
@@ -1213,7 +1211,6 @@ impl SetupService {
                     _ if setup_pending => "setup_pending",
                     Launch => "ready",
                     Install => "install",
-                    Blocked if setup_available && needs_rosetta => "rosetta_required",
                     Blocked => "blocked",
                 }
                 .into(),

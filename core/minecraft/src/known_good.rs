@@ -1794,7 +1794,7 @@ fn authenticate_vanilla_authority(
         .map_err(|_| KnownGoodInventoryError::VersionMetadataIntegrity)?;
     let mut authenticated = serde_json::from_slice::<VersionJson>(version_source.bytes())
         .map_err(|_| KnownGoodInventoryError::VersionMetadataIntegrity)?;
-    authenticated.apply_launch_defaults(&environment.os_name);
+    authenticated.apply_launch_defaults(environment);
     if &authenticated != resolved_version {
         return Err(KnownGoodInventoryError::VersionIdentityMismatch);
     }

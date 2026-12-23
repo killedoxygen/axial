@@ -2920,7 +2920,7 @@ fn parse_vanilla_version_source(
             "version metadata identity does not match the selected manifest entry".to_string(),
         ));
     }
-    version.apply_launch_defaults(crate::rules::current_os_name());
+    version.apply_launch_defaults(&crate::rules::default_environment());
     Ok(version)
 }
 

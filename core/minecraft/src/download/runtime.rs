@@ -324,9 +324,6 @@ pub(super) fn runtime_lookup_error_to_download_error(
             component,
             platform,
         },
-        JavaRuntimeLookupError::RosettaRequired { component } => {
-            DownloadError::RuntimeRosettaRequired { component }
-        }
         JavaRuntimeLookupError::RuntimeSource(failure) => DownloadError::RuntimeSource(failure),
         error => DownloadError::PrepareRuntime(error.to_string()),
     }
@@ -692,12 +689,6 @@ mod tests {
             }),
             DownloadError::RuntimeUnavailableForPlatform { component, platform }
                 if component == "jre-legacy" && platform == "mac-os-arm64"
-        ));
-        assert!(matches!(
-            runtime_lookup_error_to_download_error(JavaRuntimeLookupError::RosettaRequired {
-                component: "jre-legacy".to_string(),
-            }),
-            DownloadError::RuntimeRosettaRequired { component } if component == "jre-legacy"
         ));
         assert!(matches!(
             runtime_lookup_error_to_download_error(JavaRuntimeLookupError::Install(

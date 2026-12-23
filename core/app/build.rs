@@ -24,10 +24,10 @@ fn main() {
 
     println!("cargo:rerun-if-changed=src/install/glfw.c");
     println!("cargo:rerun-if-changed=src/install/glfw.tbd");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    let target = ["CARGO_CFG_TARGET_OS", "CARGO_CFG_TARGET_ARCH"].map(|key| env::var(key).unwrap());
+    if target != ["macos", "x86_64"] {
         return;
     }
-    // Even on Apple silicon the legacy JVM loads Intel libraries.
     let output = output.join("libglfw-legacy.dylib");
     let status = Command::new("xcrun")
         .current_dir("src/install")

@@ -1384,7 +1384,6 @@ fn log_library_download_failure(stage: &'static str, error: &crate::DownloadErro
         DownloadError::PrepareRuntime(_) => "prepare_runtime",
         DownloadError::RuntimeSource(_) => "runtime_source",
         DownloadError::RuntimeUnavailableForPlatform { .. } => "runtime_unavailable",
-        DownloadError::RuntimeRosettaRequired { .. } => "runtime_rosetta_required",
         DownloadError::Integrity(_) => "integrity",
         DownloadError::PublicationIndeterminate(_) => "publication_indeterminate",
         DownloadError::LibraryPlan(_) => "library_plan",

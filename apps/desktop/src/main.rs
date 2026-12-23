@@ -176,7 +176,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             native_content::pick_content_files,
             native_content::take_content_file,
             bootstrap::api_transport_bootstrap,
-            bootstrap::open_rosetta_installer,
             window::desktop_chrome,
             window::window_minimize,
             window::window_toggle_maximize,

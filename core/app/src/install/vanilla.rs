@@ -1302,7 +1302,7 @@ impl<'a> NativePayload<'a> {
         let legacy = glfw && name == "org.lwjgl:lwjgl-glfw:3.1.2:natives-macos";
         self.budget
             .entries(archive.len().saturating_add(usize::from(legacy)))?;
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         if legacy {
             let adapter = include_bytes!(concat!(env!("OUT_DIR"), "/libglfw-legacy.dylib"));
             let name = PortableFileName::new_exact("libglfw-legacy.dylib").unwrap();
@@ -1602,7 +1602,7 @@ mod tests {
         let fixture = NativeFixture::new();
         let mut version = fixture.version(1);
         version.java_version = axial_minecraft::JavaVersion {
-            component: "java-runtime-beta".into(),
+            component: "java-runtime-gamma".into(),
             major_version: 17,
         };
         let arch = JavaRequirement::for_game(&version.java_version)

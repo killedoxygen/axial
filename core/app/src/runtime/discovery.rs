@@ -63,8 +63,8 @@ impl SelectedRuntime {
 pub(crate) enum RuntimeObservation {
     Ready(SelectedRuntime),
     Missing(Arc<axial_minecraft::runtime::RuntimeAbsence>),
-    /// This exact app-managed runtime is below the admitted floor; launch
-    /// replaces it. Its evidence is rechecked like a ready runtime's.
+    /// This exact app-managed runtime is too old or made for another
+    /// processor; launch replaces it. Its evidence is rechecked like a ready runtime's.
     Outdated(SelectedRuntime),
 }
 
@@ -319,9 +319,8 @@ impl RuntimeDiscovery {
             let requirement = JavaRequirement::for_game(java)?;
             let selected = self.select_managed(admitted, cancellation, None).await?;
             return match selected.check(&requirement) {
-                // An app-managed runtime below the admitted floor is replaced
-                // by the rebuild owner from the current compliant source.
-                Err(JavaDiscoveryError::OutdatedJava8) => {
+                // The rebuild owner replaces it from the current source.
+                Err(error) if outdated(&error) => {
                     self.rebuild(java, cancellation).await?;
                     self.select(java, override_value, cancellation).await
                 }
@@ -498,9 +497,6 @@ impl RuntimeDiscovery {
                 .observe_missing_component(&component)
                 .map_err(|_| JavaDiscoveryError::Replaced)?
             {
-                if JavaRequirement::for_game(java)?.needs_rosetta() {
-                    return Err(JavaDiscoveryError::RosettaRequired);
-                }
                 return Ok(RuntimeObservation::Missing(Arc::new(absence)));
             }
         }
@@ -510,8 +506,10 @@ impl RuntimeDiscovery {
         match admitted {
             Ok(()) => Ok(RuntimeObservation::Ready(selected)),
             // Launch replaces an outdated app-managed runtime before spawning.
-            Err(JavaDiscoveryError::OutdatedJava8)
-                if override_value.trim().is_empty() && selected.managed.is_some() =>
+            Err(error)
+                if outdated(&error)
+                    && override_value.trim().is_empty()
+                    && selected.managed.is_some() =>
             {
                 Ok(RuntimeObservation::Outdated(selected))
             }
@@ -713,6 +711,14 @@ impl RuntimeDiscovery {
     }
 }
 
+/// Whether the current source has a runtime that meets what this one does not.
+fn outdated(error: &JavaDiscoveryError) -> bool {
+    matches!(
+        error,
+        JavaDiscoveryError::OutdatedJava8 | JavaDiscoveryError::IncompatibleArchitecture { .. }
+    )
+}
+
 fn managed_component(java: &JavaVersion, value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -736,7 +742,6 @@ fn inspection_work_error(error: axial_resource::PhysicalWorkError) -> JavaDiscov
 fn provision_error(error: axial_minecraft::runtime::JavaRuntimeLookupError) -> JavaDiscoveryError {
     use axial_minecraft::runtime::JavaRuntimeLookupError::*;
     match error {
-        RosettaRequired { .. } => JavaDiscoveryError::RosettaRequired,
         RuntimeSource(failure) => JavaDiscoveryError::ManagedSource(failure.kind()),
         UnsupportedPlatform { .. } => JavaDiscoveryError::ManagedUnsupportedPlatform,
         _ => JavaDiscoveryError::ManagedNotReady,

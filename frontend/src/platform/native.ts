@@ -47,17 +47,6 @@ export function nativeCommands(): TauriInvokeBinding | null {
   return getTauriBinding()?.core ?? null;
 }
 
-export async function openRosettaInstaller(): Promise<boolean> {
-  const core = nativeCommands();
-  if (!core) return false;
-  try {
-    await core.invoke('open_rosetta_installer');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export type NativeDragDropType = 'enter' | 'over' | 'drop' | 'leave';
 
 export interface NativeDragDropPayload {

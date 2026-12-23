@@ -461,9 +461,6 @@ const PROCESSOR_RUNTIME_ID: &str = "ephemeral-processor-runtime";
 fn processor_probe_error(error: JavaProbeError) -> JavaRuntimeLookupError {
     match error {
         JavaProbeError::TimedOut => JavaRuntimeLookupError::ProbeTimedOut,
-        JavaProbeError::RosettaRequired => JavaRuntimeLookupError::RosettaRequired {
-            component: PROCESSOR_RUNTIME_ID.to_string(),
-        },
         error => JavaRuntimeLookupError::Probe(error.to_string()),
     }
 }

@@ -31,5 +31,4 @@ import './views.css';
 import '../instances/instances.css';
 import '../vista/vista.css';
 import '../home/home.css';
-import '../install/download-failure-notice.css';
 import '../install/downloads.css';

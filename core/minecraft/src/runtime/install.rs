@@ -1778,7 +1778,6 @@ pub(super) fn trace_ephemeral_processor_runtime_failure(
         JavaRuntimeLookupError::Install(_) => "install",
         JavaRuntimeLookupError::RuntimeSource(_) => "runtime_source",
         JavaRuntimeLookupError::UnsupportedPlatform { .. } => "unsupported_platform",
-        JavaRuntimeLookupError::RosettaRequired { .. } => "rosetta_required",
         JavaRuntimeLookupError::ProbeTimedOut => "probe_timed_out",
         JavaRuntimeLookupError::Probe(_) => "probe",
         JavaRuntimeLookupError::ManagedMutationRefused => "managed_mutation_refused",
@@ -2455,7 +2454,7 @@ async fn install_runtime_manifest_files_with_concurrency(
     temp_dir: &ManagedDir,
     projection: &Path,
     files: HashMap<String, ComponentManifestFile>,
-    archive: Option<std::sync::Arc<super::temurin::RuntimeArchive>>,
+    archive: Option<std::sync::Arc<super::zulu::RuntimeArchive>>,
     observer: &mut impl FnMut(RuntimeEnsureEvent),
     admission: RuntimeManifestAdmission,
     cancellation: &mut Cancellation,
@@ -2605,7 +2604,7 @@ impl ManagedRuntimeCache {
         let component = super::preferred_runtime_component(java);
         // Legacy Java comes from an archive that must be expanded to identify its files.
         java.major_version != 0
-            && component != super::temurin::COMPONENT
+            && component != super::zulu::COMPONENT
             && matches!(self.observe_missing_component(&component), Ok(Some(_)))
     }
 }
@@ -2735,7 +2734,7 @@ async fn install_runtime_manifest_file_until_cancelled(
     relative_path: &str,
     file: ComponentManifestFile,
     download_client: Option<crate::download::TransferClient>,
-    archive: Option<std::sync::Arc<super::temurin::RuntimeArchive>>,
+    archive: Option<std::sync::Arc<super::zulu::RuntimeArchive>>,
     cancellation: &mut RuntimeCancellationSet,
 ) -> Result<(), JavaRuntimeLookupError> {
     if cancellation.is_cancelled() {

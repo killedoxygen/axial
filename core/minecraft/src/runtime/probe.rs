@@ -4,7 +4,6 @@
 //! after that tree is reaped, so callers retain it in an owned task.
 
 use super::model::JavaRuntimeInfo;
-use super::rosetta::{binary_requires_rosetta, is_rosetta_exec_error};
 use crate::process::{OwnedProcess, SpawnError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -69,8 +68,6 @@ pub enum JavaProbeError {
     Failed,
     #[error("java probe was cancelled")]
     Cancelled,
-    #[error("java executable requires Rosetta 2")]
-    RosettaRequired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,7 +363,7 @@ async fn run(
     }
     let (mut process, output) = match OwnedProcess::spawn(command) {
         Ok(spawned) => spawned,
-        Err(SpawnError::BeforeSpawn(error)) => return Err(spawn_error(executable, &error)),
+        Err(SpawnError::BeforeSpawn(_)) => return Err(JavaProbeError::Failed),
         Err(SpawnError::Unsettled(mut process, _, _)) => {
             process.settle().await;
             return Err(JavaProbeError::Failed);
@@ -415,14 +412,6 @@ async fn read_bounded(
         return Err(JavaProbeError::OutputLimit);
     }
     Ok(bytes)
-}
-
-fn spawn_error(executable: &Path, error: &std::io::Error) -> JavaProbeError {
-    if is_rosetta_exec_error(error) && binary_requires_rosetta(executable) {
-        JavaProbeError::RosettaRequired
-    } else {
-        JavaProbeError::Failed
-    }
 }
 
 fn fingerprint(path: &Path) -> Result<ExecutableIdentity, JavaProbeError> {
@@ -616,6 +605,7 @@ fn detect_distribution(output: &str) -> &'static str {
         ("graalvm", &["GRAALVM"][..]),
         ("openj9", &["OPENJ9", "SEMERU", "IBM"][..]),
         ("temurin", &["TEMURIN", "ECLIPSE", "ADOPTIUM"][..]),
+        ("zulu", &["AZUL", "ZULU"][..]),
         ("oracle", &["ORACLE"][..]),
         ("openjdk", &["OPENJDK"][..]),
     ]
@@ -688,6 +678,10 @@ mod tests {
                 "temurin",
             ),
             ("java.vm.vendor = Eclipse Foundation", "temurin"),
+            (
+                "java.vendor = Azul Systems, Inc.\njava.vm.name = OpenJDK 64-Bit Server VM",
+                "zulu",
+            ),
             (
                 "java.vendor   =   Oracle Corporation\njava.vm.name = Java HotSpot(TM) 64-Bit Server VM",
                 "oracle",

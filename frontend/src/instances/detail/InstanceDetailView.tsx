@@ -10,7 +10,7 @@ import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
 import { handleInstallClick } from '../../install/queue';
-import { InstallRecovery } from '../../install/DownloadFailureNotice';
+import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
@@ -201,10 +201,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   });
   const blocked = launchPresentation.blocked && !sessionActive && !launchPresentation.progress && !installQueued;
   const recovery =
-    blocked && launchAction.state_id === 'rosetta_required' ? (
-      <InstallRecovery onCheck={() => void refreshInstanceReadiness(inst.id)} />
-    ) : installLocked && matchingInstallFailure && !launchPresentation.progress ? (
-      <InstallRecovery key={matchingInstallFailure.operationId} failure={matchingInstallFailure} />
+    installLocked && matchingInstallFailure && !launchPresentation.progress ? (
+      <RetryInstall failure={matchingInstallFailure} size="lg" />
     ) : null;
   const status = session ? (
     playing ? (

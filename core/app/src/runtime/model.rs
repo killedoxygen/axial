@@ -48,13 +48,11 @@ pub enum JavaDiscoveryError {
     IncompatibleVersion { required: u32, actual: u32 },
     #[error("Java 8 update 312 or newer is required.")]
     OutdatedJava8,
-    #[error("The selected Java architecture is incompatible with this launch.")]
+    #[error("The selected Java is made for another processor than this version needs here.")]
     IncompatibleArchitecture {
         required: JavaArchitecture,
         actual: JavaArchitecture,
     },
-    #[error("The selected Java runtime requires Rosetta 2 on this Mac.")]
-    RosettaRequired,
     #[error("The managed Java runtime is not ready.")]
     ManagedNotReady,
     #[error("Managed Java runtime acquisition failed: {}.", .0.as_str())]
@@ -98,7 +96,6 @@ impl From<JavaProbeError> for JavaDiscoveryError {
             JavaProbeError::InvalidVersion => Self::InvalidVersion,
             JavaProbeError::Failed => Self::Failed,
             JavaProbeError::Cancelled => Self::Cancelled,
-            JavaProbeError::RosettaRequired => Self::RosettaRequired,
         }
     }
 }
@@ -112,7 +109,7 @@ mod tests {
             id: String::new(),
             major,
             update,
-            distribution: "temurin".into(),
+            distribution: "zulu".into(),
             path: String::new(),
         }
     }

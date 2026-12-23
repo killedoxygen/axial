@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { Button, Chip, Empty, Meter, Ring } from '../ui/Atoms';
-import { formatFailureTime, InstallRecovery } from './DownloadFailureNotice';
+import { formatFailureTime, RetryInstall } from './DownloadFailureNotice';
 import { Face } from '../ui/Face';
 import { Icon } from '../ui/Icons';
 import { InstanceTile } from '../ui/InstanceVisual';
@@ -111,7 +111,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
       end={
         <>
           <span class="cp-dl-time">{formatFailureTime(failure.failedAt)}</span>
-          <InstallRecovery inDownloads failure={failure} />
+          <RetryInstall failure={failure} size="sm" />
           <Button
             variant="ghost"
             size="sm"

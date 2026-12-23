@@ -150,7 +150,7 @@ fn normalize_path_lexically(path: &Path) -> PathBuf {
 }
 
 pub(super) enum RuntimeVerifiedSource {
-    Archive(Arc<super::temurin::RuntimeArchive>),
+    Archive(Arc<super::zulu::RuntimeArchive>),
     Empty,
     Buffered {
         bytes: Vec<u8>,

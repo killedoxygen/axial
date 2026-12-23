@@ -703,11 +703,12 @@ impl ActivatedVersion {
             {
                 return Err(InstallError::NotReady);
             }
-            if let Some(jar) =
-                version.apply_launch_defaults(axial_minecraft::rules::current_os_name())
-                && lookup(&format!("libraries/{}", jar.path))
+            let replaced =
+                version.apply_launch_defaults(&axial_minecraft::rules::default_environment());
+            if replaced.iter().any(|jar| {
+                lookup(&format!("libraries/{}", jar.path))
                     .is_none_or(|file| file.sha1 != jar.sha1 || file.size != jar.size as u64)
-            {
+            }) {
                 if !diagnostics {
                     return Err(InstallError::LibrariesCorrupt);
                 }

@@ -817,6 +817,11 @@ async fn fetch_jar(
     use tokio::io::AsyncWriteExt;
 
     let fetch_error = |error| source_fetch_failure(request, error);
+    if let Some(bytes) = crate::launch::bundled_library(request.url) {
+        let (size, sha1) = (bytes.len() as u64, Sha1::digest(bytes).into());
+        expected.verify(size, sha1).map_err(fetch_error)?;
+        return Ok((Box::new(Cursor::new(bytes)), size, sha1, 0));
+    }
     let progress = request.pool.checkpoints.for_source(expected, limit);
     if limit <= IN_MEMORY_JAR_LIMIT || (progress.is_some() && limit <= 32 << 20) {
         let fetched = request
