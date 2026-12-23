@@ -1723,6 +1723,60 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
     Ok(File::from(handle))
 }
 
+/// Creates `name` as a clone of `source`, or empty where the file system cannot
+/// share the blocks. Also says which. A change to either file never reaches the other.
+pub(crate) fn create_clone(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    source: &File,
+) -> Result<(File, bool), CreateFileError> {
+    #[cfg(target_os = "macos")]
+    if let Ok(file) = clone_file(parent, name, source) {
+        return Ok((file, true));
+    }
+    let file = create_file(parent, name)?;
+    #[cfg(target_os = "linux")]
+    let cloned = rfs::ioctl_ficlone(&file, source).is_ok();
+    #[cfg(not(target_os = "linux"))]
+    let cloned = false;
+    Ok((file, cloned))
+}
+
+/// Leaves nothing behind when it fails.
+#[cfg(target_os = "macos")]
+fn clone_file(parent: &DirectoryHandle, name: &OsStr, source: &File) -> io::Result<File> {
+    /// The content is still in iCloud. Reading the file fetches it.
+    const SF_DATALESS: u32 = 0x4000_0000;
+    // A clone keeps these flags, and a locked file cannot be moved or removed.
+    const UNSUITED: u32 =
+        libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND | SF_DATALESS;
+    if rfs::fstat(source)?.st_flags & UNSUITED != 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    rfs::fclonefileat(source, parent, name, rfs::CloneFlags::empty())?;
+    let opened = (|| {
+        // It keeps the permissions too, and the original may be read-only.
+        rfs::chmodat(
+            parent,
+            name,
+            Mode::RUSR | Mode::WUSR,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        let file = rfs::openat(
+            parent,
+            name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        require_regular_file(&file)?;
+        Ok(File::from(file))
+    })();
+    if opened.is_err() {
+        rfs::unlinkat(parent, name, AtFlags::empty())?;
+    }
+    opened
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn create_transient_file(
     parent: &DirectoryHandle,

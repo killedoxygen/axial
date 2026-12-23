@@ -607,7 +607,14 @@ impl Directory {
                 .expect("persisted recovery carrier remains registered")
                 .recovery_intent = None;
             drop(state);
-            return execute_stage_create(self, &stage, &authority, &operation, token);
+            return execute_stage_create(
+                self,
+                &stage,
+                &authority,
+                &operation,
+                token,
+                platform::create_file,
+            );
         }
         FileCreateOutcome::NoEffect(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -1813,6 +1820,17 @@ impl Directory {
     /// Reserve an exclusive slot in a private directory. The caller must own
     /// cleanup of the entire directory, including incomplete slots after a crash.
     pub fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
+        self.create_stage_with(name, platform::create_file)
+    }
+
+    fn create_stage_with(
+        &self,
+        name: &LeafName,
+        create: impl FnOnce(
+            &platform::DirectoryHandle,
+            &OsStr,
+        ) -> Result<std::fs::File, platform::CreateFileError>,
+    ) -> FileCreateOutcome {
         let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
@@ -1825,10 +1843,31 @@ impl Directory {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
-        execute_stage_create(self, name, authority, &operation, reservation)
+        execute_stage_create(self, name, authority, &operation, reservation, create)
     }
 
     pub fn create_stage(&self) -> FileCreateOutcome {
+        self.create_random_stage(|name| self.create_stage_at(name))
+    }
+
+    /// A stage for a copy of `source`. It already holds the content, at no cost, when the
+    /// second value says so. The caller validates the revision of `source` around the copy.
+    pub fn create_stage_from(&self, source: &FileCapability) -> (FileCreateOutcome, bool) {
+        let mut cloned = false;
+        let outcome = self.create_random_stage(|name| {
+            self.create_stage_with(name, |parent, name| {
+                let (file, holds_source) = platform::create_clone(parent, name, &source.handle)?;
+                cloned = holds_source;
+                Ok(file)
+            })
+        });
+        (outcome, cloned)
+    }
+
+    fn create_random_stage(
+        &self,
+        mut create: impl FnMut(&LeafName) -> FileCreateOutcome,
+    ) -> FileCreateOutcome {
         use rand::RngCore;
 
         for _ in 0..MAX_STAGE_ATTEMPTS {
@@ -1836,7 +1875,7 @@ impl Directory {
             rand::rngs::OsRng.fill_bytes(&mut nonce);
             let name = format!(".axial-stage-{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
-            match self.create_stage_at(&name) {
+            match create(&name) {
                 FileCreateOutcome::NoEffect(error)
                     if error.kind() == io::ErrorKind::AlreadyExists => {}
                 outcome => return outcome,

@@ -1909,6 +1909,16 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
     Ok(handle)
 }
 
+/// Creates `name` empty. Also says that it does not hold what `source` holds:
+/// only ReFS could share the blocks.
+pub(crate) fn create_clone(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    _source: &File,
+) -> Result<(File, bool), CreateFileError> {
+    create_file(parent, name).map(|file| (file, false))
+}
+
 pub(crate) fn clone_stage_cleanup(
     parent: &DirectoryHandle,
     name: &OsStr,
