@@ -3,7 +3,7 @@
 
 use super::{
     catalog::ContentService,
-    install::{MutationError, Proof},
+    install::{MAX_CONTENT_FILE_BYTES, MutationError, Proof},
     model::{CanonicalId, ContentKind, FileRef, ProjectMetadata, VersionIdentity},
     packs::PackError,
     provenance::{ContentManifest, ManifestEntry},
@@ -64,6 +64,10 @@ impl LocalFile {
         enabled: bool,
         file: &axial_fs::SourceFile,
     ) -> Result<Self, MutationError> {
+        let size = file.revision().map_err(|_| MutationError::Files)?.size();
+        if size > MAX_CONTENT_FILE_BYTES {
+            return Err(MutationError::Capacity);
+        }
         let Proof { size, sha512 } = Proof::read(|limit| file.reader(limit))?;
         Ok(Self {
             kind,
