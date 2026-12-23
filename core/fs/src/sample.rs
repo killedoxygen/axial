@@ -20,11 +20,12 @@ impl Directory {
 }
 
 impl LiveDirectory {
-    /// Lists at most `limit` entries, and none once the folder is removed.
-    pub fn entries(&self, limit: usize) -> io::Result<Vec<(OsString, EntryKind)>> {
+    /// Lists at most `limit` entries, and none once the folder is removed. The system can
+    /// return a name twice when it is replaced meanwhile, which is still one entry.
+    pub fn entries(&self, limit: usize) -> io::Result<BTreeMap<OsString, EntryKind>> {
         match platform::entries(&self.handle, limit) {
-            Ok(listing) => Ok(listing.entries),
-            Err(_) if platform::directory_removed(&self.handle)? => Ok(Vec::new()),
+            Ok(listing) => Ok(listing.entries.into_iter().collect()),
+            Err(_) if platform::directory_removed(&self.handle)? => Ok(BTreeMap::new()),
             Err(error) => Err(error),
         }
     }
