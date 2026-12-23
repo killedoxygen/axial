@@ -189,7 +189,7 @@ export function ModsPane({
           },
           {
             label: 'Disable',
-            icon: 'stop',
+            icon: 'power',
             disabled: busy || chosen.every((mod) => !mod.enabled),
             onClick: () => void setModsEnabled(inst, chosen, false, clearAndRefresh, refreshAll),
           },

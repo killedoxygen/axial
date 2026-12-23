@@ -380,7 +380,7 @@ export function modMenuItems(
     });
   }
   items.push({
-    icon: mod.enabled ? 'stop' : 'play',
+    icon: mod.enabled ? 'power' : 'play',
     label: mod.enabled ? 'Disable' : 'Enable',
     onSelect: () => void setModEnabled(inst, mod, onRefresh, entry?.title),
   });
