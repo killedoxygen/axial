@@ -951,6 +951,7 @@ fn loader_managed_install_error(error: crate::download::DownloadError) -> Loader
         crate::download::DownloadError::PublicationIndeterminate(recovery) => {
             LoaderError::PublicationIndeterminate(recovery)
         }
+        crate::download::DownloadError::FileOperation(error) => LoaderError::Io(error),
         _ => LoaderError::Verify("loader managed install publication failed".to_string()),
     }
 }

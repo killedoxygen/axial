@@ -2919,9 +2919,10 @@ impl ManagedDir {
                 ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
             }),
             FilePromotionOutcome::NoEffect {
-                error: _,
+                error,
                 item: staged,
             } => {
+                log_refusal("create", "none", &error);
                 if self
                     .discard_sealed_stage_locked(&transition, staged)
                     .is_err()
@@ -2933,6 +2934,7 @@ impl ManagedDir {
                 Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })
             }
             FilePromotionOutcome::AppliedUnverified(obligation) => {
+                log_refusal("create", "unverified", obligation.error());
                 let receipt = root.retain_linear_locked(
                     &transition,
                     obligation,
@@ -3461,10 +3463,12 @@ impl ManagedDir {
             DirectoryMoveOutcome::Applied(directory) => destination
                 .child_from_directory_locked(&transition, destination_name, directory)
                 .map_err(|_| ManagedDirectoryMoveFailure::MoveAttempted),
-            DirectoryMoveOutcome::NoEffect { error: _, item: _ } => {
+            DirectoryMoveOutcome::NoEffect { error, item: _ } => {
+                log_refusal("move_directory", "none", &error);
                 Err(ManagedDirectoryMoveFailure::MoveAttempted)
             }
             DirectoryMoveOutcome::AppliedUnverified(obligation) => {
+                log_refusal("move_directory", "unverified", obligation.error());
                 let receipt = root.retain_linear_locked(
                     &transition,
                     obligation,
@@ -4661,6 +4665,18 @@ fn sha256_file_revision(
         ));
     }
     Ok(hasher.finalize().into())
+}
+
+/// Callers learn what a refused operation left behind. Only the log keeps the reason of
+/// the system, without its text, which can name private folders.
+fn log_refusal(operation: &'static str, effect: &'static str, error: &io::Error) {
+    tracing::warn!(
+        operation,
+        effect,
+        kind = ?error.kind(),
+        raw_os_error = error.raw_os_error(),
+        "A file operation was refused."
+    );
 }
 
 fn unsettled(message: &'static str) -> LoaderError {
