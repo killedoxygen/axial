@@ -1,14 +1,14 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { useEffect } from 'preact/hooks';
-import { listViews } from '../create/catalog';
-import { LOADER_LABELS, LOADER_TAGLINES } from '../create/defaults';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { LOADER_LABELS } from '../create/defaults';
 import { LoaderLogo } from '../create/loader-logos';
-import { sourceIdFromLoaderKey } from '../create/versions';
+import { rankVersions } from '../create/search';
 import { Button } from '../ui/Atoms';
-import type { IconName } from '../ui/Icons';
+import { Icon, type IconName } from '../ui/Icons';
 import { useChoiceNavigation } from '../ui/use-choice-navigation';
+import { Dial } from './Dial';
 import { Face } from './Face';
-import { latestVersion, LOADERS, VERSIONS, type FirstGame } from './first-game';
+import { listVersions, LOADERS, versionFor, versionsFor, type FirstGame } from './first-game';
 import type { Identity } from './use-identity';
 
 type Action = { label: string; icon: IconName };
@@ -36,42 +36,26 @@ export function loadPictures(): void {
   }
 }
 
-function Options<T extends string>({
-  label,
-  values,
-  value,
-  onChange,
-  name,
+/** What a choice can still change, set as plainly as the words above it. */
+function Word({
   children,
+  label,
+  icon,
+  open,
+  onClick,
 }: {
-  label: string;
-  values: readonly T[];
-  value: T;
-  onChange: (value: T) => void;
-  name: (value: T) => { label: string; title?: string };
-  children: (value: T) => ComponentChildren;
+  children: ComponentChildren;
+  label?: string;
+  icon?: IconName;
+  open?: boolean;
+  onClick: (event: MouseEvent) => void;
 }): JSX.Element {
-  const buttonProps = useChoiceNavigation(
-    values.map((item) => ({ value: item })),
-    value,
-    onChange,
-  );
   return (
-    <div class="cp-ob-options" role="radiogroup" aria-label={label}>
-      {values.map((item, i) => (
-        <button
-          key={item}
-          type="button"
-          role="radio"
-          aria-checked={item === value}
-          aria-label={name(item).label}
-          title={name(item).title}
-          {...buttonProps(i)}
-        >
-          {children(item)}
-        </button>
-      ))}
-    </div>
+    <button type="button" class="cp-ob-word" aria-label={label} aria-expanded={open} onClick={onClick}>
+      {icon && <Icon name={icon} size={15} stroke={2} />}
+      {children}
+      {open !== undefined && <Icon name="chevron-down" size={14} stroke={2.4} />}
+    </button>
   );
 }
 
@@ -90,24 +74,58 @@ export function GameStep({
   onGame: (game: FirstGame) => void;
   onFile: () => void;
 }): JSX.Element {
-  useEffect(() => listViews(['vanilla', ...LOADERS.map(sourceIdFromLoaderKey)]), []);
-  const buttonProps = useChoiceNavigation(picks, game.pick, (pick) => onGame({ ...game, pick }));
-  const latest = latestVersion('vanilla')?.display_name;
+  useEffect(listVersions, []);
+  const [dial, setDial] = useState<'loader' | 'version' | null>(null);
+  const word = useRef<EventTarget | null>(null);
+  const buttonProps = useChoiceNavigation(picks, game.pick, (pick) => {
+    setDial(null);
+    onGame({ ...game, pick });
+  });
+  const versions = versionsFor(game);
+  const version = versionFor(game, versions);
+  const turn = (what: typeof dial, label: string, text: string): JSX.Element => (
+    <Word
+      label={label}
+      open={dial === what}
+      onClick={(event) => {
+        word.current = event.currentTarget;
+        setDial(what);
+      }}
+    >
+      {text}
+    </Word>
+  );
+  const closeDial = (): void => {
+    setDial(null);
+    if (word.current instanceof HTMLElement) word.current.focus({ preventScroll: true });
+  };
+  const release = version && turn('version', `Minecraft version ${version.displayName}`, version.displayName);
   const install: Action = { label: 'Install', icon: 'download' };
-  const about: Record<FirstGame['pick'], { text: string; go: Action }> = {
-    plain: {
-      text: latest ? `Version ${latest}, just as it comes.` : 'The newest version, just as it comes.',
+  const about: Record<FirstGame['pick'], { text: string; words: ComponentChildren; go: Action }> = {
+    plain: { text: 'Just as it comes.', words: release, go: install },
+    shaders: { text: 'New light, water and skies.', words: release, go: install },
+    mods: {
+      text: 'A loader, then your own mods.',
+      words: (
+        <>
+          {turn('loader', `Loader ${LOADER_LABELS[game.loader]}`, LOADER_LABELS[game.loader])}
+          {release}
+        </>
+      ),
       go: install,
     },
-    shaders: { text: 'New light, water and skies, ready to play.', go: install },
-    mods: { text: 'Start with a loader, then choose what to add.', go: { label: 'Choose mods', icon: 'compass' } },
-    pack: { text: 'Hundreds of mods, already set up to work together.', go: { label: 'Browse', icon: 'compass' } },
-    old: {
-      text: 'The one you grew up with, or the one your friends still play.',
-      go: game.version === 'more' ? { label: 'Choose', icon: 'plus' } : install,
+    pack: {
+      text: 'Hundreds of mods, all set up.',
+      words: (
+        <Word icon="folder" onClick={onFile}>
+          Open a file
+        </Word>
+      ),
+      go: { label: 'Browse', icon: 'compass' },
     },
+    old: { text: 'The one you grew up with.', words: release, go: install },
   };
-  const { text, go } = about[game.pick];
+  const { text, words, go } = about[game.pick];
 
   return (
     <div class="cp-ob-pane cp-ob-play">
@@ -124,49 +142,45 @@ export function GameStep({
             <div key={value} class="cp-ob-pick" data-open={open} style={{ '--i': i, '--focus': focus }}>
               <img src={picture(value)} alt="" decoding="sync" />
               <button type="button" role="radio" aria-checked={open} aria-label={title} {...buttonProps(i)} />
+              {open && dial === 'version' && version && (
+                <Dial
+                  label="Minecraft version"
+                  values={versions.map(({ id }) => id)}
+                  value={version.id}
+                  find={(typed) => rankVersions(versions, typed)[0]?.id}
+                  onChange={(id) => onGame({ ...game, asked: { ...game.asked, [game.pick]: id } })}
+                  onClose={closeDial}
+                >
+                  {(id) => versions.find((row) => row.id === id)?.displayName}
+                </Dial>
+              )}
+              {open && dial === 'loader' && (
+                <Dial
+                  label="Loader"
+                  values={LOADERS}
+                  value={game.loader}
+                  find={(typed) => LOADERS.find((name) => name.startsWith(typed))}
+                  onChange={(next) => onGame({ ...game, loader: next })}
+                  onClose={closeDial}
+                >
+                  {(name) => (
+                    <>
+                      <LoaderLogo loader={name} size={18} class="cp-cr-loader-mark" />
+                      {LOADER_LABELS[name]}
+                    </>
+                  )}
+                </Dial>
+              )}
               <div class="cp-ob-pick-foot">
                 <div class="cp-ob-pick-text">
                   <b>{title}</b>
                   {open && (error ? <p role="alert">{error}</p> : <p>{text}</p>)}
+                  {open && <div class="cp-ob-words">{words}</div>}
                 </div>
                 {open && (
-                  <div class="cp-ob-pick-go">
-                    {value === 'mods' && (
-                      <Options
-                        label="Loader"
-                        values={LOADERS}
-                        value={game.loader}
-                        onChange={(loader) => onGame({ ...game, loader })}
-                        name={(loader) => ({ label: LOADER_LABELS[loader], title: LOADER_TAGLINES[loader] })}
-                      >
-                        {(loader) => (
-                          <>
-                            <LoaderLogo loader={loader} size={18} class="cp-cr-loader-mark" />
-                            {loader === game.loader && <span>{LOADER_LABELS[loader]}</span>}
-                          </>
-                        )}
-                      </Options>
-                    )}
-                    {value === 'old' && (
-                      <Options
-                        label="Version"
-                        values={VERSIONS}
-                        value={game.version}
-                        onChange={(version) => onGame({ ...game, version })}
-                        name={(version) => ({ label: version === 'more' ? 'More versions' : version })}
-                      >
-                        {(version) => (version === 'more' ? 'More' : version)}
-                      </Options>
-                    )}
-                    {value === 'pack' && (
-                      <Button variant="secondary" size="lg" icon="folder" onClick={onFile}>
-                        Open a file
-                      </Button>
-                    )}
-                    <Button type="submit" size="lg" sound={false} icon={go.icon} busy={busy} disabled={busy}>
-                      {go.label}
-                    </Button>
-                  </div>
+                  <Button type="submit" size="lg" sound={false} icon={go.icon} busy={busy} disabled={busy}>
+                    {go.label}
+                  </Button>
                 )}
               </div>
             </div>

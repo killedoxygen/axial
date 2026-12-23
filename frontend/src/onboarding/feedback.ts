@@ -67,6 +67,15 @@ export function playKey(erasing: boolean): void {
   play('key', 0.024 + Math.random() * 0.006, (erasing ? 0.78 : 0.94) + Math.random() * 0.13);
 }
 
+let notched = 0;
+/** The dial passing a choice. A quick turn keeps its ratchet without running the clicks together. */
+export function playNotch(): void {
+  const now = performance.now();
+  if (now - notched < 40) return;
+  notched = now;
+  play('key', 0.02, 1.3);
+}
+
 export function playAccent(hue: number): void {
   play('press', 0.057, 1.35 + hue / 460);
 }

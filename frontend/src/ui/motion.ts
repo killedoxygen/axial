@@ -32,7 +32,7 @@ export function glideThumb(thumb: HTMLElement | null): (() => void) | undefined 
   return () => observer.disconnect();
 }
 
-const reduced = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const reduced = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** The CSS minifier can turn 420ms into .42s. Web Animations always takes milliseconds. */
 export function glideTiming(token: '--t-move' | '--t-size') {

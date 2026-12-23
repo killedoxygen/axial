@@ -32,7 +32,14 @@ import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import { heapGuidance, isAutomaticMemory } from '../settings/memory';
 import { instancePresets } from '../launch/jvm-presets';
 import { buildWindowPresets } from '../ui/screen-presets';
-import { defaultIconFor, defaultNameFor, LOADER_LABELS, type Channel, type LoaderKey } from './defaults';
+import {
+  defaultIconFor,
+  defaultNameFor,
+  LOADER_LABELS,
+  loaderKeyFromWire,
+  type Channel,
+  type LoaderKey,
+} from './defaults';
 import { cachedView, fetchView } from './catalog';
 import { useVersionSearch } from './find';
 import {
@@ -48,12 +55,6 @@ import {
 
 /* A search lists its closest matches, not every version that contains a digit. */
 const SEARCH_LIMIT = 40;
-
-function loaderKeyFromWire(value: string | null | undefined): LoaderKey {
-  if (!value || value === 'vanilla') return 'vanilla';
-  if (value === 'fabric' || value === 'quilt' || value === 'forge' || value === 'neoforge') return value;
-  throw new Error('Create loader response was invalid.');
-}
 
 /** The create form's one state owner: source, version, identity, options, staged picks and submission. */
 export function useCreateForm() {

@@ -512,9 +512,8 @@
   inset: auto clamp(12px, 1.6cqw, 30px) clamp(12px, 1.6cqw, 30px);
   z-index: 3;
   display: flex;
-  flex-wrap: wrap;
   align-items: end;
-  gap: 14px 16px;
+  gap: 16px;
   color: #fff;
   text-align: left;
   pointer-events: none;
@@ -532,7 +531,7 @@
   background: linear-gradient(transparent, #0007 34%, #000b 66%, #000d);
 }
 .cp-ob-pick-text {
-  flex: 1 1 180px;
+  flex: 1;
   min-width: 0;
 }
 .cp-ob-pick-text b {
@@ -555,60 +554,106 @@
   text-wrap: pretty;
   animation: cp-enter var(--t-pop) var(--ease-out) var(--t-quick) backwards;
 }
-.cp-ob-pick-go {
-  --chip-bg: #0009;
-  --chip-bg-hover: #000c;
+.cp-ob-words {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  pointer-events: auto;
+  gap: 14px;
+  /* As tall as the button they share the last line with. */
+  height: var(--h-lg);
   animation: cp-enter var(--t-pop) var(--ease-out) var(--t-quick) backwards;
 }
-/* A choice inside the picture takes its own line, with the action at its end. */
-.cp-ob-pick-go:has(> :nth-child(2)) {
-  flex: 1 0 100%;
-}
-.cp-ob-pick-go > .cp-btn--primary {
-  margin-left: auto;
-}
-.cp-ob-pick-go > .cp-btn--secondary {
-  color: #fff;
-}
-.cp-ob-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.cp-ob-options > button {
+.cp-ob-word {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: var(--h-lg);
-  padding: 0 11px;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-radius: var(--rad-ctl);
-  background: var(--chip-bg);
-  color: #fffc;
+  border-radius: var(--hold-xs);
+  background: none;
+  color: #fff;
   font: inherit;
-  font-size: 13px;
+  font-size: clamp(14px, 1.36cqw, 19px);
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.cp-ob-word svg {
+  opacity: 0.7;
+  transition:
+    opacity var(--t-quick) var(--ease-out),
+    rotate var(--t-pop) var(--ease-glide);
+}
+.cp-ob-word:hover svg {
+  opacity: 1;
+}
+.cp-ob-word[aria-expanded='true'] svg {
+  rotate: 180deg;
+}
+/* The dial takes the whole picture, so it turns and closes with the pointer still on the word that opened it. */
+.cp-ob-word[aria-expanded='true'] {
+  pointer-events: none;
+}
+.cp-ob-pick:has(.cp-ob-dial) img {
+  filter: brightness(0.4) saturate(0.85);
+}
+.cp-ob-dial {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  container-type: size;
+  animation: cp-enter var(--t-pop) var(--ease-out);
+}
+.cp-ob-dial ul {
+  /* What the words and the action take at the foot. The dial centers in the rest. */
+  --foot: clamp(124px, 28cqh, 180px);
+  --middle: calc((100cqh - var(--foot)) / 2);
+  height: 100%;
+  margin: 0;
+  padding: calc(var(--middle) - 21px) 0 calc(var(--middle) + var(--foot) - 21px);
+  scroll-padding-bottom: var(--foot);
+  overflow-y: auto;
+  outline: 0;
+  color: #fff;
+  font-size: 19px;
   font-weight: 600;
+  letter-spacing: -0.02em;
+  list-style: none;
+  text-align: center;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  mask: linear-gradient(
+    transparent,
+    #000 calc(var(--middle) * 0.78) calc(var(--middle) * 1.22),
+    transparent calc(var(--middle) * 2)
+  );
+}
+.cp-ob-dial li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  height: 42px;
+  margin: 0 auto;
+  padding: 0 12px;
+  opacity: 0.55;
+  scroll-snap-align: center;
   cursor: pointer;
   transition:
-    background var(--t-quick) var(--ease-out),
-    color var(--t-quick) var(--ease-out),
-    scale var(--t-press) var(--ease-spring);
+    opacity var(--t-quick) var(--ease-out),
+    scale var(--t-quick) var(--ease-out);
 }
-.cp-ob-options > button:hover {
-  background: var(--chip-bg-hover);
-  color: #fff;
+.cp-ob-dial li:hover {
+  opacity: 0.85;
 }
-.cp-ob-options > button:active {
-  scale: 0.96;
+.cp-ob-dial [aria-selected='true'] {
+  opacity: 1;
+  scale: 1.6;
 }
-.cp-ob-options > button[aria-checked='true'] {
-  background: #fff;
-  color: #111;
+.cp-ob-pick-foot > .cp-btn {
+  flex: none;
+  pointer-events: auto;
+  animation: cp-enter var(--t-pop) var(--ease-out) var(--t-quick) backwards;
 }
 .cp-ob-later {
   position: absolute;

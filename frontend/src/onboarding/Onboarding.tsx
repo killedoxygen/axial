@@ -1,6 +1,5 @@
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { openCreateModpack } from '../app/route';
 import { WindowStrip } from '../app/shell/WindowControls';
 import { useModpackFileImport } from '../create/modpack-file';
 import { BEAT } from '../music/composition';
@@ -12,7 +11,7 @@ import { Logo } from '../ui/Logo';
 import { leaveBehind } from '../ui/motion';
 import { enterHome } from './arrival';
 import { finishOnboarding, type Preferences } from './finish';
-import { startFirstGame, type FirstGame } from './first-game';
+import { installPack, listVersions, startFirstGame, type FirstGame } from './first-game';
 import { GameStep, loadPictures } from './Game';
 import { Identity } from './Identity';
 import { useIdentity, type Choice } from './use-identity';
@@ -67,13 +66,13 @@ export function Onboarding(): JSX.Element {
   const form = useRef<HTMLFormElement>(null);
   const firstView = useRef(true);
   const [player, setPlayer] = useState<Choice | null>(null);
-  const [game, setGame] = useState<FirstGame>({ pick: 'plain', loader: 'fabric', version: '1.8.9' });
+  const [game, setGame] = useState<FirstGame>({ pick: 'plain', loader: 'fabric', asked: {} });
   const chooseGame = (choice: Choice | null): void => {
     setPlayer(choice);
     setStep('game');
   };
   const identity = useIdentity(step === 'identity', () => chooseGame({ kind: 'microsoft' }));
-  const file = useModpackFileImport(overlay, false, (pack) => void finish(() => openCreateModpack(pack)));
+  const file = useModpackFileImport(overlay, false, (pack) => void finish(() => installPack(pack)));
   const hold = useScore(preferences.music, step !== 'welcome');
 
   useLayoutEffect(() => {
@@ -115,6 +114,7 @@ export function Onboarding(): JSX.Element {
     if (step === 'welcome') {
       setStep('identity');
       loadPictures();
+      listVersions();
     } else if (step === 'identity') chooseGame(identity.choice);
     else void finish(() => startFirstGame(game));
   };
