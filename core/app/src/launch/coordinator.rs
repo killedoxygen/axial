@@ -177,7 +177,7 @@ impl LaunchCoordinator {
 
     pub async fn launch(&self, request: LaunchRequest) -> Result<SessionSnapshot, LaunchError> {
         let clock = super::reports::LaunchClock::received(request.client_started_at_ms);
-        let reservation = self.intents.reserve_context(&request, None)?;
+        let reservation = self.intents.reserve(&request)?;
         let mut receiver = match reservation {
             ReservedIntent::Existing(receiver) => receiver,
             ReservedIntent::New {

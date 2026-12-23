@@ -143,10 +143,8 @@ impl From<IntentRejection> for LaunchError {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct IntentRecord {
     pub(super) request: LaunchRequest,
-    pub(super) context: Option<String>,
     pub(super) session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) binding: Option<IntentBinding>,
@@ -314,7 +312,6 @@ impl IntentBinding {
 
 pub(super) struct IntentEntry {
     pub(super) record: IntentRecord,
-    pub(super) claimed: bool,
     pub(super) accepted: bool,
     pub(super) status: watch::Sender<LaunchIntentStatus>,
 }
@@ -547,10 +544,6 @@ impl LaunchIntents {
                 after = key;
                 continue;
             }
-            if let Some(context) = &record.context {
-                serde_json::from_str::<crate::launch::reports::LaunchProofScenario>(context)
-                    .map_err(|_| LaunchError::IntentUnavailable)?;
-            }
             // Account for terminal proof bytes before asking its existing owner
             // to decode them; the whole restart scan has one work budget.
             let report_bytes = storage
@@ -590,65 +583,30 @@ impl LaunchIntents {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn reserve(&self, request: &LaunchRequest) -> Result<ReservedIntent, LaunchError> {
-        self.reserve_context(request, None)
-    }
-
-    pub(super) fn reserve_context(
-        &self,
-        request: &LaunchRequest,
-        context: Option<String>,
-    ) -> Result<ReservedIntent, LaunchError> {
         let mut request = request.clone();
-        request
-            .intent_key
-            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
-        self.reserve_identity(&request, context)?;
-        let key = request.intent_key.expect("reserved launch intent");
-        let mut entries = self.entries.lock().map_err(|_| LaunchError::Closed)?;
-        let entry = entries
-            .get_mut(&key)
-            .ok_or(LaunchError::IntentUnavailable)?;
-        if entry.claimed || !matches!(*entry.status.borrow(), LaunchIntentStatus::Preparing) {
-            return Ok(ReservedIntent::Existing(entry.status.subscribe()));
-        }
-        entry.claimed = true;
-        Ok(ReservedIntent::New {
-            key,
-            session_id: entry.record.session_id.clone(),
-            receiver: entry.status.subscribe(),
-        })
-    }
-
-    pub(super) fn reserve_identity(
-        &self,
-        request: &LaunchRequest,
-        context: Option<String>,
-    ) -> Result<String, LaunchError> {
-        request.validate()?;
         let key = request
             .intent_key
-            .as_ref()
-            .ok_or(LaunchError::InvalidIntent)?;
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .clone();
+        request.validate()?;
         let mut entries = self.entries.lock().map_err(|_| LaunchError::Closed)?;
-        if !entries.contains_key(key) {
+        if !entries.contains_key(&key) {
             if entries.len() >= self.capacity {
                 return Err(LaunchError::AtCapacity);
             }
-            if let Some(entry) = self.load(key)? {
+            if let Some(entry) = self.load(&key)? {
                 entries.insert(key.clone(), entry);
             }
         }
-        if let Some(entry) = entries.get(key) {
-            if !request.same_effect(&entry.record.request) || context != entry.record.context {
+        if let Some(entry) = entries.get(&key) {
+            if !request.same_effect(&entry.record.request) {
                 return Err(LaunchError::IntentConflict);
             }
-            return Ok(entry.record.session_id.clone());
+            return Ok(ReservedIntent::Existing(entry.status.subscribe()));
         }
         let record = IntentRecord {
-            request: request.clone(),
-            context,
+            request,
             session_id: uuid::Uuid::new_v4().to_string(),
             binding: None,
         };
@@ -661,16 +619,20 @@ impl LaunchIntents {
             }).map_err(|_| LaunchError::IntentUnavailable)?;
         }
         let session_id = record.session_id.clone();
+        let (status, receiver) = watch::channel(LaunchIntentStatus::Preparing);
         entries.insert(
             key.clone(),
             IntentEntry {
                 record,
-                claimed: false,
                 accepted: false,
-                status: watch::channel(LaunchIntentStatus::Preparing).0,
+                status,
             },
         );
-        Ok(session_id)
+        Ok(ReservedIntent::New {
+            key,
+            session_id,
+            receiver,
+        })
     }
 
     pub(super) fn load(&self, key: &str) -> Result<Option<IntentEntry>, LaunchError> {
@@ -701,7 +663,6 @@ impl LaunchIntents {
                 return Err(LaunchError::IntentUnavailable);
             }
             let status = match state.as_str() {
-                "pending" if record.context.is_some() => LaunchIntentStatus::Preparing,
                 "pending" => {
                     // No process was authorized. Ordinary launch recovery only
                     // reads status; do not leave it waiting for a lost worker.
@@ -731,7 +692,6 @@ impl LaunchIntents {
             };
             Ok(IntentEntry {
                 record,
-                claimed: false,
                 accepted: false,
                 status: watch::channel(status).0,
             })
@@ -833,8 +793,7 @@ impl LaunchIntents {
     ) -> Result<AcceptedIntent, LaunchError> {
         let mut entries = self.entries.lock().map_err(|_| LaunchError::Closed)?;
         let entry = entries.get_mut(key).ok_or(LaunchError::IntentUnavailable)?;
-        if !entry.claimed
-            || entry.accepted
+        if entry.accepted
             || !matches!(*entry.status.borrow(), LaunchIntentStatus::Preparing)
             || binding.version != 1
             || binding.directory_name != entry.record.request.instance_id.as_str()
@@ -976,21 +935,8 @@ pub(super) fn terminal_snapshot(
     record: &IntentRecord,
     report: &crate::launch::reports::LaunchProofRecord,
 ) -> Result<SessionSnapshot, LaunchError> {
-    let scenario = record
-        .context
-        .as_deref()
-        .map(serde_json::from_str::<crate::launch::reports::LaunchProofScenario>)
-        .transpose()
-        .map_err(|_| LaunchError::IntentUnavailable)?
-        .unwrap_or_default();
-    // scenario_id is derived after preparation. The captured benchmark
-    // dimensions, requested version and memory are the durable request identity.
     if report.session_id != record.session_id
         || report.instance_id != record.request.instance_id.as_str()
-        || report.scenario.benchmark_id != scenario.benchmark_id
-        || report.scenario.benchmark_profile != scenario.benchmark_profile
-        || report.scenario.benchmark_run_type != scenario.benchmark_run_type
-        || report.scenario.benchmark_mode != scenario.benchmark_mode
         || report.scenario.version_id.as_deref() != Some(report.version_id.as_str())
         || record
             .request

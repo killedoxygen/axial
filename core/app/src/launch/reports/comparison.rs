@@ -59,24 +59,6 @@ pub(super) fn comparison_baseline_snapshot(
         version_id: normalized_version_target(report)?.to_string(),
         requested_memory_mb: report.scenario.requested_memory_mb,
         device_tier: normalized_dimension(&report.device.tier)?.to_string(),
-        benchmark_profile: report
-            .scenario
-            .benchmark_profile
-            .as_deref()
-            .and_then(normalized_dimension)
-            .map(str::to_string),
-        benchmark_run_type: report
-            .scenario
-            .benchmark_run_type
-            .as_deref()
-            .and_then(normalized_dimension)
-            .map(str::to_string),
-        benchmark_mode: report
-            .scenario
-            .benchmark_mode
-            .as_deref()
-            .and_then(normalized_dimension)
-            .map(str::to_string),
     })
 }
 
@@ -125,25 +107,6 @@ pub(super) fn comparison_dimensions_match(
         && required_version_targets_match(current, candidate)
         && current.scenario.requested_memory_mb == candidate.scenario.requested_memory_mb
         && required_dimensions_match(&current.device.tier, &candidate.device.tier)
-        && (optional_benchmark_dimensions_match(
-            current.scenario.benchmark_profile.as_deref(),
-            candidate.scenario.benchmark_profile.as_deref(),
-        ) || (known_launch_mode(current) == Some("managed")
-            && known_launch_mode(candidate) == Some("vanilla")
-            && current.scenario.benchmark_profile.as_deref() == Some("managed_default")
-            && candidate.scenario.benchmark_profile.as_deref() == Some("vanilla_baseline")
-            && matches!(
-                current.scenario.benchmark_mode.as_deref(),
-                Some("qualification" | "release_validation")
-            )))
-        && optional_benchmark_dimensions_match(
-            current.scenario.benchmark_run_type.as_deref(),
-            candidate.scenario.benchmark_run_type.as_deref(),
-        )
-        && optional_benchmark_dimensions_match(
-            current.scenario.benchmark_mode.as_deref(),
-            candidate.scenario.benchmark_mode.as_deref(),
-        )
 }
 
 pub(super) fn launch_modes_are_comparable(
@@ -176,17 +139,6 @@ pub(super) fn known_launch_mode(report: &LaunchProofRecord) -> Option<&str> {
 pub(super) fn required_dimensions_match(left: &str, right: &str) -> bool {
     match (normalized_dimension(left), normalized_dimension(right)) {
         (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
-}
-
-pub(super) fn optional_benchmark_dimensions_match(left: Option<&str>, right: Option<&str>) -> bool {
-    match (
-        left.and_then(normalized_dimension),
-        right.and_then(normalized_dimension),
-    ) {
-        (Some(left), Some(right)) => left == right,
-        (None, None) => true,
         _ => false,
     }
 }

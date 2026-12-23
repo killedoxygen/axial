@@ -32,9 +32,6 @@ fn session_report() -> LaunchProofRecord {
             version_id: "1.21.1".into(),
             requested_memory_mb: None,
             device_tier: "mid".into(),
-            benchmark_profile: None,
-            benchmark_run_type: None,
-            benchmark_mode: None,
         },
         matched_sample_count: 3,
         metric_name: "boot_duration_ms".into(),
@@ -222,25 +219,13 @@ fn session_report_reopen_preserves_its_committed_comparison() {
 }
 
 #[test]
-fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
-    // Recorded history from the retired benchmark driver still compares.
+fn managed_report_compares_to_its_vanilla_baseline_after_reopen() {
     let temporary_parent = std::fs::canonicalize(std::env::temp_dir()).unwrap();
     let root = tempfile::tempdir_in(temporary_parent).unwrap();
     let path = root.path().join("metadata.sqlite");
     let metadata = Arc::new(MetadataStore::open(&path).unwrap());
     let store = LaunchReportStore::new(metadata.clone()).unwrap();
     let redactor = Redactor::new(vec![]);
-    let mode = "release_validation";
-    struct Run {
-        profile: String,
-        run_type: String,
-        benchmark_id: String,
-    }
-    let runs = ["vanilla_baseline", "managed_default"].map(|profile| Run {
-        profile: profile.into(),
-        run_type: "coldish".into(),
-        benchmark_id: format!("benchmark-{}", profile.len()),
-    });
     let version = axial_minecraft::loaders::installed_version_id_for(
         axial_minecraft::loaders::LoaderComponentId::Forge,
         "1.12.2",
@@ -249,7 +234,7 @@ fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
     .unwrap();
     let instance_id = crate::instances::model::InstanceId::new().to_string();
     let mut reports = Vec::new();
-    for (index, (performance_mode, launched_at, recorded_at, boot_ms)) in [
+    for (performance_mode, launched_at, recorded_at, boot_ms) in [
         (
             "vanilla",
             "2026-01-01T00:00:00.000Z",
@@ -262,11 +247,7 @@ fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
             "2026-01-01T00:00:04.000Z",
             500,
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(runs[index].run_type, "coldish");
+    ] {
         let mut report = session_report();
         report.instance_id = instance_id.clone();
         report.version_id = version.clone();
@@ -277,10 +258,6 @@ fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
         report.scenario.version_id = Some(version.clone());
         report.scenario.performance_mode = performance_mode.into();
         report.scenario.requested_memory_mb = Some(2048);
-        report.scenario.benchmark_profile = Some(runs[index].profile.clone());
-        report.scenario.benchmark_run_type = Some(runs[index].run_type.clone());
-        report.scenario.benchmark_mode = Some(mode.into());
-        report.scenario.benchmark_id = Some(runs[index].benchmark_id.clone());
         report.device.tier = "mid".into();
         store.record(report.clone(), &redactor).unwrap();
         reports.push(report);
@@ -293,24 +270,15 @@ fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
     let comparison = managed
         .comparison
         .as_ref()
-        .expect("the planned Managed run must bind its Vanilla baseline");
+        .expect("a managed launch compares to the vanilla one");
     assert_eq!(comparison.baseline_session_id, baseline.session_id);
     assert_eq!(comparison.baseline_recorded_at, baseline.recorded_at);
     assert_eq!(comparison.baseline.performance_mode, "vanilla");
-    assert_eq!(
-        comparison.baseline.benchmark_profile.as_deref(),
-        Some("vanilla_baseline")
-    );
     assert_eq!(comparison.matched_sample_count, 1);
     assert_eq!(comparison.current_value_ms, 500);
     assert_eq!(comparison.baseline_value_ms, 1000);
     for dimension in [
-        "profile",
-        "baseline_profile",
         "mode",
-        "suite",
-        "no_suite",
-        "run_type",
         "version",
         "memory",
         "tier",
@@ -321,15 +289,7 @@ fn release_managed_report_compares_to_planned_vanilla_baseline_after_reopen() {
         let mut current = managed.clone();
         let mut prior = baseline.clone();
         match dimension {
-            "profile" => current.scenario.benchmark_profile = Some("custom_profile".into()),
-            "baseline_profile" => prior.scenario.benchmark_profile = Some("other_baseline".into()),
             "mode" => current.scenario.performance_mode = "custom".into(),
-            "suite" | "no_suite" => {
-                let mode = (dimension == "suite").then(|| "development".into());
-                current.scenario.benchmark_mode = mode.clone();
-                prior.scenario.benchmark_mode = mode;
-            }
-            "run_type" => current.scenario.benchmark_run_type = Some("repeat".into()),
             "version" => {
                 current.version_id = "1.21.1".into();
                 current.scenario.version_id = Some("1.21.1".into());
@@ -395,9 +355,6 @@ fn comparison_reports_with_fractional_percentages_survive_reopen() {
         baseline.comparison = None;
         baseline.boot_duration_ms = Some(baseline_ms);
         baseline.scenario.requested_memory_mb = Some(2048);
-        baseline.scenario.benchmark_profile = Some("vanilla_baseline".into());
-        baseline.scenario.benchmark_run_type = Some("coldish".into());
-        baseline.scenario.benchmark_mode = Some("release_validation".into());
         store.record(baseline.clone(), &redactor).unwrap();
         assert_eq!(
             store.get(&baseline.session_id).unwrap(),
@@ -411,7 +368,6 @@ fn comparison_reports_with_fractional_percentages_survive_reopen() {
         managed.boot_duration_ms = Some(current_ms);
         managed.scenario.performance_mode = "managed".into();
         managed.scenario.scenario_id = "managed_launch".into();
-        managed.scenario.benchmark_profile = Some("managed_default".into());
         let result = store.record(managed.clone(), &redactor);
         assert!(
             result.is_ok(),

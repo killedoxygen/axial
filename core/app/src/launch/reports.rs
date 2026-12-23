@@ -538,16 +538,6 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
         .version_id
         .as_deref()
         .and_then(|value| safe_version_id(value, redactor));
-    for token in [
-        &mut report.scenario.benchmark_profile,
-        &mut report.scenario.benchmark_run_type,
-        &mut report.scenario.benchmark_mode,
-        &mut report.scenario.benchmark_id,
-    ] {
-        *token = token
-            .as_deref()
-            .and_then(|value| safe_token(value, redactor));
-    }
     report.device.tier =
         safe_token(&report.device.tier, redactor).unwrap_or_else(|| "unknown".into());
     report.stages.truncate(32);
@@ -667,15 +657,6 @@ fn sanitize_comparison(
     ] {
         *token = safe_token(token, redactor).ok_or(ReportError::Invalid)?;
     }
-    for token in [
-        &mut comparison.baseline.benchmark_profile,
-        &mut comparison.baseline.benchmark_run_type,
-        &mut comparison.baseline.benchmark_mode,
-    ] {
-        *token = token
-            .as_deref()
-            .and_then(|value| safe_token(value, redactor));
-    }
     comparison.delta_ms =
         metric_delta_ms(comparison.current_value_ms, comparison.baseline_value_ms);
     comparison.delta_percent =
@@ -694,18 +675,6 @@ pub struct LaunchProofScenario {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub version_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_profile: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_run_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_id: Option<String>,
 }
 
 impl Default for LaunchProofScenario {
@@ -715,10 +684,6 @@ impl Default for LaunchProofScenario {
             performance_mode: "unknown".to_string(),
             requested_memory_mb: None,
             version_id: None,
-            benchmark_profile: None,
-            benchmark_run_type: None,
-            benchmark_mode: None,
-            benchmark_id: None,
         }
     }
 }
@@ -795,15 +760,6 @@ pub struct LaunchProofComparisonBaseline {
     #[ts(optional)]
     pub requested_memory_mb: Option<i32>,
     pub device_tier: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_profile: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_run_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub benchmark_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]

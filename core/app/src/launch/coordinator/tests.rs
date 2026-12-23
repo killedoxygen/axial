@@ -3413,7 +3413,6 @@ fn recovery_refuses_missing_metadata_and_excessive_total_work() {
                 let request = request();
                 let record = IntentRecord {
                     request,
-                    context: None,
                     session_id: uuid::Uuid::new_v4().to_string(),
                     binding: None,
                 };
@@ -3443,7 +3442,6 @@ fn recovery_bounds_aggregate_payload_bytes() {
             for _ in 0..2 {
                 let record = IntentRecord {
                     request: request(),
-                    context: None,
                     session_id: uuid::Uuid::new_v4().to_string(),
                     binding: None,
                 };
@@ -3529,40 +3527,6 @@ fn physical_binding_restart_helper() {
 }
 
 #[test]
-fn restart_before_acceptance_reuses_the_reserved_session_and_captured_request() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let path = root.path().join("metadata.sqlite");
-    let request = request();
-    let key = request.intent_key.as_deref().unwrap();
-    let context = Some("benchmark scenario".to_owned());
-    let session_id = {
-        let intents = durable_intents(Arc::new(MetadataStore::open(&path).unwrap()));
-        let reserved = intents.reserve_identity(&request, context.clone()).unwrap();
-        let ReservedIntent::New { session_id, .. } =
-            intents.reserve_context(&request, context.clone()).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(reserved, session_id);
-        assert!(matches!(
-            intents.reserve_context(&request, context.clone()).unwrap(),
-            ReservedIntent::Existing(_)
-        ));
-        session_id
-    };
-    let recovered = durable_intents(Arc::new(MetadataStore::open(&path).unwrap()));
-    assert_eq!(recovered.record(key).unwrap().unwrap().request, request);
-    let ReservedIntent::New {
-        session_id: retry_id,
-        ..
-    } = recovered.reserve_context(&request, context).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(retry_id, session_id);
-}
-
-#[test]
 fn restart_after_acceptance_retains_interruption_without_authorizing_a_spawn() {
     let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let path = root.path().join("metadata.sqlite");
@@ -3641,7 +3605,7 @@ fn accepted_terminal_proof_survives_disk_reopen() {
                 report.instance_id = InstanceId::new().to_string();
             }
             if mismatch == Some("scenario") {
-                report.scenario.benchmark_id = Some("unrelated".into());
+                report.scenario.version_id = Some("1.0".into());
             }
             if mismatch.is_some() {
                 assert!(
@@ -3692,17 +3656,12 @@ fn accepted_terminal_proof_survives_disk_reopen() {
 }
 
 #[test]
-fn acceptance_storage_failure_keeps_preparation_safely_retryable() {
+fn acceptance_storage_failure_authorizes_no_process() {
     let storage = Arc::new(MetadataStore::in_memory().unwrap());
     let intents = durable_intents(storage.clone());
     let request = request();
     let key = request.intent_key.as_deref().unwrap();
-    let context = Some("benchmark scenario".to_owned());
-    let ReservedIntent::New { session_id, .. } =
-        intents.reserve_context(&request, context.clone()).unwrap()
-    else {
-        panic!()
-    };
+    intents.reserve(&request).unwrap();
     storage.transaction(|tx| -> Result<(), StorageError> {
         tx.execute_batch("CREATE TRIGGER refuse_accept BEFORE UPDATE ON launch_intents WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT,'unavailable'); END;")?;
         Ok(())
@@ -3711,39 +3670,30 @@ fn acceptance_storage_failure_keeps_preparation_safely_retryable() {
         intents.accept(key, binding(&request)).map(|_| ()),
         Err(LaunchError::IntentUnavailable)
     );
-    let recovered = durable_intents(storage);
-    let ReservedIntent::New {
-        session_id: retry_id,
-        ..
-    } = recovered.reserve_context(&request, context).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(retry_id, session_id);
+    assert!(matches!(
+        durable_intents(storage).snapshot(key).unwrap(),
+        Some(LaunchIntentStatus::Rejected { error }) if error.code == LaunchError::PreparationFailed
+    ));
 }
 
 #[test]
-fn restart_retains_rejection_and_refuses_changed_benchmark_context() {
+fn restart_retains_rejection_and_refuses_a_changed_request() {
     let storage = Arc::new(MetadataStore::in_memory().unwrap());
     let intents = durable_intents(storage.clone());
-    let request = request();
-    let key = request.intent_key.as_deref().unwrap();
-    intents
-        .reserve_context(&request, Some("baseline".into()))
-        .unwrap();
-    intents.settle(key, Err(LaunchError::AccountUnavailable));
+    let mut request = request();
+    let key = request.intent_key.clone().unwrap();
+    intents.reserve(&request).unwrap();
+    intents.settle(&key, Err(LaunchError::AccountUnavailable));
     let recovered = durable_intents(storage);
-    let ReservedIntent::Existing(receiver) = recovered
-        .reserve_context(&request, Some("baseline".into()))
-        .unwrap()
-    else {
+    let ReservedIntent::Existing(receiver) = recovered.reserve(&request).unwrap() else {
         panic!()
     };
     assert!(
         matches!(&*receiver.borrow(), LaunchIntentStatus::Rejected { error } if error.code == LaunchError::AccountUnavailable)
     );
+    request.max_memory_mb = Some(6144);
     assert!(matches!(
-        recovered.reserve_context(&request, Some("managed".into())),
+        recovered.reserve(&request),
         Err(LaunchError::IntentConflict)
     ));
 }
@@ -3754,12 +3704,9 @@ fn panic_after_acceptance_preserves_uncertain_process_ownership() {
     let intents = durable_intents(storage.clone());
     let request = request();
     let key = request.intent_key.as_deref().unwrap();
-    let session_id = intents.reserve_identity(&request, None).unwrap();
-    assert_eq!(
-        intents.accept(key, binding(&request)).map(|_| ()),
-        Err(LaunchError::IntentConflict)
-    );
-    intents.reserve(&request).unwrap();
+    let ReservedIntent::New { session_id, .. } = intents.reserve(&request).unwrap() else {
+        panic!()
+    };
     intents.accept(key, binding(&request)).unwrap();
     intents.abandon(key);
     assert!(
