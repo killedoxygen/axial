@@ -122,7 +122,7 @@ public final class Compiler {
             case "watch" -> Watch.write(Path.of(args[1]), Path.of(args[2]));
             case "newer" -> Newer.check(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
             case "table" -> Linked.table(Path.of(args[1]), Path.of(args[2]));
-            case "image" -> Linked.image(Path.of(args[1]), Path.of(args[2]), args[3].split(File.pathSeparator));
+            case "image" -> Linked.image(Path.of(args[1]), Path.of(args[2]), args[3].split(File.pathSeparator), Linked.sources(Integer.getInteger("axial.java")));
             default -> throw new IllegalArgumentException("USAGE");
         }
     }

@@ -43,10 +43,11 @@ pub(super) async fn run(command: Command, limit: Duration, stop: &Stop) -> io::R
             if status.success() {
                 return Ok(printed);
             }
-            let reported = reported.unwrap_or_default();
-            tracing::debug!(
+            // The VM splits its own reports over both.
+            let report = [reported.unwrap_or_default(), printed].join(&b'\n');
+            tracing::info!(
                 code = status.code(),
-                reason = reason(&String::from_utf8_lossy(&reported)),
+                reason = reason(&String::from_utf8_lossy(&report)),
                 "A preparation tool failed"
             );
             Err(io::Error::other("a preparation tool refused"))
@@ -80,7 +81,8 @@ async fn collect(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
     Ok(kept)
 }
 
-/// The code of a refusal, or the type of an unexpected failure. The rest of a report can name private folders.
+/// The code of a refusal, the type of an unexpected failure, or what the VM says about its own.
+/// The rest of a report can name private folders.
 pub(super) fn reason(report: &str) -> String {
     let mut words = report.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     let code = words.clone().find(|word| {
@@ -88,16 +90,62 @@ pub(super) fn reason(report: &str) -> String {
             && word.contains('_')
             && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
     });
-    let failure = |word: &&str| word.ends_with("Exception") || word.ends_with("Error");
-    code.or_else(|| words.find(failure))
-        .unwrap_or("UNKNOWN")
-        .to_owned()
+    let failure =
+        |word: &&str| word.ends_with("Exception") || word.len() > 5 && word.ends_with("Error");
+    code.map(str::to_owned)
+        .or_else(|| vm_reason(report))
+        .or_else(|| words.find(failure).map(str::to_owned))
+        .unwrap_or_else(|| "UNKNOWN".into())
 }
 
-#[cfg(all(test, unix))]
+/// The VM tells the reason on the line after it announced an error. A path ends what is safe to keep.
+fn vm_reason(report: &str) -> Option<String> {
+    let mut lines = report.lines();
+    lines.find(|line| {
+        line.starts_with("An error has occurred") || line.starts_with("Error occurred")
+    })?;
+    let safe = lines
+        .next()?
+        .split_whitespace()
+        .take_while(|word| !word.contains(['/', '\\', ':', '\'', '"', '=']))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!safe.is_empty()).then_some(safe)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_reason_names_no_folder() {
+        for (report, expected) in [
+            (
+                "java.lang.IllegalStateException: /home/name",
+                "IllegalStateException",
+            ),
+            ("Error: UNBOUND_SOURCE a mod.jar", "UNBOUND_SOURCE"),
+            (
+                "An error has occurred while processing class list file C:\\name\\classes.lst 9:1.\n\
+                 AppCDS custom class loaders not supported on this platform\n",
+                "AppCDS custom class loaders not supported on this platform",
+            ),
+            (
+                "Error occurred during initialization of VM\n\
+                 Unable to create shared archive file C:\\First Last\\image: (error = 3).\n",
+                "Unable to create shared archive file",
+            ),
+            (
+                "Error occurred during initialization of VM\n/home/name\n",
+                "UNKNOWN",
+            ),
+            ("Could not open /home/name", "UNKNOWN"),
+        ] {
+            assert_eq!(reason(report), expected);
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_tool_leaves_no_process() {
         let folder = tempfile::tempdir().unwrap();

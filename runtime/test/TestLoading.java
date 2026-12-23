@@ -283,7 +283,12 @@ final class TestLoading {
         table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
         Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
         System.setProperty("axial.home", System.getProperty("java.home"));
-        Linked.image(table, image, new String[]{library.toString()});
+        String[] path = {library.toString()};
+        Path other = Files.createDirectory(folder.resolve("without-sources"));
+        Linked.image(table, other, path, false);
+        var list = Files.readString(other.resolve("classes.lst"));
+        assert list.contains("library/Type id: ") && !list.contains("linked/") && !list.contains("source:");
+        Linked.image(table, image, path, true);
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:dump", "-Xlog:cds",
             "-XX:SharedClassListFile=" + image.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image.resolve("image"), "-cp", library.toString())
             .directory(image.toFile()).redirectErrorStream(true).start();

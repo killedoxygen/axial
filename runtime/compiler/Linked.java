@@ -126,7 +126,7 @@ final class Linked {
      * What the platform needs to parse these classes ahead of time: their archive and their names, supertypes first.
      * Names come from class files alone, so nothing has to run.
      */
-    static void image(Path table, Path folder, String[] path) throws IOException {
+    static void image(Path table, Path folder, String[] path, boolean sources) throws IOException {
         var classes = Files.isRegularFile(table) ? read(table) : Map.<String, byte[]>of();
         Path archive = folder.resolve(ARCHIVE), list = folder.resolve("classes.lst");
         try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive, CREATE_NEW), 1 << 20))) {
@@ -137,10 +137,13 @@ final class Linked {
             var names = new Names(classes, platform, out);
             var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
             names.path.addAll(used(path));
-            names.all();
+            names.all(sources);
             directives.forEach(out::println);
         }
     }
+
+    /** Whether a VM takes the classes of a loader into its image. On Windows, Java 17 refuses a whole list that names one. */
+    static boolean sources(int java) { return File.separatorChar == '/' || java > 17; }
 
     /** Relative to the folder of the list, because the platform ends this name at its first space. */
     private static final String ARCHIVE = "linked.jar";
@@ -204,9 +207,9 @@ final class Linked {
             return directives;
         }
 
-        void all() {
+        void all(boolean sources) {
             for (String name : path) if (!linked.containsKey(name)) add(name);
-            for (String name : linked.keySet()) add(name);
+            if (sources) for (String name : linked.keySet()) add(name);
             for (String name : system) if (name.startsWith("java/") || name.startsWith("sun/") || name.startsWith("com/sun/")
                 || name.startsWith("jdk/internal/") || name.startsWith("jdk/nio/")) add(name);
         }

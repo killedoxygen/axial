@@ -195,7 +195,7 @@ impl Preparation {
         }
         let op = this.0.library().clone();
         let workspace = Arc::new(blocking(move || op.workspace()).await?);
-        let result = Self::prepare(this.clone(), workspace.clone(), record).await;
+        let result = Self::prepare(this.clone(), workspace.clone(), record, failures).await;
         let stopped = (this.0.stop)();
         blocking(move || {
             let (this, launch) = &*this;
@@ -233,6 +233,7 @@ impl Preparation {
         this: Arc<(Self, Launch)>,
         workspace: Arc<ManagedWorkspace>,
         record: Option<Record>,
+        failures: i64,
     ) -> io::Result<()> {
         let source = this.clone();
         let images: Vec<_> = blocking(move || {
@@ -311,8 +312,12 @@ impl Preparation {
                     return Err(error);
                 }
                 Err(error) => {
-                    tracing::debug!(%error, "This launch gets no class image");
-                    Image::Absent
+                    tracing::info!(%error, "This launch has no class image yet");
+                    let store = this.0.store();
+                    return blocking(move || {
+                        store.put(&this.1.inputs, failures + 1, Some(&record))
+                    })
+                    .await;
                 }
             };
             save(&record).await?;
@@ -506,7 +511,10 @@ impl Preparation {
         };
         let mut command = own.compiler(
             own.memory_mb,
-            &[format!("-Daxial.home={}", java_home(&launch.program)?)],
+            &[
+                format!("-Daxial.home={}", java_home(&launch.program)?),
+                format!("-Daxial.java={}", launch.java),
+            ],
         )?;
         command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
