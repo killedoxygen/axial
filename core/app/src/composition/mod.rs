@@ -122,12 +122,6 @@ pub struct ManagedCompositionInspection {
 }
 
 #[derive(Clone, Debug)]
-pub struct ManagedResolvedInspection {
-    pub plan: CompositionPlan,
-    pub inspection: ManagedCompositionInspection,
-}
-
-#[derive(Clone, Debug)]
 pub struct ManagedInstallExecutionOutcome {
     state: CompositionState,
     target_changed: bool,

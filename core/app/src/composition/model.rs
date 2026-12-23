@@ -1,6 +1,5 @@
 //! Recorded composition data and canonical leaf models. Filesystem authorities stay private.
 
-pub use crate::public::Tone;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -52,25 +51,11 @@ pub enum ModCondition {
     Recommend,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EmergencyDisableTarget {
-    Composition,
-    Artifact,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnershipClass {
     CompositionManaged,
     UserManaged,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ManagedArtifactType {
-    #[serde(rename = "mod")]
-    Mod,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -79,35 +64,10 @@ pub enum ManagedArtifactProvider {
     Modrinth,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ManagedArtifactChecksumPolicy {
-    ProviderSha512,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedArtifactSource {
     pub provider: ManagedArtifactProvider,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManagedArtifactDefinitionSource {
-    pub provider: ManagedArtifactProvider,
-    pub project_id: String,
-    pub slug: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManagedArtifactDefinition {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub artifact_type: ManagedArtifactType,
-    pub source: ManagedArtifactDefinitionSource,
-    pub checksum_policy: ManagedArtifactChecksumPolicy,
-    pub ownership_class: OwnershipClass,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -164,65 +124,6 @@ pub struct CompositionPlan {
     pub fallback_reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolutionRequest {
-    pub game_version: String,
-    pub loader: String,
-    pub mode: PerformanceMode,
-    pub hardware: HardwareProfile,
-    pub installed_mods: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    pub schema_version: i32,
-    pub generated_at: String,
-    pub minimum_app_version: String,
-    pub rule_channel: String,
-    pub artifacts: Vec<ManagedArtifactDefinition>,
-    pub compositions: Vec<CompositionDef>,
-    pub emergency_disables: Vec<EmergencyDisable>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CompositionDef {
-    pub id: String,
-    pub display_name: String,
-    pub description: String,
-    pub families: Vec<VersionFamily>,
-    pub loaders: Vec<String>,
-    pub tier: CompositionTier,
-    #[serde(default)]
-    pub mods: Vec<ManagedMod>,
-    #[serde(default)]
-    pub jvm_preset: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmergencyDisable {
-    pub id: String,
-    pub target: EmergencyDisableTarget,
-    pub target_id: String,
-    pub reason: String,
-    #[serde(default)]
-    pub families: Vec<VersionFamily>,
-    #[serde(default)]
-    pub loaders: Vec<String>,
-    #[serde(default)]
-    pub tiers: Vec<CompositionTier>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HardwareProfile {
-    pub total_ram_mb: i32,
-    pub logical_cores: i32,
-    pub gpu_vendor: String,
-    pub gpu_arch: i32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledMod {
@@ -264,179 +165,4 @@ pub enum BundleHealth {
     Healthy,
     Disabled,
     Invalid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleSource {
-    BuiltIn,
-    Remote,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleChannel {
-    Bundled,
-    Local,
-    Remote,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RulesValidation {
-    Valid,
-    Invalid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RulesCacheState {
-    Recorded,
-    Invalid,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RulesCacheStatus {
-    pub recorded: bool,
-    pub state: RulesCacheState,
-    pub updated_at: Option<String>,
-    pub loaded_at: Option<String>,
-    pub warning: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PerformanceRulesStatus {
-    pub rule_source: RuleSource,
-    pub rule_channel: RuleChannel,
-    pub rules_cache: RulesCacheStatus,
-    pub schema_version: i32,
-    pub generated_at: String,
-    pub composition_count: usize,
-    pub family_coverage: Vec<FamilyCoverage>,
-    pub remote_refresh: bool,
-    pub last_refresh_at: Option<String>,
-    pub validation: RulesValidation,
-    pub health_states: Vec<BundleHealth>,
-    pub ownership_classes: Vec<OwnershipClass>,
-    pub emergency_disable_count: usize,
-    pub emergency_disables: Vec<EmergencyDisableDiagnostic>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FamilyCoverage {
-    pub family: VersionFamily,
-    pub composition_count: usize,
-    pub loaders: Vec<String>,
-    pub tiers: Vec<CompositionTier>,
-    pub managed_mod_count: usize,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmergencyDisableDiagnostic {
-    pub id: String,
-    pub target: EmergencyDisableTarget,
-    pub target_id: String,
-    pub reason: String,
-    pub families: Vec<VersionFamily>,
-    pub loaders: Vec<String>,
-    pub tiers: Vec<CompositionTier>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct ViewModelAction {
-    pub command: PerformanceCommand,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub action: Option<String>,
-    pub label: String,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub disabled_reason: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub enum PerformanceCommand {
-    ApplyPerformancePlan,
-    RefreshPerformanceRules,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
-pub struct PerformancePlanSummaryViewModel {
-    pub state_id: String,
-    pub title: String,
-    pub detail: String,
-    pub tone: Tone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub health: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub composition_id: Option<String>,
-    #[serde(default)]
-    pub managed_artifact_count: usize,
-    #[serde(default)]
-    pub actions: Vec<ViewModelAction>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PerformanceRulesStatusResponse {
-    #[serde(flatten)]
-    pub status: PerformanceRulesStatus,
-    pub view_model: PerformanceRulesStatusViewModel,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PerformanceRulesStatusViewModel {
-    pub source_label: String,
-    pub channel_label: String,
-    pub validation_label: String,
-    pub validation_tone: Tone,
-    pub validation_icon: String,
-    pub summary: String,
-    pub refresh_label: String,
-    pub generated_label: String,
-    pub cache_label: String,
-    pub emergency_disable_label: String,
-    pub details_label: String,
-    pub health_states_label: String,
-    pub ownership_label: String,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct PerformanceManagedArtifactSummary {
-    pub project_id: String,
-    pub version_id: String,
-    pub filename: String,
-    pub ownership_class: OwnershipClass,
-    pub source_provider: ManagedArtifactProvider,
-    pub role: ManagedArtifactRole,
-    pub size: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ModeSource {
-    Request,
-    Instance,
-    Global,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ResolvedPerformanceMode {
-    pub mode: PerformanceMode,
-    pub source: ModeSource,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum PlanInputError {
-    #[error("invalid performance mode")]
-    InvalidMode,
-    #[error(
-        "instance version metadata is unavailable; install the version before resolving performance files"
-    )]
-    VersionUnavailable,
 }
