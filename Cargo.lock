@@ -318,6 +318,7 @@ dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
  "dbus-secret-service",
+ "dirs",
  "flate2",
  "futures-util",
  "hex",

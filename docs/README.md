@@ -3,6 +3,7 @@
 - [Architecture](ARCHITECTURE.md)
 - [Runtime architecture decision](RUNTIME.md)
 - [Conventions](CONVENTIONS.md)
+- [Moving in from other launchers](IMPORT.md)
 - [Icon and asset rights](ICON-ASSETS.md)
 
 ## Planned features

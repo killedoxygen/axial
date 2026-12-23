@@ -6,6 +6,7 @@ pub mod composition;
 pub mod content;
 pub mod developer;
 pub(crate) mod files;
+pub mod import;
 pub mod install;
 pub mod instances;
 pub mod launch;

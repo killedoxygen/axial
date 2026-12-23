@@ -42,6 +42,12 @@ use std::{
 };
 use ts_rs::TS;
 
+pub(crate) struct ImportedSetup {
+    pub instance: Instance,
+    /// The game version is installed or on its way.
+    pub install_ready: bool,
+}
+
 pub struct SetupService {
     pub(super) instances: Arc<InstanceService>,
     catalog: Arc<Catalog>,
@@ -860,19 +866,9 @@ impl SetupService {
                     .join()
                     .await
                     .map_err(|_| InstanceError::SettlementRequired)??;
-                let install_queue = match service
-                    .installs
-                    .has_ready_version(&pin, &instance.version_id)
-                    .await
-                {
-                    Ok(true) => Ok(None),
-                    Ok(false) => service
-                        .installs
-                        .enqueue_creation(install, &instance.version_id, &admission, &cancel)
-                        .await
-                        .map(Some),
-                    Err(error) => Err(error),
-                };
+                let install_queue = service
+                    .queue_missing_version(install, &instance.version_id, &admission, &cancel)
+                    .await;
                 drop(publication);
                 if matches!(install_queue, Ok(Some(_))) {
                     service.installs.resume_queued();
@@ -913,6 +909,127 @@ impl SetupService {
         work.join()
             .await
             .map_err(|_| InstanceError::SettlementRequired)?
+    }
+
+    async fn queue_missing_version(
+        &self,
+        install: InstallQueueRequest,
+        version_id: &str,
+        admission: &Admission,
+        cancel: &CancellationToken,
+    ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
+        if self
+            .installs
+            .has_ready_version(admission.generation(), version_id)
+            .await?
+        {
+            return Ok(None);
+        }
+        self.installs
+            .enqueue_creation(install, version_id, admission, cancel)
+            .await
+            .map(Some)
+    }
+
+    /// The selection that installs exactly this game and loader version, or
+    /// `None` when no provider offers it. Without a current catalog this is an
+    /// error, not an absence.
+    pub(crate) async fn exact_selection(
+        &self,
+        minecraft: &str,
+        loader: Option<(LoaderComponentId, &str)>,
+        pin: &crate::library::GenerationPin,
+        cancel: &CancellationToken,
+    ) -> InstanceResult<Option<String>> {
+        let library = pin
+            .managed_library()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let Some((component, version)) = loader else {
+            let snapshot = self.catalog.snapshot(&library, cancel).await;
+            if snapshot.versions.iter().any(|entry| entry.id == minecraft) {
+                return Ok(Some(format!("vanilla|{minecraft}")));
+            }
+            return if snapshot.catalog_state.fresh {
+                Ok(None)
+            } else {
+                Err(InstanceError::VersionUnavailable)
+            };
+        };
+        let (builds, state) = self
+            .loader_build_catalog(&library, component, minecraft, cancel)
+            .await
+            .map_err(loader_catalog_error)?;
+        // Old Forge builds carry a branch that other launchers leave out.
+        let matches = |build: &LoaderBuildRecord| {
+            build.loader_version == version
+                || component == LoaderComponentId::Forge
+                    && build
+                        .loader_version
+                        .strip_prefix(version)
+                        .is_some_and(|branch| branch.starts_with('-'))
+        };
+        match builds.iter().find(|build| matches(build)) {
+            Some(build)
+                if !incompatible_quilt_build(component, minecraft, &build.loader_version) =>
+            {
+                Ok(Some(format!(
+                    "loader_build|{}|{}",
+                    component.as_str(),
+                    build.build_id
+                )))
+            }
+            Some(_) => Ok(None),
+            None if state.availability.fresh && !state.availability.stale => Ok(None),
+            None => Err(InstanceError::VersionUnavailable),
+        }
+    }
+
+    /// Fills a new instance from another launcher's folder, then queues its
+    /// game version. The caller's accepted task owns the work.
+    pub(crate) async fn create_imported(
+        &self,
+        import: super::create::ImportedInstance,
+        selection_id: &str,
+        pin: crate::library::GenerationPin,
+        cancel: CancellationToken,
+    ) -> InstanceResult<ImportedSetup> {
+        let (target, install, _) = self
+            .resolve_admitted(selection_id, pin.clone(), cancel.clone())
+            .await?;
+        let instance = self
+            .instances
+            .create_imported(import, &target, pin.clone(), cancel.clone())
+            .await?;
+        // The instance exists from here on. A stop only leaves its version for
+        // the ordinary Install action.
+        let queued = async {
+            let library = pin
+                .managed_library()
+                .map_err(|_| InstallError::LibraryUnavailable)?;
+            let publication = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(InstallError::Cancelled),
+                result = library.reserve_publication() => {
+                    result.map_err(|_| InstallError::LibraryUnavailable)?
+                }
+            };
+            let admission = Admission::capture(pin.clone())
+                .await
+                .map_err(|_| InstallError::LibraryUnavailable)?;
+            let queued = self
+                .queue_missing_version(install, &instance.version_id, &admission, &cancel)
+                .await?;
+            drop(publication);
+            Ok(queued.is_some())
+        }
+        .await;
+        if queued == Ok(true) {
+            self.installs.resume_queued();
+        }
+        Ok(ImportedSetup {
+            instance,
+            install_ready: queued.is_ok(),
+        })
     }
 
     pub async fn installed(&self) -> InstanceResult<Vec<VersionEntry>> {
@@ -2152,7 +2269,7 @@ fn setup_queue_target(
 
 #[cfg(test)]
 #[path = "setup_readiness_tests.rs"]
-mod readiness_tests;
+pub(crate) mod readiness_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
