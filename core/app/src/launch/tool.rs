@@ -84,6 +84,8 @@ async fn collect(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
 /// The code of a refusal, the type of an unexpected failure, or what the VM says about its own.
 /// The rest of a report can name private folders.
 pub(super) fn reason(report: &str) -> String {
+    // The VM names the missing file first.
+    const MISSING: &str = "CDS dump aborted";
     let mut words = report.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     let code = words.clone().find(|word| {
         word.len() > 5
@@ -94,6 +96,7 @@ pub(super) fn reason(report: &str) -> String {
         |word: &&str| word.ends_with("Exception") || word.len() > 5 && word.ends_with("Error");
     code.map(str::to_owned)
         .or_else(|| vm_reason(report))
+        .or_else(|| report.contains(MISSING).then(|| MISSING.into()))
         .or_else(|| words.find(failure).map(str::to_owned))
         .unwrap_or_else(|| "UNKNOWN".into())
 }
@@ -138,6 +141,11 @@ mod tests {
             (
                 "Error occurred during initialization of VM\n/home/name\n",
                 "UNKNOWN",
+            ),
+            (
+                "Error occurred during initialization of VM\n\n\
+                 os::stat error 2 (ENOENT). CDS dump aborted (path was \"/home/name/a%20b.jar\").\n",
+                "CDS dump aborted",
             ),
             ("Could not open /home/name", "UNKNOWN"),
         ] {

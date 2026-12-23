@@ -65,13 +65,26 @@ pub(in crate::launch) struct Preparation {
     pub(in crate::launch) stop: Stop,
 }
 
+/// Whether the VM can take a module from this archive into an image. Up to Java 21
+/// it looks for the file under the address of the module: Java 17 as it is, with
+/// `%20` for a space, and Java 21 as UTF-8, which Windows does not expect. A file
+/// that is not there ends the dump, while an image without modules works.
+fn finds_module(java: u32, archive: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || r"/\:;@&=+$,_-!.~'()*".contains(c);
+    match java {
+        ..21 => archive.chars().all(is_plain),
+        21 => !cfg!(windows) || archive.is_ascii(),
+        _ => true,
+    }
+}
+
 /// What decides the contents of a class image and whether the VM accepts it.
 pub(super) struct Dump {
     pub(super) inputs: String,
     class_path: String,
     pub(super) modules: Vec<String>,
     /// Every archive that can hold the classes of this launch.
-    archives: String,
+    pub(super) archives: String,
 }
 
 impl Dump {
@@ -94,14 +107,21 @@ impl Dump {
                 args[class_path] = own_classes(&args[class_path], &patched);
             }
         }
+        let module_archives: Vec<_> = module_paths(&args)
+            .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
+            .map(str::to_owned)
+            .collect();
+        let has_modules = module_archives
+            .iter()
+            .all(|archive| finds_module(launch.java, archive));
         let mut modules = Vec::new();
-        for (i, flag) in module_paths(&args) {
+        for (i, flag) in module_paths(&args).filter(|_| has_modules) {
             if flag == 0 {
                 modules.push(args[i - 1].clone());
             }
             modules.push(args[i].clone());
         }
-        for (i, arg) in args.iter().enumerate() {
+        for (i, arg) in args.iter().enumerate().filter(|_| has_modules) {
             match arg.split_once('=') {
                 Some((name, _)) if MODULE_OPTIONS.contains(&name) => modules.push(arg.clone()),
                 None if MODULE_OPTIONS.contains(&arg.as_str()) => {
@@ -125,7 +145,8 @@ impl Dump {
             inputs.update(part);
             inputs.update([0]);
         }
-        let archives = archives(&args);
+        let mut archives = archives(&args);
+        archives.retain(|archive| has_modules || !module_archives.contains(archive));
         // The VM compares these itself, and without a match it shares no class at all.
         let stamp = |file: &Path| {
             let file = fs::metadata(file).ok()?;

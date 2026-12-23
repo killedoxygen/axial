@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use crate::launch::compiler::Output;
-use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
+use axial_minecraft::{launch::PATH_SEPARATOR, managed_path::ManagedLibraryTestAuthority};
 use std::{fs, path::Path};
 
 pub(super) fn temporary() -> tempfile::TempDir {
@@ -157,6 +157,42 @@ fn an_image_is_made_with_the_module_options_of_its_launch() {
     assert_eq!(own.modules, options);
     assert_eq!(own.inputs, dump(&options, &["--add-reads", "a=b"]).inputs);
     assert_ne!(own.inputs, dump(&options[2..], &[]).inputs);
+}
+
+#[test]
+fn an_image_leaves_out_modules_that_its_java_cannot_find() {
+    let temp = temporary();
+    let kept = |java: u32, folder: &str| {
+        let module = format!("/{folder}/module.jar");
+        let class_path = ["/a b/a.jar", &module].join(PATH_SEPARATOR);
+        let args = [
+            "-p",
+            &module,
+            "--add-opens=java.base/java.lang=module",
+            "-cp",
+            &class_path,
+            "Main",
+        ];
+        let launch = Launch {
+            java,
+            ..launch(temp.path(), &args)
+        };
+        let dump = Dump::of(&launch, None, temp.path()).unwrap();
+        let archives = dump.archives.matches("module.jar").count();
+        assert_eq!(archives > 0, !dump.modules.is_empty());
+        assert!(dump.archives.starts_with("/a b/a.jar"));
+        !dump.modules.is_empty()
+    };
+    for (folder, by_java_17, by_java_21) in [
+        ("a+b/forge-47.4.0", true, true),
+        ("a b", false, true),
+        ("a%b#c", false, true),
+        ("Größe", false, !cfg!(windows)),
+    ] {
+        assert_eq!(kept(17, folder), by_java_17, "{folder}");
+        assert_eq!(kept(21, folder), by_java_21, "{folder}");
+        assert!(kept(25, folder), "{folder}");
+    }
 }
 
 #[test]
