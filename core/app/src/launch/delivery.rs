@@ -13,6 +13,7 @@ use crate::{
     storage::MetadataStore,
 };
 use axial_minecraft::{
+    launch::PATH_SEPARATOR,
     managed_path::{
         ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation, PublishedUse,
     },
@@ -180,15 +181,15 @@ impl Prepared {
             return None;
         }
         let original = args.get(index)?;
-        let separator = if cfg!(windows) { ';' } else { ':' };
         if !original
-            .split(separator)
+            .split(PATH_SEPARATOR)
             .eq(self.classpath.iter().map(String::as_str))
         {
             return None;
         }
         let path = self.artifact.path(root, "jar").ok()?;
-        if path.contains([separator, '\n', '\r', '"']) || path.contains("${") {
+        if path.contains(PATH_SEPARATOR) || path.contains(['\n', '\r', '"']) || path.contains("${")
+        {
             return None;
         }
         let mut properties = Vec::new();
@@ -205,7 +206,7 @@ impl Prepared {
             Backend::Quilt => properties.push(format!("-Dloader.addMods={path}")),
             Backend::Forge | Backend::Neoforge => paths.push(&path),
         }
-        let class_path = paths.join(&separator.to_string());
+        let class_path = paths.join(PATH_SEPARATOR);
         let published = op.use_published([self.artifact.name("jar")]).ok()?;
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;

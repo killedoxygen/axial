@@ -5,9 +5,24 @@
 //! tree settled, and a group ID is never signalled after it has been seen gone.
 
 use std::io;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+
+/// A VM without the options that others can give it through variables.
+pub fn java(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for key in [
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "CLASSPATH",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
 
 const SETTLE_POLL: Duration = Duration::from_millis(10);
 

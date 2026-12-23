@@ -4,7 +4,7 @@
 //! after that tree is reaped, so callers retain it in an owned task.
 
 use super::model::JavaRuntimeInfo;
-use crate::process::{OwnedProcess, SpawnError};
+use crate::process::{OwnedProcess, SpawnError, java};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 use ts_rs::TS;
 
 const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
@@ -350,17 +349,8 @@ async fn run(
     cancellation: impl Future<Output = ()>,
     timeout: Duration,
 ) -> Result<Option<String>, JavaProbeError> {
-    let mut command = Command::new(executable);
+    let mut command = java(executable);
     command.args(args);
-    // Launcher-injected JVM options must not run agents or alter this diagnostic.
-    for key in [
-        "JAVA_TOOL_OPTIONS",
-        "_JAVA_OPTIONS",
-        "JDK_JAVA_OPTIONS",
-        "CLASSPATH",
-    ] {
-        command.env_remove(key);
-    }
     let (mut process, output) = match OwnedProcess::spawn(command) {
         Ok(spawned) => spawned,
         Err(SpawnError::BeforeSpawn(_)) => return Err(JavaProbeError::Failed),

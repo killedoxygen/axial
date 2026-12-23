@@ -17,14 +17,6 @@ pub const PRESET_LEGACY: &str = "legacy";
 pub const PRESET_LEGACY_PVP: &str = "legacy_pvp";
 pub const PRESET_LEGACY_HEAVY: &str = "legacy_heavy";
 
-/// Variables through which a VM would take options that nobody gave to Axial.
-pub(crate) const ENVIRONMENT: [&str; 4] = [
-    "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
-    "CLASSPATH",
-];
-
 /// Probe one stable set per runtime. MetaspaceSize raises the initial GC
 /// threshold during class loading. It neither preallocates nor caps metadata.
 pub(crate) fn automatic_args(major: u32) -> Vec<String> {

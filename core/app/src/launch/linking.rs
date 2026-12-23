@@ -21,8 +21,10 @@ use crate::{
     },
 };
 use axial_minecraft::{
+    launch::PATH_SEPARATOR,
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation, ManagedWorkspace, PublishedUse},
     portable_path::PortableRelativePath,
+    process,
 };
 use serde::{Deserialize, Serialize};
 use settings::Settings;
@@ -77,7 +79,6 @@ const LOADERS: [&str; 8] = [
     "net/neoforged/fancymodloader/loader",
     "cpw/mods/modlauncher",
 ];
-const SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
@@ -200,7 +201,7 @@ fn archives(args: &[String]) -> Vec<String> {
         .map(|value| args[value].as_str())
         .into_iter()
         .chain(module_paths(args).map(|(i, flag)| &args[i][flag..]))
-        .flat_map(|paths| paths.split(SEPARATOR).map(str::to_owned))
+        .flat_map(|paths| paths.split(PATH_SEPARATOR).map(str::to_owned))
         .collect()
 }
 
@@ -210,19 +211,19 @@ fn replace(args: &mut [String], original: &str, patched: &str) -> io::Result<()>
     let mut module = false;
     for (i, flag) in paths {
         let (prefix, value) = args[i].split_at(flag);
-        if value.split(SEPARATOR).any(|path| path == original) {
+        if value.split(PATH_SEPARATOR).any(|path| path == original) {
             let value: Vec<_> = value
-                .split(SEPARATOR)
+                .split(PATH_SEPARATOR)
                 .map(|path| if path == original { patched } else { path })
                 .collect();
-            args[i] = format!("{prefix}{}", value.join(SEPARATOR));
+            args[i] = format!("{prefix}{}", value.join(PATH_SEPARATOR));
             module = true;
         }
     }
     let value = class_path(args).ok_or_else(refused)?;
     let mut found = module;
     let paths: Vec<_> = args[value]
-        .split(SEPARATOR)
+        .split(PATH_SEPARATOR)
         .filter_map(|path| {
             if path != original {
                 return Some(path);
@@ -231,7 +232,7 @@ fn replace(args: &mut [String], original: &str, patched: &str) -> io::Result<()>
             (!module).then_some(patched)
         })
         .collect();
-    args[value] = paths.join(SEPARATOR);
+    args[value] = paths.join(PATH_SEPARATOR);
     found.then_some(()).ok_or_else(refused)
 }
 
@@ -264,9 +265,9 @@ const SHARED_LIBRARIES: &str = "cpw/mods/modlauncher";
 /// The start of a class path that serves the loader itself. Most loaders define
 /// every later class, and the VM compares each of those with each entry here.
 fn own_classes(class_path: &str, patched: &str) -> String {
-    let paths: Vec<_> = class_path.split(SEPARATOR).collect();
+    let paths: Vec<_> = class_path.split(PATH_SEPARATOR).collect();
     let last = paths.iter().position(|path| *path == patched);
-    paths[..=last.unwrap_or(0)].join(SEPARATOR)
+    paths[..=last.unwrap_or(0)].join(PATH_SEPARATOR)
 }
 
 impl Launch {
@@ -667,7 +668,7 @@ impl Dump {
         }
         Ok(Self {
             inputs: hex::encode(inputs.finalize()),
-            archives: archives(&args).join(SEPARATOR),
+            archives: archives(&args).join(PATH_SEPARATOR),
             class_path,
             modules,
         })
@@ -928,8 +929,8 @@ impl Preparation {
             0..0,
             [
                 format!("-Daxial.link={}", path(folder.join("record"))?),
-                format!("-Daxial.sources={}", sources.join(SEPARATOR)),
-                format!("-Daxial.mods={}", mods.join(SEPARATOR)),
+                format!("-Daxial.sources={}", sources.join(PATH_SEPARATOR)),
+                format!("-Daxial.mods={}", mods.join(PATH_SEPARATOR)),
                 if launch.java == 8 {
                     format!("-Xbootclasspath/p:{watch}")
                 } else {
@@ -945,7 +946,7 @@ impl Preparation {
                 "-DsocksProxyPort=9".into(),
             ],
         );
-        let mut command = tool::java(&launch.program);
+        let mut command = process::java(&launch.program);
         command.args(args).current_dir(&game);
         if let Err(error) = tool::run(command, Duration::from_secs(300), &own.stop).await {
             if tool::is_verdict(&error) {
@@ -1028,7 +1029,7 @@ impl Preparation {
         )?;
         command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
-        let mut command = tool::java(&launch.program);
+        let mut command = process::java(&launch.program);
         command
             .arg("-Xshare:dump")
             .arg(format!("-Xmx{}m", own.memory_mb))

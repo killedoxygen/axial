@@ -1,11 +1,12 @@
 //! The compiler that Axial carries, and what Axial keeps of its output.
 
-use super::{mods::ModSet, tool};
+use super::mods::ModSet;
 use crate::install::artifacts::InstalledVersionReceipt;
 use axial_minecraft::{
     launch::java_path_argument,
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation},
     portable_path::PortableRelativePath,
+    process,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,7 +38,7 @@ pub(super) fn command(
     properties: &[String],
 ) -> io::Result<Command> {
     let jar = library.join("compiled").join(format!("{}.jar", digest()));
-    let mut command = tool::java(java);
+    let mut command = process::java(java);
     command
         .arg(format!("-Xmx{memory_mb}m"))
         .args(properties)

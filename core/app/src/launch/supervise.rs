@@ -17,11 +17,11 @@ use crate::{
     instances::directory::RegisteredInstance, tasks::CancellationToken,
     telemetry::TelemetryErrorKind,
 };
-use axial_minecraft::process::{OwnedProcess, ProcessOutput, SpawnError};
+use axial_minecraft::process::{OwnedProcess, ProcessOutput, SpawnError, java};
 use std::{process::ExitStatus, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncReadExt,
-    process::{ChildStderr, ChildStdout, Command},
+    process::{ChildStderr, ChildStdout},
     sync::watch,
 };
 
@@ -127,14 +127,8 @@ pub(super) async fn run(
         };
         selected = backend;
         tracing::info!(runtime = backend, linked, "Selected launch runtime");
-        let mut command = Command::new(validated.program());
-        command
-            .args(args.iter())
-            .envs(validated.env())
-            .current_dir(validated.cwd());
-        for key in super::jvm::ENVIRONMENT {
-            command.env_remove(key);
-        }
+        let mut command = java(validated.program());
+        command.args(args.iter()).current_dir(validated.cwd());
         Start::Spawned(OwnedProcess::spawn(command))
     });
     let (process, output, spawn_failed) = match start {

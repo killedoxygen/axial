@@ -3,7 +3,6 @@
 use axial_minecraft::process::{OwnedProcess, SpawnError};
 use std::{
     io,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,14 +15,6 @@ use tokio::{
 pub(super) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 const MAX_OUTPUT: u64 = 100 << 20;
-
-pub(super) fn java(program: &Path) -> Command {
-    let mut command = Command::new(program);
-    for key in super::jvm::ENVIRONMENT {
-        command.env_remove(key);
-    }
-    command
-}
 
 pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,

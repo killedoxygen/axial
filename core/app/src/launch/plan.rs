@@ -14,13 +14,14 @@ use crate::{
     tasks::CancellationToken,
 };
 use axial_minecraft::{
-    LaunchVars, build_classpath, default_environment, launch::java_path_argument,
+    LaunchVars, build_classpath, default_environment,
+    launch::{PATH_SEPARATOR, java_path_argument},
     resolve_arguments, resolve_libraries,
 };
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkParallelism, PhysicalWorkRequest,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 /// Builds the command in one admitted worker, off the async executor. Waiting
 /// for admission ends on cancellation; an admitted build is always joined.
@@ -130,7 +131,6 @@ pub(crate) fn build(
         natives_directory: natives.clone(),
         classpath,
         library_directory: encode_path(&request.library_dir.join("libraries"))?,
-        classpath_separator: if cfg!(windows) { ";" } else { ":" }.into(),
         resolution_width: width,
         resolution_height: height,
         game_assets: request
@@ -233,7 +233,6 @@ pub(crate) fn build(
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
-        env: BTreeMap::new(),
         cwd: request.game_dir,
         library_operation: request.library_operation,
         library_dir: request.library_dir,
@@ -275,7 +274,7 @@ fn native_properties(
     vanilla: bool,
 ) -> Vec<String> {
     let mut properties = Vec::new();
-    if path.is_empty() || path.contains(if cfg!(windows) { ';' } else { ':' }) {
+    if path.is_empty() || path.contains(PATH_SEPARATOR) {
         return properties;
     }
     if paths.jna == Some(architecture) && !args.iter().any(|arg| arg.starts_with("-Djna.")) {
@@ -607,7 +606,6 @@ mod tests {
             natives_directory: "/verified/natives".into(),
             classpath: "verified-client.jar".into(),
             library_directory: "/library/libraries".into(),
-            classpath_separator: ":".into(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             game_assets: String::new(),

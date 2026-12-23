@@ -5,8 +5,6 @@ use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::{JavaProbeReceipt, ManagedRuntimeLaunchReceipt, VersionBundleReadGuard};
 use axial_resource::{PhysicalIoClass, PhysicalWorkParallelism, PhysicalWorkRequest};
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -116,7 +114,6 @@ pub(crate) struct ValidatedLaunchCommand {
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
-    pub(super) env: BTreeMap<OsString, OsString>,
     pub(super) cwd: PathBuf,
     pub(super) library_operation: ManagedLibraryOperation,
     pub(super) library_dir: PathBuf,
@@ -135,9 +132,6 @@ impl ValidatedLaunchCommand {
     }
     pub(crate) fn args(&self) -> &[String] {
         &self.args
-    }
-    pub(crate) fn env(&self) -> &BTreeMap<OsString, OsString> {
-        &self.env
     }
     pub(crate) fn cwd(&self) -> &Path {
         &self.cwd

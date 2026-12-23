@@ -419,7 +419,6 @@ pub struct LaunchVars {
     pub natives_directory: String,
     pub classpath: String,
     pub library_directory: String,
-    pub classpath_separator: String,
     pub resolution_width: String,
     pub resolution_height: String,
     pub game_assets: String,
@@ -493,6 +492,9 @@ pub enum LaunchPathError {
     Unsupported,
 }
 
+/// Between the entries of a class or module path.
+pub const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
 pub fn java_path_argument(path: &Path) -> Result<String, LaunchPathError> {
     #[cfg(windows)]
     let path = windows_java_path(path)?;
@@ -550,7 +552,6 @@ pub fn build_classpath(
     libraries: &[ResolvedLibrary],
     client_jar_path: Option<&Path>,
 ) -> Result<String, LaunchPathError> {
-    let separator = if cfg!(windows) { ';' } else { ':' };
     let mut seen = HashSet::<&Path>::new();
     let mut parts = Vec::new();
     for path in libraries
@@ -562,12 +563,12 @@ pub fn build_classpath(
             continue;
         }
         let encoded = java_path_argument(path)?;
-        if encoded.is_empty() || encoded.contains(separator) {
+        if encoded.is_empty() || encoded.contains(PATH_SEPARATOR) {
             return Err(LaunchPathError::Unsupported);
         }
         parts.push(encoded);
     }
-    Ok(parts.join(&separator.to_string()))
+    Ok(parts.join(PATH_SEPARATOR))
 }
 
 pub fn resolve_arguments(
@@ -723,7 +724,7 @@ impl LaunchVars {
         vars.insert("natives_directory", self.natives_directory.clone());
         vars.insert("classpath", self.classpath.clone());
         vars.insert("library_directory", self.library_directory.clone());
-        vars.insert("classpath_separator", self.classpath_separator.clone());
+        vars.insert("classpath_separator", PATH_SEPARATOR.into());
         vars.insert("resolution_width", self.resolution_width.clone());
         vars.insert("resolution_height", self.resolution_height.clone());
         vars.insert("game_assets", self.game_assets_dir());
@@ -1026,14 +1027,13 @@ mod tests {
                 name: "first".into(),
             },
         ];
-        let separator = if cfg!(windows) { ";" } else { ":" };
         assert_eq!(
             build_classpath(&libraries, Some(&second)).unwrap(),
             [
                 java_path_argument(&first).unwrap(),
                 java_path_argument(&second).unwrap()
             ]
-            .join(separator),
+            .join(PATH_SEPARATOR),
         );
     }
 
@@ -1419,7 +1419,6 @@ mod tests {
             natives_directory: String::new(),
             classpath: "client.jar".to_string(),
             library_directory: "libraries".to_string(),
-            classpath_separator: if cfg!(windows) { ";" } else { ":" }.into(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             game_assets: String::new(),

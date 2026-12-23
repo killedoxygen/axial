@@ -69,19 +69,8 @@ async fn execute(
     args: &[String],
 ) -> (Option<i32>, bool, Vec<super::super::outcome::FailureClass>) {
     admitted(|workers| command.revalidate(workers)).unwrap();
-    let mut native = tokio::process::Command::new(command.program());
-    native
-        .args(args)
-        .current_dir(command.cwd())
-        .envs(command.env());
-    for name in [
-        "JAVA_TOOL_OPTIONS",
-        "_JAVA_OPTIONS",
-        "JDK_JAVA_OPTIONS",
-        "CLASSPATH",
-    ] {
-        native.env_remove(name);
-    }
+    let mut native = axial_minecraft::process::java(command.program());
+    native.args(args).current_dir(command.cwd());
     let (mut process, output, spawn_failed) = match OwnedProcess::spawn(native) {
         Ok((process, output)) => (process, output, false),
         Err(SpawnError::Unsettled(process, output, _)) => (process, output, true),

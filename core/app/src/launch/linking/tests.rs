@@ -11,7 +11,7 @@ fn strings(args: &[&str]) -> Vec<String> {
 }
 
 fn join(paths: &[&str]) -> String {
-    paths.join(SEPARATOR)
+    paths.join(PATH_SEPARATOR)
 }
 
 #[test]
