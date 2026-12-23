@@ -62,9 +62,9 @@ impl LocalFile {
         kind: ContentKind,
         filename: String,
         enabled: bool,
-        file: &axial_fs::FileCapability,
+        file: &axial_fs::SourceFile,
     ) -> Result<Self, MutationError> {
-        let Proof { size, sha512 } = Proof::read(file)?;
+        let Proof { size, sha512 } = Proof::read(|limit| file.reader(limit))?;
         Ok(Self {
             kind,
             filename,

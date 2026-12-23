@@ -197,7 +197,7 @@ impl ScopedDirectory {
     pub(crate) fn stage_copy_in_build(
         &self,
         name: &PortableName,
-        source: &axial_fs::FileCapability,
+        source: &axial_fs::SourceFile,
     ) -> StageCreateOutcome {
         let (created, cloned) = self.directory.create_stage_from(source);
         self.stage(name, created, cloned)

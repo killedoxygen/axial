@@ -1852,7 +1852,7 @@ impl Directory {
 
     /// A stage for a copy of `source`. It already holds the content, at no cost, when the
     /// second value says so. The caller validates the revision of `source` around the copy.
-    pub fn create_stage_from(&self, source: &FileCapability) -> (FileCreateOutcome, bool) {
+    pub fn create_stage_from(&self, source: &SourceFile) -> (FileCreateOutcome, bool) {
         let mut cloned = false;
         let outcome = self.create_random_stage(|name| {
             self.create_stage_with(name, |parent, name| {

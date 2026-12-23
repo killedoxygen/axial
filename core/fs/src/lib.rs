@@ -34,6 +34,7 @@ mod recovery;
 mod reset;
 mod root;
 mod sample;
+mod source;
 mod stage;
 mod transient;
 
@@ -51,6 +52,7 @@ use recoverable::*;
 pub use reset::PendingRootReset;
 pub use root::*;
 pub use sample::LiveDirectory;
+pub use source::SourceFile;
 pub use stage::*;
 
 #[cfg(test)]

@@ -229,11 +229,12 @@ pub(super) struct Proof {
 }
 
 impl Proof {
-    /// Hashes one content file, refusing one that changes or is too large.
-    pub(super) fn read(file: &axial_fs::FileCapability) -> Result<Self, MutationError> {
-        let mut reader = file
-            .reader(MAX_CONTENT_FILE_BYTES)
-            .map_err(|_| MutationError::Files)?;
+    /// Hashes one content file, refusing one that changes or is too large. `open` gets
+    /// the most bytes to read.
+    pub(super) fn read<'a>(
+        open: impl FnOnce(u64) -> io::Result<axial_fs::FileReader<'a>>,
+    ) -> Result<Self, MutationError> {
+        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(|_| MutationError::Files)?;
         let mut digest = Sha512::new();
         let mut size = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
@@ -2309,7 +2310,7 @@ fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, Mut
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(MutationError::Files),
     };
-    Proof::read(file.capability()).map(Some)
+    Proof::read(|limit| file.reader(limit)).map(Some)
 }
 
 fn validate_instance(

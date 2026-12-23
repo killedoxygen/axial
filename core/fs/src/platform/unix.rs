@@ -1643,14 +1643,30 @@ pub(crate) fn open_file_with_identity(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<(File, Identity)> {
-    let handle = rfs::openat(
+    let file = open_for_reading(parent, name)?;
+    let identity = file_identity(&file)?;
+    Ok((file, identity))
+}
+
+/// Admits a file with more than one name, which may only be read.
+pub(crate) fn open_source_file(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+) -> io::Result<(File, Identity)> {
+    let file = open_for_reading(parent, name)?;
+    let (identity, _) = source_file_state(&file)?;
+    Ok((file, identity))
+}
+
+fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
+    rfs::openat(
         parent,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    )?;
-    let stat = require_regular_file(&handle)?;
-    Ok((File::from(handle), identity_from_stat(stat)))
+    )
+    .map(File::from)
+    .map_err(Into::into)
 }
 
 /// Whether an entry that was listed before is gone.
@@ -2092,7 +2108,22 @@ pub(crate) fn file_is_executable(file: &File) -> io::Result<bool> {
 }
 
 pub(crate) fn file_receipt_fields(file: &File) -> io::Result<(u64, FileStamp)> {
-    let stat = require_regular_file(file)?;
+    receipt_from_stat(require_regular_file(file)?)
+}
+
+/// Like `file_identity` and `file_receipt_fields`, for a file with any number of names.
+pub(crate) fn source_file_state(file: &File) -> io::Result<(Identity, (u64, FileStamp))> {
+    let stat = rfs::fstat(file)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "copy source is not a regular file",
+        ));
+    }
+    Ok((identity_from_stat(stat), receipt_from_stat(stat)?))
+}
+
+fn receipt_from_stat(stat: rfs::Stat) -> io::Result<(u64, FileStamp)> {
     let size = u64::try_from(stat.st_size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file size is negative"))?;
     let modified_nanos = i64::try_from(stat.st_mtime_nsec)

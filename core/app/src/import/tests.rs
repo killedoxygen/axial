@@ -401,6 +401,9 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
         std::os::unix::fs::symlink("/etc/hosts", game.join("config/link.txt")).unwrap();
         std::os::unix::fs::symlink(home.path("elsewhere"), game.join("resourcepacks")).unwrap();
     }
+    // Prism can copy an instance with hard links, so two instances share these files.
+    std::fs::hard_link(game.join("mods/known.jar"), home.path("shared mod")).unwrap();
+    std::fs::hard_link(game.join("../mmc-pack.json"), home.path("shared pack")).unwrap();
     let before = home.contents();
     let (_root, setup, instances) = ready_fixture().await;
     create(&instances, "Skyblock").await;
@@ -501,6 +504,7 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     );
     #[cfg(unix)]
     assert!(notes.contains("config/link.txt, resourcepacks"), "{notes}");
+    std::fs::write(copy.join("mods/known.jar"), "played").unwrap();
     assert_eq!(home.contents(), before);
 }
 

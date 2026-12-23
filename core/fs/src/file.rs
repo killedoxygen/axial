@@ -737,7 +737,8 @@ impl FileCapability {
         let operation = authority.enter_observation()?;
         self.validate(&operation)?;
         Ok(FileReader {
-            file: self,
+            handle: &self.handle,
+            binding: ReaderBinding::File(self),
             operation,
             position: 0,
             max_bytes,
@@ -745,11 +746,7 @@ impl FileCapability {
     }
 
     pub fn read_bounded(&self, max_bytes: u64) -> io::Result<Vec<u8>> {
-        let mut reader = self.reader(max_bytes)?;
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        reader.finish()?;
-        Ok(bytes)
+        self.reader(max_bytes)?.read_whole()
     }
 
     pub(crate) fn new(
@@ -998,10 +995,16 @@ impl Drop for FileRevisionReader {
 
 #[must_use = "file readers must call finish to prove EOF and final binding; Drop only cancels the read"]
 pub struct FileReader<'a> {
-    pub(crate) file: &'a FileCapability,
+    pub(crate) handle: &'a File,
+    pub(crate) binding: ReaderBinding<'a>,
     pub(crate) operation: CapabilityOperation,
     pub(crate) position: u64,
     pub(crate) max_bytes: u64,
+}
+
+pub(crate) enum ReaderBinding<'a> {
+    File(&'a FileCapability),
+    Source(&'a SourceFile),
 }
 
 impl fmt::Debug for FileReader<'_> {
@@ -1011,15 +1014,25 @@ impl fmt::Debug for FileReader<'_> {
 }
 
 impl FileReader<'_> {
+    pub(crate) fn read_whole(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.read_to_end(&mut bytes)?;
+        self.finish()?;
+        Ok(bytes)
+    }
+
     pub fn finish(self) -> io::Result<()> {
         let mut probe = [0_u8; 1];
-        if platform::read_at(&self.file.handle, &mut probe, self.position)? != 0 {
+        if platform::read_at(self.handle, &mut probe, self.position)? != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "file capability was not read to completion",
             ));
         }
-        self.file.validate(&self.operation)
+        match self.binding {
+            ReaderBinding::File(file) => file.validate(&self.operation),
+            ReaderBinding::Source(source) => source.state(&self.operation).map(|_| ()),
+        }
     }
 }
 
@@ -1030,7 +1043,7 @@ impl Read for FileReader<'_> {
         }
         if self.position == self.max_bytes {
             let mut probe = [0_u8; 1];
-            return match platform::read_at(&self.file.handle, &mut probe, self.position)? {
+            return match platform::read_at(self.handle, &mut probe, self.position)? {
                 0 => Ok(0),
                 _ => Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1040,7 +1053,7 @@ impl Read for FileReader<'_> {
         }
         let allowed = usize::try_from((self.max_bytes - self.position).min(bytes.len() as u64))
             .map_err(|_| io::Error::other("file read bound does not fit this platform"))?;
-        let read = platform::read_at(&self.file.handle, &mut bytes[..allowed], self.position)?;
+        let read = platform::read_at(self.handle, &mut bytes[..allowed], self.position)?;
         self.position = self
             .position
             .checked_add(read as u64)

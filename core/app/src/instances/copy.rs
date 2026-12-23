@@ -1,5 +1,6 @@
 //! Shared capability-to-capability payload copying for instance publication.
-//! Callers choose the retained subtree policy; every file gets independent bytes.
+//! Callers choose the retained subtree policy; every file gets independent bytes,
+//! also when the original has several names (hard links).
 
 use super::{
     create::{InstanceService, NativeEffect},
@@ -192,7 +193,7 @@ impl Copier<'_> {
         let leaf =
             axial_fs::LeafName::new(entry.name()).map_err(|_| InstanceError::InvalidInput)?;
         let file = source
-            .open_file(&leaf)
+            .open_source(&leaf)
             .map_err(|_| InstanceError::DirectoryUnavailable)?;
         if let Some(destination) = destination {
             return self.write(&file, destination, name);
@@ -237,7 +238,7 @@ impl Copier<'_> {
         check_cancel(self.cancel)?;
         let leaf =
             axial_fs::LeafName::new(name.as_str()).map_err(|_| InstanceError::InvalidInput)?;
-        match source.open_file(&leaf) {
+        match source.open_source(&leaf) {
             Ok(file) => self.write(&file, destination, name),
             Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(_) => Err(InstanceError::DirectoryUnavailable),
@@ -246,7 +247,7 @@ impl Copier<'_> {
 
     fn write(
         &mut self,
-        file: &axial_fs::FileCapability,
+        file: &axial_fs::SourceFile,
         destination: &ScopedDirectory,
         name: &PortableName,
     ) -> InstanceResult<()> {
@@ -294,7 +295,7 @@ impl Copier<'_> {
     fn read_into(
         &self,
         stage: &mut StagedFile,
-        file: &axial_fs::FileCapability,
+        file: &axial_fs::SourceFile,
         limit: u64,
     ) -> std::io::Result<()> {
         if let Some(room) = self.room {

@@ -2,7 +2,7 @@
 //! type has no way to write, and it refuses files that hold sign-ins.
 
 use crate::library::ApplicationRootPin;
-use axial_fs::{Directory, DirectoryListingState, EntryKind, FileCapability, LeafName};
+use axial_fs::{Directory, DirectoryListingState, EntryKind, LeafName, SourceFile};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -63,14 +63,14 @@ impl Outside {
         self.file(name).is_ok()
     }
 
-    pub(super) fn file(&self, name: &str) -> io::Result<FileCapability> {
+    pub(super) fn file(&self, name: &str) -> io::Result<SourceFile> {
         if holds_sign_ins(name) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "files with sign-ins are never opened",
             ));
         }
-        self.directory.open_file(&leaf(name)?)
+        self.directory.open_source(&leaf(name)?)
     }
 
     pub(super) fn read(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {

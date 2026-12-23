@@ -61,7 +61,7 @@ Sources: [Minecraft Wiki](https://minecraft.wiki/w/Launcher_profiles.json), [Fab
 |---|---|
 | Name | Name, with a number when it is taken |
 | Minecraft version, loader and its version | The same, installed by Axial |
-| Everything in the game folder | Copied, except logs, crash reports, caches, links and files with sign-ins |
+| Everything in the game folder | Copied, except logs, crash reports, caches, symbolic links and files with sign-ins |
 | Mods, resource packs and shader packs that Modrinth knows by hash | Managed content that can be updated |
 | Other mods | Copied; Axial cannot update them |
 | Memory, Java arguments, window size | The same, only when set for this instance |
@@ -69,6 +69,6 @@ Sources: [Minecraft Wiki](https://minecraft.wiki/w/Launcher_profiles.json), [Fab
 | Java path | Left out: Axial provides Java |
 | Play time, own icon, notes, groups, environment variables, start commands | Left out |
 
-Files keep their dates. Where the file system can clone them (APFS, Btrfs, XFS), a copy takes no space until one side changes; elsewhere the free space is checked before the first file is written.
+Files keep their dates, and one that another instance shares through a hard link becomes a file of its own. Where the file system can clone them (APFS, Btrfs, XFS), a copy takes no space until one side changes; elsewhere the free space is checked before the first file is written.
 
 The copy is built as an unpublished instance by the [creation owner](../core/app/src/instances/create.rs). Stopping, quitting or a crash removes it on the spot or on the next start.

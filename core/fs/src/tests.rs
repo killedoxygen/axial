@@ -8457,7 +8457,7 @@ fn a_copy_keeps_the_date_and_lives_apart_from_its_original() {
         }
 
         let source = root
-            .open_file(&LeafName::new(name).unwrap())
+            .open_source(&LeafName::new(name).unwrap())
             .expect("source");
         let revision = source.revision().expect("revision");
         let (created, cloned) = root.create_stage_from(&source);
