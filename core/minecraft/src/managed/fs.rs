@@ -2672,7 +2672,7 @@ impl ManagedDir {
         max_size: u64,
         check: impl FnMut() -> Result<(), LoaderError>,
     ) -> Result<[u8; 20], LoaderError> {
-        self.guarded_sha1(name, guard, max_size, false, check, None)
+        self.guarded_sha1(name, guard, max_size, false, check)
     }
 
     fn guarded_sha1(
@@ -2682,7 +2682,6 @@ impl ManagedDir {
         max_size: u64,
         reuse_verified: bool,
         mut check: impl FnMut() -> Result<(), LoaderError>,
-        sample: Option<&mut FileHashSample>,
     ) -> Result<[u8; 20], LoaderError> {
         self.observe(|| {
             check()?;
@@ -2704,7 +2703,7 @@ impl ManagedDir {
                 &guard.revision,
                 reuse_verified,
                 &mut check,
-                sample,
+                None,
             )?;
             check()?;
             self.revalidate()?;
@@ -2742,7 +2741,7 @@ impl ManagedDir {
         guard: &ManagedFileGuard,
         max_size: u64,
     ) -> Result<[u8; 20], LoaderError> {
-        self.guarded_sha1(name, guard, max_size, true, || Ok(()), None)
+        self.guarded_sha1(name, guard, max_size, true, || Ok(()))
     }
 
     fn sha256_guarded_file_bytes(
@@ -6276,43 +6275,11 @@ impl ManagedLibraryFile {
     }
 
     pub fn sha1_bounded(&self, max_size: u64) -> io::Result<[u8; 20]> {
-        self.sha1(max_size, false, None)
-    }
-
-    /// Like `sha1_bounded`, but reuses this process's earlier full hash while the file keeps
-    /// the hashed revision. Activation and other durable insertion use `sha1_bounded`.
-    pub fn sha1_reverified(&self, max_size: u64) -> io::Result<[u8; 20]> {
-        self.sha1(max_size, true, None)
-    }
-
-    /// Samples the guarded hash; optional reuse has `sha1_reverified` semantics.
-    /// Failed validation returns no digest or measurements.
-    pub fn sample_sha1(
-        &self,
-        max_size: u64,
-        reuse_verified: bool,
-    ) -> io::Result<([u8; 20], FileHashSample)> {
-        let mut sample = FileHashSample::default();
-        let digest = self.sha1(max_size, reuse_verified, Some(&mut sample))?;
-        Ok((digest, sample))
-    }
-
-    fn sha1(
-        &self,
-        max_size: u64,
-        reuse_verified: bool,
-        sample: Option<&mut FileHashSample>,
-    ) -> io::Result<[u8; 20]> {
         let digest = self
             .directory
-            .guarded_sha1(
-                &self.name,
-                &self.guard,
-                max_size,
-                reuse_verified,
-                || self.operation.revalidate().map_err(LoaderError::Io),
-                sample,
-            )
+            .sha1_guarded_file_bytes_with_check(&self.name, &self.guard, max_size, || {
+                self.operation.revalidate().map_err(LoaderError::Io)
+            })
             .map_err(loader_io)?;
         self.operation.revalidate()?;
         Ok(digest)
@@ -8360,45 +8327,6 @@ mod library_lifecycle_tests {
         let (_, reopened, cold) = inspect(&mut root.try_acquire().unwrap().file_batch(), 13, true);
         assert_eq!(changed, reopened);
         assert_eq!(cold.bytes_hashed, 13);
-    }
-
-    #[test]
-    fn sampled_hash_distinguishes_full_reads_from_verified_hits_and_refuses_replacements() {
-        let (temporary, root, operation) = file_batch_fixture();
-        let file = operation
-            .observe_file(&batch_path("first"))
-            .unwrap()
-            .unwrap();
-        let (digest, first) = file.sample_sha1(32, true).unwrap();
-        let (reused, hit) = file.sample_sha1(32, true).unwrap();
-        let (strict, reread) = file.sample_sha1(32, false).unwrap();
-        let source = temporary.path().join("assets/objects/aa/first");
-        let preserved = temporary.path().join("assets/objects/aa/preserved");
-        std::fs::rename(&source, &preserved).unwrap();
-        std::fs::write(&source, b"first payload").unwrap();
-        let cached_refused = file.sample_sha1(32, true).is_err();
-        let strict_refused = file.sample_sha1(32, false).is_err();
-        let bytes = [
-            std::fs::read(source).unwrap(),
-            std::fs::read(preserved).unwrap(),
-        ];
-        drop(file);
-        drop(operation);
-        drop(root);
-        drop(temporary);
-        assert_eq!(digest, <[u8; 20]>::from(Sha1::digest(b"first payload")));
-        assert_eq!(digest, reused);
-        assert_eq!(digest, strict);
-        assert_eq!(first.bytes_hashed, 13);
-        assert!(!first.cache_hit);
-        assert!(hit.cache_hit);
-        assert_eq!(hit.bytes_hashed, 0);
-        assert_eq!(hit.read_time, Duration::ZERO);
-        assert_eq!(hit.hash_time, Duration::ZERO);
-        assert_eq!(reread.bytes_hashed, 13);
-        assert!(!reread.cache_hit);
-        assert!(cached_refused && strict_refused);
-        assert!(bytes.iter().all(|bytes| bytes == b"first payload"));
     }
 
     #[test]

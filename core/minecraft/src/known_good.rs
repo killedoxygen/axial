@@ -1962,19 +1962,6 @@ impl KnownGoodActivationSource {
             self.activation_contract_id,
         )
     }
-
-    #[cfg(feature = "test-support")]
-    pub fn from_test_inventory(
-        version_id: &str,
-        inventory: KnownGoodInventory,
-        activation_contract_id: ManagedInstallActivationContractId,
-    ) -> Result<Self, KnownGoodInventoryError> {
-        Ok(Self {
-            version_id: KnownGoodId::new(version_id)?,
-            inventory: Arc::new(inventory),
-            activation_contract_id,
-        })
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

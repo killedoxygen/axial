@@ -1760,10 +1760,6 @@ impl ManagedContentTransferSettlement {
         }
     }
 
-    pub fn is_complete(&self) -> bool {
-        matches!(&self.outcome, TransferOutcome::Complete(_))
-    }
-
     pub fn advance(self) -> ManagedContentTransferAdvance {
         advance_transfer_settlement(self)
     }
