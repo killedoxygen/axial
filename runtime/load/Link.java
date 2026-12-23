@@ -39,14 +39,27 @@ public final class Link {
     }
 
     static void requireBound(Path source) throws IOException {
-        String address = source.toUri().toString();
+        URI address = source.toUri();
+        String text = address.toString();
         // An archive's file system is named after the archive. Every Java writes its address in another way.
-        if (address.startsWith("jar:file:")) source = Paths.get(source.getFileSystem().toString());
+        if (text.startsWith("jar:file:")) source = Paths.get(source.getFileSystem().toString());
+        else if (text.startsWith("jar:jar:")) source = outermost(address);
         // Loaders keep what they unpack from a bound archive in memory.
-        else if (!address.startsWith("file:") && !address.startsWith("jar:jar:")) return;
+        else if (!text.startsWith("file:")) return;
         Path real = source.toRealPath();
         for (Path root : bound) if (real.startsWith(root)) return;
         throw new IOException("UNBOUND_SOURCE " + real.getFileName());
+    }
+
+    /** The archive on disk around an archive that was opened inside it. Only its address names both. */
+    private static Path outermost(URI address) throws IOException {
+        String inner = address.getSchemeSpecificPart();
+        int start = inner.indexOf("file://") + 7;
+        try {
+            return Paths.get(new URI("file", null, inner.substring(start, inner.indexOf("!/", start)), null));
+        } catch (URISyntaxException failure) {
+            throw new IOException("UNBOUND_SOURCE", failure);
+        }
     }
 
     /** The archive or folder behind an address, or null for one that a loader made up. */

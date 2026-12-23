@@ -136,11 +136,15 @@ public final class TestPlugins {
         Path mods = Files.createDirectory(folder.resolve("sources")).toRealPath(), mod = mods.resolve("a #1 100%25+ ü.jar"), foreign = folder.resolve("foreign.jar");
         for (Path archive : List.of(mod, foreign)) try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
             zip.putNextEntry(new ZipEntry("inner!/file"));
+            zip.putNextEntry(new ZipEntry("nested ü.jar"));
+            var nested = new ZipOutputStream(zip);
+            nested.putNextEntry(new ZipEntry("file"));
+            nested.finish();
         }
         System.setProperty("axial.sources", mods.toString());
         Link.bind();
-        for (Path archive : List.of(mod, foreign)) try (var files = FileSystems.newFileSystem(archive)) {
-            for (Path source : List.of(archive, files.getPath("/"), files.getPath("inner!"))) {
+        for (Path archive : List.of(mod, foreign)) try (var files = FileSystems.newFileSystem(archive); var nested = FileSystems.newFileSystem(files.getPath("nested ü.jar"))) {
+            for (Path source : List.of(archive, files.getPath("/"), files.getPath("inner!"), nested.getPath("/"), nested.getPath("file"))) {
                 boolean bound = true;
                 try {
                     Link.requireBound(source);
