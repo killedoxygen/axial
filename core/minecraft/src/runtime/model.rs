@@ -106,44 +106,16 @@ impl std::fmt::Display for RuntimeSourceFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeSource {
-    Managed,
-    ExternalOverride,
-}
-
-impl RuntimeSource {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Managed => "managed",
-            Self::ExternalOverride => "override",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeInstallState {
-    Missing,
-    Ready,
-    Broken,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeRecord {
-    pub id: RuntimeId,
-    pub java_path: String,
-    pub info: JavaRuntimeInfo,
-    pub source: RuntimeSource,
-    pub install_state: RuntimeInstallState,
-    pub root_dir: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeRequirement {
-    pub required_java: JavaVersion,
-    pub preferred_component: RuntimeId,
+pub(super) fn runtime_source_failure(
+    component: &RuntimeId,
+    kind: RuntimeSourceFailureKind,
+    detail: impl Into<String>,
+) -> JavaRuntimeLookupError {
+    JavaRuntimeLookupError::RuntimeSource(RuntimeSourceFailure::new(
+        component.clone(),
+        kind,
+        detail,
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

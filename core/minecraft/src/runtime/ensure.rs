@@ -2,9 +2,7 @@
 use super::cancellation::{
     RuntimeTestGate, RuntimeTestHookPoint, arm_runtime_test_hook, wait_for_runtime_test_hook,
 };
-use super::discovery::{
-    is_known_runtime_component, preferred_runtime_component, runtime_requirement,
-};
+use super::discovery::{is_known_runtime_component, preferred_runtime_component};
 use super::install::{
     CachedManagedRuntimeVerification, ManagedRuntimeCommitReceipt, ManagedRuntimeRebuildError,
     MissingRuntimePreparation, discard_staged_managed_runtime,
@@ -205,8 +203,7 @@ pub(crate) async fn materialize_ephemeral_processor_runtime(
     max_entries: usize,
     max_bytes: u64,
 ) -> Result<ProcessorRuntime, JavaRuntimeLookupError> {
-    let requirement = runtime_requirement(java_version);
-    let component = requirement.preferred_component;
+    let component = RuntimeId::from(preferred_runtime_component(java_version));
     if source_receipt.component() != &component || !is_known_runtime_component(component.as_str()) {
         let error = JavaRuntimeLookupError::Install(
             "processor runtime source does not match the authenticated base requirement"
@@ -409,7 +406,7 @@ where
     .await?
     {
         CachedManagedRuntimeVerification::Matched(verified) => {
-            let (_runtime, source) = verified.into_parts();
+            let source = verified.into_source();
             observer(RuntimeEnsureEvent::ManagedRuntimeReady {
                 component: component.as_str().to_string(),
             });
@@ -449,7 +446,7 @@ where
         .map_err(ManagedRuntimeRebuildError::into_lookup_error)?
         .into_verified_runtime(cache, &component, java_version.major_version)
         .map_err(ManagedRuntimeRebuildError::into_lookup_error)?;
-    let (_runtime, source_receipt) = verified.into_parts();
+    let source_receipt = verified.into_source();
     observer(RuntimeEnsureEvent::ManagedRuntimeReady {
         component: component.as_str().to_string(),
     });

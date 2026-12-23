@@ -1,5 +1,5 @@
 use super::model::{
-    JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailure, RuntimeSourceFailureKind,
+    JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailureKind, runtime_source_failure,
 };
 use crate::http::{self, FetchError};
 use serde::{Deserialize, Serialize};
@@ -10,18 +10,6 @@ use std::sync::Arc;
 pub(super) const RUNTIME_MANIFEST_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 pub(super) const MAX_RUNTIME_MANIFEST_BYTES: u64 = 16 << 20;
 pub(crate) const COMPONENT_MANIFEST_PROOF_FILE: &str = ".axial-runtime-manifest.json";
-
-fn runtime_source_failure(
-    component: &RuntimeId,
-    kind: RuntimeSourceFailureKind,
-    detail: impl Into<String>,
-) -> JavaRuntimeLookupError {
-    JavaRuntimeLookupError::RuntimeSource(RuntimeSourceFailure::new(
-        component.clone(),
-        kind,
-        detail,
-    ))
-}
 
 async fn fetch_bounded_runtime_bytes(
     component: &RuntimeId,

@@ -1,7 +1,7 @@
 use super::cancellation::RuntimeCancellationSet;
 use super::manifest::ComponentManifestDownload;
 use super::model::{
-    JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailure, RuntimeSourceFailureKind,
+    JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailureKind, runtime_source_failure,
 };
 use crate::download::{
     ExpectedTransferDigests, ManagedTransferAuthority, RetryPolicy, SourceOnlyTransferTarget,
@@ -216,7 +216,7 @@ pub(super) async fn fetch_runtime_source_until_cancelled(
         );
         let bytes = tokio::select! {
             biased;
-            () = cancellation.cancelled() => return Err(runtime_download_cancelled()),
+            () = cancellation.cancelled() => return Err(runtime_staging_cancelled()),
             result = fetch => result.map_err(|failure| runtime_transfer_failure(component, relative_path, failure))?,
         };
         return Ok(RuntimeVerifiedSource::Buffered {
@@ -312,7 +312,7 @@ pub(super) async fn fetch_runtime_source_until_cancelled(
     }
 }
 
-fn runtime_download_cancelled() -> JavaRuntimeLookupError {
+pub(super) fn runtime_staging_cancelled() -> JavaRuntimeLookupError {
     JavaRuntimeLookupError::Install("runtime staging was cancelled".to_string())
 }
 
@@ -371,7 +371,7 @@ fn runtime_transfer_failure(
     failure: TransferFailureKind,
 ) -> JavaRuntimeLookupError {
     if failure == TransferFailureKind::Cancelled {
-        return runtime_download_cancelled();
+        return runtime_staging_cancelled();
     }
     let kind = match failure {
         TransferFailureKind::Network => RuntimeSourceFailureKind::Unavailable,
@@ -410,18 +410,6 @@ fn runtime_transfer_failure(
             bounded_manifest_file_label(relative_path)
         ),
     )
-}
-
-fn runtime_source_failure(
-    component: &RuntimeId,
-    kind: RuntimeSourceFailureKind,
-    detail: impl Into<String>,
-) -> JavaRuntimeLookupError {
-    JavaRuntimeLookupError::RuntimeSource(RuntimeSourceFailure::new(
-        component.clone(),
-        kind,
-        detail,
-    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

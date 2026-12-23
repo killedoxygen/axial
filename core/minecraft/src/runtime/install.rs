@@ -8,7 +8,7 @@ use super::file_download::{
     bounded_manifest_file_label, component_manifest_destination,
     component_manifest_destination_with_key, component_manifest_link_target_path,
     fetch_runtime_source_until_cancelled, runtime_file_download_concurrency,
-    runtime_transfer_client, verify_runtime_download,
+    runtime_staging_cancelled, runtime_transfer_client, verify_runtime_download,
 };
 use super::layout::{ManagedRuntimeCache, managed_runtime_executable_ready};
 use super::manifest::{
@@ -17,8 +17,8 @@ use super::manifest::{
     component_manifest_proof_bytes,
 };
 use super::model::{
-    JavaRuntimeLookupError, RuntimeEnsureEvent, RuntimeId, RuntimeRecord, RuntimeSourceFailure,
-    RuntimeSourceFailureKind,
+    JavaRuntimeLookupError, RuntimeEnsureEvent, RuntimeId, RuntimeSourceFailureKind,
+    runtime_source_failure,
 };
 use crate::cancellation::{Cancellation, ThreadCancellation};
 use crate::managed::fs::{DigestProof, ManagedDir, ManagedDirectoryMoveFailure};
@@ -43,18 +43,6 @@ const RUNTIME_LZMA_INPUT_BYTES: usize = 256 << 10;
 // Decoder probability tables (up to 2^12 contexts), input and import buffers.
 const RUNTIME_LZMA_OVERHEAD: u64 = (7 << 20) + RUNTIME_LZMA_INPUT_BYTES as u64;
 
-pub(super) fn runtime_source_failure(
-    component: &RuntimeId,
-    kind: RuntimeSourceFailureKind,
-    detail: impl Into<String>,
-) -> JavaRuntimeLookupError {
-    JavaRuntimeLookupError::RuntimeSource(RuntimeSourceFailure::new(
-        component.clone(),
-        kind,
-        detail,
-    ))
-}
-
 pub(crate) struct StagedManagedRuntime {
     cache: ManagedRuntimeCache,
     component: RuntimeId,
@@ -75,7 +63,6 @@ struct ManagedRuntimePublicationLease {
 }
 
 pub(super) struct VerifiedManagedRuntime {
-    runtime: RuntimeRecord,
     source: RuntimeSourceReceipt,
     _publication_lease: ManagedRuntimePublicationLease,
 }
@@ -261,21 +248,17 @@ impl ManagedRuntimeCommitReceipt {
                 "managed runtime commit cannot settle outside its verified authority".to_string(),
             )));
         }
-        let runtime = match super::discovery::resolve_component_runtime(
-            cache,
-            expected_component,
-            required_major,
-        ) {
-            Ok(runtime) => runtime,
-            Err(error) => return Err(self.into_failure(error)),
-        };
+        if let Err(error) =
+            super::discovery::require_ready(cache, expected_component, required_major)
+        {
+            return Err(self.into_failure(error));
+        }
         let Self {
             source,
             _publication_lease,
             ..
         } = self;
         Ok(VerifiedManagedRuntime {
-            runtime,
             source: source.expect("managed runtime commit receipt always retains its source"),
             _publication_lease,
         })
@@ -293,14 +276,8 @@ impl ManagedRuntimeCommitReceipt {
 }
 
 impl VerifiedManagedRuntime {
-    pub(super) fn into_parts(self) -> (RuntimeRecord, RuntimeSourceReceipt) {
-        let Self {
-            runtime,
-            source,
-            _publication_lease,
-        } = self;
-        drop(_publication_lease);
-        (runtime, source)
+    pub(super) fn into_source(self) -> RuntimeSourceReceipt {
+        self.source
     }
 }
 
@@ -406,7 +383,7 @@ pub(super) async fn verify_cached_managed_runtime_until_cancelled(
             "runtime source component mismatch".to_string(),
         ));
     }
-    if super::discovery::resolve_component_runtime(cache, component, required_major).is_err() {
+    if super::discovery::require_ready(cache, component, required_major).is_err() {
         return Ok(CachedManagedRuntimeVerification::Mismatched(source));
     }
     cache.component_root(component.as_str()).ok_or_else(|| {
@@ -420,10 +397,9 @@ pub(super) async fn verify_cached_managed_runtime_until_cancelled(
     else {
         return Ok(CachedManagedRuntimeVerification::Cancelled);
     };
-    let Ok(runtime) = super::discovery::resolve_component_runtime(cache, component, required_major)
-    else {
+    if super::discovery::require_ready(cache, component, required_major).is_err() {
         return Ok(CachedManagedRuntimeVerification::Mismatched(source));
-    };
+    }
     let canonical = cache
         .authority()
         .and_then(|root| root.open_child(component.as_str()))
@@ -438,7 +414,6 @@ pub(super) async fn verify_cached_managed_runtime_until_cancelled(
     }
     Ok(CachedManagedRuntimeVerification::Matched(
         VerifiedManagedRuntime {
-            runtime,
             source,
             _publication_lease: publication_lease,
         },
@@ -1850,7 +1825,7 @@ async fn materialize_runtime_tree_with_cancellation(
         .revalidate()
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
     if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
+        return Err(runtime_staging_cancelled());
     }
     let install_result = async {
         let component_manifest = source.manifest();
@@ -1869,7 +1844,7 @@ async fn materialize_runtime_tree_with_cancellation(
         .await?;
 
         if cancellation.is_cancelled() {
-            return Err(runtime_materialization_cancelled());
+            return Err(runtime_staging_cancelled());
         }
 
         dest_dir
@@ -1892,14 +1867,10 @@ async fn materialize_runtime_tree_with_cancellation(
         .write_new_exact(".axial-ready", b"ready")
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
     if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
+        return Err(runtime_staging_cancelled());
     }
 
     Ok(())
-}
-
-fn runtime_materialization_cancelled() -> JavaRuntimeLookupError {
-    JavaRuntimeLookupError::Install("runtime staging was cancelled".to_string())
 }
 
 fn validate_ephemeral_processor_manifest(
@@ -2560,7 +2531,7 @@ async fn install_runtime_manifest_files_with_concurrency(
         }
     }
     if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
+        return Err(runtime_staging_cancelled());
     }
     if let Some(error) = first_error {
         return Err(error);
@@ -2738,7 +2709,7 @@ async fn install_runtime_manifest_file_until_cancelled(
     cancellation: &mut RuntimeCancellationSet,
 ) -> Result<(), JavaRuntimeLookupError> {
     if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
+        return Err(runtime_staging_cancelled());
     }
     let relative = PortableRelativePath::new_exact(relative_path).map_err(|_| {
         runtime_source_failure(
@@ -2756,7 +2727,7 @@ async fn install_runtime_manifest_file_until_cancelled(
             .stage_directory(&relative)
             .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
         if cancellation.is_cancelled() {
-            return Err(runtime_materialization_cancelled());
+            return Err(runtime_staging_cancelled());
         }
         return Ok(());
     }
@@ -2839,7 +2810,7 @@ async fn install_runtime_manifest_file_until_cancelled(
         .await
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))??;
     if cancellation.is_cancelled() {
-        return Err(runtime_materialization_cancelled());
+        return Err(runtime_staging_cancelled());
     }
 
     Ok(())
@@ -3072,7 +3043,7 @@ impl RuntimeFileInstall {
 
     fn stage(&self, source: impl Read + std::io::Seek) -> Result<(), JavaRuntimeLookupError> {
         if self.cancellation.is_cancelled() {
-            return Err(runtime_materialization_cancelled());
+            return Err(runtime_staging_cancelled());
         }
         let result = if let Some(expected) = &self.compressed {
             let bytes = self.decompress(source, expected)?;
@@ -3111,7 +3082,7 @@ impl RuntimeFileInstall {
         let relative = self.relative.as_str();
         wait_for_decompression_test_release(&self.root.path().join(relative));
         if self.cancellation.is_cancelled() {
-            return Err(runtime_materialization_cancelled());
+            return Err(runtime_staging_cancelled());
         }
         let mut input = RuntimeInstallReader::with_cancellation(
             BufReader::with_capacity(RUNTIME_LZMA_INPUT_BYTES, source),

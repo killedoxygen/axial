@@ -1,8 +1,4 @@
-//! Execution-owned Java runtime discovery, probing, and managed runtime facade.
-//!
-//! Child modules own the separate runtime capability axes: public model types,
-//! runtime layout detection, Java probing, local discovery, managed runtime
-//! ensure orchestration, manifest fetching, file download/integrity, and tests.
+//! Installs, finds and probes the Java runtimes that games use.
 
 mod cancellation;
 mod discovery;
@@ -17,7 +13,7 @@ mod zulu;
 
 pub use discovery::{
     ManagedRuntimeMarkerState, is_known_runtime_component, list_java_runtimes,
-    parse_runtime_override, preferred_runtime_component, runtime_requirement,
+    parse_runtime_override, preferred_runtime_component,
 };
 #[cfg(test)]
 pub(crate) use ensure::block_runtime_before_publication_claim_for_test;
@@ -41,9 +37,8 @@ pub use layout::{
 };
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
-    JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeInstallState,
-    RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource, RuntimeSourceFailure,
-    RuntimeSourceFailureKind,
+    JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeOverride,
+    RuntimeSourceFailure, RuntimeSourceFailureKind,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;

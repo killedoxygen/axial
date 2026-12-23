@@ -6,10 +6,7 @@ use super::manifest::{
     COMPONENT_MANIFEST_PROOF_FILE, ComponentManifest, MAX_RUNTIME_MANIFEST_BYTES,
     component_manifest_proof_bytes,
 };
-use super::model::{
-    JavaRuntimeInfo, JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, RuntimeInstallState,
-    RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
-};
+use super::model::{JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, RuntimeOverride};
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
@@ -23,13 +20,6 @@ pub enum ManagedRuntimeMarkerState {
     Corrupt,
 }
 
-pub fn runtime_requirement(java_version: &JavaVersion) -> RuntimeRequirement {
-    RuntimeRequirement {
-        required_java: java_version.clone(),
-        preferred_component: RuntimeId(preferred_runtime_component(java_version)),
-    }
-}
-
 pub fn parse_runtime_override(value: &str) -> RuntimeOverride {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -41,35 +31,26 @@ pub fn parse_runtime_override(value: &str) -> RuntimeOverride {
     }
 }
 
-fn list_runtime_records(cache: &ManagedRuntimeCache) -> Vec<RuntimeRecord> {
+pub fn list_java_runtimes(cache: &ManagedRuntimeCache) -> Vec<JavaRuntimeResult> {
     if cache.validate_projection().is_err() {
         return Vec::new();
     }
-    let mut results = Vec::new();
-    for &(component, _) in JAVA_RUNTIMES {
-        if let Ok(Some(runtime)) = inspect_axial_cached_runtime(cache, component)
-            && runtime.install_state == RuntimeInstallState::Ready
-        {
-            results.push(runtime);
-        }
-    }
+    let runtimes = JAVA_RUNTIMES
+        .iter()
+        .filter_map(|&(component, _)| {
+            let program = ready_program(cache, component).ok().flatten()?;
+            Some(JavaRuntimeResult {
+                path: program.to_string_lossy().into_owned(),
+                component: component.to_string(),
+                source: "managed".to_string(),
+            })
+        })
+        .collect();
     if cache.validate_projection().is_ok() {
-        results
+        runtimes
     } else {
         Vec::new()
     }
-}
-
-pub fn list_java_runtimes(cache: &ManagedRuntimeCache) -> Vec<JavaRuntimeResult> {
-    list_runtime_records(cache)
-        .into_iter()
-        .filter(|record| record.install_state == RuntimeInstallState::Ready)
-        .map(|record| JavaRuntimeResult {
-            path: record.java_path,
-            component: record.id.0,
-            source: record.source.as_str().to_string(),
-        })
-        .collect()
 }
 
 pub fn preferred_runtime_component(java_version: &JavaVersion) -> String {
@@ -121,11 +102,6 @@ impl ManagedRuntimeCache {
         let root = is_known_runtime_component(component).then(|| self.root().join(component))?;
         self.validate_projection().ok()?;
         Some(root)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn component_root_for_test(&self, component: &str) -> Option<PathBuf> {
-        self.component_root(component)
     }
 
     /// Writes a ready component whose only file is `java` with these bytes,
@@ -358,90 +334,34 @@ impl ManagedRuntimeComponent {
     }
 }
 
-pub(super) fn resolve_component_runtime(
+pub(super) fn require_ready(
     cache: &ManagedRuntimeCache,
     component: &RuntimeId,
     required_major: i32,
-) -> Result<RuntimeRecord, JavaRuntimeLookupError> {
-    resolve_axial_cached_runtime(cache, component, required_major)
-}
-
-pub(super) fn resolve_axial_cached_runtime(
-    cache: &ManagedRuntimeCache,
-    component: &RuntimeId,
-    required_major: i32,
-) -> Result<RuntimeRecord, JavaRuntimeLookupError> {
-    let inspected = inspect_axial_cached_runtime(cache, component.as_str());
-    match inspected? {
-        Some(record) if record.install_state == RuntimeInstallState::Ready => Ok(record),
-        _ => Err(JavaRuntimeLookupError::NotFound {
+) -> Result<(), JavaRuntimeLookupError> {
+    match ready_program(cache, component.as_str())? {
+        Some(_) => Ok(()),
+        None => Err(JavaRuntimeLookupError::NotFound {
             component: component.0.clone(),
             major: required_major,
         }),
     }
 }
 
-fn inspect_axial_cached_runtime(
+/// The program of an installed runtime. None where the runtime is missing or incomplete.
+fn ready_program(
     cache: &ManagedRuntimeCache,
     component: &str,
-) -> Result<Option<RuntimeRecord>, JavaRuntimeLookupError> {
-    let Some(authority) = cache
+) -> Result<Option<PathBuf>, JavaRuntimeLookupError> {
+    let Some(runtime) = cache
         .admit_component(component)
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?
     else {
         return Ok(None);
     };
-    let state = if authority.structurally_ready() {
-        RuntimeInstallState::Ready
-    } else {
-        RuntimeInstallState::Broken
-    };
-    let java_exe = authority.java_executable_path();
-    authority
+    let ready = runtime.structurally_ready();
+    runtime
         .validate_projection()
         .map_err(|error| JavaRuntimeLookupError::Install(error.to_string()))?;
-    let java_path = java_exe.to_string_lossy().to_string();
-    Ok(Some(RuntimeRecord {
-        id: RuntimeId(component.to_string()),
-        java_path: java_path.clone(),
-        info: JavaRuntimeInfo {
-            id: component.to_string(),
-            major: 0,
-            update: 0,
-            distribution: "unknown".to_string(),
-            path: java_path,
-        },
-        source: RuntimeSource::Managed,
-        install_state: state,
-        root_dir: authority.root_path().to_string_lossy().to_string(),
-    }))
-}
-
-#[cfg(test)]
-mod processor_runtime_tests {
-    use super::inspect_axial_cached_runtime;
-    use crate::runtime::{ManagedRuntimeCache, RuntimeInstallState, RuntimeSource};
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn exact_axial_inspection_stamps_managed_even_under_packages_parent() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let parent = crate::test_temp_root().join(format!("Packages-parent-{nonce}"));
-        fs::create_dir_all(&parent).expect("cache root");
-        let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
-        let component = "java-runtime-delta";
-        let root = cache.component_root(component).expect("runtime root");
-        fs::create_dir(&root).expect("runtime shell");
-        let record = inspect_axial_cached_runtime(&cache, component)
-            .expect("exact inspection")
-            .expect("broken runtime record");
-        assert_eq!(record.source, RuntimeSource::Managed);
-        assert_eq!(record.install_state, RuntimeInstallState::Broken);
-        assert_eq!(record.id.as_str(), component);
-        let _ = fs::remove_dir_all(parent);
-    }
+    Ok(ready.then(|| runtime.java_executable_path()))
 }

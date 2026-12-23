@@ -119,9 +119,8 @@ pub use runtime::{
     ManagedRuntimeCommitReceipt, ManagedRuntimeComponent, ManagedRuntimeFailureReceipt,
     ManagedRuntimeLaunchReceipt, ManagedRuntimeMarkerState, ManagedRuntimeQuarantineObligation,
     ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError, RuntimeEnsureEvent, RuntimeId,
-    RuntimeInstallState, RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
-    RuntimeSourceFailure, RuntimeSourceFailureKind, is_known_runtime_component, list_java_runtimes,
-    parse_runtime_override, preferred_runtime_component, probe_java, runtime_requirement,
+    RuntimeOverride, RuntimeSourceFailure, RuntimeSourceFailureKind, is_known_runtime_component,
+    list_java_runtimes, parse_runtime_override, preferred_runtime_component, probe_java,
 };
 pub use types::{VersionEntry, VersionLoaderAttachment, VersionSubjectKind};
 #[cfg(feature = "test-support")]

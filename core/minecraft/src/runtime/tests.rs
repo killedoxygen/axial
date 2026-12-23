@@ -1317,8 +1317,7 @@ async fn cached_runtime_verification_holds_exact_publication_locks_until_consume
         .expect("managed runtime publish")
         .into_verified_runtime(&cache, &component, 8)
         .expect("verified managed runtime")
-        .into_parts()
-        .1;
+        .into_source();
     let (_cancellation_sender, mut cancellation) = crate::cancellation::channel();
     let verified = match super::install::verify_cached_managed_runtime_until_cancelled(
         &cache,
@@ -1337,7 +1336,7 @@ async fn cached_runtime_verification_holds_exact_publication_locks_until_consume
         !runtime_publication_lock_available_for_test(&cache, &component),
         "cached verification result must retain the exact publication lease"
     );
-    let (_runtime, _source) = verified.into_parts();
+    drop(verified.into_source());
     assert!(
         runtime_publication_lock_available_for_test(&cache, &component),
         "verified result consumption must release the exact publication lease"

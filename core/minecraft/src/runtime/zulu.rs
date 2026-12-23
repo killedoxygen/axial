@@ -127,7 +127,7 @@ enum Format {
 }
 
 fn failure(kind: RuntimeSourceFailureKind, detail: impl Into<String>) -> JavaRuntimeLookupError {
-    super::install::runtime_source_failure(&RuntimeId::from(COMPONENT), kind, detail.into())
+    super::model::runtime_source_failure(&RuntimeId::from(COMPONENT), kind, detail.into())
 }
 
 fn fetch_failure(error: &FetchError) -> JavaRuntimeLookupError {
