@@ -7,7 +7,7 @@ export function useChoiceNavigation<T extends string>(
   onChange: (value: T) => void,
   disabled = false,
 ) {
-  const ref = useRef<HTMLDivElement>(null);
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const blocked = (index: number): boolean => disabled || Boolean(options[index]?.disabled);
   const active = options.findIndex((option) => option.value === value);
   const tabStop = active >= 0 && !blocked(active) ? active : options.findIndex((_, i) => !blocked(i));
@@ -35,16 +35,15 @@ export function useChoiceNavigation<T extends string>(
 
     event.preventDefault();
     if (target < 0) return;
-    ref.current?.querySelectorAll('button')[target]?.focus();
+    buttons.current[target]?.focus();
     select(target);
   };
 
-  const buttonProps = (index: number) => ({
+  return (index: number) => ({
+    ref: (button: HTMLButtonElement | null) => void (buttons.current[index] = button),
     disabled: blocked(index),
     tabIndex: index === tabStop ? 0 : -1,
     onClick: () => select(index),
     onKeyDown: (event: JSX.TargetedKeyboardEvent<HTMLButtonElement>) => onKeyDown(event, index),
   });
-
-  return { ref, buttonProps };
 }

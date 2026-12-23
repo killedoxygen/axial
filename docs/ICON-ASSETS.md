@@ -121,13 +121,22 @@ so its hash is its upstream address. They are Mojang's artwork, shipped only so
 the skin library and player heads have the game's own defaults offline, under
 the Minecraft Usage Guidelines.
 
+## First game photos
+
+`frontend/static/play/` holds the five pictures of the last setup step: `plain`,
+`shaders`, `mods`, `pack` and `old`. We photographed all five in the running game
+for Axial. None comes from the gallery of a modpack, because many of those
+reserve all rights. `plain` and `shaders` show the same village from the same
+spot, so take those two together. The artwork in the pictures stays Mojang's and
+the mod authors', under the Minecraft Usage Guidelines.
+
 ## Third-party assets
 
 `assets/provenance.json` is the strict source, rights, revision, mode, refresh,
 generator, and exact-hash inventory for retained delivery assets. It covers the
 tracked desktop icons, frontend font files and notices, SND kit files, loader
 marks, Worlds empty-state masks, interface icon notice, favicon, default
-skins, and Microsoft authentication symbol.
+skins, first game photos, and Microsoft authentication symbol.
 
 The Microsoft symbol is the byte-exact asset published with Microsoft identity
 branding guidance. It is used only inside Microsoft authentication controls;

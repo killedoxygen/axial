@@ -91,9 +91,9 @@ export function OptionTiles<T extends string>({
   ariaLabel: string;
   disabled?: boolean;
 }): JSX.Element {
-  const { ref, buttonProps } = useChoiceNavigation(options, value, onChange, disabled);
+  const buttonProps = useChoiceNavigation(options, value, onChange, disabled);
   return (
-    <div ref={ref} class="cp-options" data-count={options.length} role="radiogroup" aria-label={ariaLabel}>
+    <div class="cp-options" data-count={options.length} role="radiogroup" aria-label={ariaLabel}>
       {options.map((option, index) => {
         const active = option.value === value;
         return (
@@ -129,13 +129,13 @@ export function ThemeTiles<T extends string>({
   onChange: (value: T) => void;
   ariaLabel: string;
 }): JSX.Element {
-  const { ref, buttonProps } = useChoiceNavigation(
+  const buttonProps = useChoiceNavigation(
     options.map((option) => ({ value: option.value, disabled: Boolean(option.disabledReason) })),
     value,
     onChange,
   );
   return (
-    <div ref={ref} class="cp-themes" role="radiogroup" aria-label={ariaLabel}>
+    <div class="cp-themes" role="radiogroup" aria-label={ariaLabel}>
       {options.map((option, index) => {
         const active = option.value === value;
         return (

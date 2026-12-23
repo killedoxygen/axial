@@ -21,10 +21,10 @@ export function ChoicePills<T extends string>({
   ariaLabel: string;
   disabled?: boolean;
 }): JSX.Element {
-  const { ref, buttonProps } = useChoiceNavigation(options, value, onChange, disabled);
+  const buttonProps = useChoiceNavigation(options, value, onChange, disabled);
 
   return (
-    <div ref={ref} class="cp-pills" role="radiogroup" aria-label={ariaLabel}>
+    <div class="cp-pills" role="radiogroup" aria-label={ariaLabel}>
       {options.map((opt, index) => {
         const active = opt.value === value;
         return (

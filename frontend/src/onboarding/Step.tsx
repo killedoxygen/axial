@@ -2,15 +2,14 @@ import type { JSX } from 'preact';
 import { Button } from '../ui/Atoms';
 import { Icon } from '../ui/Icons';
 
-export function Next({ label, disabled, busy }: { label: string; disabled?: boolean; busy?: boolean }): JSX.Element {
+export function Next({ label, disabled }: { label: string; disabled?: boolean }): JSX.Element {
   return (
     <Button
       type="submit"
       size="lg"
       sound={false}
       disabled={disabled}
-      busy={busy}
-      trailing={!busy && <Icon name="arrow-right" size={16} stroke={2.2} />}
+      trailing={<Icon name="arrow-right" size={16} stroke={2.2} />}
     >
       {label}
     </Button>

@@ -167,6 +167,11 @@ impl SetupWork {
                         .map_err(|_| InstanceError::SettlementRequired)?
                         .map_err(|_| InstanceError::SettlementRequired)?;
                 }
+                super::shaders::start_with_pack(
+                    &self.instances,
+                    self.admitted.game_directory(),
+                    stored.artifacts.as_deref().unwrap_or_default(),
+                )?;
             }
             StoredSetupIntent::Modpack(stored) => {
                 stored

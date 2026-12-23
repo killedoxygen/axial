@@ -1,6 +1,9 @@
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { openCreateModpack } from '../app/route';
 import { WindowStrip } from '../app/shell/WindowControls';
+import { useModpackFileImport } from '../create/modpack-file';
+import { BEAT } from '../music/composition';
 import { AccentField } from '../settings/AccentEditor';
 import { config } from '../settings/state';
 import { errMessage } from '../app/toast';
@@ -9,16 +12,18 @@ import { Logo } from '../ui/Logo';
 import { leaveBehind } from '../ui/motion';
 import { enterHome } from './arrival';
 import { finishOnboarding, type Preferences } from './finish';
+import { startFirstGame, type FirstGame } from './first-game';
+import { GameStep, loadPictures } from './Game';
 import { Identity } from './Identity';
 import { useIdentity, type Choice } from './use-identity';
-import { Next } from './Step';
+import { Back, Next } from './Step';
 import { Privacy } from './Privacy';
 import { playAccent, playCue } from './feedback';
 import { useScore } from './score';
 
-type Step = 'welcome' | 'identity';
+type Step = 'welcome' | 'identity' | 'game';
 
-function Welcome(): JSX.Element {
+function Welcome({ onSetOff }: { onSetOff: () => void }): JSX.Element {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const boot = document.querySelector('.cp-boot-logo')?.getBoundingClientRect();
@@ -30,14 +35,21 @@ function Welcome(): JSX.Element {
     return () => leaveBehind(panel.current);
   }, []);
   return (
-    <div class="cp-ob-welcome" ref={panel}>
+    <div
+      class="cp-ob-welcome"
+      ref={panel}
+      style={{ '--beat': `${BEAT}s` }}
+      onAnimationStart={(event) => {
+        if (event.animationName === 'cp-ob-mark') onSetOff();
+      }}
+    >
       <Logo size={88} />
-      <div class="cp-ob-intro">
-        <h1>Welcome to Axial</h1>
+      <h1>Welcome to Axial</h1>
+      <div class="cp-ob-colors">
         <p class="cp-ob-lead">Choose your accent color.</p>
         <AccentField compact feedback={playAccent} />
-        <Next label="Continue" />
       </div>
+      <Next label="Continue" />
     </div>
   );
 }
@@ -56,28 +68,37 @@ export function Onboarding(): JSX.Element {
   const finishing = useRef(false);
   const form = useRef<HTMLFormElement>(null);
   const firstView = useRef(true);
-  const identity = useIdentity(step === 'identity' && !saving, () => void finish({ kind: 'microsoft' }));
-  const view = step === 'welcome' ? step : identity.view;
-  useScore(preferences.music, view !== 'welcome');
+  const [player, setPlayer] = useState<Choice | null>(null);
+  const [game, setGame] = useState<FirstGame>({ pick: 'plain', loader: 'fabric', version: '1.8.9' });
+  const chooseGame = (choice: Choice | null): void => {
+    setPlayer(choice);
+    setStep('game');
+  };
+  const identity = useIdentity(step === 'identity', () => chooseGame({ kind: 'microsoft' }));
+  const file = useModpackFileImport(overlay, false, (pack) => void finish(() => openCreateModpack(pack)));
+  const setOff = useScore(preferences.music, step !== 'welcome');
 
   useLayoutEffect(() => {
     if (firstView.current) {
       firstView.current = false;
       return;
     }
-    const target = view === 'offline' ? '.cp-ob-field input' : 'button[type=submit]';
+    let target = 'button[type=submit]';
+    if (step === 'game' && !error) target = '.cp-ob-pick > [aria-checked=true]';
+    else if (step === 'identity' && identity.view === 'offline') target = '.cp-ob-field input';
     form.current?.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
-  }, [view, error]);
+  }, [step, identity.view, error]);
 
-  async function finish(choice: Choice): Promise<void> {
-    if (finishing.current) return;
+  async function finish(next?: () => void | Promise<void>): Promise<void> {
+    if (finishing.current || !player) return;
     finishing.current = true;
     setSaveState('pending');
     setError(null);
     // Lock immediately, but don't flash a spinner during a local save.
     const timer = window.setTimeout(() => setSaveState('slow'), 250);
     try {
-      await finishOnboarding(choice, preferences);
+      await finishOnboarding(player, preferences);
+      await next?.();
     } catch (err: unknown) {
       setError(errMessage(err));
       setSaveState('idle');
@@ -91,13 +112,13 @@ export function Onboarding(): JSX.Element {
 
   const submit = (event: Event): void => {
     event.preventDefault();
-    if (saving || (view !== 'welcome' && !identity.choice)) return;
+    if (saving || (step === 'identity' && !identity.choice)) return;
     playCue('press');
-    if (view === 'welcome') {
+    if (step === 'welcome') {
       setStep('identity');
-    } else if (identity.choice) {
-      void finish(identity.choice);
-    }
+      loadPictures();
+    } else if (step === 'identity') chooseGame(identity.choice);
+    else void finish(() => startFirstGame(game));
   };
 
   return (
@@ -130,21 +151,33 @@ export function Onboarding(): JSX.Element {
         }}
       >
         <div class="cp-ob-layout">
-          {view === 'welcome' ? (
-            <Welcome />
-          ) : (
-            <Identity
-              identity={identity}
-              saving={saving}
-              busy={saveState === 'slow'}
-              error={error}
-              onBack={() => {
-                setError(null);
-                setStep('welcome');
-              }}
-            >
-              <Privacy preferences={preferences} onChange={setPreferences} disabled={saving || view === 'waiting'} />
+          {step === 'welcome' ? (
+            <Welcome onSetOff={setOff} />
+          ) : step === 'identity' ? (
+            <Identity identity={identity} onBack={() => setStep('welcome')}>
+              <Privacy preferences={preferences} onChange={setPreferences} disabled={identity.view === 'waiting'} />
             </Identity>
+          ) : (
+            <>
+              <GameStep
+                identity={identity}
+                game={game}
+                busy={saveState === 'slow'}
+                error={error ?? file.error}
+                onGame={(next) => {
+                  setError(null);
+                  setGame(next);
+                }}
+                onFile={file.pick}
+              />
+              {file.input}
+              <Back onClick={() => setStep('identity')} />
+              <div class="cp-ob-later">
+                <Button variant="ghost" onClick={() => void finish()}>
+                  Not now
+                </Button>
+              </div>
+            </>
           )}
         </div>
       </form>

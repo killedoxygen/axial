@@ -32,14 +32,14 @@ export function Segmented<T extends string>({
   role?: 'radiogroup' | 'tablist';
   class?: string;
 }): JSX.Element {
-  const { ref, buttonProps } = useChoiceNavigation(options, value, onChange);
+  const buttonProps = useChoiceNavigation(options, value, onChange);
 
   const rootCls = ['cp-seg', size !== 'md' ? `cp-seg--${size}` : '', full ? 'cp-seg--full' : '', cls ?? '']
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div ref={ref} class={rootCls} role={role} aria-label={ariaLabel}>
+    <div class={rootCls} role={role} aria-label={ariaLabel}>
       <span class="cp-thumb" aria-hidden="true" ref={(thumb) => glideThumb(thumb)} />
       {options.map((opt, index) => {
         const active = opt.value === value;

@@ -6,3 +6,4 @@ pub mod duplicate;
 pub mod from_pack;
 pub mod model;
 pub mod setup;
+mod shaders;

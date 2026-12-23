@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRef, toChildArray, type JSX } from 'preact';
+import { toChildArray, type JSX } from 'preact';
 import { loadSource } from './source';
 
 const stubs = {
-  'ui/use-choice-navigation': loadSource('ui/use-choice-navigation.ts', { 'preact/hooks': { useRef: createRef } }),
+  'ui/use-choice-navigation': loadSource('ui/use-choice-navigation.ts', {
+    'preact/hooks': { useRef: (current: unknown) => ({ current }) },
+  }),
 };
 const { ChoicePills } = loadSource<typeof import('../src/ui/ChoicePills')>('ui/ChoicePills.tsx', stubs);
 const { Segmented } = loadSource<typeof import('../src/ui/Segmented')>('ui/Segmented.tsx', {
@@ -45,14 +47,11 @@ for (const mode of ['ChoicePills', 'OptionTiles', 'ThemeTiles', 'radiogroup', 't
     } else group = Segmented({ ...props, role: mode });
     const buttons = toChildArray(group.props.children)
       .filter((child): child is JSX.Element => typeof child === 'object' && child !== null && child.type === 'button')
-      .map((button) => button.props);
-    assert.ok(group.ref && typeof group.ref === 'object');
-    group.ref.current = {
-      querySelectorAll(selector: string) {
-        assert.equal(selector, 'button');
-        return buttons.map((_, i) => ({ focus: () => actions.push(`focus ${options[i].value}`) }));
-      },
-    };
+      .map((button, i) => {
+        assert.ok(typeof button.ref === 'function');
+        button.ref({ focus: () => actions.push(`focus ${options[i].value}`) });
+        return button.props;
+      });
     function press(index: number, key: string) {
       const event = Object.assign(new Event('keydown', { cancelable: true }), { key });
       buttons[index].onKeyDown(event);

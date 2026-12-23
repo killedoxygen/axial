@@ -9,6 +9,7 @@ import { errMessage } from '../app/toast';
 export function useModpackFileImport(
   surfaceRef: RefObject<HTMLElement | null>,
   enabled: boolean,
+  onPack: typeof openCreateModpack = openCreateModpack,
 ): {
   busy: boolean;
   error: string | null;
@@ -31,7 +32,7 @@ export function useModpackFileImport(
     const isCurrent = beginCreateIntent();
     void identifyModpackFile(file)
       .then((target) => {
-        if (isCurrent()) openCreateModpack(target);
+        if (isCurrent()) onPack(target);
       })
       .catch((reason: unknown) => {
         if (isCurrent()) setError(errMessage(reason));

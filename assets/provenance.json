@@ -106,6 +106,66 @@
       ]
     },
     {
+      "id": "first-game-photos",
+      "source": {
+        "kind": "repository-owned",
+        "locator": "repository://frontend/static/play/*.webp",
+        "revision": "photos-v1"
+      },
+      "rights": {
+        "basis": "minecraft-usage-guidelines",
+        "evidence": {
+          "locator": "docs/ICON-ASSETS.md",
+          "sha256": null
+        },
+        "current_policy": "https://www.minecraft.net/en-us/usage-guidelines",
+        "reviewed_at": "2026-12-23"
+      },
+      "refresh": "Photograph the running game again and replace all five pictures together.",
+      "files": [
+        {
+          "path": "frontend/static/play/mods.webp",
+          "mode": "100644",
+          "sha256": "7d627f28a360bc053a1ddc69652ec0e3265c923ccbafb11137648d99f749a93d",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/play/old.webp",
+          "mode": "100644",
+          "sha256": "e78894b433a34c4248d746ceca99c75aa5bf8f42ef106a1d2faca8eb948a8592",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/play/pack.webp",
+          "mode": "100644",
+          "sha256": "45f5673fe016ef3a42e479e939694a22c0d1e77c12f75648a9f5ebaea1915bab",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/play/plain.webp",
+          "mode": "100644",
+          "sha256": "4b3927e3da58ca2d0dbfbcff96eb4a47d23961a8d904a8d2bbf25b7555ee5a5a",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/play/shaders.webp",
+          "mode": "100644",
+          "sha256": "d01bac395c4a745d112138535fa74b812bed42e5ee304bfb7e19884d1e2f38e9",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        }
+      ]
+    },
+    {
       "id": "geist-mono",
       "source": {
         "kind": "upstream",
