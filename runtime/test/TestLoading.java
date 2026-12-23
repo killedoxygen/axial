@@ -91,6 +91,13 @@ final class TestLoading {
         }
     }
 
+    /** Edits a loader in a Java that orders its maps in another way. */
+    public static final class Edit {
+        public static void main(String[] args) throws Exception {
+            System.out.print(Arrays.hashCode(Loaders.patch(Files.readAllBytes(Path.of(args[0])))));
+        }
+    }
+
     // What follows runs in the test.
 
     private static byte[] game(String name) {
@@ -300,6 +307,9 @@ final class TestLoading {
             node.visitMethod(ACC_STATIC, "use", "()V", null, null).visitTypeInsn(NEW, "game/" + name)));
         Files.write(game, zip(classes));
         Files.write(loader, Loaders.patch(archive(LaunchClassLoader.class)));
+        Path knot = Files.write(folder.resolve("knot.jar"), archive(net.fabricmc.loader.impl.launch.knot.Knot.class));
+        String same = String.valueOf(Arrays.hashCode(Loaders.patch(Files.readAllBytes(knot))));
+        for (int i = 0; i < 4; i++) assert java(List.of(), knot, "Edit", knot.toString()).equals(same) : log;
         Watch.write(Path.of(System.getProperty("java.home")), watch);
         String rename = "axial.TestLoading$Rename", later = "axial.TestLoading$Later";
         var start = List.of(game.toString(), files.toString(), rename);
