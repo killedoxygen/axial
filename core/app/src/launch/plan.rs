@@ -154,13 +154,25 @@ pub(crate) fn build(
             ));
         }
     }
-    if matches!(
-        request.target_version_id.as_str(),
-        "1.5" | "1.5.1" | "1.5.2"
-    ) && version
-        .libraries
-        .iter()
-        .any(|library| library.name == "net.minecraftforge:legacyfixer:1.0")
+    // Java stopped accepting the signature of the older game archives. Axial has
+    // already compared every archive with its published digest.
+    if game_args.iter().any(|arg| arg.ends_with(".FMLTweaker")) {
+        args.push("-Dfml.ignoreInvalidMinecraftCertificates=true".into());
+    }
+    // The first builds with this entry point look for libraries in the game
+    // folder, and their profile does not name another one.
+    if version.main_class == "net.minecraftforge.bootstrap.ForgeBootstrap"
+        && !args
+            .iter()
+            .any(|arg| arg.starts_with("-DlibraryDirectory="))
+    {
+        args.push(format!("-DlibraryDirectory={}", vars.library_directory));
+    }
+    if request.target_version_id == "1.5.2"
+        && version
+            .libraries
+            .iter()
+            .any(|library| library.name == "net.minecraftforge:legacyfixer:1.0")
     {
         args.push("-Dfml.core.libraries.mirror=https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/%s".into());
     }

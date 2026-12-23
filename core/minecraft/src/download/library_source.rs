@@ -119,11 +119,18 @@ impl LibrarySourcePool {
     ) -> Result<Option<RetainedComponentSourceAllocation>, DownloadError> {
         let permit = self.reserve(observed_size).await?;
         let spool = Arc::clone(&self.spool);
+        let is_data = is_data(relative_path);
         let outcome = cache
             .with_bounded_reader(relative_path, observed_size, move |reader, cancellation| {
                 let _permit = permit;
-                match retain_cached_jar(&spool, reader, observed_size, observed_sha1, cancellation)
-                {
+                match retain_cached(
+                    &spool,
+                    reader,
+                    is_data,
+                    observed_size,
+                    observed_sha1,
+                    cancellation,
+                ) {
                     Ok(Some(allocation)) => {
                         ManagedBoundedReaderOutcome::Finish(Ok(Some(allocation)))
                     }
@@ -149,9 +156,10 @@ impl LibrarySourcePool {
         self.workers
             .run(move |cancellation| {
                 let _permit = permit;
-                retain_cached_jar(
+                retain_cached(
                     &spool,
                     &mut reader,
+                    false,
                     observed_size,
                     observed_sha1,
                     &cancellation,
@@ -745,6 +753,7 @@ async fn acquire_library_source_attempt_inner(
     )
     .await?;
     let spool = request.pool.spool.clone();
+    let is_data = expected.sha1.is_some() && is_data(request.relative_path);
     let retained = request
         .pool
         .workers
@@ -755,7 +764,9 @@ async fn acquire_library_source_attempt_inner(
                 hook();
             }
             cancellation.checkpoint(ManagedBlockingCheckpoint::LibraryValidation);
-            validate_bounded_jar(&mut source, &cancellation)?;
+            if !is_data {
+                validate_bounded_jar(&mut source, &cancellation)?;
+            }
             Ok::<_, io::Error>(spool.append_authenticated(
                 source,
                 observed_size,
@@ -859,6 +870,13 @@ async fn fetch_jar(
     Ok((Box::new(file.into_std().await), size, sha1, size))
 }
 
+/// Installers list data as well, such as compressed mappings. Only a declared
+/// digest identifies it.
+fn is_data(path: &PortableRelativePath) -> bool {
+    let name = path.as_str();
+    !name.ends_with(".jar") && !name.ends_with(".zip")
+}
+
 fn validate_bounded_jar<R: Read + Seek>(
     file: &mut R,
     cancellation: &ManagedCancellation,
@@ -913,17 +931,20 @@ fn validate_bounded_jar<R: Read + Seek>(
     Ok(())
 }
 
-fn retain_cached_jar(
+fn retain_cached(
     spool: &Arc<RetainedComponentSourceSpool>,
     reader: &mut (impl Read + Seek),
+    is_data: bool,
     size: u64,
     sha1: [u8; 20],
     cancellation: &ManagedCancellation,
 ) -> Result<Option<RetainedComponentSourceAllocation>, DownloadError> {
-    let validation = validate_and_rewind_bounded_jar(reader, cancellation);
-    cancellation.check_io()?;
-    if validation.is_err() {
-        return Ok(None);
+    if !is_data {
+        let validation = validate_and_rewind_bounded_jar(reader, cancellation);
+        cancellation.check_io()?;
+        if validation.is_err() {
+            return Ok(None);
+        }
     }
     match spool.append_authenticated(reader, size, sha1, cancellation) {
         Ok(allocation) => Ok(Some(allocation)),
@@ -2085,6 +2106,41 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert_eq!(pool.available_bytes(), LIBRARY_SOURCE_MAX_BYTES);
         assert_eq!(pool.retained_available_bytes(), MAX_TIER2_AGGREGATE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn only_a_declared_digest_admits_a_library_that_is_no_archive() {
+        let body = b"compressed mappings".to_vec();
+        let client = reqwest::Client::new();
+        for (file, is_declared, is_accepted) in [
+            ("mappings-1.tsrg.lzma", true, true),
+            ("mappings-1.tsrg.lzma", false, false),
+            ("fixture-1.jar", true, false),
+        ] {
+            let (url, _) = spawn_server(vec![ScriptedResponse::full(body.clone())]).await;
+            let (pool, _workers, _attempt) = source_pool_for_test();
+            let expected = ExpectedIntegrity {
+                size: None,
+                sha1: is_declared.then(|| sha1_hex(&body)),
+            };
+            let relative_path =
+                PortableRelativePath::new(&format!("org/example/fixture/1/{file}")).unwrap();
+            let acquired = acquire_library_source_with_retry_delays(
+                LibrarySourceRequest {
+                    client: &client,
+                    url: &url,
+                    expected: &expected,
+                    relative_path: &relative_path,
+                    max_bytes: body.len() as u64,
+                    target: "library:data",
+                    pool: &pool,
+                    fact_tx: None,
+                },
+                &[],
+            )
+            .await;
+            assert_eq!(acquired.is_ok(), is_accepted, "{file} {is_declared}");
+        }
     }
 
     #[tokio::test]

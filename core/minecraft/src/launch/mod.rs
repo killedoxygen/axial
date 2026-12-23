@@ -732,6 +732,16 @@ pub fn merge_libraries_prefer_first(preferred: &[Library], fallback: &[Library])
         if merged.iter().any(|existing| existing == library) {
             continue;
         }
+        if let Some(first) = merged
+            .iter()
+            .position(|existing| repeats(existing, library))
+        {
+            let mut others = merged.split_off(first);
+            others.retain(|existing| !repeats(existing, library));
+            merged.push(library.clone());
+            merged.append(&mut others);
+            continue;
+        }
         let key = library_merge_key(&library.name);
         let duplicate = !seen.insert(key.clone());
         if duplicate
@@ -748,6 +758,22 @@ pub fn merge_libraries_prefer_first(preferred: &[Library], fallback: &[Library])
     }
 
     merged
+}
+
+/// Old loader profiles repeat libraries of the game by name alone, some of them
+/// twice, with and without the rules of the game. The game's own declaration
+/// says where the same artifact is and what it holds.
+fn repeats(library: &Library, declared: &Library) -> bool {
+    library.name == declared.name
+        && (library.rules.is_empty() || library.rules == declared.rules)
+        && *library
+            == Library {
+                name: declared.name.clone(),
+                rules: library.rules.clone(),
+                natives: declared.natives.clone(),
+                extract: declared.extract.clone(),
+                ..Library::default()
+            }
 }
 
 fn library_has_native_classifier_variants(library: &Library) -> bool {
@@ -1458,6 +1484,29 @@ mod tests {
         windows.rules.push(allow_os_rule("windows"));
         let libs = [windows];
         assert_eq!(merge_libraries_prefer_first(&libs, &libs), libs);
+    }
+
+    #[test]
+    fn a_repeated_name_takes_the_declaration_of_the_game() {
+        let mut declared = lwjgl_for("2.9.0", "osx");
+        declared.downloads = lwjgl_with_native()[0].downloads.clone();
+        let named = lwjgl_for("2.9.0", "osx");
+        let mirrored = Library {
+            url: "https://example.invalid/".into(),
+            ..named.clone()
+        };
+        let anywhere = library(&named.name);
+        let other = library("org.example:other:1");
+        let game = [declared.clone()];
+        assert_eq!(
+            merge_libraries_prefer_first(&[anywhere, other.clone(), named], &game),
+            [declared.clone(), other]
+        );
+        // One with a source of its own can be another file.
+        assert_eq!(
+            merge_libraries_prefer_first(std::slice::from_ref(&mirrored), &game),
+            [mirrored, declared]
+        );
     }
 
     fn lwjgl_with_native() -> Vec<Library> {

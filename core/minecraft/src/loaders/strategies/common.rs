@@ -429,12 +429,6 @@ async fn reconstruct_installer_authority_with_downloader(
         BoundForgeInstallExecution::Continue(continuation) => {
             (BoundForgeInstallExecution::Continue(continuation), false)
         }
-        BoundForgeInstallExecution::UnsupportedMissingOutputs => {
-            return Err(LoaderError::InvalidProfile(
-                "loader installer processors do not expose authenticated client outputs"
-                    .to_string(),
-            ));
-        }
     };
     let sources = execution
         .into_reconstruction_sources()
@@ -747,18 +741,6 @@ where
     let execution = installer_plan
         .into_install_execution()
         .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    if matches!(
-        &execution,
-        BoundForgeInstallExecution::UnsupportedMissingOutputs
-    ) {
-        tracing::warn!(
-            reason = "unsupported_missing_outputs",
-            "Loader installer plan rejected."
-        );
-        return Err(LoaderError::InvalidProfile(
-            "loader installer processors do not expose authenticated client outputs".to_string(),
-        ));
-    }
     let network_install = execution
         .into_network_install()
         .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
@@ -853,7 +835,6 @@ where
                 receipt_input,
             )
         }
-        BoundForgeInstallExecution::UnsupportedMissingOutputs => unreachable!(),
     };
     let mut version = compose_loader_version(
         base_derivation.effective_version(),

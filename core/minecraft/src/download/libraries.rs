@@ -57,6 +57,17 @@ pub(crate) struct LibraryArtifactPlan {
 }
 
 impl LibraryArtifactPlan {
+    /// Whether the other plan names the same file and expects nothing else of it.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self == other
+            || *self
+                == Self {
+                    expected: self.expected.clone(),
+                    ..other.clone()
+                }
+                && other.expected == ExpectedIntegrity::default()
+    }
+
     fn into_verification_plan(self, mc_dir: &Path) -> LibraryVerificationPlan {
         let integrity = if self.expected.sha1.is_some() {
             LibraryVerificationIntegrity::Sha1(self.expected.clone())

@@ -210,7 +210,6 @@ pub(crate) struct BoundForgeProcessorExecution {
 pub(crate) enum BoundForgeInstallExecution {
     Run(Box<BoundForgeProcessorExecution>),
     Continue(Box<BoundForgeInstallerContinuation>),
-    UnsupportedMissingOutputs,
 }
 
 pub(crate) struct BoundForgeInstallerContinuation {
@@ -267,9 +266,6 @@ impl BoundForgeInstallExecution {
                 let (continuation, jobs) = continuation.into_network_install()?;
                 (Self::Continue(Box::new(continuation)), jobs)
             }
-            Self::UnsupportedMissingOutputs => {
-                return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
-            }
         };
         Ok(PendingForgeNetworkInstall { execution, jobs })
     }
@@ -293,9 +289,6 @@ impl BoundForgeInstallExecution {
                 let (continuation, jobs) = continuation.into_reconstruction_sources()?;
                 (Self::Continue(Box::new(continuation)), jobs)
             }
-            Self::UnsupportedMissingOutputs => {
-                return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
-            }
         };
         let required_execution_inputs = match &execution {
             Self::Run(execution) => execution
@@ -307,7 +300,7 @@ impl BoundForgeInstallExecution {
                 })
                 .map(|(path, _)| path.clone())
                 .collect(),
-            Self::Continue(_) | Self::UnsupportedMissingOutputs => BTreeSet::new(),
+            Self::Continue(_) => BTreeSet::new(),
         };
         Ok(PendingForgeReconstructionSources {
             execution,
@@ -346,9 +339,6 @@ impl PendingForgeInstallExecution {
             BoundForgeInstallExecution::Continue(continuation) => {
                 let continuation = continuation.complete_network(sources)?;
                 Ok(BoundForgeInstallExecution::Continue(Box::new(continuation)))
-            }
-            BoundForgeInstallExecution::UnsupportedMissingOutputs => {
-                Err(ForgeInstallerError::MissingForgeProcessorOutputs)
             }
         }
     }
@@ -389,9 +379,6 @@ impl PendingForgeReconstructionExecution {
                 let continuation = continuation.complete_reconstruction_sources(streamed)?;
                 Ok(BoundForgeInstallExecution::Continue(Box::new(continuation)))
             }
-            BoundForgeInstallExecution::UnsupportedMissingOutputs => {
-                Err(ForgeInstallerError::MissingForgeProcessorOutputs)
-            }
         }
     }
 }
@@ -429,7 +416,6 @@ pub(crate) enum BoundProcessorDisposition {
     TypedRunnable(BoundProcessorPlan),
     LegacyNoClientWork,
     EmptyClientWork,
-    UnsupportedMissingOutputs,
 }
 
 pub(crate) struct BoundProcessorPlan {
@@ -674,8 +660,7 @@ impl BoundForgeInstallerPlan {
                 })
                 .collect(),
             BoundProcessorDisposition::LegacyNoClientWork
-            | BoundProcessorDisposition::EmptyClientWork
-            | BoundProcessorDisposition::UnsupportedMissingOutputs => Vec::new(),
+            | BoundProcessorDisposition::EmptyClientWork => Vec::new(),
         };
         let AuthenticatedForgeInstallerPlan {
             source,
@@ -710,9 +695,6 @@ impl BoundForgeInstallerPlan {
             BoundProcessorDisposition::LegacyNoClientWork
             | BoundProcessorDisposition::EmptyClientWork => {
                 BoundForgeInstallExecution::Continue(Box::new(continuation))
-            }
-            BoundProcessorDisposition::UnsupportedMissingOutputs => {
-                BoundForgeInstallExecution::UnsupportedMissingOutputs
             }
         })
     }
@@ -1431,10 +1413,6 @@ pub(crate) fn bind_authenticated_installer_plan(
                 record,
                 EffectiveProfileShape::Modern,
             )?;
-            let expected_version = format!(
-                "{}-forge-{}",
-                record.minecraft_version, record.loader_version
-            );
             let (spec, classifier, root_artifact) =
                 match install_profile.as_ref().and_then(|profile| profile.spec) {
                     Some(0) => (0, "", RootArtifact::Plain),
@@ -1449,8 +1427,6 @@ pub(crate) fn bind_authenticated_installer_plan(
                 install_profile.as_ref(),
                 record,
                 spec,
-                "forge",
-                &expected_version,
                 Some(&expected_path),
             )?;
             root_artifact
@@ -1464,14 +1440,7 @@ pub(crate) fn bind_authenticated_installer_plan(
                 record,
                 EffectiveProfileShape::Modern,
             )?;
-            validate_modern_install_profile(
-                install_profile.as_ref(),
-                record,
-                1,
-                "NeoForge",
-                &format!("neoforge-{}", record.loader_version),
-                None,
-            )?;
+            validate_modern_install_profile(install_profile.as_ref(), record, 1, None)?;
             RootArtifact::Universal
         }
         (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeLegacyInstaller) => {
@@ -1489,10 +1458,6 @@ pub(crate) fn bind_authenticated_installer_plan(
                     record,
                     EffectiveProfileShape::Modern,
                 )?;
-                let expected_version = format!(
-                    "{}-forge-{}",
-                    record.minecraft_version, record.loader_version
-                );
                 let expected_path = format!(
                     "net.minecraftforge:forge:{}-{}",
                     record.minecraft_version, record.loader_version
@@ -1501,8 +1466,6 @@ pub(crate) fn bind_authenticated_installer_plan(
                     install_profile.as_ref(),
                     record,
                     0,
-                    "forge",
-                    &expected_version,
                     Some(&expected_path),
                 )?;
                 RootArtifact::Plain
@@ -1518,21 +1481,12 @@ pub(crate) fn bind_authenticated_installer_plan(
             .as_ref()
             .ok_or(ForgeInstallerError::IdentityMismatch)?;
         validate_processor_disposition_bounds(profile)?;
-        let mut client_steps = 0;
-        let mut has_missing_client_outputs = false;
+        let mut has_client_work = false;
         for processor in &profile.processors {
-            if validate_processor_sides(&processor.sides)? {
-                client_steps += 1;
-                has_missing_client_outputs |= processor.outputs.is_empty();
-            }
+            has_client_work |= validate_processor_sides(&processor.sides)?;
         }
-        if client_steps == 0 {
+        if !has_client_work {
             BoundProcessorDisposition::EmptyClientWork
-        } else if record.component_id == LoaderComponentId::NeoForge
-            && has_missing_client_outputs
-            && client_steps != 6
-        {
-            BoundProcessorDisposition::UnsupportedMissingOutputs
         } else {
             BoundProcessorDisposition::TypedRunnable(bind_forge_processor_plan(
                 authenticated.source.bytes(),
@@ -1624,444 +1578,413 @@ struct ForgeRecipeStep {
     outputs: Vec<(BoundProcessorArtifact, BoundProcessorOutputExpectation)>,
 }
 
-fn bind_modern_client_recipe(
+struct ForgeRecipe {
+    /// One per client processor. There is no work in one that makes only a folder or a file that nothing reads.
+    steps: Vec<Option<ForgeRecipeStep>>,
+    /// Generated files that the loader reads when it starts.
+    runtime: BTreeSet<String>,
+}
+
+enum ClientAction {
+    ExtractMappings,
+    DownloadMojmaps,
+    SplitJar,
+    Java,
+    MakeFolder,
+}
+
+/// A step of the official installers: its tool, its exact arguments and the files it makes. `$VERSION` is the release
+/// and `$MAPPINGS` the published archive that names the release's parameters and members.
+struct ClientStep(
+    ClientAction,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+#[rustfmt::skip]
+const CLIENT_STEPS: &[ClientStep] = &[
+    ClientStep(ClientAction::ExtractMappings, "installertools",
+        "--task MCP_DATA --input $MAPPINGS --output {MAPPINGS} --key mappings", &["MAPPINGS"]),
+    ClientStep(ClientAction::MakeFolder, "installertools", "--task CREATE_PARENTS --target {MC_SRG}", &[]),
+    ClientStep(ClientAction::DownloadMojmaps, "installertools",
+        "--task DOWNLOAD_MOJMAPS --version $VERSION --side {SIDE} --output {MOJMAPS}", &["MOJMAPS"]),
+    // The next tool reads the published form as well, and its own result has a digest.
+    ClientStep(ClientAction::DownloadMojmaps, "installertools",
+        "--task DOWNLOAD_MOJMAPS --sanitize --version $VERSION --side {SIDE} --output {MOJMAPS}", &["MOJMAPS"]),
+    ClientStep(ClientAction::Java, "installertools",
+        "--task MERGE_MAPPING --left {MAPPINGS} --right {MOJMAPS} --output {MERGED_MAPPINGS} --classes --reverse-right",
+        &["MERGED_MAPPINGS"]),
+    ClientStep(ClientAction::Java, "installertools",
+        "--task MERGE_MAPPING --left {MAPPINGS} --right {MOJMAPS} --output {MERGED_MAPPINGS} --classes --fields --methods --reverse-right",
+        &["MERGED_MAPPINGS"]),
+    ClientStep(ClientAction::Java, "installertools",
+        "--task MERGE_MAPPING --merge {MAPPINGS} --base {MOJMAPS} --output {MERGED_MAPPINGS} --reverse-base",
+        &["MERGED_MAPPINGS"]),
+    ClientStep(ClientAction::SplitJar, "jarsplitter",
+        "--input {MINECRAFT_JAR} --slim {MC_SLIM} --extra {MC_EXTRA} --srg {MAPPINGS}", &["MC_SLIM", "MC_EXTRA"]),
+    ClientStep(ClientAction::SplitJar, "jarsplitter",
+        "--input {MINECRAFT_JAR} --slim {MC_SLIM} --extra {MC_EXTRA} --srg {MERGED_MAPPINGS}", &["MC_SLIM", "MC_EXTRA"]),
+    ClientStep(ClientAction::Java, "SpecialSource",
+        "--in-jar {MC_SLIM} --out-jar {MC_SRG} --srg-in {MAPPINGS}", &["MC_SRG"]),
+    ClientStep(ClientAction::Java, "vignette",
+        "--jar-in {MC_SLIM} --jar-out {MC_SRG} --mapping-format tsrg2 --mappings {MERGED_MAPPINGS} --create-inits --fix-param-annotations --fernflower-meta",
+        &["MC_SRG"]),
+    ClientStep(ClientAction::Java, "AutoRenamingTool",
+        "--input {MC_SLIM} --output {MC_SRG} --names {MERGED_MAPPINGS} --ann-fix --ids-fix --src-fix --record-fix", &["MC_SRG"]),
+    ClientStep(ClientAction::Java, "AutoRenamingTool",
+        "--input {MINECRAFT_JAR} --output {MC_SRG} --names {MERGED_MAPPINGS} --ann-fix --ids-fix --src-fix --record-fix --strip-sigs",
+        &["MC_SRG"]),
+    ClientStep(ClientAction::Java, "AutoRenamingTool",
+        "--input {MINECRAFT_JAR} --output {MC_OFF} --names {MOJMAPS} --ann-fix --ids-fix --src-fix --record-fix --strip-sigs --reverse",
+        &["MC_OFF"]),
+    ClientStep(ClientAction::Java, "binarypatcher", "--clean {MC_SRG} --output {PATCHED} --apply {BINPATCH}", &["PATCHED"]),
+    ClientStep(ClientAction::Java, "binarypatcher",
+        "--clean {MC_SRG} --output {PATCHED} --apply {BINPATCH} --data --unpatched", &["PATCHED"]),
+    ClientStep(ClientAction::Java, "binarypatcher",
+        "--clean {MC_OFF} --output {PATCHED} --apply {BINPATCH} --data --unpatched", &["PATCHED"]),
+    ClientStep(ClientAction::Java, "installertools",
+        "--task PROCESS_MINECRAFT_JAR --input {MINECRAFT_JAR} --input-mappings {MOJMAPS} --output {PATCHED} --extract-libraries-to {ROOT}/libraries/ --neoform-data $MAPPINGS --apply-patches {BINPATCH}",
+        &["PATCHED"]),
+    ClientStep(ClientAction::Java, "installertools",
+        "--task PROCESS_MINECRAFT_JAR --no-mod-manifest --input {MINECRAFT_JAR} --output {PATCHED} --extract-libraries-to {ROOT}/libraries/ --apply-patches {BINPATCH}",
+        &["PATCHED"]),
+];
+
+/// The identities that the files and arguments of one installer share.
+struct ClientIdentity<'a> {
+    minecraft: &'a str,
+    loader: &'a str,
+    neoforge: bool,
+    /// The release and the revision of its published mappings. Later loaders need none.
+    mappings: Option<String>,
+}
+
+impl ClientIdentity<'_> {
+    fn mappings_root(&self) -> &'static str {
+        if self.neoforge {
+            "net.neoforged:neoform"
+        } else {
+            "de.oceanlabs.mcp:mcp_config"
+        }
+    }
+
+    fn published_mappings(&self, arg: &str) -> Option<String> {
+        let version = exact_delimited(arg, '[', ']')?
+            .strip_prefix(self.mappings_root())?
+            .strip_prefix(':')?;
+        let version = version
+            .strip_suffix("@zip")
+            .or_else(|| version.strip_suffix(":mappings@tsrg.lzma"))?;
+        self.revision(version)?;
+        Some(version.to_owned())
+    }
+
+    fn revision<'v>(&self, version: &'v str) -> Option<&'v str> {
+        version
+            .strip_prefix(self.minecraft)?
+            .strip_prefix('-')
+            .filter(|revision| !revision.is_empty() && !revision.contains(':'))
+    }
+
+    /// Later installers share files of the release itself between builds of the loader.
+    fn names(&self, token: &str, coordinate: &str) -> bool {
+        let mappings = self.mappings.as_deref();
+        let release = |classifier: &str| {
+            std::iter::once(self.minecraft)
+                .chain(mappings)
+                .any(|version| coordinate == format!("net.minecraft:client:{version}:{classifier}"))
+        };
+        let text = |classifier: &str| {
+            ["txt", "tsrg"].into_iter().any(|extension| {
+                mappings.is_some_and(|version| {
+                    coordinate
+                        == format!(
+                            "{}:{version}:{classifier}@{extension}",
+                            self.mappings_root()
+                        )
+                })
+            })
+        };
+        match token {
+            "MAPPINGS" => text("mappings"),
+            "MERGED_MAPPINGS" => text("mappings-merged"),
+            "MOJMAPS" => release("mappings@txt") || release("mappings@tsrg"),
+            "MC_SLIM" => release("slim") || release("slim-stable"),
+            "MC_EXTRA" => release("extra") || release("extra-stable"),
+            "MC_SRG" => release("srg"),
+            "MC_OFF" => release("official"),
+            "PATCHED" if self.neoforge => {
+                coordinate == format!("net.neoforged:neoforge:{}:client", self.loader)
+                    || coordinate
+                        == format!("net.neoforged:minecraft-client-patched:{}", self.loader)
+            }
+            "PATCHED" => {
+                coordinate
+                    == format!(
+                        "net.minecraftforge:forge:{}-{}:client",
+                        self.minecraft, self.loader
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The installed profile starts this loader and no other.
+    fn validate_arguments(
+        &self,
+        version: &LoaderProfileFragment,
+        spec: Option<i32>,
+        libraries: &[Library],
+    ) -> Result<(), ForgeInstallerError> {
+        let arguments = version
+            .arguments
+            .as_ref()
+            .filter(|arguments| arguments.game.iter().all(|arg| arg.rules.is_empty()))
+            .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
+        let revision = self
+            .mappings
+            .as_deref()
+            .and_then(|version| self.revision(version));
+        let mut fml = libraries.iter().filter_map(|library| {
+            library
+                .name
+                .strip_prefix("net.neoforged.fancymodloader:loader:")
+                .map(|version| version.strip_suffix("@jar").unwrap_or(version))
+        });
+        let fml = fml.next().filter(|version| {
+            !version.is_empty() && !version.contains([':', '@']) && fml.next().is_none()
+        });
+        let identities = if self.neoforge {
+            [
+                ("--fml.neoForgeVersion", Some(self.loader)),
+                ("--fml.mcVersion", Some(self.minecraft)),
+                ("--fml.neoFormVersion", revision),
+                ("--fml.fmlVersion", fml),
+            ]
+        } else {
+            [
+                ("--fml.forgeVersion", Some(self.loader)),
+                ("--fml.mcVersion", Some(self.minecraft)),
+                ("--fml.mcpVersion", revision),
+                ("--fml.forgeGroup", Some("net.minecraftforge")),
+            ]
+        };
+        // The newest loaders read their identity from their own archives.
+        let expected = match (self.neoforge, version.main_class.as_str()) {
+            (false, "cpw.mods.modlauncher.Launcher") if spec == Some(0) => 4,
+            (false, "cpw.mods.bootstraplauncher.BootstrapLauncher") if spec == Some(1) => 4,
+            (false, "net.minecraftforge.bootstrap.BootstrapLauncher") if spec == Some(1) => 4,
+            (false, "net.minecraftforge.bootstrap.ForgeBootstrap") if spec == Some(1) => 0,
+            (true, "cpw.mods.bootstraplauncher.BootstrapLauncher") => 4,
+            (true, "net.neoforged.fml.startup.Client") => 3,
+            _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
+        };
+        let mut found = HashSet::new();
+        let mut args = arguments.game.iter().flat_map(|arg| arg.value.iter());
+        while let Some(arg) = args.next() {
+            let known = match arg.as_str() {
+                "--launchTarget" => args.next().is_some_and(|target| {
+                    matches!(
+                        target.as_str(),
+                        "fmlclient" | "forgeclient" | "forge_client" | "neoforgeclient"
+                    )
+                }),
+                flag if flag.starts_with("--fml.") => {
+                    let value = args.next().map(String::as_str);
+                    let own = |(name, identity): &(&str, Option<&str>)| {
+                        *name == flag && identity.is_some() && *identity == value
+                    };
+                    identities.iter().any(own) && found.insert(flag)
+                }
+                _ => true,
+            };
+            if !known {
+                return Err(ForgeInstallerError::InvalidForgeProcessor);
+            }
+        }
+        if found.len() != expected {
+            return Err(ForgeInstallerError::InvalidForgeProcessor);
+        }
+        Ok(())
+    }
+}
+
+/// Reads what each client step of an official installer makes. Older installers declare few of their files.
+fn bind_client_recipe(
     record: &LoaderBuildRecord,
     version: &LoaderProfileFragment,
     profile: &InstallProfileDeclarations,
     data: &BTreeMap<String, BoundProcessorData>,
     libraries: &mut Vec<Library>,
-) -> Result<Vec<ForgeRecipeStep>, ForgeInstallerError> {
+) -> Result<ForgeRecipe, ForgeInstallerError> {
+    let neoforge = match (record.component_id, record.strategy) {
+        (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeModern) => false,
+        (LoaderComponentId::NeoForge, LoaderInstallStrategy::NeoForgeModern) => true,
+        _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
+    };
     let mut client = Vec::new();
     for processor in &profile.processors {
         if validate_processor_sides(&processor.sides)? {
             client.push(processor);
         }
     }
-    let srg_recipe = record.component_id == LoaderComponentId::Forge
-        && profile.spec == Some(0)
-        && client.len() == 4;
-    if client.len() != 6 && !srg_recipe {
-        return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
-    }
-    let Some(BoundProcessorData::Literal(mcp)) = data.get("MCP_VERSION") else {
+    let mut identity = ClientIdentity {
+        minecraft: &record.minecraft_version,
+        loader: &record.loader_version,
+        neoforge,
+        mappings: None,
+    };
+    let published: BTreeSet<_> = client
+        .iter()
+        .flat_map(|processor| &processor.args)
+        .filter_map(|arg| identity.published_mappings(arg))
+        .collect();
+    let declared = match data.get("MCP_VERSION") {
+        Some(BoundProcessorData::Literal(revision)) if neoforge => Some(revision.clone()),
+        Some(BoundProcessorData::Literal(revision)) => {
+            Some(format!("{}-{revision}", record.minecraft_version))
+        }
+        Some(_) => return Err(ForgeInstallerError::InvalidForgeProcessorData),
+        None => None,
+    };
+    identity.mappings = published.first().cloned().or_else(|| declared.clone());
+    if published.len() > 1
+        || declared.is_some_and(|declared| {
+            identity.revision(&declared).is_none() || Some(&declared) != identity.mappings.as_ref()
+        })
+    {
         return Err(ForgeInstallerError::InvalidForgeProcessorData);
-    };
-    let neoforge = match (record.component_id, record.strategy) {
-        (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeModern) => false,
-        (LoaderComponentId::NeoForge, LoaderInstallStrategy::NeoForgeModern) => true,
-        _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
-    };
-    let (minecraft_mcp, mcp_root, loader_root) = if neoforge {
-        validate_neoforge_runtime_arguments(version, record, mcp, libraries)?;
-        (
-            mcp.clone(),
-            format!("net.neoforged:neoform:{mcp}"),
-            format!("net.neoforged:neoforge:{}", record.loader_version),
-        )
-    } else {
-        validate_forge_runtime_arguments(version, record, mcp, srg_recipe)?;
-        let minecraft_mcp = format!("{}-{mcp}", record.minecraft_version);
-        (
-            minecraft_mcp.clone(),
-            format!("de.oceanlabs.mcp:mcp_config:{minecraft_mcp}"),
-            format!(
-                "net.minecraftforge:forge:{}-{}",
-                record.minecraft_version, record.loader_version
-            ),
-        )
-    };
-    let minecraft_root = format!("net.minecraft:client:{minecraft_mcp}");
-    for (token, coordinate) in [
-        ("MAPPINGS", format!("{mcp_root}:mappings@txt")),
-        ("MOJMAPS", format!("{minecraft_root}:mappings@txt")),
-        ("MERGED_MAPPINGS", format!("{mcp_root}:mappings-merged@txt")),
-        ("MC_SLIM", format!("{minecraft_root}:slim")),
-        ("MC_EXTRA", format!("{minecraft_root}:extra")),
-        ("MC_SRG", format!("{minecraft_root}:srg")),
-        ("PATCHED", format!("{loader_root}:client")),
-    ] {
-        if srg_recipe && matches!(token, "MOJMAPS" | "MERGED_MAPPINGS") {
-            continue;
-        }
-        let artifact = resolve_processor_output_artifact(&format!("{{{token}}}"), data)?;
-        if artifact.coordinate != coordinate {
-            return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-        }
     }
+    identity.validate_arguments(version, profile.spec, libraries)?;
     if !matches!(data.get("BINPATCH"), Some(BoundProcessorData::InstallerData(path))
         if path.as_str() == "data/client.lzma")
     {
         return Err(ForgeInstallerError::InvalidForgeProcessorData);
     }
-    let mcp_input = parse_processor_artifact(&format!("{mcp_root}@zip"))?;
-    let mcp_arg = format!("[{}]", mcp_input.coordinate);
-    let srg_args: [&[&str]; 4] = [
-        &[
-            "--task",
-            "MCP_DATA",
-            "--input",
-            &mcp_arg,
-            "--output",
-            "{MAPPINGS}",
-            "--key",
-            "mappings",
-        ],
-        &[
-            "--input",
-            "{MINECRAFT_JAR}",
-            "--slim",
-            "{MC_SLIM}",
-            "--extra",
-            "{MC_EXTRA}",
-            "--srg",
-            "{MAPPINGS}",
-        ],
-        &[
-            "--in-jar",
-            "{MC_SLIM}",
-            "--out-jar",
-            "{MC_SRG}",
-            "--srg-in",
-            "{MAPPINGS}",
-        ],
-        &[
-            "--clean",
-            "{MC_SRG}",
-            "--output",
-            "{PATCHED}",
-            "--apply",
-            "{BINPATCH}",
-        ],
-    ];
-    let merged_args: [&[&str]; 6] = [
-        &[
-            "--task",
-            "MCP_DATA",
-            "--input",
-            &mcp_arg,
-            "--output",
-            "{MAPPINGS}",
-            "--key",
-            "mappings",
-        ],
-        &[
-            "--task",
-            "DOWNLOAD_MOJMAPS",
-            "--version",
-            &record.minecraft_version,
-            "--side",
-            "{SIDE}",
-            "--output",
-            "{MOJMAPS}",
-        ],
-        if neoforge {
-            &[
-                "--task",
-                "MERGE_MAPPING",
-                "--left",
-                "{MAPPINGS}",
-                "--right",
-                "{MOJMAPS}",
-                "--output",
-                "{MERGED_MAPPINGS}",
-                "--classes",
-                "--fields",
-                "--methods",
-                "--reverse-right",
-            ]
-        } else {
-            &[
-                "--task",
-                "MERGE_MAPPING",
-                "--left",
-                "{MAPPINGS}",
-                "--right",
-                "{MOJMAPS}",
-                "--output",
-                "{MERGED_MAPPINGS}",
-                "--classes",
-                "--reverse-right",
-            ]
-        },
-        &[
-            "--input",
-            "{MINECRAFT_JAR}",
-            "--slim",
-            "{MC_SLIM}",
-            "--extra",
-            "{MC_EXTRA}",
-            "--srg",
-            "{MERGED_MAPPINGS}",
-        ],
-        &[
-            "--input",
-            "{MC_SLIM}",
-            "--output",
-            "{MC_SRG}",
-            "--names",
-            "{MERGED_MAPPINGS}",
-            "--ann-fix",
-            "--ids-fix",
-            "--src-fix",
-            "--record-fix",
-        ],
-        &[
-            "--clean",
-            "{MC_SRG}",
-            "--output",
-            "{PATCHED}",
-            "--apply",
-            "{BINPATCH}",
-        ],
-    ];
-    let expected_args = if srg_recipe {
-        srg_args.as_slice()
-    } else {
-        merged_args.as_slice()
+
+    let matches = |step: &ClientStep, processor: &ProcessorDeclaration| {
+        let mut parts = processor.jar.split(':');
+        let vendor = matches!(
+            parts.next(),
+            Some(
+                "net.minecraftforge"
+                    | "net.minecraftforge.lex"
+                    | "net.md-5"
+                    | "net.neoforged"
+                    | "net.neoforged.installertools"
+            )
+        );
+        let tool = parts.next().unwrap_or_default();
+        let bundle = matches!(parts.nth(1), None | Some("all" | "fatjar"));
+        vendor
+            && bundle
+            && parts.next().is_none()
+            && tool.strip_prefix("Forge").unwrap_or(tool) == step.1
+            && step.2.split(' ').count() == processor.args.len()
+            && step
+                .2
+                .split(' ')
+                .zip(&processor.args)
+                .all(|(expected, arg)| match expected {
+                    "$VERSION" => *arg == record.minecraft_version,
+                    "$MAPPINGS" => identity.published_mappings(arg).is_some(),
+                    _ => arg == expected,
+                })
     };
-    let expected_tools = if srg_recipe {
-        vec![
-            ("net.minecraftforge", "installertools", None),
-            ("net.minecraftforge", "jarsplitter", None),
-            ("net.md-5", "SpecialSource", None),
-            ("net.minecraftforge", "binarypatcher", None),
-        ]
-    } else if neoforge {
-        vec![
-            ("net.neoforged.installertools", "installertools", None),
-            ("net.neoforged.installertools", "installertools", None),
-            ("net.neoforged.installertools", "installertools", None),
-            ("net.neoforged.installertools", "jarsplitter", None),
-            ("net.neoforged", "AutoRenamingTool", Some("all")),
-            (
-                "net.neoforged.installertools",
-                "binarypatcher",
-                Some("fatjar"),
-            ),
-        ]
-    } else {
-        vec![
-            ("net.minecraftforge", "installertools", None),
-            ("net.minecraftforge", "installertools", None),
-            ("net.minecraftforge", "installertools", None),
-            ("net.minecraftforge", "jarsplitter", None),
-            ("net.minecraftforge", "ForgeAutoRenamingTool", Some("all")),
-            ("net.minecraftforge", "binarypatcher", None),
-        ]
-    };
-    for ((processor, args), (group, tool, classifier)) in client
-        .iter()
-        .zip(expected_args.iter().copied())
-        .zip(expected_tools)
-    {
-        let artifact = parse_processor_artifact(&processor.jar)?;
-        let parts = artifact.coordinate.split(':').collect::<Vec<_>>();
-        if parts.first() != Some(&group)
-            || parts.get(1) != Some(&tool)
-            || parts.get(3).copied() != classifier
-            || parts.len() != if classifier.is_some() { 4 } else { 3 }
-            || artifact.coordinate.contains('@')
-            || processor
-                .args
-                .iter()
-                .map(String::as_str)
-                .ne(args.iter().copied())
-        {
-            return Err(ForgeInstallerError::InvalidForgeProcessor);
+    let derivation = ProcessorDerivation(Arc::new(()));
+    let splits = client.iter().any(|processor| {
+        CLIENT_STEPS
+            .iter()
+            .any(|step| step.3.contains(&"MC_EXTRA") && matches(step, processor))
+    });
+    let mut runtime = BTreeSet::new();
+    let mut steps = Vec::with_capacity(client.len());
+    let mut repeatable = true;
+    for processor in &client {
+        let step = CLIENT_STEPS
+            .iter()
+            .find(|step| matches(step, processor))
+            .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
+        let unread = step.3 == ["MAPPINGS"]
+            && !client.iter().any(|reader| {
+                !std::ptr::eq(*reader, *processor)
+                    && reader.args.iter().any(|arg| arg == "{MAPPINGS}")
+            });
+        if unread {
+            steps.push(None);
+            continue;
         }
-    }
-    if !srg_recipe && (client[0].jar != client[1].jar || client[0].jar != client[2].jar) {
-        return Err(ForgeInstallerError::InvalidForgeProcessor);
-    }
-    let digest_key = |key| (!neoforge || data.contains_key(key)).then_some(key);
-    let srg_outputs: [&[(&str, Option<&str>)]; 4] = [
-        &[("MAPPINGS", None)],
-        &[
-            ("MC_SLIM", Some("MC_SLIM_SHA")),
-            ("MC_EXTRA", Some("MC_EXTRA_SHA")),
-        ],
-        &[(
-            "MC_SRG",
-            data.contains_key("MC_SRG_SHA").then_some("MC_SRG_SHA"),
-        )],
-        &[("PATCHED", Some("PATCHED_SHA"))],
-    ];
-    let merged_outputs: [&[(&str, Option<&str>)]; 6] = [
-        &[("MAPPINGS", None)],
-        &[("MOJMAPS", None)],
-        &[("MERGED_MAPPINGS", None)],
-        &[
-            ("MC_SLIM", digest_key("MC_SLIM_SHA")),
-            ("MC_EXTRA", digest_key("MC_EXTRA_SHA")),
-        ],
-        &[(
-            "MC_SRG",
-            data.contains_key("MC_SRG_SHA").then_some("MC_SRG_SHA"),
-        )],
-        &[("PATCHED", digest_key("PATCHED_SHA"))],
-    ];
-    let output_specs = if srg_recipe {
-        srg_outputs.as_slice()
-    } else {
-        merged_outputs.as_slice()
-    };
-    let mut pending = Vec::new();
-    for (index, (processor, specs)) in client.iter().zip(output_specs.iter().copied()).enumerate() {
-        let mut declared = BTreeMap::new();
+        let mut authored = BTreeMap::new();
         for (target, digest) in &processor.outputs {
             let artifact = resolve_processor_output_artifact(target, data)?;
             let sha1 = resolve_processor_output_sha1(digest, data)?;
-            if declared.insert(artifact.relative_path, sha1).is_some() {
+            if authored.insert(artifact.relative_path, sha1).is_some() {
                 return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
             }
         }
-        if !declared.is_empty() && declared.len() != specs.len() {
+        if !authored.is_empty() && authored.len() != step.3.len() {
             return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
         }
-        let authored_outputs = !declared.is_empty();
-        let mut outputs = Vec::new();
-        for (token, digest) in specs {
+        let declares = !authored.is_empty();
+        let mut outputs = Vec::with_capacity(step.3.len());
+        for token in step.3 {
             let artifact = resolve_processor_output_artifact(&format!("{{{token}}}"), data)?;
-            let mut sha1 = digest
-                .map(|digest| resolve_processor_output_sha1(&format!("{{{digest}}}"), data))
+            if !identity.names(token, &artifact.coordinate) {
+                return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
+            }
+            // Vignette writes classes in any order. The published digest of what is made from them is then of one run.
+            repeatable &= step.1 != "vignette";
+            let digest = format!("{token}_SHA");
+            let mut sha1 = (repeatable && data.contains_key(&digest))
+                .then(|| resolve_processor_output_sha1(&format!("{{{digest}}}"), data))
                 .transpose()?;
-            if authored_outputs {
-                let authored = declared
+            if declares {
+                let own = authored
                     .remove(&artifact.relative_path)
                     .ok_or(ForgeInstallerError::InvalidForgeProcessorOutput)?;
-                if sha1.is_some_and(|expected| expected != authored) {
+                if sha1.is_some_and(|expected| expected != own) {
                     return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
                 }
-                sha1 = Some(authored);
+                sha1 = Some(own);
             }
-            if matches!(*token, "MC_SRG" | "MC_EXTRA" | "PATCHED") {
+            if processor.args.iter().any(|arg| arg == "--sanitize") {
+                sha1 = None;
+            }
+            // A loader that splits the game reads all of its parts.
+            if *token == "PATCHED" || splits && matches!(*token, "MC_SRG" | "MC_EXTRA") {
                 sha1 = bind_generated_runtime_library(libraries, &artifact, sha1)?;
+                runtime.insert(artifact.coordinate.clone());
             }
-            outputs.push((artifact, sha1));
+            let expectation = sha1
+                .map(BoundProcessorOutputExpectation::ProviderSha1)
+                .unwrap_or_else(|| BoundProcessorOutputExpectation::Derived(derivation.clone()));
+            outputs.push((artifact, expectation));
         }
-        let action = match index {
-            0 if !srg_recipe => BoundProcessorAction::ExtractMcpMappings {
-                input: mcp_input.clone(),
-            },
-            1 if !srg_recipe => BoundProcessorAction::DownloadMojmaps,
-            index if index == if srg_recipe { 1 } else { 3 } => BoundProcessorAction::SplitJar,
-            _ => BoundProcessorAction::Java,
+        let action = match step.0 {
+            ClientAction::MakeFolder => {
+                steps.push(None);
+                continue;
+            }
+            ClientAction::ExtractMappings => {
+                let version = identity.mappings.as_deref();
+                let version = version.ok_or(ForgeInstallerError::InvalidForgeProcessorData)?;
+                let input = format!("{}:{version}@zip", identity.mappings_root());
+                BoundProcessorAction::ExtractMcpMappings {
+                    input: parse_processor_artifact(&input)?,
+                }
+            }
+            ClientAction::DownloadMojmaps => BoundProcessorAction::DownloadMojmaps,
+            ClientAction::SplitJar => BoundProcessorAction::SplitJar,
+            ClientAction::Java => BoundProcessorAction::Java,
         };
-        pending.push((action, outputs));
+        steps.push(Some(ForgeRecipeStep { action, outputs }));
     }
-    let derivation = ProcessorDerivation(Arc::new(()));
-    Ok(pending
-        .into_iter()
-        .map(|(action, outputs)| ForgeRecipeStep {
-            action,
-            outputs: outputs
-                .into_iter()
-                .map(|(artifact, sha1)| {
-                    (
-                        artifact,
-                        sha1.map(BoundProcessorOutputExpectation::ProviderSha1)
-                            .unwrap_or_else(|| {
-                                BoundProcessorOutputExpectation::Derived(derivation.clone())
-                            }),
-                    )
-                })
-                .collect(),
-        })
-        .collect())
-}
-
-fn validate_forge_runtime_arguments(
-    version: &LoaderProfileFragment,
-    record: &LoaderBuildRecord,
-    mcp: &str,
-    srg_recipe: bool,
-) -> Result<(), ForgeInstallerError> {
-    validate_recipe_runtime_arguments(
-        version,
-        if srg_recipe {
-            "cpw.mods.modlauncher.Launcher"
-        } else {
-            "cpw.mods.bootstraplauncher.BootstrapLauncher"
-        },
-        &[
-            (
-                "--launchTarget",
-                if srg_recipe {
-                    "fmlclient"
-                } else {
-                    "forgeclient"
-                },
-            ),
-            ("--fml.forgeVersion", record.loader_version.as_str()),
-            ("--fml.mcVersion", record.minecraft_version.as_str()),
-            ("--fml.forgeGroup", "net.minecraftforge"),
-            ("--fml.mcpVersion", mcp),
-        ],
-    )
-}
-
-fn validate_neoforge_runtime_arguments(
-    version: &LoaderProfileFragment,
-    record: &LoaderBuildRecord,
-    mcp: &str,
-    libraries: &[Library],
-) -> Result<(), ForgeInstallerError> {
-    let neoform = mcp
-        .strip_prefix(&format!("{}-", record.minecraft_version))
-        .filter(|suffix| !suffix.is_empty())
-        .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
-    let mut fml = libraries.iter().filter_map(|library| {
-        library
-            .name
-            .strip_prefix("net.neoforged.fancymodloader:loader:")
-    });
-    let fml = match (fml.next(), fml.next()) {
-        (Some(version), None) if !version.is_empty() && !version.contains([':', '@']) => version,
-        _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
-    };
-    validate_recipe_runtime_arguments(
-        version,
-        "cpw.mods.bootstraplauncher.BootstrapLauncher",
-        &[
-            ("--launchTarget", "forgeclient"),
-            ("--fml.neoForgeVersion", record.loader_version.as_str()),
-            ("--fml.fmlVersion", fml),
-            ("--fml.mcVersion", record.minecraft_version.as_str()),
-            ("--fml.neoFormVersion", neoform),
-        ],
-    )
-}
-
-fn validate_recipe_runtime_arguments(
-    version: &LoaderProfileFragment,
-    main_class: &str,
-    expected: &[(&str, &str)],
-) -> Result<(), ForgeInstallerError> {
-    let arguments = version
-        .arguments
-        .as_ref()
-        .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
-    if version.main_class != main_class || arguments.game.iter().any(|arg| !arg.rules.is_empty()) {
-        return Err(ForgeInstallerError::InvalidForgeProcessor);
+    let parts = if splits { 3 } else { 1 };
+    if runtime.len() != parts {
+        return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
     }
-    let args = arguments
-        .game
-        .iter()
-        .flat_map(|arg| arg.value.iter())
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    for &(flag, expected) in expected {
-        let positions = args
-            .iter()
-            .enumerate()
-            .filter(|(_, arg)| **arg == flag)
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if positions.len() != 1 || args.get(positions[0] + 1) != Some(&expected) {
-            return Err(ForgeInstallerError::InvalidForgeProcessor);
-        }
-    }
-    Ok(())
+    Ok(ForgeRecipe { steps, runtime })
 }
 
 fn bind_generated_runtime_library(
@@ -2147,17 +2070,13 @@ fn bind_forge_processor_plan(
                 || processor.args.iter().any(|arg| arg == "DOWNLOAD_MOJMAPS"))
     });
     if recipe_candidate {
-        for key in [
-            "MCP_VERSION",
-            "MC_SLIM_SHA",
-            "MC_EXTRA_SHA",
-            "PATCHED_SHA",
-            "MC_SRG_SHA",
-        ] {
-            if profile.data.contains_key(key) {
-                referenced_data.insert(key.to_string());
-            }
-        }
+        let digests: Vec<_> = referenced_data
+            .iter()
+            .map(|key| format!("{key}_SHA"))
+            .chain(["MCP_VERSION".to_owned()])
+            .filter(|key| profile.data.contains_key(key))
+            .collect();
+        referenced_data.extend(digests);
     }
     let data = referenced_data
         .into_iter()
@@ -2170,7 +2089,7 @@ fn bind_forge_processor_plan(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let recipe = if recipe_candidate {
-        Some(bind_modern_client_recipe(
+        Some(bind_client_recipe(
             record, version, profile, &data, libraries,
         )?)
     } else {
@@ -2189,12 +2108,17 @@ fn bind_forge_processor_plan(
     let mut steps = Vec::new();
     let mut producers = HashMap::<PortablePathKey, (String, usize)>::new();
     let mut dependencies = Vec::<BTreeMap<PortablePathKey, String>>::new();
+    let mut recipe_steps = recipe.iter().flat_map(|recipe| &recipe.steps);
     for declaration in &profile.processors {
         let is_client = validate_processor_sides(&declaration.sides)?;
         if !is_client {
             continue;
         }
-        let recipe_step = recipe.as_ref().and_then(|recipe| recipe.get(steps.len()));
+        let recipe_step = match recipe_steps.next() {
+            Some(None) => continue,
+            Some(Some(step)) => Some(step),
+            None => None,
+        };
         if declaration.outputs.is_empty() && recipe_step.is_none() {
             return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
         }
@@ -2282,20 +2206,13 @@ fn bind_forge_processor_plan(
         &consumed_outputs,
         &artifact_contracts.final_inventory,
     )?;
-    if recipe.is_some() {
-        for (step_index, step) in steps.iter().enumerate() {
-            for (output_index, output) in step.outputs.iter().enumerate() {
-                let runtime_output = match steps.len() {
-                    4 => matches!((step_index, output_index), (1, 1) | (2, 0) | (3, 0)),
-                    _ => matches!((step_index, output_index), (3, 1) | (4, 0) | (5, 0)),
-                };
-                if runtime_output
-                    != matches!(output.role, BoundProcessorOutputRole::Terminal { .. })
-                {
-                    return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
-                }
-            }
-        }
+    if let Some(recipe) = &recipe
+        && steps.iter().flat_map(|step| &step.outputs).any(|output| {
+            recipe.runtime.contains(&output.artifact.coordinate)
+                != matches!(output.role, BoundProcessorOutputRole::Terminal { .. })
+        })
+    {
+        return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
     }
     let plan = BoundProcessorPlan {
         steps,
@@ -3031,25 +2948,13 @@ fn validate_effective_version_identity(
     record: &LoaderBuildRecord,
     shape: EffectiveProfileShape,
 ) -> Result<(), ForgeInstallerError> {
-    let expected_id = match record.component_id {
-        LoaderComponentId::Forge => {
-            format!(
-                "{}-forge-{}",
-                record.minecraft_version, record.loader_version
-            )
-        }
-        LoaderComponentId::NeoForge => format!("neoforge-{}", record.loader_version),
-        LoaderComponentId::Fabric | LoaderComponentId::Quilt => {
-            return Err(ForgeInstallerError::IdentityMismatch);
-        }
-    };
     let valid_parent = version.inherits_from == record.minecraft_version
         || (matches!(shape, EffectiveProfileShape::LegacyVersionInfo)
             && version.inherits_from.is_empty());
     let valid_assets = version.assets.is_empty()
         || (matches!(shape, EffectiveProfileShape::LegacyVersionInfo)
             && legacy_assets_alias_matches(&version.assets, &record.minecraft_version));
-    if version.id != expected_id
+    if !names_installed_version(record, &version.id)
         || !valid_parent
         || (!version.kind.is_empty() && version.kind != "release")
         || version.asset_index.is_some()
@@ -3090,8 +2995,6 @@ fn validate_modern_install_profile(
     profile: Option<&InstallProfileDeclarations>,
     record: &LoaderBuildRecord,
     expected_spec: i32,
-    expected_profile: &str,
-    expected_version: &str,
     expected_path: Option<&str>,
 ) -> Result<(), ForgeInstallerError> {
     let profile = profile.ok_or(ForgeInstallerError::IdentityMismatch)?;
@@ -3101,14 +3004,38 @@ fn validate_modern_install_profile(
             && expected_spec == 1
             && profile.path.is_none());
     if profile.spec != Some(expected_spec)
-        || profile.profile.as_deref() != Some(expected_profile)
-        || profile.version.as_deref() != Some(expected_version)
+        || !profile
+            .profile
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(record.component_id.display_name()))
+        || !profile
+            .version
+            .as_deref()
+            .is_some_and(|id| names_installed_version(record, id))
         || profile.minecraft.as_deref() != Some(record.minecraft_version.as_str())
         || !valid_path
     {
         return Err(ForgeInstallerError::IdentityMismatch);
     }
     Ok(())
+}
+
+/// Forge spelled the name of an installed version in several ways.
+fn names_installed_version(record: &LoaderBuildRecord, id: &str) -> bool {
+    let (minecraft, loader) = (&record.minecraft_version, &record.loader_version);
+    match record.component_id {
+        LoaderComponentId::Forge => [
+            format!("{minecraft}-forge-{loader}"),
+            format!("{minecraft}-Forge{loader}"),
+            format!("{minecraft}-forge{minecraft}-{loader}"),
+            format!("{minecraft}-forge{loader}"),
+            format!("Forge{loader}"),
+        ]
+        .iter()
+        .any(|spelling| spelling == id),
+        LoaderComponentId::NeoForge => id == format!("neoforge-{loader}"),
+        LoaderComponentId::Fabric | LoaderComponentId::Quilt => false,
+    }
 }
 
 fn validate_legacy_install_profile(
@@ -3119,10 +3046,6 @@ fn validate_legacy_install_profile(
     let minecraft = legacy_profile_minecraft(profile);
     let expected_version_id = format!(
         "{}-forge-{}",
-        record.minecraft_version, record.loader_version
-    );
-    let historical_target = format!(
-        "{}-Forge{}",
         record.minecraft_version, record.loader_version
     );
     let normalized_library = normalize_legacy_forge_library(
@@ -3145,8 +3068,7 @@ fn validate_legacy_install_profile(
         || normalized_version_id != expected_version_id
         || version.id != normalized_version_id
         || !normalized_library.starts_with(&format!("{expected_root}:"))
-        || (profile.install.target != expected_version_id
-            && profile.install.target != historical_target)
+        || !names_installed_version(record, &profile.install.target)
     {
         return Err(ForgeInstallerError::IdentityMismatch);
     }
@@ -3236,7 +3158,7 @@ fn merge_libraries_by_name(
 
     for library in primary.iter().chain(secondary.iter()) {
         if let Some(existing) = seen.get(&library.name) {
-            if existing != library {
+            if !library_covers(existing, library) {
                 return Err(ForgeInstallerError::ConflictingLibraryDeclaration {
                     name: library.name.clone(),
                 });
@@ -3248,6 +3170,22 @@ fn merge_libraries_by_name(
     }
 
     Ok(merged)
+}
+
+/// Old profiles repeat some libraries with fewer details, or with rules after a declaration without rules.
+fn library_covers(first: &Library, repeated: &Library) -> bool {
+    fn adds_nothing<T: Default + PartialEq>(first: &T, repeated: &T) -> bool {
+        repeated == first || *repeated == T::default()
+    }
+    adds_nothing(&first.downloads, &repeated.downloads)
+        && adds_nothing(&first.url, &repeated.url)
+        && (first.rules.is_empty() || first.rules == repeated.rules)
+        && first.natives == repeated.natives
+        && first.extract == repeated.extract
+        && adds_nothing(&first.sha1, &repeated.sha1)
+        && adds_nothing(&first.sha256, &repeated.sha256)
+        && adds_nothing(&first.checksums, &repeated.checksums)
+        && adds_nothing(&first.size, &repeated.size)
 }
 
 fn declared_embedded_maven_paths(
@@ -4011,38 +3949,16 @@ mod tests {
 
     #[test]
     fn official_srg_forge_recipe_binds_exact_identity_and_generated_outputs() {
-        use sha1::Digest as _;
-
         let (record, mut version, mut install) = srg_forge_client_fixture();
-        // Official URL-less roots are embedded. Preserve those source contracts
-        // with small payloads under the fixture's extraction limit.
-        let mut embedded = vec![("data/client.lzma".to_string(), b"patches".to_vec())];
-        for library in version["libraries"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .chain(install["libraries"].as_array_mut().unwrap())
-        {
-            let artifact = &mut library["downloads"]["artifact"];
-            if artifact["url"] == "" {
-                let path = artifact["path"].as_str().unwrap().to_owned();
-                let bytes = format!("fixture {path}").into_bytes();
-                artifact["sha1"] = hex::encode(sha1::Sha1::digest(&bytes)).into();
-                artifact["size"] = bytes.len().into();
-                embedded.push((format!("maven/{path}"), bytes));
-            }
-        }
-        let entries = embedded
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
-            .collect::<Vec<_>>();
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &entries)
-            .expect("official Forge 36.2.34 client recipe");
+        let entries = embed_small_roots(&mut version, &mut install);
+        let bound =
+            bind_modern_fixture_with_entries(&record, &version, &install, &borrow(&entries))
+                .expect("official Forge 36.2.34 client recipe");
         let plan = typed_plan(&bound);
         assert_eq!(plan.steps.len(), 4);
         assert!(matches!(
             plan.steps[0].action,
-            super::BoundProcessorAction::Java
+            super::BoundProcessorAction::ExtractMcpMappings { .. }
         ));
         assert!(matches!(
             plan.steps[1].action,
@@ -4077,6 +3993,100 @@ mod tests {
             bound.into_install_execution().unwrap(),
             BoundForgeInstallExecution::Run(_)
         ));
+    }
+
+    #[test]
+    fn official_installers_of_every_generation_bind_their_client_recipe() {
+        let fixtures: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/installer-recipes.json"))
+                .unwrap();
+        let mut bound = Vec::new();
+        for mut fixture in fixtures {
+            let (component, strategy) = if fixture["neoforge"] == true {
+                (
+                    LoaderComponentId::NeoForge,
+                    LoaderInstallStrategy::NeoForgeModern,
+                )
+            } else {
+                (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeModern)
+            };
+            let record = binding_record(
+                component,
+                strategy,
+                fixture["minecraft"].as_str().unwrap(),
+                fixture["loader"].as_str().unwrap(),
+            );
+            let (mut version, mut install) = (fixture["version"].take(), fixture["install"].take());
+            let entries = embed_small_roots(&mut version, &mut install);
+            let bind = |version: &serde_json::Value, install: &serde_json::Value| {
+                bind_modern_fixture_with_entries(&record, version, install, &borrow(&entries))
+            };
+            let plan = bind(&version, &install).expect(&record.version_id);
+            let outputs = typed_plan(&plan)
+                .steps
+                .iter()
+                .flat_map(|step| &step.outputs);
+            let (runtime, unproven): (Vec<_>, Vec<_>) = outputs
+                .filter(|output| {
+                    matches!(
+                        output.role,
+                        super::BoundProcessorOutputRole::Terminal { .. }
+                    )
+                })
+                .partition(|output| {
+                    matches!(
+                        output.expectation,
+                        super::BoundProcessorOutputExpectation::ProviderSha1(_)
+                    )
+                });
+            bound.push((
+                format!("{} {}", record.component_name, record.minecraft_version),
+                typed_plan(&plan).steps.len(),
+                runtime.len(),
+                unproven.len(),
+            ));
+
+            // This installer declares all that it makes, so its step can be any program.
+            if record.minecraft_version == "26.1" {
+                continue;
+            }
+            let last = install["processors"].as_array().unwrap().len() - 1;
+            let mut changed = install.clone();
+            changed["processors"][last]["args"][0] = "--unknown".into();
+            assert!(bind(&version, &changed).is_err());
+            let mut changed = install.clone();
+            changed["data"]["PATCHED"]["client"] = "[foreign:artifact:1]".into();
+            assert!(bind(&version, &changed).is_err());
+            let mut changed = version.clone();
+            changed["mainClass"] = "foreign.Main".into();
+            assert!(bind(&changed, &install).is_err());
+            let mut changed = version.clone();
+            let game = changed["arguments"]["game"].as_array_mut().unwrap();
+            game.extend(["--fml.mcVersion".into(), "1.0".into()]);
+            assert!(bind(&changed, &install).is_err());
+        }
+        let expected = [
+            ("Forge 1.13.2", 4, 2, 1),
+            ("Forge 1.14.4", 4, 2, 1),
+            ("Forge 1.17.1", 6, 1, 2),
+            ("Forge 1.20.3", 5, 1, 0),
+            ("Forge 1.20.6", 3, 1, 0),
+            ("Forge 1.21.11", 3, 1, 0),
+            ("Forge 26.1", 1, 1, 0),
+            ("NeoForge 1.20.3", 6, 0, 3),
+            ("NeoForge 1.21.9", 6, 0, 3),
+            ("NeoForge 1.21.11", 2, 0, 1),
+            ("NeoForge 26.4.1", 1, 0, 1),
+        ];
+        assert_eq!(
+            bound,
+            expected.map(|(name, steps, proven, derived)| (
+                name.to_owned(),
+                steps,
+                proven,
+                derived
+            ))
+        );
     }
 
     #[test]
@@ -4302,9 +4312,6 @@ mod tests {
             cases.push(changed);
         }
         let mut changed = install.clone();
-        changed["processors"][2]["args"] = forge["processors"][2]["args"].clone();
-        cases.push(changed);
-        let mut changed = install.clone();
         changed["processors"][5]["jar"] = "net.neoforged.installertools:binarypatcher:2.1.2".into();
         cases.push(changed);
         let mut changed = install.clone();
@@ -4326,19 +4333,17 @@ mod tests {
                 "case {index}"
             );
         }
-        let mut unsupported = install;
-        unsupported["processors"].as_array_mut().unwrap().remove(2);
-        let bound = bind_modern_fixture_with_entries(
-            &record,
-            &version,
-            &unsupported,
-            &[("data/client.lzma", b"patches")],
-        )
-        .expect("unsupported workload disposition");
-        assert!(matches!(
-            bound.processor_disposition,
-            BoundProcessorDisposition::UnsupportedMissingOutputs
-        ));
+        let mut incomplete = install;
+        incomplete["processors"].as_array_mut().unwrap().remove(2);
+        assert!(
+            bind_modern_fixture_with_entries(
+                &record,
+                &version,
+                &incomplete,
+                &[("data/client.lzma", b"patches")],
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -4523,7 +4528,7 @@ mod tests {
 
         assert!(matches!(
             bind_modern_fixture_with_entries(&record, &version, &install, &[]),
-            Err(ForgeInstallerError::MissingForgeProcessorOutputs)
+            Err(ForgeInstallerError::InvalidForgeProcessor)
         ));
     }
 
@@ -4660,7 +4665,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_zero_forge_binds_outputs_while_outputless_neoforge_is_unsupported() {
+    fn spec_zero_forge_binds_outputs_while_an_unknown_neoforge_step_is_refused() {
         let forge = binding_record(
             LoaderComponentId::Forge,
             LoaderInstallStrategy::ForgeLegacyInstaller,
@@ -4701,15 +4706,9 @@ mod tests {
         install["processors"] = serde_json::json!([{
             "jar": "net.neoforged.installertools:installertools:2.1.3"
         }]);
-        let bound = bind_modern_fixture_with_entries(&neo, &version, &install, &[])
-            .expect("NeoForge semantic binding");
         assert!(matches!(
-            bound.processor_disposition(),
-            BoundProcessorDisposition::UnsupportedMissingOutputs
-        ));
-        assert!(matches!(
-            bound.into_install_execution(),
-            Ok(BoundForgeInstallExecution::UnsupportedMissingOutputs)
+            bind_modern_fixture_with_entries(&neo, &version, &install, &[]),
+            Err(ForgeInstallerError::InvalidForgeProcessor)
         ));
     }
 
@@ -5893,6 +5892,43 @@ mod tests {
             "outputs": {"{PATCHED}":"{PATCHED_SHA}"}
         }]);
         (record, version, install)
+    }
+
+    /// Libraries without an address are inside the official installers. Small files stand in for them.
+    fn embed_small_roots(
+        version: &mut serde_json::Value,
+        install: &mut serde_json::Value,
+    ) -> Vec<(String, Vec<u8>)> {
+        use sha1::Digest as _;
+
+        let mut entries = vec![("data/client.lzma".to_string(), b"patches".to_vec())];
+        let patched = install["data"]["PATCHED"]["client"].clone();
+        let mut embedded = std::collections::BTreeMap::new();
+        for library in version["libraries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .chain(install["libraries"].as_array_mut().unwrap())
+        {
+            let made = patched == format!("[{}]", library["name"].as_str().unwrap());
+            let artifact = &mut library["downloads"]["artifact"];
+            if artifact["url"] == "" && !made {
+                let path = artifact["path"].as_str().unwrap().to_owned();
+                let bytes = format!("fixture {path}").into_bytes();
+                artifact["sha1"] = hex::encode(sha1::Sha1::digest(&bytes)).into();
+                artifact["size"] = bytes.len().into();
+                embedded.insert(format!("maven/{path}"), bytes);
+            }
+        }
+        entries.extend(embedded);
+        entries
+    }
+
+    fn borrow(entries: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+        entries
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect()
     }
 
     fn srg_forge_client_fixture() -> (LoaderBuildRecord, serde_json::Value, serde_json::Value) {

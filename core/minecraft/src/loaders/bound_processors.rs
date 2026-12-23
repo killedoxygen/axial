@@ -33,8 +33,9 @@ const MAX_PROCESSOR_JAR_ENTRIES: usize = 4096;
 const MAX_MCP_CONFIG_BYTES: u64 = 1 << 20;
 const MAX_MAPPING_BYTES: u64 = 64 << 20;
 const MAX_MAIN_CLASS_BYTES: usize = 256;
-const MAX_PROCESS_OUTPUT_BYTES: usize = 1 << 20;
-const MAX_PROCESS_OUTPUT_TOTAL_BYTES: usize = 2 << 20;
+/// Some tools name each class. The text is counted, never kept.
+const MAX_PROCESS_OUTPUT_BYTES: usize = 16 << 20;
+const MAX_PROCESS_OUTPUT_TOTAL_BYTES: usize = 32 << 20;
 const PROCESSOR_TIMEOUT: Duration = Duration::from_secs(120);
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_REAP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1430,7 +1431,7 @@ fn extract_mcp_mappings(
     let config_bytes = read_mcp_entry(&mut archive, &files, &config_path, MAX_MCP_CONFIG_BYTES)?;
     let config: McpConfig =
         serde_json::from_slice(&config_bytes).map_err(|_| BoundProcessorError::Authority)?;
-    if config.spec != 4 || config.version != minecraft_version {
+    if !(1..=4).contains(&config.spec) || config.version != minecraft_version {
         return Err(BoundProcessorError::Authority);
     }
     let mappings_path = PortableRelativePath::new_exact(&config.data.mappings)
@@ -2240,9 +2241,9 @@ impl VerifiedProcessorOutput {
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthenticatedBytes, BoundProcessorError, PipeEvent, StagedAuthority, drain_pipe,
-        manifest_attributes, processor_main_class, reauthenticate_step_dependencies,
-        valid_main_class,
+        AuthenticatedBytes, BoundProcessorError, MAX_PROCESS_OUTPUT_BYTES, PipeEvent,
+        StagedAuthority, drain_pipe, manifest_attributes, processor_main_class,
+        reauthenticate_step_dependencies, valid_main_class,
     };
     use super::{spawn_contained, wait_for_contained_child};
     use crate::loaders::forge_installer::{
@@ -2317,14 +2318,18 @@ mod tests {
 
     #[test]
     fn extracts_mcp_exact_configured_entry_with_matching_schema_and_version() {
+        let first = String::from_utf8_lossy(MCP_CONFIG).replace("\"spec\":4", "\"spec\":1");
+        for config in [MCP_CONFIG, first.as_bytes()] {
+            let archive = mcp_archive(config, &[("config/joined.tsrg", MCP_MAPPINGS)]);
+            assert_eq!(
+                super::extract_mcp_mappings(&archive, "1.20.1").expect("mappings"),
+                MCP_MAPPINGS
+            );
+        }
         let archive = mcp_archive(MCP_CONFIG, &[("config/joined.tsrg", MCP_MAPPINGS)]);
-        assert_eq!(
-            super::extract_mcp_mappings(&archive, "1.20.1").expect("mappings"),
-            MCP_MAPPINGS
-        );
         assert!(super::extract_mcp_mappings(&archive, "1.20.2").is_err());
         for config in [
-            br#"{"spec":3,"version":"1.20.1","data":{"mappings":"config/joined.tsrg"}}"#.as_slice(),
+            br#"{"spec":5,"version":"1.20.1","data":{"mappings":"config/joined.tsrg"}}"#.as_slice(),
             br#"{"spec":4,"version":"1.20.1","data":{"mappings":"../joined.tsrg"}}"#.as_slice(),
             br#"{"spec":4,"version":"1.20.1","data":{"mappings":"CONFIG/joined.tsrg"}}"#.as_slice(),
             br#"{"spec":4,"version":"1.20.1","data":{"mappings":"config/missing.tsrg"}}"#.as_slice(),
@@ -3243,11 +3248,11 @@ esac
 
     #[tokio::test]
     async fn pipe_reader_reports_hard_stream_limit() {
-        let (mut writer, reader) = tokio::io::duplex((1 << 20) + 8192);
+        let (mut writer, reader) = tokio::io::duplex(MAX_PROCESS_OUTPUT_BYTES + 8192);
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(drain_pipe(reader, Arc::new(AtomicUsize::new(0)), events_tx));
         writer
-            .write_all(&vec![b'x'; (1 << 20) + 1])
+            .write_all(&vec![b'x'; MAX_PROCESS_OUTPUT_BYTES + 1])
             .await
             .expect("bounded pipe write");
         drop(writer);

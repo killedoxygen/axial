@@ -77,7 +77,8 @@ pub fn forge_install_source(
     LoaderError,
 > {
     let exact = format!("{minecraft_version}-{loader_version}");
-    if !minecraft_version_at_least(minecraft_version, &[1, 5]) {
+    // Forge published its first installer for 1.5.2.
+    if !minecraft_version_at_least(minecraft_version, &[1, 5, 2]) {
         let suffix = if minecraft_version_at_least(minecraft_version, &[1, 3]) {
             "universal.zip"
         } else {

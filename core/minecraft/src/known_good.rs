@@ -1030,7 +1030,7 @@ fn derive_installer_receipt(
         .map_err(|_| KnownGoodInventoryError::InvalidLibraryPlan)?
     {
         match selected.get(&plan.relative_path) {
-            Some((existing, _)) if existing != &plan => {
+            Some((existing, _)) if !existing.covers(&plan) => {
                 return Err(KnownGoodInventoryError::InstallerLibraryProofMismatch);
             }
             Some(_) => {}
