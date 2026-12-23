@@ -1,34 +1,29 @@
-//! Optional delivery. Preparation returns a content pin, never a command or a
-//! cache-controlled instruction to execute. The original plan is always complete.
+//! A delivery is one archive of classes that the compiler made for exactly this
+//! game, its loader and its mods. Play only looks whether every file is still
+//! the same and puts the archive on the command. The original is always complete.
 
-use axial_fs::FileRevisionObservation;
+mod build;
+mod discover;
+mod receipts;
+
+use super::{compiler::Output, mods::ModSet};
+use crate::{
+    install::artifacts::InstalledVersionReceipt,
+    instances::model::{Instance, InstanceId},
+    storage::MetadataStore,
+};
 use axial_minecraft::{
-    launch::java_path_argument,
     managed_path::{
         ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation, PublishedUse,
     },
-    portable_path::PortableRelativePath,
+    rules::Environment,
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    borrow::Cow,
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use build::Build;
+pub(super) use receipts::{Answer, Slot, forget, forget_unclaimed, needed};
+pub(crate) use receipts::{MIGRATION, USES};
+use std::{borrow::Cow, io, path::Path, sync::Arc};
 
-mod compiler;
-pub use compiler::Build;
-pub(crate) use compiler::enrollment;
-pub(super) use enrollment::{
-    ModSet, compiler_digest, compiler_path, has_compiler, publish_compiler,
-};
-
-const MAX_JAR: u64 = 96 << 20;
-const MAX_RECORD: u64 = 4 << 20;
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     Vanilla,
     Fabric,
@@ -38,7 +33,7 @@ enum Backend {
 }
 
 impl Backend {
-    fn key(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Vanilla => "vanilla",
             Self::Fabric => "fabric",
@@ -49,58 +44,11 @@ impl Backend {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    path: PathBuf,
-    sha256: String,
-}
-
 fn refused() -> io::Error {
     io::Error::other("runtime inputs could not be verified")
 }
 
-impl Input {
-    fn relative(&self, root: &Path) -> io::Result<PortableRelativePath> {
-        let path = self.path.strip_prefix(root).map_err(|_| refused())?;
-        PortableRelativePath::from_path(path).map_err(|_| refused())
-    }
-
-    fn reopen(
-        &self,
-        op: &ManagedLibraryOperation,
-        root: &Path,
-        expected: &FileRevisionObservation,
-    ) -> Option<ManagedLibraryFile> {
-        let file = op.observe_file(&self.relative(root).ok()?).ok()??;
-        (file.revision_observation() == *expected).then_some(file)
-    }
-}
-
 type Revisions = Arc<[ManagedInputRevision]>;
-
-// Keep sibling checks together and borrow only idle foreground workers.
-// Each range closes its own validation window before returning evidence.
-fn inspect<T: Send>(
-    op: &ManagedLibraryOperation,
-    len: usize,
-    job: impl Fn(std::ops::Range<usize>) -> io::Result<T> + Sync,
-) -> io::Result<Vec<T>> {
-    #[cfg(test)]
-    let owner = axial_resource::PhysicalWorkOwner::isolated_for_test();
-    #[cfg(not(test))]
-    let owner = axial_resource::process_physical_work();
-    owner
-        .try_run_inline_parallel(super::libraries::REVALIDATION, |workers| {
-            workers
-                .run_ranges(len, len.div_ceil(12).min(6), |range| {
-                    op.observe_validated(|| job(range))?
-                })
-                .into_iter()
-                .collect()
-        })
-        .map_err(|_| refused())?
-}
 
 fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()> {
     op.observe_validated(|| {
@@ -111,43 +59,94 @@ fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()>
     })?
 }
 
-/// No generation lease is held between preparation and Play. Admission reacquires
-/// each exact input from the selected library, including the compiler and maps.
-pub struct Prepared {
+/// What a launch can have. Without a delivery it runs its original classes.
+#[derive(Default)]
+pub(super) struct Offer {
+    pub(super) ready: Option<Arc<Prepared>>,
+    /// Makes the delivery that is missing.
+    pub(super) build: Option<Box<Build>>,
+    changed: bool,
+}
+
+impl Offer {
+    pub(super) async fn lookup(
+        storage: &Arc<MetadataStore>,
+        instance: &Instance,
+        mods: Option<ModSet>,
+        installed: &InstalledVersionReceipt,
+        root: &Path,
+        env: &Environment,
+        op: &ManagedLibraryOperation,
+    ) -> Option<Self> {
+        if !super::compiler::is_present() {
+            return None;
+        }
+        let build = Build::discover(storage, instance, mods, installed, root, env, op).ok()?;
+        tokio::task::spawn_blocking(move || Self::of(build).ok())
+            .await
+            .ok()?
+    }
+
+    fn of(build: Build) -> io::Result<Self> {
+        let answer = build.slot.get()?;
+        if let Some(Answer::Receipt(receipt)) = answer
+            && let Ok(prepared) = build.reopen(receipt)
+        {
+            return Ok(Self {
+                ready: Some(Arc::new(prepared)),
+                ..Self::default()
+            });
+        }
+        Ok(Self {
+            ready: None,
+            build: Some(Box::new(build)),
+            changed: answer.is_some(),
+        })
+    }
+
+    /// Why a launch goes on without a delivery.
+    pub(super) fn missing(&self) -> &'static str {
+        match &self.build {
+            None => "incompatible",
+            Some(_) if self.changed => "changed",
+            Some(_) => "preparing",
+        }
+    }
+}
+
+/// A finished delivery. It holds no file open, so Play admits each one again.
+pub(crate) struct Prepared {
+    slot: Slot,
     mods: Option<ModSet>,
     backend: Backend,
     classpath: Vec<String>,
     inputs: Revisions,
-    record: Input,
-    artifact: Input,
-    record_revision: FileRevisionObservation,
-    artifact_revision: FileRevisionObservation,
-    /// The names of all files above that Axial published.
-    published: Vec<String>,
+    artifact: Output,
 }
 
-pub struct Selection {
+/// A delivery that fits one command.
+pub(crate) struct Selection {
     mods: Option<ModSet>,
     backend: Backend,
     operation: ManagedLibraryOperation,
     inputs: Revisions,
-    record: ManagedLibraryFile,
     artifact: ManagedLibraryFile,
     original: String,
     classpath: usize,
     jvm_args: usize,
     class_path: String,
     properties: Vec<String>,
-    /// The game reads these files for as long as it runs.
+    /// The game reads this file for as long as it runs.
     _published: PublishedUse,
 }
 
 impl Prepared {
-    pub fn receipt(&self) -> &str {
-        &self.record.sha256
+    /// Keeps the files of this delivery for as long as the instance uses it.
+    pub(super) fn claim(&self, instance: &InstanceId) -> io::Result<()> {
+        self.slot.claim(instance)
     }
 
-    pub fn admit(
+    pub(super) fn admit(
         &self,
         op: &ManagedLibraryOperation,
         root: &Path,
@@ -178,7 +177,7 @@ impl Prepared {
         {
             return None;
         }
-        let path = java_path_argument(&self.artifact.path).ok()?;
+        let path = self.artifact.path(root, "jar").ok()?;
         if path.contains([separator, '\n', '\r', '"']) || path.contains("${") {
             return None;
         }
@@ -197,7 +196,7 @@ impl Prepared {
             Backend::Forge | Backend::Neoforge => paths.push(&path),
         }
         let class_path = paths.join(&separator.to_string());
-        let published = op.use_published(self.published.iter().cloned()).ok()?;
+        let published = op.use_published([self.artifact.name("jar")]).ok()?;
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
@@ -205,9 +204,8 @@ impl Prepared {
                 backend: self.backend,
                 operation: op.clone(),
                 inputs: self.inputs.clone(),
+                artifact: self.artifact.open(op, "jar").ok()?,
                 original: original.clone(),
-                record: self.record.reopen(op, root, &self.record_revision)?,
-                artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
                 classpath: index,
                 jvm_args: args.len(),
                 class_path,
@@ -235,7 +233,6 @@ impl Selection {
                 .operation
                 .observe_validated(|| {
                     unchanged(&self.operation, &self.inputs).is_ok()
-                        && self.record.revalidate().is_ok()
                         && self.artifact.revalidate().is_ok()
                 })
                 .unwrap_or(false)
@@ -243,13 +240,13 @@ impl Selection {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Execution<'a> {
-    pub backend: &'static str,
-    pub args: Cow<'a, [String]>,
+pub(super) struct Execution<'a> {
+    pub(super) backend: &'static str,
+    pub(super) args: Cow<'a, [String]>,
 }
 
 /// Called once in the admitted spawn section. Never modify or retry the stock command.
-pub fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
+pub(super) fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
     planned(candidate.filter(|selection| selection.valid()), stock)
 }
 
@@ -278,7 +275,10 @@ pub(super) fn planned<'a>(candidate: Option<&'a Selection>, stock: &'a [String])
     args[selection.classpath].clone_from(&selection.class_path);
     args.splice(0..0, selection.properties.iter().cloned());
     Execution {
-        backend: selection.backend.key(),
+        backend: selection.backend.name(),
         args: Cow::Owned(args),
     }
 }
+
+#[cfg(test)]
+mod tests;

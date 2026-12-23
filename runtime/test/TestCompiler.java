@@ -86,7 +86,7 @@ public final class TestCompiler {
 
     private Inputs index(int java, Inputs.FileSpec base, List<Inputs.FileSpec> patches,
                          List<Inputs.FileSpec> libs) throws IOException {
-        return new Inputs(folder, new Inputs.Request(java, "named", base, patches, libs, null, null));
+        return new Inputs(folder, new Inputs.Request(java, base, patches, libs, null));
     }
 
     private void check(boolean ok) {
@@ -111,40 +111,25 @@ public final class TestCompiler {
         }
     }
 
-    private Inputs.FileSpec mappingArchive(String member, String mapping) throws IOException {
-        var bytes = new ByteArrayOutputStream();
-        try (var zip = new ZipOutputStream(bytes)) {
-            zip.putNextEntry(new ZipEntry(member));
-            zip.write(mapping.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-        return file(bytes.toByteArray());
-    }
-
+    /** Whatever a loader renames, every definition arrives under the new name. */
     private void mappings() throws Exception {
-        String pg = "demo.Owner -> a:\n    demo.Item[] items -> f\n    1:3:demo.Item get(demo.Item[],int) -> g\n"
-             + "demo.Item -> b:\n";
-        String desc = "([Ldemo/Item;I)Ldemo/Item;";
-        for (String text : List.of(
-                "v1\tofficial\tintermediary\nCLASS\ta\tA\nCLASS\tb\tB\nFIELD\ta\t[Lb;\tf\tF\nMETHOD\ta\t([Lb;I)Lb;\tg\tG",
-                "tiny\t2\t0\tofficial\tintermediary\nc\ta\tA\n\tf\t[Lb;\tf\tF\n\tm\t([Lb;I)Lb;\tg\tG\nc\tb\tB",
-                "CL: a A\nCL: b B\nFD: a/f A/F\nMD: a/g ([Lb;I)Lb; A/G ([LB;I)LB;",
-                "a A\n\tf F\n\tg ([Lb;I)Lb; G\nb B",
-                "tsrg2 obf srg id\na A 1\n\tf F 2\n\tg ([Lb;I)Lb; G 3\nb B 4")) {
-            var names = Names.read(text.contains("intermediary") ? "intermediary" : "srg", pg, text, Set.of());
-            check(names.symbol("demo/Owner", "get", desc).equals(new Symbol("A", "G", "([LB;I)LB;")));
-            check(names.symbol("demo/Owner", "items", "[Ldemo/Item;").equals(new Symbol("A", "F", "[LB;")));
-            boolean tiny = text.contains("intermediary");
-            var packed = mappingArchive(tiny ? "mappings/mappings.tiny" : "config/joined.tsrg", text);
-            var request = new Inputs.Request(21, tiny ? "intermediary" : "srg", jar("", MAIN),
-                List.of(), List.of(), file(pg.getBytes(java.nio.charset.StandardCharsets.UTF_8)), packed);
-            var index = new Inputs(folder, request);
-            check(index.digests.mappings().equals(packed.sha256()));
-            check(names.symbol("demo/Owner", "get", desc).equals(index.names.symbol("demo/Owner", "get", desc)));
+        var jar = jar("", MAIN, "a/Owner");
+        Files.copy(folder.resolve(jar.path()), folder.resolve("client.jar"));
+        var client = new Inputs.FileSpec("client.jar", jar.sha256());
+        for (String text : List.of("v1\tofficial\tintermediary\nCLASS\ta/Owner\tb/Owner\n",
+                "tiny\t2\t0\tofficial\tintermediary\nc\ta/Owner\tb/Owner\n")) {
+            var bytes = new ByteArrayOutputStream();
+            try (var zip = new ZipOutputStream(bytes)) {
+                zip.putNextEntry(new ZipEntry("mappings/mappings.tiny"));
+                zip.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            for (byte[] mappings : List.of(text.getBytes(java.nio.charset.StandardCharsets.UTF_8), bytes.toByteArray())) {
+                var file = file(mappings);
+                var inputs = new Inputs(folder, new Inputs.Request(21, client, List.of(), List.of(), file));
+                check(inputs.types().equals(Set.of(MAIN, "b/Owner")));
+                check(new ClassReader(inputs.definition("b/Owner").bytes()).getClassName().equals("b/Owner"));
+            }
         }
-        check(Names.read("official", pg, null, Set.of()).symbol("demo/Owner", "get", desc)
-            .equals(new Symbol("a", "g", "([Lb;I)Lb;")));
-        invalid("AMBIGUOUS_MAPPING", () -> Names.read("official", pg + "demo.Item -> c:\n", null, Set.of()));
-        invalid("MISSING_NAMESPACE_MAPPINGS", () -> Names.read("srg", pg, null, Set.of()));
     }
 
     private void test() throws Exception {
@@ -171,7 +156,7 @@ public final class TestCompiler {
             refused(patched, entry.getValue());
         }
         var linked = Compiler.run(inputs, RULES);
-        check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner", "a/Next", MAIN)));
+        check(linked.emitted().keySet().equals(Set.of("a/Owner", "a/Next", MAIN)));
         // An edit that fails verification refuses itself and its dependents only.
         for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"),
                 Edit.helper("Startup", "begin", "(I)I"))) {
@@ -179,8 +164,8 @@ public final class TestCompiler {
                 e.type.methods.get(0).instructions.getLast(), bad));
             var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER));
             check(result.classes().keySet().equals(Set.of(MAIN)));
-            check(result.manifest().capabilities().get(0).refusalReason().code() == Reason.UNVERIFIED);
-            check(result.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
+            check(result.capabilities().get(0).refusalReason().code() == Reason.UNVERIFIED);
+            check(result.capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
         }
 
         // A loader can repeat straight-line code at the start of a method. A branch belongs to the method it was written for.

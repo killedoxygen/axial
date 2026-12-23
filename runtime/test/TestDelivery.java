@@ -81,11 +81,11 @@ final class TestDelivery {
 
     private static byte[] deliver(Path path, int version, boolean duplicate) throws Exception {
         var file = new Inputs.FileSpec(path.toString(), Inputs.digest(Files.readAllBytes(path)));
-        var request = new Inputs.Request(8, "named", file, List.of(), List.of(), null, null);
+        var request = new Inputs.Request(8, file, List.of(), List.of(), null);
         var inputs = new Inputs(path.getParent(), request);
         var result = Compiler.run(inputs, Families.ALL);
         // Each archive owner is independent. One capability still owns them all.
-        assert result.manifest().emitted().entrySet().stream().filter(e -> e.getValue().owner().equals("archive_index"))
+        assert result.emitted().entrySet().stream().filter(e -> e.getValue().owner().equals("archive_index"))
             .map(Map.Entry::getKey).toList().equals(duplicate ? List.of("game/Other", "game/Resources") : List.of("game/Resources"));
         var output = result.classes().get("game/Resources");
         assert new ClassReader(output).readInt(4) == version;

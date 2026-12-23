@@ -101,7 +101,7 @@ final class TestStartup {
         var types = new ArrayList<>(List.of(TestStartup.class.getDeclaredClasses()));
         types.add(Class.forName(TestStartup.class.getName() + "$Named$1", false, TestStartup.class.getClassLoader()));
         types.add(Type.class);
-        var inputs = new Inputs(root, new Inputs.Request(21, "named", jar(root, types), List.of(), List.of(), null, null));
+        var inputs = new Inputs(root, new Inputs.Request(21, jar(root, types), List.of(), List.of(), null));
         var program = new Program(inputs);
 
         String first = Type.getInternalName(First.class), second = Type.getInternalName(Second.class);
@@ -154,8 +154,8 @@ final class TestStartup {
         assert !new Overlap(program).apart(Type.getInternalName(Abroad.class), foreign);
 
         // Nothing outside its own class may matter to an initializer that runs beside everything.
-        var isolated = new Overlap(new Program(new Inputs(root, new Inputs.Request(21, "named", jar(root, List.of(Entry.class)),
-            List.of(), List.of(jar(root, types.stream().filter(type -> type != Entry.class).toList())), null, null))));
+        var isolated = new Overlap(new Program(new Inputs(root, new Inputs.Request(21, jar(root, List.of(Entry.class)),
+            List.of(), List.of(jar(root, types.stream().filter(type -> type != Entry.class).toList())), null))));
         assert !isolated.isolated(Type.getInternalName(Lone.class));
         for (var type : List.of(Known.class, Shared.class)) isolated.settle(List.of(Type.getInternalName(type)),
             new Overlap.Method(Type.getInternalName(type), "<clinit>()V"));

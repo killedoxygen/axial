@@ -7,7 +7,7 @@ const PARENT: &str = "compiled";
 const NAME: &str = "workspace";
 const UNUSED: &str = "unused";
 /// Everything that this folder publishes. Other files in it are not ours.
-const EXTENSIONS: [&str; 5] = ["jar", "json", "jsa", "tab", "txt"];
+const EXTENSIONS: [&str; 4] = ["jar", "json", "jsa", "tab"];
 const MAX_OUTPUT_BYTES: u64 = 1 << 30;
 
 pub struct ManagedWorkspace {
@@ -324,7 +324,7 @@ mod tests {
             names.collect::<BTreeSet<_>>()
         };
         let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        let names = ["kept.jar", "old.jar", "old.json", "old.txt", "notes.md"];
+        let names = ["kept.jar", "old.jar", "old.json", "notes.md"];
         for name in names {
             std::fs::write(compiled.join(name), name).unwrap();
         }

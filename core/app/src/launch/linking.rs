@@ -6,21 +6,21 @@
 mod settings;
 
 use super::{
-    delivery::{
-        Execution, ModSet,
-        enrollment::{self, Stop},
-        planned,
-    },
+    compiler::{self, Output, java_home, java_path},
+    delivery::{self, Execution, planned},
     model::ValidatedLaunchCommand,
-    tool,
+    mods::ModSet,
+    tool::{self, Stop, blocking},
 };
 use crate::{
     files::ScopedDirectory,
     instances::model::InstanceId,
-    storage::{MetadataStore, Migration, StorageError, rusqlite::OptionalExtension},
+    storage::{
+        MetadataStore, Migration, StorageError,
+        rusqlite::{OptionalExtension, Params},
+    },
 };
 use axial_minecraft::{
-    launch::java_path_argument,
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation, ManagedWorkspace, PublishedUse},
     portable_path::PortableRelativePath,
 };
@@ -79,55 +79,8 @@ const LOADERS: [&str; 8] = [
 ];
 const SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
-/// Java cannot use every path that this system can open.
-pub(super) fn java_path(path: &Path) -> io::Result<String> {
-    java_path_argument(path).map_err(io::Error::other)
-}
-
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Output {
-    sha256: String,
-    size: u64,
-    /// The file as Axial published it. Any other one was written by someone else.
-    revision: String,
-}
-
-impl Output {
-    fn of(sha256: String, file: &ManagedLibraryFile) -> io::Result<Self> {
-        Ok(Self {
-            sha256,
-            size: file.size(),
-            revision: hex::encode(file.revision_observation().witness()?),
-        })
-    }
-
-    fn name(&self, extension: &str) -> String {
-        format!("{}.{extension}", self.sha256)
-    }
-
-    fn open(
-        &self,
-        op: &ManagedLibraryOperation,
-        extension: &str,
-    ) -> io::Result<ManagedLibraryFile> {
-        let path = PortableRelativePath::new_exact(&format!("compiled/{}", self.name(extension)))
-            .map_err(|_| refused())?;
-        let file = op.observe_file(&path)?.ok_or_else(refused)?;
-        let revision = hex::encode(file.revision_observation().witness()?);
-        if revision != self.revision {
-            return Err(refused());
-        }
-        Ok(file)
-    }
-
-    fn path(&self, library: &Path, extension: &str) -> io::Result<String> {
-        java_path(&library.join("compiled").join(self.name(extension)))
-    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -326,10 +279,10 @@ impl Launch {
         let natives = command.prepared_natives.as_ref();
         let folders = std::iter::once(command.cwd.as_path())
             .chain(natives.map(|natives| natives.path()))
-            .map(java_path_argument)
-            .collect::<Result<Vec<_>, _>>()
+            .map(java_path)
+            .collect::<io::Result<Vec<_>>>()
             .ok()?;
-        let libraries = java_path_argument(&command.library_dir.join("libraries")).ok()?;
+        let libraries = java_path(&command.library_dir.join("libraries")).ok()?;
         let jvm = args.iter().position(|arg| *arg == main)?;
         let loader = match mods {
             Some(_) => loader(archives(&args[..jvm]), &libraries).ok()?,
@@ -344,13 +297,7 @@ impl Launch {
             .is_some_and(|(kind, _)| *kind == SHARED_LIBRARIES);
         let loader = loader.map(|(_, path)| path);
         let arguments = arguments(&args, &main, &folders);
-        let mut inputs = Sha256::new();
-        inputs.update(super::delivery::compiler_digest());
-        inputs.update([0]);
-        inputs.update(&version.id);
-        inputs.update([0]);
-        inputs.update(command.installed.code_digest());
-        inputs.update(mods.map_or([0; 32], ModSet::digest));
+        let mut inputs = compiler::key("linked launch", &command.installed, mods);
         inputs.update(program.as_os_str().as_encoded_bytes());
         inputs.update([0]);
         inputs.update(arguments);
@@ -365,11 +312,6 @@ impl Launch {
             arguments,
             inputs: inputs.finalize().into(),
         })
-    }
-
-    fn home(&self) -> io::Result<String> {
-        let folder = self.program.parent().and_then(Path::parent);
-        java_path(folder.ok_or_else(refused)?)
     }
 }
 
@@ -407,11 +349,13 @@ impl Store {
             (inputs.as_slice(), &self.instance, failures, json, now()),
         )?;
         if record.is_some() {
-            self.change(
-                "DELETE FROM linked_launches
+            self.db
+                .execute(
+                    "DELETE FROM linked_launches
                  WHERE instance=?1 AND inputs<>?2 AND record IS NOT NULL",
-                (&self.instance, inputs.as_slice()),
-            )?;
+                    (&self.instance, inputs.as_slice()),
+                )
+                .map_err(io::Error::other)?;
         }
         Ok(())
     }
@@ -423,20 +367,10 @@ impl Store {
         )
     }
 
-    fn write(&self, sql: &str, values: impl crate::storage::rusqlite::Params) -> io::Result<()> {
-        (self.change(sql, values)? == 1)
+    fn write(&self, sql: &str, values: impl Params) -> io::Result<()> {
+        (self.db.execute(sql, values).map_err(io::Error::other)? == 1)
             .then_some(())
             .ok_or_else(refused)
-    }
-
-    fn change(
-        &self,
-        sql: &str,
-        values: impl crate::storage::rusqlite::Params,
-    ) -> io::Result<usize> {
-        self.db
-            .transaction::<_, StorageError>(|tx| Ok(tx.execute(sql, values)?))
-            .map_err(|_| refused())
     }
 
     /// What this instance holds now. A change to its mods or settings gives most of it back.
@@ -479,7 +413,7 @@ impl Store {
             .into_iter()
             .map(|(inputs, record)| {
                 let record = serde_json::from_str(&record).ok();
-                let current = super::delivery::compiler_digest();
+                let current = compiler::digest();
                 (
                     inputs,
                     record.filter(|record: &Record| record.compiler == current),
@@ -514,14 +448,15 @@ impl Store {
                 kept.extend(added.into_iter().map(|(name, _)| name));
             }
         }
-        self.change(
-            "DELETE FROM linked_launches WHERE rowid NOT IN (
+        self.db
+            .execute(
+                "DELETE FROM linked_launches WHERE rowid NOT IN (
                  SELECT rowid FROM linked_launches ORDER BY used DESC LIMIT 256
              )",
-            [],
-        )?;
-        let compiler = super::delivery::compiler_digest();
-        kept.extend(enrollment::needed(&self.db, op, compiler)?);
+                [],
+            )
+            .map_err(io::Error::other)?;
+        kept.extend(delivery::needed(&self.db, op, compiler::digest())?);
         op.sweep_published(|name| kept.contains(name) || stop())
     }
 }
@@ -615,16 +550,14 @@ pub(super) fn instances(storage: &MetadataStore) -> Vec<InstanceId> {
 }
 
 /// Gives up everything that a deleted instance used. The next pass removes it.
-pub(super) fn forget(storage: &Arc<MetadataStore>, instance: &InstanceId) -> io::Result<()> {
-    let store = Store {
-        db: storage.clone(),
-        instance: instance.to_string(),
-    };
-    store.change(
-        "DELETE FROM linked_launches WHERE instance=?1",
-        [&store.instance],
-    )?;
-    enrollment::forget(storage, instance)
+pub(super) fn forget(storage: &MetadataStore, instance: &InstanceId) -> io::Result<()> {
+    storage
+        .execute(
+            "DELETE FROM linked_launches WHERE instance=?1",
+            [instance.to_string()],
+        )
+        .map_err(io::Error::other)?;
+    delivery::forget(storage, instance)
 }
 
 /// The pass after all wanted launches are prepared.
@@ -633,7 +566,7 @@ pub(super) fn clean(
     op: &ManagedLibraryOperation,
     stop: &Stop,
 ) -> io::Result<()> {
-    enrollment::forget_unclaimed(storage)?;
+    delivery::forget_unclaimed(storage)?;
     let store = Store {
         db: storage.clone(),
         instance: String::new(),
@@ -753,14 +686,6 @@ pub(super) fn folder(library: &Path) -> PathBuf {
         .join("game")
 }
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(io::Error::other)?
-}
-
 impl Preparation {
     /// Links this launch unless that already happened.
     pub(super) async fn run(self) -> io::Result<()> {
@@ -852,7 +777,7 @@ impl Preparation {
                     None => None,
                 };
                 Record {
-                    compiler: super::delivery::compiler_digest().into(),
+                    compiler: compiler::digest().into(),
                     classes,
                     image: Image::Pending,
                 }
@@ -930,14 +855,7 @@ impl Preparation {
         memory_mb: u64,
         properties: &[String],
     ) -> io::Result<tokio::process::Command> {
-        let jar = super::delivery::compiler_path(&self.command.library_dir);
-        let mut command = tool::java(&self.host);
-        command
-            .arg(format!("-Xmx{memory_mb}m"))
-            .args(properties)
-            .arg("-jar")
-            .arg(java_path(&jar)?);
-        Ok(command)
+        compiler::command(&self.host, &self.command.library_dir, memory_mb, properties)
     }
 
     /// A verdict on a newer Java sends the launch back to the one of its release.
@@ -980,19 +898,15 @@ impl Preparation {
         let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
         let source = this.clone();
         let loader = blocking(move || {
-            let (size, rest) = frame.split_first_chunk::<4>().ok_or_else(refused)?;
-            let (sha, jar) = rest.split_first_chunk::<32>().ok_or_else(refused)?;
-            if jar.len() != u32::from_be_bytes(*size) as usize || Sha256::digest(jar)[..] != *sha {
-                return Err(refused());
-            }
-            let (sha, file) = source.0.library().publish_compiler_input(jar)?;
+            let jar = compiler::printed(&frame)?;
+            let (sha, file) = source.0.library().publish_compiled(jar, "jar")?;
             Output::of(hex::encode(sha), &file)
         })
         .await?;
 
         let mut command = own.compiler(512, &[])?;
         let watch = java_path(&folder.join("watch.jar"))?;
-        command.arg("watch").arg(launch.home()?).arg(&watch);
+        command.args(["watch", &java_home(&launch.program)?, &watch]);
         tool::run(command, Duration::from_secs(30), &own.stop).await?;
 
         let mut args = launch.args.clone();
@@ -1055,10 +969,11 @@ impl Preparation {
 
         let mut command =
             own.compiler(own.memory_mb, &[format!("-Daxial.java={}", launch.java)])?;
-        command
-            .arg("table")
-            .arg(path(folder.join("record"))?)
-            .arg(path(folder.join("table"))?);
+        command.args([
+            "table",
+            &path(folder.join("record"))?,
+            &path(folder.join("table"))?,
+        ]);
         if let Err(error) = tool::run(command, Duration::from_secs(180), &own.stop).await {
             return Err(own.refuse_java(error).await?);
         }
@@ -1107,13 +1022,11 @@ impl Preparation {
             Some(table) => table.path(&library, "tab")?,
             None => java_path(&folder.join("no-table"))?,
         };
-        let mut command =
-            own.compiler(own.memory_mb, &[format!("-Daxial.home={}", launch.home()?)])?;
-        command
-            .arg("image")
-            .arg(table)
-            .arg(java_path(&folder)?)
-            .arg(dump.archives);
+        let mut command = own.compiler(
+            own.memory_mb,
+            &[format!("-Daxial.home={}", java_home(&launch.program)?)],
+        )?;
+        command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
         let mut command = tool::java(&launch.program);
         command

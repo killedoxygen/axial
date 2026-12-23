@@ -23,8 +23,8 @@ Three clean layers separate game algorithms, version translation, and delivery. 
 Separate what ships in Axial from what runs locally:
 
 - **Ships in Axial (release-time):** the compiler, structural discovery rules, and write-once subsystem templates. Never distribute Mojang-derived bytecode.
-- **Runs locally (preparation-time):** indexes the verified installed client, its dependencies, and available mappings (Mojmap, Intermediary, SRG) **without loading game classes**.
-- **Map each verified build once:** resolve symbols from mappings, types, inheritance, and structural relationships, sharing resolutions across every subsystem. No hand-maintained per-version TSVs or hardcoded per-build class hash lists.
+- **Runs locally (preparation-time):** indexes the verified installed client and its dependencies **without loading game classes**. Intermediary names are the only mappings it uses, for a client that Fabric or Quilt renames.
+- **Map each verified build once:** resolve symbols from types, inheritance, and structural relationships, sharing resolutions across every subsystem. No hand-maintained per-version TSVs or hardcoded per-build class hash lists.
 - **Compile direct calls:** emit direct bytecode calls for mechanical name/signature differences and use shared source adapters only where semantics or ordering genuinely differ. Require unique resolution and behavioral tests before approving a binding.
 - **Independent capability selection:** if a prerequisite is missing, ambiguous, or changed, exclude only that capability and its dependents. Unaffected subsystems compile and link independently. Every active operation has exactly one owner.
 
@@ -103,7 +103,7 @@ At M2 only state construction emitted bytecode. The other four families resolved
 
 ### M3 verification scope
 
-The [delivery owner](../core/app/src/launch/delivery.rs) prepares immutable artifacts through the managed library. The [qualification driver](../core/app/examples/delivery.rs) uses that same command selection and pre-spawn digest check on isolated fixture arguments. The ordinary launcher retains account, installation, Java and process admission. Only a build with `test-support` can supply a compiled receipt to the launch coordinator. Normal builds retain the original command regardless of the optimization preference.
+The [delivery owner](../core/app/src/launch/delivery.rs) prepares immutable artifacts through the managed library. The launcher retains account, installation, Java and process admission. A build without a compiler keeps the original command regardless of the optimization preference.
 
 The 2026-12-20 Apple Silicon checks used the M2 profiles. Two preparations per target produced the same artifact and receipt digests. The compiler ran on managed Java 17, 21 and 25. The signed installation remained unchanged.
 
@@ -126,7 +126,7 @@ The live checks cover world entry, save and normal exit. The 1.21.1 and 26.4.1 p
 
 **M4 qualification.** These measurements used the Rust delivery driver, isolated game directories and a local compiler artifact. They excluded desktop account and intent admission.
 
-- The [delivery owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned receipt with a revision witness for every input and the compiled artifact. Unknown or changed evidence requires hashing. Admission and final selection still check the exact files. Local vanilla artifacts store class entries uncompressed. The signed installation stays intact.
+- The [delivery owner](../core/app/src/launch/delivery/build.rs) verifies a pinned receipt with a revision witness for every input and the compiled artifact. Anything unknown or changed is compiled again. Admission and final selection still check the exact files. Local vanilla artifacts store class entries uncompressed. The signed installation stays intact.
 - The [loader guard](../runtime/link/Guard.java) checks required members against [pending and applied Mixins](../runtime/link/Conflicts.java) and access changes. [Live method comparison](../runtime/link/Members.java) still rejects changed bodies and same-owner helpers. Unknown selectors and opaque plugins cause refusal. Fabric 13 linked 15 capabilities and NeoForge 12 linked 21. Their expanded packs linked 10 and 9 respectively. A Fabric bootstrap redirect still prevents bootstrap and dependent wall changes.
 - [State geometry](../runtime/compiler/Geometry.java) reuses the order of support types in a private read-only loop and evaluates the original bounds predicate directly. Minecraft builds each state's cache and owns every collision shape and support array. Both expanded packs modified this owner and kept their own implementation.
 - [Speech](../runtime/compiler/Speech.java) is independent of pack selection. With narration enabled, the device check still precedes pack opening. Explicit availability queries initialize the real device. Automatic screen narration can avoid native setup while disabled.
@@ -307,7 +307,7 @@ The compiler passed 115 checks on each of JDK 17 and 21. The Rust workspace and 
 
 ### M7b historical releases
 
-The [launcher](../core/app/src/launch/delivery/enrollment.rs) recognizes vanilla Main and LaunchWrapper installations. With no mappings or overlays, the [inputs](../runtime/compiler/Inputs.java) use the verified client's entry classes to distinguish named and obfuscated builds. The compiler resolves each capability independently. Existing mapped clients and loader companions keep their original binding paths.
+The [launcher](../core/app/src/launch/delivery/discover.rs) recognizes vanilla Main and LaunchWrapper installations. The compiler resolves each capability independently.
 
 On 2026-12-21, all 105 official releases from 1.0 through 26.4.1 produced repeatable compiler output using macOS libraries. All 59 historical clients resolved archive lookup. State construction resolved from 1.8, speech from 1.12, and queued reload, multipart and splash handling from 1.14. Only the earliest texture clients needed the memory-backed ImageIO reader.
 
@@ -346,7 +346,7 @@ Nine of fifteen enabled 1.21.1 launches reached Options in under three seconds. 
 
 ### M8 semantic pipeline
 
-Every client now follows the same path from [inputs](../runtime/compiler/Inputs.java) through the [program model](../runtime/compiler/Program.java), [facts](../runtime/compiler/Facts.java) and [flow](../runtime/compiler/Flow.java) to a [pass](../runtime/compiler/Pass.java). No pass relies on a local slot or an adjacent instruction. The only game name used is the launcher's entry point, which every client keeps. Mappings only translate a match into a loader's namespace. The older role tables, named contracts and hand-written methods are gone.
+Every client now follows the same path from [inputs](../runtime/compiler/Inputs.java) through the [program model](../runtime/compiler/Program.java), [facts](../runtime/compiler/Facts.java) and [flow](../runtime/compiler/Flow.java) to a [pass](../runtime/compiler/Pass.java). No pass relies on a local slot or an adjacent instruction. The only game name used is the launcher's entry point, which every client keeps. The older role tables, named contracts and hand-written methods are gone.
 
 Counts cover the 105 cataloged releases. Outside its range, a client has no matching code.
 

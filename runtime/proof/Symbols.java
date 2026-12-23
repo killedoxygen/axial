@@ -1,11 +1,16 @@
 package axial;
 
 import com.google.gson.Gson;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.zip.*;
 
-/** Generate the independent JVM probe's reflection names from the same namespace edges. */
+/** Generate the independent JVM probe's reflection names from the mappings of the request. */
 public final class Symbols {
+    private record Mappings(String namespace, Inputs.FileSpec official, Inputs.FileSpec srg, Inputs.FileSpec mappings) {}
+
     private final Names names;
     private final Map<String, String> labels = new TreeMap<>();
 
@@ -167,10 +172,24 @@ public final class Symbols {
 
     public static void main(String[] args) throws Exception {
         Path path = Path.of(args[0]).toAbsolutePath();
-        Inputs.Request request = new Gson().fromJson(Files.readString(path), Inputs.Request.class);
-        var inputs = new Inputs(path.getParent(), request);
-        var probe = new Symbols(inputs.names);
-        probe.collect(inputs.definition(inputs.names.type("net/minecraft/world/level/chunk/Strategy")) != null);
+        String text = Files.readString(path);
+        var types = new Inputs(path.getParent(), new Gson().fromJson(text, Inputs.Request.class)).types();
+        var given = new Gson().fromJson(text, Mappings.class);
+        var probe = new Symbols(Names.read(given.namespace, text(path.getParent(), given.official),
+            text(path.getParent(), given.srg != null ? given.srg : given.mappings), types));
+        probe.collect(types.contains(probe.names.type("net/minecraft/world/level/chunk/Strategy")));
         probe.labels.forEach((key, value) -> System.out.println(key + "=" + value));
+    }
+
+    private static String text(Path root, Inputs.FileSpec item) throws IOException {
+        if (item == null) return null;
+        Path path = root.resolve(item.path());
+        try (var zip = new ZipFile(path.toFile())) {
+            var entry = zip.getEntry("mappings/mappings.tiny");
+            if (entry == null) entry = zip.getEntry("config/joined.tsrg");
+            return new String(zip.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
+        } catch (ZipException plain) {
+            return Files.readString(path);
+        }
     }
 }

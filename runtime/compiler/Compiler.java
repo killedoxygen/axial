@@ -1,28 +1,17 @@
 package axial;
 
-import com.google.gson.*;
+import com.google.gson.Gson;
 import org.objectweb.asm.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
 import static axial.Contracts.*;
 
 public final class Compiler {
-    private static final Gson JSON = new GsonBuilder().serializeNulls().disableHtmlEscaping()
-        .setPrettyPrinting().create();
-
-    record Output(String owner, String sha256, int length) {}
-    record Manifest(int format, int javaTarget, String namespace, String compilerDigest,
-                    Inputs.Digests inputs, List<Capability> capabilities,
-                    Map<String, Output> emitted, Lambdas.Summary lambdas) {
-        /** The document that travels with an artifact. */
-        String json(Lambdas.Summary written) {
-            return JSON.toJson(new Manifest(format, javaTarget, namespace, compilerDigest, inputs, capabilities, emitted, written)) + "\n";
-        }
-    }
-    record Result(Manifest manifest, Map<String, byte[]> classes, Map<String, List<Pass.Proof>> proofs) {}
+    record Output(String owner, String sha256) {}
+    record Result(List<Capability> capabilities, Map<String, Output> emitted, Map<String, byte[]> classes,
+                  Map<String, List<Pass.Proof>> proofs) {}
 
     /** Accepted plans and their verified classes. A refused edit also refuses its dependents. */
     record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes, Map<String, List<Pass.Proof>> proofs) {}
@@ -73,12 +62,11 @@ public final class Compiler {
         var classes = new TreeMap<String, byte[]>();
         for (var owner : resolution.classes.entrySet()) for (var entry : owner.getValue().entrySet()) {
             byte[] data = entry.getValue();
-            outputs.put(entry.getKey(), new Output(owner.getKey(), Inputs.digest(data), data.length));
+            outputs.put(entry.getKey(), new Output(owner.getKey(), Inputs.digest(data)));
             classes.put(entry.getKey(), data);
         }
         if (!classes.isEmpty()) helpers(resolution.program, inputs, classes, outputs);
-        return new Result(new Manifest(2, inputs.java, inputs.namespace, compilerDigest(), inputs.digests,
-            List.copyOf(resolution.plans.values()), outputs, null), classes, resolution.proofs);
+        return new Result(List.copyOf(resolution.plans.values()), outputs, classes, resolution.proofs);
     }
 
     // Include exactly the transitive closure of Axial helper classes
@@ -103,36 +91,33 @@ public final class Compiler {
                         throw new IOException("INVALID_HELPER", invalid);
                     }
                     classes.put(name, data);
-                    outputs.put(name, new Output("runtime", Inputs.digest(data), data.length));
+                    outputs.put(name, new Output("runtime", Inputs.digest(data)));
                     pending.add(data);
                 }
             }
         }
     }
 
-    private static String compilerDigest() throws Exception {
-        var jar = Path.of(Compiler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        return Inputs.digest(Files.readAllBytes(jar));
+    /** The parent owns publication. */
+    private static void send(byte[] jar) throws IOException {
+        var out = new DataOutputStream(System.out);
+        out.writeInt(jar.length);
+        out.write(HexFormat.of().parseHex(Inputs.digest(jar)));
+        out.write(jar);
+        out.flush();
     }
 
     private static void process(String... args) throws Exception {
         switch (args[0]) {
             case "deliver" -> {
-                byte[] data = System.in.readNBytes((1 << 20) + 1);
-                if (data.length > 1 << 20) throw new IOException("DOCUMENT_LIMIT");
-                var spec = JSON.fromJson(new String(data, StandardCharsets.UTF_8), Inputs.Request.class);
-                var inputs = new Inputs(Path.of(""), spec);
-                Delivery.send(args[1], spec, inputs, run(inputs, Families.ALL));
+                var request = new Gson().fromJson(Files.readString(Path.of(args[2])), Inputs.Request.class);
+                var inputs = new Inputs(Path.of(""), request);
+                send(Delivery.make(args[1], request, inputs, run(inputs, Families.ALL)));
             }
             case "loader" -> {
                 byte[] source = Files.readAllBytes(Path.of(args[1]));
                 if (!Inputs.digest(source).equals(args[2])) throw new IOException("DIGEST_MISMATCH");
-                byte[] jar = Loaders.patch(source);
-                var out = new DataOutputStream(System.out);
-                out.writeInt(jar.length);
-                out.write(HexFormat.of().parseHex(Inputs.digest(jar)));
-                out.write(jar);
-                out.flush();
+                send(Loaders.patch(source));
             }
             case "watch" -> Watch.write(Path.of(args[1]), Path.of(args[2]));
             case "newer" -> Newer.check(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));

@@ -2,15 +2,15 @@
 //! while no game runs and nothing installs, and Play never waits for it.
 
 use super::{
-    coordinator::{LaunchCoordinator, launch_options, mods},
-    delivery::{
-        self, ModSet,
-        enrollment::{Offer, Stop},
-    },
+    compiler,
+    coordinator::{LaunchCoordinator, launch_options},
+    delivery::Offer,
     linking,
     model::{LaunchAuthContext, LaunchPlanRequest},
+    mods::ModSet,
     newer::NewerJava,
     resources,
+    tool::{Stop, blocking},
 };
 use crate::{
     install::{artifacts::InstalledVersionReceipt, vanilla::NativeUse},
@@ -126,7 +126,7 @@ impl LaunchCoordinator {
 
     /// Starts the one owner of this work. It ends with the application.
     pub fn prepare_ahead(&self) {
-        if !delivery::has_compiler() {
+        if !compiler::is_present() {
             return;
         }
         let this = self.clone();
@@ -226,14 +226,12 @@ impl LaunchCoordinator {
             return;
         };
         let library = self.instances.library().clone();
-        let cleaned = tokio::task::spawn_blocking(move || {
+        let cleaned = blocking(move || {
             let pin = library.admit().map_err(std::io::Error::other)?;
             linking::clean(&storage, &pin.managed_library()?, &stop)
         });
-        match cleaned.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::debug!(%error, "Old files stay for now"),
-            Err(error) => tracing::warn!(%error, "The removal of old files ended early"),
+        if let Err(error) = cleaned.await {
+            tracing::debug!(%error, "Old files stay for now");
         }
     }
 
@@ -250,9 +248,7 @@ impl LaunchCoordinator {
             Ok(admitted) => admitted,
             Err(InstanceError::NotFound) => {
                 let id = id.clone();
-                let forgotten =
-                    tokio::task::spawn_blocking(move || linking::forget(&storage, &id)).await;
-                return forgotten.ok()?.ok();
+                return blocking(move || linking::forget(&storage, &id)).await.ok();
             }
             Err(_) => return None,
         };
@@ -280,10 +276,9 @@ impl LaunchCoordinator {
         }
         let operation = pin.managed_library().ok()?;
         let library = pin.read_projection().ok()?;
-        let compiler = operation.clone();
-        tokio::task::spawn_blocking(move || delivery::publish_compiler(&compiler))
+        let publication = operation.clone();
+        blocking(move || compiler::publish(&publication))
             .await
-            .ok()?
             .ok()?;
         let mut installed = self
             .installs
@@ -300,7 +295,7 @@ impl LaunchCoordinator {
         .await
         .ok()?;
         let own_java = own.probe.executable().to_owned();
-        let tools = if required.major_version >= 17 {
+        let host_java = if required.major_version >= 17 {
             own.managed.clone()?
         } else if let Some(host) = self.runtimes.compiler_host(cancel).await {
             host
@@ -308,10 +303,11 @@ impl LaunchCoordinator {
             let java = super::newer::version();
             let provision = self.runtimes.prepare_for_launch(&java, "", cancel);
             Box::pin(provision).await.ok()?.managed?
-        };
-        let host_java = tools.component().java_executable_path();
+        }
+        .component()
+        .java_executable_path();
 
-        let mods = mods(instance, game).await;
+        let mods = ModSet::of(instance, game).await;
         let mut newer = self
             .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
             .await;
@@ -339,7 +335,7 @@ impl LaunchCoordinator {
         let environment = super::plan::environment(options.resolution.is_some());
         let lookup = async |mods: &Option<ModSet>, installed: &InstalledVersionReceipt| {
             Offer::lookup(
-                Some(&storage),
+                &storage,
                 instance,
                 mods.clone(),
                 installed,
@@ -351,11 +347,11 @@ impl LaunchCoordinator {
             .unwrap_or_default()
         };
         let mut offer = lookup(&mods, &installed).await;
-        let key = offer.job_key();
-        if let Some(key) = key.filter(|key| !self.ahead.failed().contains(key)) {
+        let missing = offer.build.take();
+        if let Some(build) = missing.filter(|build| !self.ahead.failed().contains(&build.key())) {
+            let key = build.key();
             let inventory = installed.retain_inventory().ok()?;
-            let job = offer.into_job()?;
-            let made = job.prepare(inventory, tools, cancel, stop.clone()).await;
+            let made = build.run(inventory, &host_java, cancel, stop).await;
             if stop() {
                 return None;
             }
@@ -370,12 +366,11 @@ impl LaunchCoordinator {
             self.ahead.want(id.clone(), false);
             return None;
         }
-        let (uses, user) = (storage.clone(), id.clone());
-        options.delivery =
-            tokio::task::spawn_blocking(move || offer.claim(&uses, &user).map(|()| offer.ready))
-                .await
-                .ok()?
-                .ok()?;
+        if let Some(delivery) = offer.ready {
+            options.delivery = Some(delivery.clone());
+            let user = id.clone();
+            blocking(move || delivery.claim(&user)).await.ok()?;
+        }
 
         let natives = installed
             .prepare_natives(

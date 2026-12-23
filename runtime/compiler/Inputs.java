@@ -16,63 +16,46 @@ import org.objectweb.asm.tree.ClassNode;
 /** Immutable, digest-checked input bytes. Resolution never uses a game class loader. */
 final class Inputs {
     record FileSpec(String path, String sha256) {}
-    record Request(int java, String namespace, FileSpec client, List<FileSpec> patches,
-                   List<FileSpec> libraries, FileSpec official, FileSpec mappings) {}
-    record Digests(String client, List<String> patches, List<String> libraries,
-                   String official, String mappings) {}
+    /** A loader that renames the client supplies its Tiny file, or the archive of it, as mappings. */
+    record Request(int java, FileSpec client, List<FileSpec> patches, List<FileSpec> libraries, FileSpec mappings) {}
     /** Libraries are never game code, even where they share its packages. */
     record Definition(String archive, String sha256, byte[] bytes, boolean game) {}
 
-    private static final String GAME = "net/minecraft/client/Minecraft";
     private static final int MIB = 1 << 20;
     private static final int CLASS_LIMIT = 8 * MIB;
     private long remaining = 768L * MIB;
     private int entries = 150_000;
     private final Map<String, Definition> classes = new TreeMap<>();
     private final Set<String> duplicates = new HashSet<>();
-    final Digests digests;
-    final Names names;
-    /** Whether Minecraft's own names identify the classes in this client. */
-    final boolean labelled;
+    /** The digests of the libraries in their order. */
+    final List<String> libraries;
     final int java;
-    final String namespace;
 
     Inputs(Path root, Request request) throws IOException {
         java = request.java();
         if (java < 8 || java > 25) throw new IOException("JAVA_TARGET");
-        namespace = Objects.requireNonNull(request.namespace());
         if (request.patches.size() + request.libraries.size() > 512) throw new IOException("ARCHIVE_LIMIT");
-        List<String> dependencies = new ArrayList<>(), overlays = new ArrayList<>();
-        String client = index(root, request.client, Layer.CLIENT);
-        String pg = mapping(root, request.official);
-        String secondary = mapping(root, request.mappings);
-        names = Names.read(namespace, pg, secondary, classes.keySet());
-        labelled = classes.containsKey(names.type(GAME)) && !classes.containsKey(GAME + "Applet")
-            || names.needsIntermediary(classes.keySet());
-        if (namespace.equals("intermediary") && names.needsIntermediary(classes.keySet()))
-            intermediary(root, request.client, secondary);
-        for (FileSpec patch : request.patches) overlays.add(index(root, patch, Layer.PATCH));
-        for (FileSpec lib : request.libraries) dependencies.add(index(root, lib, Layer.LIBRARY));
-        digests = new Digests(client, overlays, dependencies, digestOf(request.official), digestOf(request.mappings));
-        Definition main = classes.get(names.type("net/minecraft/client/main/Main"));
-        if (main == null) main = classes.get(GAME);
+        index(root, request.client, Layer.CLIENT);
+        if (request.mappings != null) rename(root, request.client, mapping(root, request.mappings));
+        for (FileSpec patch : request.patches) index(root, patch, Layer.PATCH);
+        for (FileSpec lib : request.libraries) index(root, lib, Layer.LIBRARY);
+        libraries = request.libraries.stream().map(FileSpec::sha256).toList();
+        Definition main = classes.get("net/minecraft/client/main/Main");
+        if (main == null) main = classes.get("net/minecraft/client/Minecraft");
         if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) > java + 44)
             throw new IOException("JAVA_TARGET");
     }
 
-    /** Final definitions that a loader returned. They have no archives, digests or other names. */
+    /** Final definitions that a loader returned. They come from no archives. */
     Inputs(int java, Map<String, byte[]> linked) {
         this.java = java;
         linked.forEach((name, bytes) -> classes.put(name, new Definition("", "", bytes, true)));
-        digests = null;
-        names = null;
-        labelled = false;
-        namespace = "linked";
+        libraries = List.of();
     }
 
     // Derive Knot's definitions from the verified client. The game's writable
     // remap cache is never a compiler input. Guard still compares live bytes.
-    private void intermediary(Path root, FileSpec client, String tiny) throws IOException {
+    private void rename(Path root, FileSpec client, String tiny) throws IOException {
         var mapping = TinyUtils.createTinyMappingProvider(new BufferedReader(new StringReader(tiny)),
             "official", "intermediary");
         var remap = TinyRemapper.newRemapper().withMappings(mapping).rebuildSourceFilenames(true)
@@ -96,8 +79,6 @@ final class Inputs {
         classes.clear();
         classes.putAll(output);
     }
-
-    private static String digestOf(FileSpec file) { return file == null ? null : file.sha256; }
 
     static String digest(byte[] bytes) {
         try {
@@ -125,11 +106,9 @@ final class Inputs {
     }
 
     private String mapping(Path root, FileSpec item) throws IOException {
-        if (item == null) return null;
         byte[] source = read(root, item, 48 * MIB);
         if (source.length < 2 || source[0] != 'P' || source[1] != 'K')
             return new String(source, StandardCharsets.UTF_8);
-        String member = namespace.equals("srg") ? "config/joined.tsrg" : "mappings/mappings.tiny";
         String result = null;
         int count = entryCount(source);
         if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
@@ -140,7 +119,7 @@ final class Inputs {
                 byte[] data = zip.readNBytes(limit);
                 if (data.length == limit) throw new IOException("INPUT_LIMIT");
                 charge(data.length);
-                if (member.equals(entry.getName())) {
+                if (entry.getName().equals("mappings/mappings.tiny")) {
                     if (result != null) throw new IOException("DUPLICATE_MAPPING");
                     result = new String(data, StandardCharsets.UTF_8);
                 }
@@ -164,7 +143,7 @@ final class Inputs {
         throw new IOException("INVALID_ARCHIVE");
     }
 
-    private String index(Path root, FileSpec item, Layer layer) throws IOException {
+    private void index(Path root, FileSpec item, Layer layer) throws IOException {
         byte[] source = read(root, item, 192 * MIB);
         int count = entryCount(source);
         if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
@@ -226,7 +205,6 @@ final class Inputs {
                 if (prior != null && !prior.sha256.equals(value.sha256)) duplicates.add(name);
             }
         });
-        return item.sha256;
     }
 
     Set<String> types() { return classes.keySet(); }

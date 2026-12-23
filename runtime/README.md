@@ -1,6 +1,6 @@
 # Offline compatibility compiler
 
-The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher enrollment](../core/app/src/launch/delivery/enrollment.rs). Builds without a compiler use the installed client and loader. See [launcher qualification](../docs/RUNTIME.md#m6-launcher-qualification) for tested targets and remaining limits.
+The compiler resolves each capability independently against verified inputs. Desktop and API use the same [launcher code](../core/app/src/launch/delivery/discover.rs) to choose what it compiles. Builds without a compiler use the installed client and loader. See [launcher qualification](../docs/RUNTIME.md#m6-launcher-qualification) for tested targets and remaining limits.
 
 ## Build and test
 
@@ -34,47 +34,40 @@ The request describes an already trusted installation. Each input must have a pa
 ```json
 {
   "java": 21,
-  "namespace": "official",
   "client": {"path": "client.jar", "sha256": "<64 hex digits>"},
   "patches": [],
-  "libraries": [{"path": "library.jar", "sha256": "<64 hex digits>"}],
-  "official": {"path": "client-mappings.txt", "sha256": "<64 hex digits>"}
+  "libraries": [{"path": "library.jar", "sha256": "<64 hex digits>"}]
 }
 ```
 
 Supply the full required library set. For split clients, give the base as `client` and the ordered class overlays as `patches`. Later patches take precedence. A library with a conflicting class makes that name ambiguous. The indexer reads the selected Java platform's multi-release entries. It limits each archive to 192 MiB, each class to 8 MiB, and total archive, mapping and inflated bytes to 768 MiB. ZIP64 is outside the accepted input format.
 
-| Namespace | Client | Mapping files |
-| --- | --- | --- |
-| `named` | Mojang names or an unmapped vanilla client | None |
-| `official` | Obfuscated | `official` ProGuard |
-| `intermediary` | Signed client remapped in memory during delivery | `official` and `mappings` Tiny v1/v2, official to intermediary |
-| `srg` | Remapped base plus patches | `official` and `mappings` SRG, TSRG or TSRG2 |
+Fabric and Quilt rename an obfuscated client while it starts. For such a client the request adds `mappings`, the Intermediary JAR or its Tiny file, and the compiler renames the client the same way before it looks at anything.
 
-Every client resolves the same [capability list](compiler/Families.java) without reading a game name. Each [pass](compiler/Pass.java) starts from something that survives obfuscation, such as a library call, a text constant or a JDK type, and follows inheritance, descriptors and data flow from there. Mappings only translate the result into a loader's namespace. Only the verified client supplies candidates. A missing or ambiguous match excludes that capability and its dependents.
+Every client resolves the same [capability list](compiler/Families.java) without reading a game name. Each [pass](compiler/Pass.java) starts from something that survives obfuscation, such as a library call, a text constant or a JDK type, and follows inheritance, descriptors and data flow from there. No pass reads Mojang's names. Only the verified client supplies candidates. A missing or ambiguous match excludes that capability and its dependents.
 
 The [mipmap adapter](support/Gamma.java) reuses the 256 exact byte-channel powers computed on the game's VM. Minecraft still blends the pixels, handles transparency and converts back to the output color space. Unrecognized inputs use the original calculation.
 
 Equal inputs and an equal compiler give equal bytes. Invalid inputs exit nonzero. A valid compilation can contain refusals and zero classes.
 
-The format 2 manifest binds target Java, namespace, ordered input digests and compiler identity. Each capability records its prerequisites, adapter, owned and supporting classes, exact class digests, matched members, the edits that a loader may repeat elsewhere and any typed refusal. A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. Only `emitted` identifies generated classes. Its `runtime` owner identifies support classes under `axial/runtime`. Never mix signed and unsigned classes in one package.
+A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. A loader companion carries what its guard needs: the prerequisites of each capability, its owned and supporting classes, their digests and the edits that the guard may repeat elsewhere. Support classes live under `axial/runtime`. Never mix signed and unsigned classes in one package.
 
 ## Delivery
 
-When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation, compiler, Java major, ordered library inputs and observed mod set. An unsupported client, custom runtime or extra JVM arguments bypasses enrollment. Unreadable or ambiguous mod directories also use the original path.
+When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation, the compiler and the observed mod set. An unsupported client, a custom runtime or extra JVM arguments rule a delivery out. Unreadable or ambiguous mod directories also use the original path.
 
-A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then acquires missing official mappings, rechecks the inventory and managed Java, and runs the compiler. New game activity cancels compilation. Shutdown joins the compiler and pipe worker. The metadata store retains up to 128 receipt pins. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved.
+A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then hashes the inputs, rechecks the inventory and runs the compiler. New game activity and shutdown end the compiler with its whole process tree. The metadata store retains the digests of up to 128 receipts. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved.
 
 Preparation uses the game's verified VM when it can run the compiler. For an older game, runtime discovery checks the installed managed VMs for a verified compiler host. If none qualifies, preparation installs Mojang's Java 17 once in the background. It never changes the executable used to play.
 
 The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
 
-The [Rust preparation owner](../core/app/src/launch/delivery/compiler.rs) verifies a pinned compiler JAR and managed inputs. It runs `java -jar compiler.jar deliver <backend>` offline and supplies the request through stdin. The binary response starts with big-endian manifest and JAR lengths (two unsigned 32-bit integers), then the 32-byte JAR SHA-256, UTF-8 manifest and JAR. The compiler never writes into the installation.
+The [build](../core/app/src/launch/delivery/build.rs) writes the request into the private [workspace](../core/minecraft/src/managed/fs/workspace.rs) and runs `java -jar compiler.jar deliver <backend> <request>` offline. The compiler answers on standard output with the length of the JAR as a big-endian 32-bit integer, its SHA-256 and the JAR. It never writes into the installation.
 
-- Use the installed base version's client and mapping SHA-1 and size. [Mapping acquisition](../core/minecraft/src/download/transfer.rs) shares the authenticated loader-processor download contract. Intermediary JARs and MCP config ZIPs can be supplied intact as `mappings`. The archive digest covers the entire input.
+- The signed client must have the SHA-1 and size that the installed base version names.
 - [Vanilla](compiler/Delivery.java) requires one matching signer on every class of a signed archive. Incomplete signatures, mixed signers or a signature the JDK cannot verify leave Play on the original path. Only an authenticated unmapped Java 8 client with no signature files can qualify as unsigned. The separate local JAR preserves the game entry point, checks emitted bytes and class counts, stores classes uncompressed and compresses resources. Signature files are removed only in the derivative.
 - [Knot](link/Knot.java) loads a Mixin plugin through `fabric.addMods` or `loader.addMods`. [ModLauncher](link/LaunchPlugin.java) discovers a launch plugin on the classpath. Neither adapter writes to the user's mods directory.
-- [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt binds input digests and the verified output to their filesystem revision witnesses. Reopening requires an independently retained receipt digest and fresh guarded observations. Missing or changed witnesses reject the fast path. Full byte verification runs during background preparation. A change after preparation disqualifies that selection at admission or the final check before spawn.
+- [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt names the archive and the filesystem revision of every input. Reopening requires the digest of the receipt from the metadata store and equal revisions of all files. Only background preparation hashes the inputs. A change after preparation disqualifies that selection at admission or the final check before spawn.
 
 ### Loader decisions
 
@@ -92,12 +85,6 @@ On Fabric and Quilt the guard runs as the last Mixin extension. MixinExtras appl
 For dependencies the [conflict check](link/Conflicts.java) compares the compiler's required members with pending and applied Mixin targets in the loader namespace. Unknown selectors, opaque plugins and unreadable targets cause that capability to yield. Enable `-Daxial.diagnostics=true` to see the decision for each encountered owner.
 
 Conflict checks read declarations and Mixin annotations. Only the merge needs full method bodies and expanded frames. The guard keeps up to eight verified inputs of at most 32 KiB each while another undecided group needs them. It reopens each resource and checks exact byte equality before reusing its digest and declarations. Access changes and Mixins are checked again at each definition. The last decision for an input releases it.
-
-### Isolated delivery driver
-
-Build the [isolated driver](../core/app/examples/delivery.rs) with `node scripts/cargo-target.mjs run -- cargo build --locked -p axial-app --features test-support --example delivery`. A fixture specifies a canonical disposable library root, Java executable, verified base version, loader key and build inputs. The build supplies the backend, pinned compiler, signed client, compiler request and any `loader_libraries` FML loads outside the classpath. All archive paths are absolute and inside that library. The classpath must contain the ordered request libraries followed by the signed client.
-
-Use `target/debug/examples/delivery fixture.json check -cp "$CLASSPATH"` to compile, publish and check selection. Retain the printed receipt SHA-256 outside the library and supply its 32 bytes as the fixture's optional `receipt` array to exercise reopening. Modes `on` and `off` take the complete **offline fixture** JVM arguments. The driver appends the `TEST_DRIVER` observer after checking the selection. Never use a player profile or real credentials. This exercises the launcher's delivery code independently of desktop account and intent admission.
 
 ## Linking ahead of Play
 
@@ -121,11 +108,11 @@ The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `ta
 
 ## Implementation
 
-- [Inputs](compiler/Inputs.java) indexes byte snapshots. [Names](compiler/Names.java) translates a logical owner, member and complete descriptor together.
+- [Inputs](compiler/Inputs.java) indexes byte snapshots. For Fabric and Quilt it first renames an obfuscated client in memory.
 - [Program](compiler/Program.java) answers every type question from bytes, including the JDK's own classes, without defining a game class. [Facts](compiler/Facts.java) indexes constant pools to find candidate classes. [Flow](compiler/Flow.java) computes control and value flow for one candidate method on demand. Matches never depend on local slots or adjacent instructions.
 - [Pass](compiler/Pass.java) separates matching from rewriting. `match` reads the pristine program and returns sites. `rewrite` applies one site to a private [copy](compiler/Edit.java) and never searches. No match reports `MISSING`. More than one site where a pass expects one reports `AMBIGUOUS`. Nothing scores or guesses.
 - [Emitter](compiler/Emitter.java) writes every edited class. Unedited methods keep their original bytes, frames and line numbers. It keeps the classfile version, computes frames from `Program` and checks the structure of the class and the types in changed methods before accepting it. An edit can repeat a type relation that the installed class already needed from an unlisted loader library. It cannot introduce one.
-- [Contracts](compiler/Contracts.java) records the classes and members that a capability matched. [Families](compiler/Families.java) declares the capabilities. [Compiler](compiler/Compiler.java) resolves dependencies, enforces one owner and produces the manifest.
+- [Contracts](compiler/Contracts.java) records the classes and members that a capability matched. [Families](compiler/Families.java) declares the capabilities. [Compiler](compiler/Compiler.java) resolves dependencies, enforces one owner and collects the emitted classes.
 - [Template](compiler/Template.java) binds Java methods that were compiled against [placeholder types](template/Api.java) to what a match found. A placeholder without a binding refuses the edit.
 - [StateSpace](template/StateSpace.java) enumerates a Cartesian product in canonical order. [Indexed](template/Indexed.java) shares transition rows. [Tables](template/Tables.java) adapts identity and immutable value maps to the game's table API. [Lookup](template/Lookup.java) delegates neighbour wiring to Minecraft for map storage and for layouts without the grid APIs. The constructor without a codec binds directly to the two-argument factory.
 - [Neighbours](support/Neighbours.java) holds the transitions of 1.8–1.12.2. States that differ in one property share its row, and each block keeps one index of its properties and values. The constructor fills every row before it returns, so a lookup never computes or allocates. The original table and the method that filled it go away. Lookups that the table would miss still miss, including a copy of the current value.
@@ -163,6 +150,8 @@ Use a fresh directory per proof. The first command below runs vanilla. The secon
 python3 -B runtime/proof.py request.json .run-logs/vanilla-proof --java /path/to/target/bin/java
 python3 -B acceptance/bench/game/states.py fabric fabric.json .run-logs/fabric-proof
 ```
+
+The proof tools name what they inspect, so their request also needs `namespace` and, unless that is `named`, the installed version's `official` ProGuard mappings. For the namespace `srg` it adds the MCP config ZIP as `srg`. The compiler ignores all three. [Names](proof/Names.java) reads them.
 
 Each proof compares two independent [compiles](proof/Emit.java) and runs stock and linked code with `-Xverify:all` on the target JVM. The test fixture uses a private archive copy. Loader trials run offline with empty mod folders, wait for the title screen, inspect registries on the game thread, and request a normal stop. No installed archive is changed.
 

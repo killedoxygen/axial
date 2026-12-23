@@ -308,7 +308,7 @@ fn output(name: &str, size: u64) -> Output {
 
 fn image(name: &str, size: u64) -> Record {
     Record {
-        compiler: crate::launch::delivery::compiler_digest().into(),
+        compiler: crate::launch::compiler::digest().into(),
         classes: None,
         image: Image::Ready {
             inputs: String::new(),
@@ -320,7 +320,7 @@ fn image(name: &str, size: u64) -> Record {
 fn store() -> Store {
     let storage = MetadataStore::in_memory().unwrap();
     storage
-        .migrate(&[MIGRATION, enrollment::MIGRATION, enrollment::USES])
+        .migrate(&[MIGRATION, delivery::MIGRATION, delivery::USES])
         .unwrap();
     Store {
         db: Arc::new(storage),
@@ -346,7 +346,6 @@ fn the_launches_played_last_keep_their_files() {
         "orphan.tab",
         "orphan.jar",
         "orphan.json",
-        "orphan.txt",
         "used.jar",
         "other.md",
     ];
@@ -412,7 +411,7 @@ fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
 fn anything_that_changed_leaves_the_command_as_it_was() {
     let temp = temporary();
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
-    let (sha, file) = op.publish_compiler_input(b"patched").unwrap();
+    let (sha, file) = op.publish_compiled(b"patched", "jar").unwrap();
     let jar = temp.path().join("compiled").join(hex::encode(sha) + ".jar");
     let stock = strings(&["-Xmx4G", "-cp", "loader.jar", "Main"]);
     let linked = Linked {

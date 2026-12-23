@@ -259,13 +259,13 @@ final class TestPasses {
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
             for (var entry : LIBRARY.entrySet()) library.put(entry.getValue(), type(entry.getKey(), entry.getValue()));
             var libraries = jar(root, library);
-            var inputs = new Inputs(root, new Inputs.Request(17, "named", jar(root, game), List.of(), List.of(libraries), null, null));
+            var inputs = new Inputs(root, new Inputs.Request(17, jar(root, game), List.of(), List.of(libraries), null));
             assert Startup.BRIDGE.match(new Program(inputs)).isEmpty();
             // The fixture takes the place of the archive whose native code was read.
             var families = Families.ALL.stream().map(family -> new Families.Family(family.id(), family.requires(), family.passes().stream()
                 .map(pass -> pass == Startup.BRIDGE ? Startup.bridge(libraries.sha256()) : pass).toList())).toList();
             var result = Compiler.run(inputs, families);
-            for (var plan : result.manifest().capabilities()) plans.put(plan.id(), plan);
+            for (var plan : result.capabilities()) plans.put(plan.id(), plan);
             classes.putAll(library);
             classes.putAll(game);
             classes.putAll(result.classes());

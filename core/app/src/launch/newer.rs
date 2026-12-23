@@ -3,10 +3,11 @@
 //! to be known to run on it; everything else keeps the Java of its release.
 
 use super::{
-    delivery::{ModSet, compiler_digest, compiler_path, enrollment},
-    linking::java_path,
+    compiler::{self, java_home, java_path},
+    delivery::{Answer, Slot},
     model::LaunchOptions,
-    tool,
+    mods::ModSet,
+    tool::{self, Stop, blocking},
 };
 use crate::{
     install::artifacts::InstalledVersionReceipt,
@@ -17,12 +18,8 @@ use crate::{
     tasks::CancellationToken,
 };
 use axial_minecraft::{JavaRequirement, JavaVersion, VersionJson, launch::JAVA_RUNTIME_GAMMA};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use std::{io, path::Path, sync::Arc, time::Duration};
-
-/// What a check stores where a delivery has its receipt.
-const NEEDS_OLD_JAVA: [u8; 32] = enrollment::ANSWERS[0];
-const RUNS: [u8; 32] = enrollment::ANSWERS[1];
 
 pub(super) fn version() -> JavaVersion {
     JavaVersion {
@@ -77,8 +74,7 @@ pub(super) fn opened() -> impl Iterator<Item = String> {
 #[derive(Clone)]
 pub(crate) struct NewerJava {
     pub(super) runtime: SelectedRuntime,
-    storage: Arc<MetadataStore>,
-    key: [u8; 32],
+    slot: Slot,
     mods: Option<ModSet>,
     runs: Option<bool>,
 }
@@ -109,26 +105,17 @@ impl NewerJava {
         if runtime.managed.is_none() || runtime.probe.architecture() != old.architecture {
             return None;
         }
-        let mut key = Sha256::new();
-        for part in ["newer java", compiler_digest(), &version.id] {
-            key.update(part);
-            key.update([0]);
-        }
-        key.update(installed.code_digest());
-        key.update(mods.map_or([0; 32], ModSet::digest));
-        let key: [u8; 32] = key.finalize().into();
-        let db = storage.clone();
-        let runs = tokio::task::spawn_blocking(move || enrollment::receipt(&db, &key))
-            .await
-            .ok()??
-            .map(|receipt| receipt == RUNS)
-            .or((!modded).then_some(true));
+        let key = compiler::key("newer java", installed, mods);
+        let slot = Slot::new(storage, key.finalize().into());
+        let known = slot.clone();
+        let runs = blocking(move || known.get()).await.ok()?;
         Some(Self {
             runtime,
-            storage: storage.clone(),
-            key,
+            slot,
             mods: mods.cloned(),
-            runs,
+            runs: runs
+                .map(|answer| answer == Answer::Yes)
+                .or((!modded).then_some(true)),
         })
     }
 
@@ -139,27 +126,21 @@ impl NewerJava {
     /// Mods made for an old Java can name what a newer one no longer has.
     pub(super) async fn check(
         &mut self,
-        compiler: &Path,
+        host: &Path,
         old: &Path,
         library: &Path,
-        stop: &enrollment::Stop,
+        stop: &Stop,
     ) -> io::Result<()> {
         let (None, Some(mods)) = (self.runs, &self.mods) else {
             return Ok(());
         };
-        let home = |java: &Path| {
-            let home = java.parent().and_then(Path::parent);
-            java_path(home.ok_or(io::ErrorKind::NotFound)?)
-        };
-        let mut command = tool::java(compiler);
-        command
-            .arg("-Xmx512m")
-            .arg("-jar")
-            .arg(java_path(&compiler_path(library))?)
-            .arg("newer")
-            .arg(home(old)?)
-            .arg(home(self.runtime.probe.executable())?)
-            .arg(java_path(&mods.directory()?)?);
+        let mut command = compiler::command(host, library, 512, &[])?;
+        command.args([
+            "newer",
+            &java_home(old)?,
+            &java_home(self.runtime.probe.executable())?,
+            &java_path(&mods.directory()?)?,
+        ]);
         let checked = tool::run(command, Duration::from_secs(60), stop).await;
         if !mods.valid() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -180,11 +161,8 @@ impl NewerJava {
     }
 
     async fn record(&self, runs: bool) -> io::Result<()> {
-        let (storage, key) = (self.storage.clone(), self.key);
-        let receipt = if runs { RUNS } else { NEEDS_OLD_JAVA };
-        tokio::task::spawn_blocking(move || enrollment::put_receipt(&storage, &key, &receipt))
-            .await
-            .map_err(io::Error::other)?
+        let slot = self.slot.clone();
+        blocking(move || slot.put(if runs { Answer::Yes } else { Answer::No })).await
     }
 }
 

@@ -112,7 +112,7 @@ final class TestLambdas {
             }
             String digest = Inputs.digest(bytes.toByteArray());
             Files.write(root.resolve(digest), bytes.toByteArray());
-            var inputs = new Inputs(root, new Inputs.Request(17, "named", new Inputs.FileSpec(digest, digest), List.of(), List.of(), null, null));
+            var inputs = new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(digest, digest), List.of(), List.of(), null));
             var lambdas = new Lambdas(inputs, Map.of(Startup.MAIN, main));
             var expected = run(Map.of(Startup.MAIN, main));
             assert run(lambdas.classes).equals(expected) : expected;
@@ -120,7 +120,8 @@ final class TestLambdas {
             var left = sites(lambdas.classes.get(Startup.MAIN));
             assert left.stream().filter("metafactory"::equals).count() == (version == V17 ? 0 : 1) : left;
             int calls = sites(main).size() - left.size();
-            assert lambdas.summary().calls() == calls && lambdas.summary().classes() == calls - 2 && lambdas.order.size() == calls - 1;
+            // The caller and one class less than its captured conversions need.
+            assert lambdas.classes.size() == calls - 1 && lambdas.order.size() == calls - 1;
         }
     }
 }

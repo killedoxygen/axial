@@ -12,40 +12,21 @@ import org.objectweb.asm.*;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** No filesystem writes. The parent owns publication and revalidation of the framed result. */
+/** Packs the compiled classes for a backend. */
 final class Delivery {
     /** The launcher accepts no larger archive. */
     private static final int LIMIT = 96 << 20;
     private static final int PROOF_LIMIT = 4096;
     static final String SIGNATURE = "(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)";
 
-    static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result) throws Exception {
+    static byte[] make(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
-        if (!inputs.labelled && !backend.equals("vanilla")) throw new IOException("UNKNOWN_LOADER");
-        byte[] jar, manifest;
-        switch (backend) {
-            case "vanilla" -> {
-                var lambdas = new Lambdas(inputs, result.classes());
-                jar = compose(request, inputs, result, lambdas);
-                if (jar.length > LIMIT) {
-                    lambdas.clear();
-                    jar = compose(request, inputs, result, lambdas);
-                }
-                manifest = result.manifest().json(lambdas.summary()).getBytes(StandardCharsets.UTF_8);
-            }
-            case "fabric", "quilt", "forge", "neoforge" -> {
-                manifest = result.manifest().json(null).getBytes(StandardCharsets.UTF_8);
-                jar = companion(backend, inputs, result);
-            }
-            default -> throw new IOException("UNKNOWN_LOADER");
-        }
-        var out = new DataOutputStream(System.out);
-        out.writeInt(manifest.length);
-        out.writeInt(jar.length);
-        out.write(HexFormat.of().parseHex(Inputs.digest(jar)));
-        out.write(manifest);
-        out.write(jar);
-        out.flush();
+        if (!backend.equals("vanilla")) return companion(backend, inputs, result);
+        var lambdas = new Lambdas(inputs, result.classes());
+        byte[] jar = compose(request, inputs, result, lambdas);
+        if (jar.length <= LIMIT) return jar;
+        lambdas.clear();
+        return compose(request, inputs, result, lambdas);
     }
 
     static void write(ZipOutputStream zip, String name, byte[] bytes, boolean stored) throws IOException {
@@ -123,7 +104,7 @@ final class Delivery {
             // The launcher authenticates the complete installed client. A disabled or
             // incomplete signature must never be treated as an unsigned archive.
             if (!Objects.equals(signature, block)) throw new IOException("INCOMPLETE_SIGNATURE");
-            if (unsigned && (signature != null || signer != null || inputs.labelled || inputs.java != 8))
+            if (unsigned && (signature != null || signer != null || inputs.java != 8))
                 throw new IOException("UNSIGNED_CLASS");
             if (!lambdas.order.isEmpty())
                 write(zip, Startup.CLASSES, String.join("\n", lambdas.order).replace('/', '.').getBytes(StandardCharsets.UTF_8), false);
@@ -150,8 +131,8 @@ final class Delivery {
 
     private static byte[] companion(String backend, Inputs inputs, Compiler.Result result) throws Exception {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
-        if (!knot && result.manifest().javaTarget() < 16) throw new IOException("JAVA_TARGET");
-        var plans = result.manifest().capabilities().stream()
+        if (!knot && inputs.java < 16) throw new IOException("JAVA_TARGET");
+        var plans = result.capabilities().stream()
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
         String service = "net/neoforged/neoforgespi/transformation/ClassProcessor", adapter = knot ? "Knot" : "Processor";
@@ -174,9 +155,8 @@ final class Delivery {
         var contract = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(contract)) {
             out.writeUTF(backend);
-            var libraries = result.manifest().inputs().libraries();
-            out.writeInt(libraries.size());
-            for (String library : libraries) out.writeUTF(library);
+            out.writeInt(inputs.libraries.size());
+            for (String library : inputs.libraries) out.writeUTF(library);
             // A loader exposes one final class at a time, so each edited class stands alone. Capabilities state what they need.
             var parts = new HashMap<String, List<String>>();
             for (var plan : plans) parts.put(plan.id(), plan.ownedClasses().size() == 1 ? List.of(plan.id())
@@ -190,7 +170,7 @@ final class Delivery {
                     out.writeInt(requires.size());
                     for (String id : requires) out.writeUTF(id);
                     out.writeUTF(owner);
-                    out.writeUTF(result.manifest().emitted().get(owner).sha256());
+                    out.writeUTF(result.emitted().get(owner).sha256());
                     var movable = plan.movable().get(owner);
                     out.writeInt(movable.size());
                     for (var method : movable.entrySet()) {

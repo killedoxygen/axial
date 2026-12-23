@@ -33,8 +33,9 @@ use ts_rs::TS;
 
 use super::session::SessionSnapshot;
 use super::{
-    delivery::{ModSet, enrollment::Offer},
+    delivery::Offer,
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest},
+    mods::ModSet,
     newer::NewerJava,
     prepare::PreparedSession,
     session::{SessionError, SessionManager},
@@ -529,7 +530,7 @@ impl LaunchCoordinator {
             let optimizes = optimizes(&effective, &options);
             let java = async {
                 let mods = match optimizes {
-                    true => mods(&instance, admitted.game_directory()).await,
+                    true => ModSet::of(&instance, admitted.game_directory()).await,
                     false => None,
                 };
                 // The mods decide which Java runs them.
@@ -589,11 +590,11 @@ impl LaunchCoordinator {
                 let natives = async {
                     let offer = stages
                         .time("runtime_selection", "Runtime selection", async {
-                            if !optimizes {
+                            let (true, Some(storage)) = (optimizes, &self.intents.storage) else {
                                 return Ok(Offer::default());
-                            }
+                            };
                             let offer = Offer::lookup(
-                                self.intents.storage.as_ref(),
+                                storage,
                                 &instance,
                                 mods.clone(),
                                 &installed,
@@ -891,20 +892,6 @@ impl LaunchCoordinator {
 /// Optional products cover the settings that Axial chooses itself.
 pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
     effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
-}
-
-/// The mods that this launch loads, unless its game loads none.
-pub(super) async fn mods(
-    instance: &crate::instances::model::Instance,
-    game: &crate::files::ScopedDirectory,
-) -> Option<ModSet> {
-    if instance.loader_key == "vanilla" {
-        return None;
-    }
-    let game = game.clone();
-    tokio::task::spawn_blocking(move || ModSet::observe(&game).ok())
-        .await
-        .ok()?
 }
 
 /// A runtime found before the version was verified serves only the requirement that the version names.

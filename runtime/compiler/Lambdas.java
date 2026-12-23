@@ -1,6 +1,5 @@
 package axial;
 
-import java.security.*;
 import java.util.*;
 import java.util.function.Function;
 import org.objectweb.asm.*;
@@ -15,8 +14,6 @@ import static org.objectweb.asm.Opcodes.*;
  * A site that needs anything else stays as it is.
  */
 final class Lambdas {
-    record Summary(int calls, int classes, String sha256) {}
-
     private static final String FACTORY = "java/lang/invoke/LambdaMetafactory";
     /** An initializer runs once, so its sites share classes. The JVM can still inline a body of this size. */
     private static final int GROUP = 16;
@@ -29,7 +26,7 @@ final class Lambdas {
     private final Program program;
     private final Map<String, Map<String, Integer>> members = new HashMap<>();
     private final Map<String, String> hosts = new HashMap<>();
-    private int calls, generated, size;
+    private int size;
 
     Lambdas(Inputs inputs, Map<String, byte[]> edited) {
         program = new Program(inputs);
@@ -73,21 +70,10 @@ final class Lambdas {
         });
     }
 
-    Summary summary() {
-        try {
-            var digest = MessageDigest.getInstance("SHA-256");
-            for (byte[] bytes : classes.values()) digest.update(bytes);
-            return new Summary(calls, generated, HexFormat.of().formatHex(digest.digest()));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
-    }
-
     /** Forget every lambda. The class order still stands. */
     void clear() {
         order.removeIf(name -> !program.contains(name));
         classes.clear();
-        calls = generated = 0;
     }
 
     /** One generated class. Several bodies select themselves by the number of their instance. */
@@ -131,7 +117,6 @@ final class Lambdas {
             call.method.instructions.set(call.site, call.replacement);
             var body = (Handle) call.site.bsmArgs[1];
             if (!nested(type) && body.getOwner().equals(type.name)) opened.add(body.getName() + body.getDesc());
-            calls++;
         }
         for (var method : type.methods) if (opened.contains(method.name + method.desc)) method.access &= ~ACC_PRIVATE;
         return groups;
@@ -319,7 +304,6 @@ final class Lambdas {
         } catch (AnalyzerException | RuntimeException unproven) {
             return false;
         }
-        generated++;
         size += group.bytes.length;
         return true;
     }

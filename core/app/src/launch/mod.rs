@@ -1,13 +1,15 @@
 mod ahead;
 mod assets;
+mod compiler;
 pub mod coordinator;
 pub mod crash;
-pub mod delivery;
+pub(crate) mod delivery;
 pub(crate) mod jvm;
 mod libraries;
 pub(crate) mod linking;
 pub mod logs;
 pub(crate) mod model;
+mod mods;
 pub(crate) mod newer;
 pub mod outcome;
 pub(crate) mod plan;

@@ -46,9 +46,9 @@ pub const SCHEMA: &[Migration] = &[
     crate::skins::store::MIGRATION,
     crate::launch::coordinator::INTENT_MIGRATION,
     crate::launch::reports::REPORT_MIGRATION,
-    crate::launch::delivery::enrollment::MIGRATION,
+    crate::launch::delivery::MIGRATION,
     crate::launch::linking::MIGRATION,
-    crate::launch::delivery::enrollment::USES,
+    crate::launch::delivery::USES,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -280,6 +280,11 @@ impl MetadataStore {
             self.check_after_failed_callback(&mut connection);
         }
         result
+    }
+
+    /// One statement of its own. Returns how many rows it changed.
+    pub fn execute(&self, sql: &str, values: impl rusqlite::Params) -> StorageResult<usize> {
+        self.transaction(|transaction| Ok(transaction.execute(sql, values)?))
     }
 
     /// Executes one immediate transaction and commits only an `Ok` result.
