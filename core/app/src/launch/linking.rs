@@ -197,12 +197,14 @@ struct Launch {
     inputs: [u8; 32],
 }
 
-/// The arguments that can change a class. VM options cannot. Neither can the
-/// names of `folders` that belong to this one launch.
+/// The arguments that can change a class. VM options cannot. Neither can what
+/// the launcher and the account are called, nor the names of `folders` that
+/// belong to this one launch.
 fn arguments(args: &[String], main: &str, folders: &[String]) -> [u8; 32] {
+    const UNRELATED: [&str; 3] = ["-X", "-Dminecraft.launcher.", "-Dminecraft.api."];
     let mut digest = Sha256::new();
     for arg in args.iter().take_while(|arg| *arg != main) {
-        if arg.starts_with("-X") || arg.starts_with("-Dminecraft.launcher.") {
+        if UNRELATED.iter().any(|prefix| arg.starts_with(prefix)) {
             continue;
         }
         digest.update(

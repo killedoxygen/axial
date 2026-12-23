@@ -92,6 +92,7 @@ fn only_arguments_that_can_change_a_class_identify_a_launch() {
                 "-Xss1M",
                 "-Djna.tmpdir=/n/2",
                 "-Dtarget=/copy",
+                "-Dminecraft.api.env=custom",
                 "-cp",
                 "a",
                 "Main"
