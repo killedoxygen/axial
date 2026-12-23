@@ -14,11 +14,10 @@ pub mod transport;
 
 use axial_app::{
     accounts::{
-        credential_store::CredentialStore,
-        directory::AccountDirectory,
-        session::AuthService,
+        credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
     },
     catalog::Catalog,
+    composition::CompositionService,
     content::{catalog::ContentService, install::ContentMutations},
     install::queue::InstallQueue,
     instances::{
@@ -34,7 +33,6 @@ use axial_app::{
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
     music::MusicService,
     network::{ClientConfig, ProviderClient},
-    composition::CompositionService,
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
     resources::{ResourceService, folders::FolderService},
@@ -437,20 +435,13 @@ fn configured_telemetry() -> Option<CollectorConfig> {
     }
 }
 
-
 /// Explicit profile injection keeps browser, desktop, and acceptance tests on
 /// the same composition without reading process-global configuration.
 pub async fn start_in_profile(
     profile_root: PathBuf,
     extra_origin: Option<&str>,
 ) -> Result<DesktopServices, StartupError> {
-    start_profile(
-        profile_root,
-        extra_origin,
-        false,
-        None,
-    )
-    .await
+    start_profile(profile_root, extra_origin, false, None).await
 }
 
 async fn start_profile(
@@ -713,12 +704,9 @@ async fn start_profile_inner(
                     None => content,
                 };
                 let content = Arc::new(content);
-                let compositions = CompositionService::new(
-                    metadata.clone(),
-                    directories.clone(),
-                    tasks.clone(),
-                )
-                .map_err(|error| error.to_string())?;
+                let compositions =
+                    CompositionService::new(metadata.clone(), directories.clone(), tasks.clone())
+                        .map_err(|error| error.to_string())?;
                 let content_mutations = Arc::new(
                     ContentMutations::new(directories.clone(), client, tasks.clone())
                         .with_compositions(compositions.clone()),
@@ -1371,9 +1359,7 @@ mod tests {
         let first_batches: Vec<_> = std::iter::from_fn(|| received.try_recv().ok()).collect();
         // The initial launch occurred without consent. The reopened launch
         // must observe persisted consent before publishing its startup event.
-        let reopened = start_profile(root, None, false, collector())
-            .await
-            .unwrap();
+        let reopened = start_profile(root, None, false, collector()).await.unwrap();
         assert_eq!(
             reopened.settings.telemetry_identity().unwrap().as_deref(),
             Some(identity.as_str())
@@ -1419,10 +1405,9 @@ mod tests {
             let temporary =
                 tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let root = temporary.path().join("profile");
-            let services =
-                start_profile(root.clone(), None, false, collector())
-                    .await
-                    .unwrap();
+            let services = start_profile(root.clone(), None, false, collector())
+                .await
+                .unwrap();
             let bootstrap = services.server.bootstrap();
             reqwest::Client::new()
                 .put(format!("{}/api/v1/config", bootstrap.base_url))

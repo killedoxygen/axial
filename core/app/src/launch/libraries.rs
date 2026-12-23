@@ -377,7 +377,10 @@ pub(super) fn check_files(directory: &ScopedDirectory, files: &[FileProof]) -> i
             )
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::WouldBlock {
-                    io::Error::new(io::ErrorKind::InvalidData, "game-file namespace is unstable")
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "game-file namespace is unstable",
+                    )
                 } else {
                     error
                 }
@@ -654,7 +657,12 @@ pub(super) mod tests {
         std::fs::rename(&source, &preserved).unwrap();
         std::fs::write(&source, b"abc").unwrap();
         let warm = copy(&fixture, &directory).unwrap();
-        let Fixture { _library, retention, source, temporary } = fixture;
+        let Fixture {
+            _library,
+            retention,
+            source,
+            temporary,
+        } = fixture;
         let prepared = Prepared {
             directory,
             sources: vec![source],
@@ -700,15 +708,28 @@ pub(super) mod tests {
         let directory = lib_directory(&fixture.retention).unwrap();
         let alias = fixture.temporary.path().join("game/lib/REQUIRED.JAR");
         std::fs::write(&alias, b"abc").unwrap();
-        let refused = matches!(copy(&fixture, &directory), Err(LaunchError::PreparationFailed));
+        let refused = matches!(
+            copy(&fixture, &directory),
+            Err(LaunchError::PreparationFailed)
+        );
         let listing = directory.entries(16).unwrap();
         let bytes = std::fs::read(alias).unwrap();
         let pending = fixture.retention.has_pending();
         drop(directory);
         drop(fixture);
         assert!(refused);
-        assert!(listing.entries().iter().any(|entry| entry.name() == "REQUIRED.JAR"));
-        assert!(!listing.entries().iter().any(|entry| entry.name() == "required.jar"));
+        assert!(
+            listing
+                .entries()
+                .iter()
+                .any(|entry| entry.name() == "REQUIRED.JAR")
+        );
+        assert!(
+            !listing
+                .entries()
+                .iter()
+                .any(|entry| entry.name() == "required.jar")
+        );
         assert_eq!(bytes, b"abc");
         assert!(!pending);
     }

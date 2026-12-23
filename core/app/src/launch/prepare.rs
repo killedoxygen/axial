@@ -148,14 +148,16 @@ impl PreparedSession {
         &self,
         workers: &axial_resource::PhysicalWorkParallelism,
     ) -> Result<(), PrepareError> {
-        self.composition.revalidate_admitted(workers).map_err(|error| {
-            tracing::warn!(
-                stage = "composition_revalidate",
-                cause = error.diagnostic_code(),
-                "Launch plan rejected."
-            );
-            LaunchError::PerformanceUnsettled
-        })
+        self.composition
+            .revalidate_admitted(workers)
+            .map_err(|error| {
+                tracing::warn!(
+                    stage = "composition_revalidate",
+                    cause = error.diagnostic_code(),
+                    "Launch plan rejected."
+                );
+                LaunchError::PerformanceUnsettled
+            })
     }
 
     /// Repeated by the process actor immediately before spawning, under the
@@ -253,9 +255,9 @@ impl std::fmt::Debug for PreparedSession {
 pub(super) mod tests {
     use super::*;
     use crate::{
+        composition::CompositionService,
         install::artifacts::{ActivatedFile, ActivatedVersion},
         instances::create::{CreateInstanceRequest, CreateTarget, InstanceService},
-        composition::CompositionService,
     };
     use sha1::{Digest, Sha1};
     use std::os::unix::fs::PermissionsExt;
@@ -322,16 +324,15 @@ pub(super) mod tests {
         PreparedSession,
         crate::library::ApplicationRootPin,
     ) {
-        let (root, prepared, application) =
-            fixture_with_plan(legacy, managed, async |request| {
-                super::super::plan::build_admitted(
-                    request,
-                    &axial_resource::process_physical_work(),
-                    &crate::tasks::CancellationToken::new(),
-                )
-                .await
-            })
-            .await;
+        let (root, prepared, application) = fixture_with_plan(legacy, managed, async |request| {
+            super::super::plan::build_admitted(
+                request,
+                &axial_resource::process_physical_work(),
+                &crate::tasks::CancellationToken::new(),
+            )
+            .await
+        })
+        .await;
         (root, prepared.unwrap(), application)
     }
 
@@ -396,12 +397,7 @@ pub(super) mod tests {
         if managed {
             crate::composition::duplicate::seed_managed(&instance).await;
         }
-        let compositions = CompositionService::new(
-            storage.clone(),
-            directories,
-            tasks,
-        )
-        .unwrap();
+        let compositions = CompositionService::new(storage.clone(), directories, tasks).unwrap();
         let composition = compositions.settled_for_launch(&instance).await.unwrap();
         let mut files = Vec::new();
         let object = hex::encode(Sha1::digest(b"step"));
@@ -585,17 +581,18 @@ pub(super) mod tests {
             idle.available_workers,
         );
         let cancellation = crate::tasks::CancellationToken::new();
-        let (_cancelled_root, cancelled, _application) = fixture_with_plan(false, false, async |request| {
-            let held = work.admit(saturated).await.unwrap();
-            let build = super::super::plan::build_admitted(request, &work, &cancellation);
-            tokio::pin!(build);
-            assert!(build.as_mut().now_or_never().is_none());
-            cancellation.cancel();
-            let result = build.await;
-            drop(held);
-            result
-        })
-        .await;
+        let (_cancelled_root, cancelled, _application) =
+            fixture_with_plan(false, false, async |request| {
+                let held = work.admit(saturated).await.unwrap();
+                let build = super::super::plan::build_admitted(request, &work, &cancellation);
+                tokio::pin!(build);
+                assert!(build.as_mut().now_or_never().is_none());
+                cancellation.cancel();
+                let result = build.await;
+                drop(held);
+                result
+            })
+            .await;
         let after_cancel = work.snapshot(PhysicalWorkClass::Foreground);
 
         let mut waited = None;
@@ -636,14 +633,19 @@ pub(super) mod tests {
         let mut captured = None;
         let (root, result, application) = fixture_with_plan(true, false, async |request| {
             let hash = hex::encode(Sha1::digest(b"step"));
-            let source = request.library_dir.join(format!("assets/objects/{}/{hash}", &hash[..2]));
+            let source = request
+                .library_dir
+                .join(format!("assets/objects/{}/{hash}", &hash[..2]));
             let preserved = request.library_dir.join("preserved-object");
             let target = request.game_assets.as_ref().unwrap().join("sound/step.ogg");
             std::fs::rename(&source, &preserved).unwrap();
             std::fs::write(&source, b"step").unwrap();
             let context_unchanged = request.version_guard.revalidate().is_ok()
                 && request.runtime.revalidate().is_ok()
-                && request.library_operation.validate_read_projection(&request.library_dir).is_ok();
+                && request
+                    .library_operation
+                    .validate_read_projection(&request.library_dir)
+                    .is_ok();
             captured = Some((source, preserved, target, context_unchanged));
             super::super::plan::build_admitted(
                 request,
@@ -654,11 +656,18 @@ pub(super) mod tests {
         })
         .await;
         let (source, preserved, target, context_unchanged) = captured.unwrap();
-        let bytes = [std::fs::read(source).unwrap(), std::fs::read(preserved).unwrap(), std::fs::read(target).unwrap()];
+        let bytes = [
+            std::fs::read(source).unwrap(),
+            std::fs::read(preserved).unwrap(),
+            std::fs::read(target).unwrap(),
+        ];
         let result = result.map(drop);
         drop(application);
         let diagnostic = root.keep();
-        eprintln!("plan admission diagnostic fixture: {}", diagnostic.display());
+        eprintln!(
+            "plan admission diagnostic fixture: {}",
+            diagnostic.display()
+        );
         assert!(context_unchanged);
         assert!(matches!(result, Err(LaunchError::PlanRejected)));
         assert!(bytes.iter().all(|bytes| bytes == b"step"));

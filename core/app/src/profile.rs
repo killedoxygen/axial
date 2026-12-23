@@ -1,17 +1,15 @@
 //! The application profile: path admission, its identity marker and
 //! the recovery obligations that refuse an update.
 use crate::{
+    composition::CompositionService,
     content::install::ContentMutations,
     install::queue::InstallQueue,
     instances::create::InstanceService,
     library::{ApplicationRootPin, LibraryLifecycle},
-    composition::CompositionService,
     public::APPLICATION_ID,
     resources::ResourceService,
 };
-use axial_fs::{
-    Directory, FileCreateOutcome, FileCreateResolution, LeafName, Outcome, Resolution,
-};
+use axial_fs::{Directory, FileCreateOutcome, FileCreateResolution, LeafName, Outcome, Resolution};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -24,7 +22,8 @@ use uuid::Uuid;
 pub const MARKER: &str = ".axial-profile";
 const MARKER_LIMIT: u64 = 4096;
 const INVALID: &str = "Use an absolute profile directory.";
-const UNKNOWN: &str = "The selected directory is not an Axial profile. Existing files have been preserved.";
+const UNKNOWN: &str =
+    "The selected directory is not an Axial profile. Existing files have been preserved.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

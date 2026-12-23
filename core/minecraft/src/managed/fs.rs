@@ -2610,9 +2610,9 @@ impl ManagedDir {
                     let size_matches = observed
                         .as_ref()
                         .map(|revision| revision.size() == guard.size);
-                    let rename_stable_metadata_matches = observed.as_ref().map(|revision| {
-                        guard.revision.has_same_rename_stable_metadata(revision)
-                    });
+                    let rename_stable_metadata_matches = observed
+                        .as_ref()
+                        .map(|revision| guard.revision.has_same_rename_stable_metadata(revision));
                     tracing::debug!(
                         stage = "file_revision_comparison",
                         io_error_kind = ?error.kind(),
@@ -5067,7 +5067,13 @@ impl ManagedLibraryOperation {
                     {
                         return Ok(None);
                     }
-                    guards.push((portable, NativeFile { guard, sha256: None }));
+                    guards.push((
+                        portable,
+                        NativeFile {
+                            guard,
+                            sha256: None,
+                        },
+                    ));
                 }
                 guards.push((
                     manifest_name,
@@ -8368,7 +8374,10 @@ mod library_lifecycle_tests {
         std::fs::write(&source, b"first payload").unwrap();
         let cached_refused = file.sample_sha1(32, true).is_err();
         let strict_refused = file.sample_sha1(32, false).is_err();
-        let bytes = [std::fs::read(source).unwrap(), std::fs::read(preserved).unwrap()];
+        let bytes = [
+            std::fs::read(source).unwrap(),
+            std::fs::read(preserved).unwrap(),
+        ];
         drop(file);
         drop(operation);
         drop(root);
@@ -8552,22 +8561,20 @@ mod library_lifecycle_tests {
         let root = ManagedLibraryRoot::open_for_test(temporary.path()).unwrap();
         let operation = root.try_acquire().unwrap();
         fault::arm_here(Fault::NativeFileUnacknowledged { index: 1 }, None);
-        let failure = match operation
-            .publish_native_directory(vec![
-                (
-                    PortableFileName::new_exact("first.bin").unwrap(),
-                    b"first native".to_vec(),
-                ),
-                (
-                    PortableFileName::new_exact("second.bin").unwrap(),
-                    b"second native".to_vec(),
-                ),
-                (
-                    PortableFileName::new_exact(".axial-native-manifest.json").unwrap(),
-                    b"{}".to_vec(),
-                ),
-            ])
-        {
+        let failure = match operation.publish_native_directory(vec![
+            (
+                PortableFileName::new_exact("first.bin").unwrap(),
+                b"first native".to_vec(),
+            ),
+            (
+                PortableFileName::new_exact("second.bin").unwrap(),
+                b"second native".to_vec(),
+            ),
+            (
+                PortableFileName::new_exact(".axial-native-manifest.json").unwrap(),
+                b"{}".to_vec(),
+            ),
+        ]) {
             Err(failure) => failure,
             Ok(_) => panic!("injected post-promotion failure was not observed"),
         };

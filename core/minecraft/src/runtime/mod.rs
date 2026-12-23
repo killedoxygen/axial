@@ -42,13 +42,15 @@ pub use layout::{
 };
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
-    JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId,
-    RuntimeInstallState, RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
-    RuntimeSourceFailure, RuntimeSourceFailureKind,
+    JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeInstallState,
+    RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource, RuntimeSourceFailure,
+    RuntimeSourceFailureKind,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;
-pub use probe::{JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java, probe_java_with_options};
+pub use probe::{
+    JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java, probe_java_with_options,
+};
 
 #[cfg(test)]
 use file_download::{

@@ -20,12 +20,12 @@ use super::manifest::{
 use super::model::{JavaRuntimeLookupError, RuntimeId, RuntimeSourceFailureKind};
 use crate::http::{self, FetchError};
 use crate::portable_path::PortableRelativePath;
-use serde::Deserialize;
-use sha1::Digest as _;
 use axial_resource::{
     PhysicalIoClass, PhysicalScratchPermit, PhysicalWorkOwner, PhysicalWorkRequest,
     process_physical_work,
 };
+use serde::Deserialize;
+use sha1::Digest as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::sync::Arc;
@@ -319,10 +319,7 @@ impl Capacity {
 
     /// Reserves `bytes` more retained state before it is allocated.
     fn charge(&mut self, bytes: u64) -> Result<(), JavaRuntimeLookupError> {
-        let needed = self
-            .used
-            .checked_add(bytes)
-            .ok_or_else(capacity_failure)?;
+        let needed = self.used.checked_add(bytes).ok_or_else(capacity_failure)?;
         if needed > self.reserved {
             let deficit = needed - self.reserved;
             let permit = self
@@ -372,7 +369,11 @@ struct Expansion {
 
 impl Expansion {
     /// Admits one archive header before any of its data is read.
-    fn scan(&mut self, archive_path: &str, size: u64) -> Result<Option<String>, JavaRuntimeLookupError> {
+    fn scan(
+        &mut self,
+        archive_path: &str,
+        size: u64,
+    ) -> Result<Option<String>, JavaRuntimeLookupError> {
         self.headers += 1;
         if self.headers > self.limits.archive_entries {
             return Err(policy("Temurin 8 archive has too many entries"));
@@ -386,7 +387,9 @@ impl Expansion {
         let (top, rest) = path.split_once('/').unwrap_or((path, ""));
         match &self.prefix {
             Some(prefix) if prefix != top => {
-                return Err(policy("Temurin 8 archive has more than one top-level directory"));
+                return Err(policy(
+                    "Temurin 8 archive has more than one top-level directory",
+                ));
             }
             Some(_) => {}
             None => self.prefix = Some(top.to_owned()),
@@ -442,7 +445,11 @@ impl Expansion {
         if self.entries.len() >= self.limits.entries {
             return Err(policy("Temurin 8 archive has too many entries"));
         }
-        let link = if matches!(entry, Entry::File { .. }) { self.link } else { 0 };
+        let link = if matches!(entry, Entry::File { .. }) {
+            self.link
+        } else {
+            0
+        };
         let bytes = (path.len() as u64)
             .checked_mul(3)
             .and_then(|bytes| bytes.checked_add((link as u64).checked_mul(2)?))
@@ -574,7 +581,10 @@ fn expand(
 
 /// The component manifest for the expanded tree and the receipt that carries
 /// its proven bytes and their reservation.
-fn receipt(link: &str, expansion: Expansion) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
+fn receipt(
+    link: &str,
+    expansion: Expansion,
+) -> Result<RuntimeSourceReceipt, JavaRuntimeLookupError> {
     let mut files = HashMap::with_capacity(expansion.entries.len());
     let mut archive = HashMap::new();
     for (path, entry) in expansion.entries {
@@ -752,7 +762,8 @@ mod tests {
         assert_eq!(settled.available_scratch_bytes, retained_before);
         assert_eq!(released, work.scratch_limit_bytes());
         assert!(
-            under_contention.expect("source-sized verification fits under retained-source contention"),
+            under_contention
+                .expect("source-sized verification fits under retained-source contention"),
             "small real source verifies with 8 MiB available"
         );
         let failure = refusal
@@ -884,7 +895,11 @@ mod tests {
         );
         assert_eq!(manifest.files[&prefixed("lib/link")].kind, "link");
         assert_eq!(
-            &**source.archive().unwrap().get(&prefixed("lib/rt.jar")).unwrap(),
+            &**source
+                .archive()
+                .unwrap()
+                .get(&prefixed("lib/rt.jar"))
+                .unwrap(),
             b"classes"
         );
         // The receipt's archive holds its reservation until the last holder drops it.
@@ -913,7 +928,13 @@ mod tests {
             &[("jre/lib", b"a"), ("jre/lib/rt.jar", b"b")],
             &[("jre/lib/rt.jar", b"a"), ("jre/lib", b"b")],
         ] {
-            let tar = tar_gz(&entries.iter().map(|(p, b)| (*p, *b, 0o644)).collect::<Vec<_>>(), None);
+            let tar = tar_gz(
+                &entries
+                    .iter()
+                    .map(|(p, b)| (*p, *b, 0o644))
+                    .collect::<Vec<_>>(),
+                None,
+            );
             assert_eq!(
                 expand_with(&tar, Format::TarGz, LIMITS, &work).err(),
                 Some(RuntimeSourceFailureKind::PolicyRejected),
@@ -928,7 +949,10 @@ mod tests {
         let explicit = zip(&[("jre/", b""), ("jre/lib/", b""), ("jre/lib/rt.jar", b"x")]);
         let expansion = expand_with(&explicit, Format::Zip, LIMITS, &work).unwrap();
         // `lib` and `lib/rt.jar`, below `jre.bundle` on macOS.
-        assert_eq!(expansion.entries.len(), if cfg!(target_os = "macos") { 3 } else { 2 });
+        assert_eq!(
+            expansion.entries.len(),
+            if cfg!(target_os = "macos") { 3 } else { 2 }
+        );
         drop(expansion);
         assert_eq!(available(&work), work.scratch_limit_bytes());
     }
@@ -949,7 +973,13 @@ mod tests {
             Some(RuntimeSourceFailureKind::PolicyRejected)
         );
         assert_eq!(
-            expand_with(&zip(&[("jre/lib/large", &large)]), Format::Zip, tight, &work).err(),
+            expand_with(
+                &zip(&[("jre/lib/large", &large)]),
+                Format::Zip,
+                tight,
+                &work
+            )
+            .err(),
             Some(RuntimeSourceFailureKind::PolicyRejected)
         );
         // Generated parents count as entries; skipped headers count as scanned.

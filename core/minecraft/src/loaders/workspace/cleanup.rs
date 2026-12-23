@@ -376,7 +376,8 @@ impl ProcessorWorkspace {
             .validate_exact_child_directories(&["processor-stage", "runtime"])
             .inspect_err(|error| report("layout", error))?;
         let limits = ManagedTreeLimits::processor_stage();
-        let stage = self.stage
+        let stage = self
+            .stage
             .validate_tree_usage_no_links(limits)
             .inspect_err(|error| report("stage_usage", error))?;
         let runtime = self
@@ -394,7 +395,10 @@ impl ProcessorWorkspace {
         {
             tracing::debug!(
                 stage = "aggregate_bound",
-                entries = stage.entries().saturating_add(runtime.entries()).saturating_add(2),
+                entries = stage
+                    .entries()
+                    .saturating_add(runtime.entries())
+                    .saturating_add(2),
                 bytes = stage.bytes().saturating_add(runtime.bytes()),
                 "Processor workspace sample refused"
             );

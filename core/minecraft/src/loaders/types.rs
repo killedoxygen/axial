@@ -9,8 +9,8 @@ use crate::known_good::{
 use crate::types::VersionSubjectKind;
 use crate::version_meta::MinecraftVersionMeta;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use thiserror::Error;
+use ts_rs::TS;
 
 pub type LoaderBuildId = String;
 
@@ -85,7 +85,9 @@ pub enum LoaderTerm {
     Dev,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, TS)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, TS,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LoaderTermSource {
     ExplicitVersionLabel,

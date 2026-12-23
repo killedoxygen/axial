@@ -139,12 +139,14 @@ pub(crate) fn target_admitted(report: &VersionScanReport, target: &str) -> bool 
             _ => break,
         }
     }
-    report.issues.iter().all(|issue| match (&issue.kind, &issue.version_id) {
-        (VersionScanIssueKind::VersionsDirectoryUnreadable, _) | (_, None) => false,
-        (_, Some(id)) => key(id).is_some_and(|issue| !chain.contains(&issue)),
-    })
+    report
+        .issues
+        .iter()
+        .all(|issue| match (&issue.kind, &issue.version_id) {
+            (VersionScanIssueKind::VersionsDirectoryUnreadable, _) | (_, None) => false,
+            (_, Some(id)) => key(id).is_some_and(|issue| !chain.contains(&issue)),
+        })
 }
-
 
 pub(super) async fn scan_installed(
     operation: &ManagedLibraryOperation,

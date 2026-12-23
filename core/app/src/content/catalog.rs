@@ -529,10 +529,7 @@ mod tests {
         let detail = service.detail(&id).await.unwrap();
         assert_eq!(detail.content.kind, ContentKind::Modpack);
         let version = &detail.versions[0];
-        assert_eq!(
-            (version.id.as_str(), version.files.len()),
-            ("7rxdscKW", 1)
-        );
+        assert_eq!((version.id.as_str(), version.files.len()), ("7rxdscKW", 1));
         assert_eq!(
             version.dependencies,
             [ContentDependency {
@@ -564,7 +561,9 @@ mod tests {
             ))
         ));
         let paths = server.finish().requests;
-        let paths = paths.iter().map(|request| request_url(request).path().to_owned());
+        let paths = paths
+            .iter()
+            .map(|request| request_url(request).path().to_owned());
         assert_eq!(
             paths.take(3).collect::<Vec<_>>(),
             [

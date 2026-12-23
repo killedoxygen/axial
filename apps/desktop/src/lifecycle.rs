@@ -317,7 +317,9 @@ impl DesktopLifecycle {
                     // Active work is cancelled first; its durable remainder
                     // is rechecked after quiescence.
                     if self.tasks.status().is_idle() {
-                        recovery.ensure_update_allowed().map_err(|_| RESET_BLOCKED)?;
+                        recovery
+                            .ensure_update_allowed()
+                            .map_err(|_| RESET_BLOCKED)?;
                     }
                 }
                 TerminalIntent::Update => recovery.ensure_update_allowed()?,
@@ -353,7 +355,9 @@ impl DesktopLifecycle {
         match intent {
             TerminalIntent::Update => recovery.ensure_update_allowed()?,
             // A refused reset leaves preserve-only Close available.
-            TerminalIntent::Reset => recovery.ensure_update_allowed().map_err(|_| RESET_BLOCKED)?,
+            TerminalIntent::Reset => recovery
+                .ensure_update_allowed()
+                .map_err(|_| RESET_BLOCKED)?,
             TerminalIntent::Close | TerminalIntent::Restart => {}
         }
         Ok(())

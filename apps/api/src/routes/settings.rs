@@ -1,9 +1,7 @@
 //! Settings, onboarding, interface preferences and feature flags.
 
+use super::error::{ApiResult, json_rejection};
 use axial_app::public::StatusResponse;
-use super::{
-    error::{ApiResult, json_rejection},
-};
 use axial_app::settings::{
     ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, InterfacePreferencesReceipt,
     InterfacePreferencesSnapshot, InterfacePreferencesUpdate, MAX_INTERFACE_PREFERENCES_BYTES,

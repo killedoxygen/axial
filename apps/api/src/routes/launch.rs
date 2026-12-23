@@ -2,6 +2,7 @@
 
 use super::error::{ApiError, ApiResult, Extracted};
 use axial_app::{
+    launch::reports::{LaunchProofView, LaunchReportsResponse, proof_view},
     launch::{
         coordinator::{LaunchCoordinator, LaunchError, LaunchIntentView, LaunchRequest},
         logs::LogEntry,
@@ -10,7 +11,6 @@ use axial_app::{
             SessionLogsResponse, SessionManager, SessionPhase, SessionSnapshot, SessionsResponse,
         },
     },
-    launch::reports::{LaunchProofView, LaunchReportsResponse, proof_view},
 };
 use axum::{
     Json, Router,
@@ -46,7 +46,10 @@ pub fn router(coordinator: LaunchCoordinator, sessions: SessionManager) -> Route
         })
 }
 
-async fn prepare(State(state): State<LaunchState>, Path(id): Path<String>) -> ApiResult<Option<u32>> {
+async fn prepare(
+    State(state): State<LaunchState>,
+    Path(id): Path<String>,
+) -> ApiResult<Option<u32>> {
     let id = id.parse().map_err(|_| LaunchError::InvalidRequest)?;
     Ok(Json(state.coordinator.warm(id).await))
 }

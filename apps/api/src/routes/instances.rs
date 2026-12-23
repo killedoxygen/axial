@@ -1,8 +1,6 @@
 use super::error::{ApiResult, Extracted};
 use axial_app::instances::{
-    create::{
-        CreateInstanceRequest, InstanceService, PendingInstancesResponse,
-    },
+    create::{CreateInstanceRequest, InstanceService, PendingInstancesResponse},
     delete::{DeleteIntent, DeletionResponse, DeletionSnapshot},
     duplicate::DuplicateRequest,
     from_pack::CreateFromModpackRequest,

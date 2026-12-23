@@ -331,8 +331,10 @@ impl ManagedRuntimeComponent {
     /// per node (up to 3 KiB with growth), four path copies and map overhead.
     /// Source proofs already have validated input and reserve only their walk.
     pub const VERIFICATION_SCRATCH_BYTES: u64 = super::install::verification_scratch_bytes(
-        MAX_RUNTIME_MANIFEST_BYTES, super::install::MAX_RUNTIME_TREE_ENTRIES,
-    ) + super::install::MAX_RUNTIME_TREE_ENTRIES as u64 * (24 << 10);
+        MAX_RUNTIME_MANIFEST_BYTES,
+        super::install::MAX_RUNTIME_TREE_ENTRIES,
+    ) + super::install::MAX_RUNTIME_TREE_ENTRIES as u64
+        * (24 << 10);
 
     /// A walk can reach every expected member before refusing one additional
     /// full directory listing. Include proof, marker and executable bindings.

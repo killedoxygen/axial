@@ -22,13 +22,12 @@ pub mod managed_path {
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
         FileAbsence, FileHashSample, FileObservation, ManagedContentCancelReceipt,
-        ManagedContentCheckpointError,
-        ManagedContentCommitReceipt, ManagedContentCompleteTransfers,
-        ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
-        ManagedContentManifestObservationFailure, ManagedContentMutationPlan,
-        ManagedContentObservationError, ManagedContentObservedState, ManagedContentPathMutation,
-        ManagedContentPathObservation, ManagedContentPathResult, ManagedContentPayloadId,
-        ManagedContentPayloadPlan, ManagedContentPlanError,
+        ManagedContentCheckpointError, ManagedContentCommitReceipt,
+        ManagedContentCompleteTransfers, ManagedContentEncodedManifest,
+        ManagedContentIssuedTransfer, ManagedContentManifestObservationFailure,
+        ManagedContentMutationPlan, ManagedContentObservationError, ManagedContentObservedState,
+        ManagedContentPathMutation, ManagedContentPathObservation, ManagedContentPathResult,
+        ManagedContentPayloadId, ManagedContentPayloadPlan, ManagedContentPlanError,
         ManagedContentPlanningObservationFailure, ManagedContentPlanningSession,
         ManagedContentPreparationError, ManagedContentPreparationOutcome,
         ManagedContentPreparedTransaction, ManagedContentReadyTransaction, ManagedContentRecovery,
@@ -114,13 +113,13 @@ pub use rules::default_environment;
 #[cfg(feature = "test-support")]
 pub use runtime::runtime_publication_lock_available_for_test;
 pub use runtime::{
-    JavaArchitecture, JavaProbeError, JavaRequirement, JavaRequirementRefusal, JavaProbeReceipt, JavaRuntimeInfo, JavaRuntimeLookupError,
-    JavaRuntimeResult, ManagedRuntimeCache, ManagedRuntimeCommitReceipt, ManagedRuntimeComponent,
-    ManagedRuntimeFailureReceipt, ManagedRuntimeLaunchReceipt, ManagedRuntimeMarkerState,
-    ManagedRuntimeQuarantineObligation, ManagedRuntimeQuarantineObservation,
-    ManagedRuntimeRebuildError, RuntimeEnsureEvent, RuntimeId, RuntimeInstallState,
-    RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource, RuntimeSourceFailure,
-    RuntimeSourceFailureKind, is_known_runtime_component, list_java_runtimes,
+    JavaArchitecture, JavaProbeError, JavaProbeReceipt, JavaRequirement, JavaRequirementRefusal,
+    JavaRuntimeInfo, JavaRuntimeLookupError, JavaRuntimeResult, ManagedRuntimeCache,
+    ManagedRuntimeCommitReceipt, ManagedRuntimeComponent, ManagedRuntimeFailureReceipt,
+    ManagedRuntimeLaunchReceipt, ManagedRuntimeMarkerState, ManagedRuntimeQuarantineObligation,
+    ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError, RuntimeEnsureEvent, RuntimeId,
+    RuntimeInstallState, RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
+    RuntimeSourceFailure, RuntimeSourceFailureKind, is_known_runtime_component, list_java_runtimes,
     parse_runtime_override, preferred_runtime_component, probe_java, runtime_requirement,
 };
 pub use types::{VersionEntry, VersionLoaderAttachment, VersionSubjectKind};

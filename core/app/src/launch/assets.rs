@@ -104,9 +104,8 @@ async fn prepare_resources(
                 path.rsplit_once('/').unwrap_or(("", path))
             }
             files.sort_unstable_by_key(|file| split(file.path.as_str()));
-            for group in files.chunk_by(|a, b| {
-                split(a.path.as_str()).0 == split(b.path.as_str()).0
-            }) {
+            for group in files.chunk_by(|a, b| split(a.path.as_str()).0 == split(b.path.as_str()).0)
+            {
                 let parent = split(group[0].path.as_str()).0;
                 let directory = prepare_parent(&retention, &mut directories, parent)?;
                 for chunk in group.chunks(libraries::FILE_CHECK_BATCH) {
@@ -216,7 +215,13 @@ mod tests {
 
         async fn release(self) -> PathBuf {
             libraries::settle(self.retention.clone()).await;
-            let Self { temporary, _library: library, pin, retention, installed } = self;
+            let Self {
+                temporary,
+                _library: library,
+                pin,
+                retention,
+                installed,
+            } = self;
             drop((installed, retention, pin, library));
             let diagnostic = temporary.keep();
             eprintln!("legacy asset diagnostic fixture: {}", diagnostic.display());
@@ -375,7 +380,10 @@ mod tests {
         let tree = fixture.path("game/resources");
         let diagnostic = fixture.release().await;
         assert_eq!(warm, Ok(Some(tree)));
-        assert!(proof.is_err(), "warm targets must not refresh installed evidence");
+        assert!(
+            proof.is_err(),
+            "warm targets must not refresh installed evidence"
+        );
         assert_eq!(refused, Err(LaunchError::InstallUnavailable));
         assert!(!target_recreated);
         assert_eq!(source_bytes, b"step");
@@ -419,7 +427,10 @@ mod tests {
             std::fs::write(&index, &original).unwrap();
             let refused = fixture.prepare().await;
             let recreated = target.exists();
-            let bytes = [std::fs::read(index).unwrap(), std::fs::read(preserved).unwrap()];
+            let bytes = [
+                std::fs::read(index).unwrap(),
+                std::fs::read(preserved).unwrap(),
+            ];
             let diagnostic = fixture.release().await;
             assert_eq!(refused, Err(LaunchError::InstallUnavailable));
             assert!(!recreated);

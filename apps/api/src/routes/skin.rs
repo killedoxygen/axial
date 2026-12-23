@@ -1,11 +1,11 @@
 //! HTTP adaptation only. Mount under the authenticated local transport boundary.
 
-use axial_app::public::StatusResponse;
 use super::{
     accounts::SelectionQuery,
     error::{ApiError, ApiResult, Extracted},
     media,
 };
+use axial_app::public::StatusResponse;
 use axial_app::{
     media::SKIN_PNG_MAX_BYTES,
     skins::{
@@ -275,7 +275,10 @@ async fn save_username(State(service): State<SkinState>, body: Body) -> ApiResul
     Ok(Json(record))
 }
 
-async fn remove(State(service): State<SkinState>, Path(key): Path<String>) -> ApiResult<StatusResponse> {
+async fn remove(
+    State(service): State<SkinState>,
+    Path(key): Path<String>,
+) -> ApiResult<StatusResponse> {
     match service.delete_saved(&key).await? {
         SavedSkinDeleteResult::Deleted(_) => Ok(Json(StatusResponse::new("deleted"))),
         SavedSkinDeleteResult::Missing => Err(ProfileMediaError::SavedSkinMissing.into()),

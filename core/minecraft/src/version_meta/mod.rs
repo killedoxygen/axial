@@ -7,9 +7,9 @@ use crate::types::VersionEntry;
 use crate::{ManifestEntry, manifest::VersionManifest};
 use parse::{ParsedVersionId, VersionShape, parse_version_id};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use std::cmp::Ordering;
 use tokenize::{TokenKind, tokenize_version_id};
+use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseReference {

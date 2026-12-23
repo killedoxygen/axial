@@ -5,8 +5,7 @@
 use super::{
     DesktopServices,
     fixture::{Api, Events},
-    start_in_profile,
-    start_profile_with_test_endpoints, transport,
+    start_in_profile, start_profile_with_test_endpoints, transport,
 };
 use axial_minecraft::download::InstallTestEndpoints;
 use axum::{
@@ -904,7 +903,11 @@ async fn real_recorded_composition_work_settles_at_startup_without_replay() {
                 ..Default::default()
             },
             target,
-            services.instances.creation_admission_for_tests().await.unwrap(),
+            services
+                .instances
+                .creation_admission_for_tests()
+                .await
+                .unwrap(),
         )
         .unwrap()
         .join()
@@ -931,13 +934,21 @@ async fn real_recorded_composition_work_settles_at_startup_without_replay() {
 
     let services = start_in_profile(profile.clone(), None).await.unwrap();
     let operation = services.compositions.operation(&command).unwrap().unwrap();
-    assert_eq!((operation.state.as_str(), operation.error), ("complete", None));
+    assert_eq!(
+        (operation.state.as_str(), operation.error),
+        ("complete", None)
+    );
     assert_eq!(services.compositions.pending_count().unwrap(), 0);
     assert!(!services.compositions.has_unsettled_effects());
     drop(services.instances.directories().admit(&created.id).unwrap());
-    assert_eq!(std::fs::read(mods.join("user.jar")).unwrap(), b"user canary");
+    assert_eq!(
+        std::fs::read(mods.join("user.jar")).unwrap(),
+        b"user canary"
+    );
     let api = Api::new(&services);
-    let listed = api.request(reqwest::Method::GET, "/api/v1/instances", None).await;
+    let listed = api
+        .request(reqwest::Method::GET, "/api/v1/instances", None)
+        .await;
     assert!(listed.to_string().contains(created.id.as_str()));
     services.server.shutdown().await.unwrap();
 }
@@ -1250,7 +1261,6 @@ async fn interrupted_launch_crash_helper() {
     std::process::exit(INTERRUPTED_CHILD_EXIT);
 }
 
-
 async fn assert_fixture_processes_gone(processes: &BTreeSet<u64>) {
     let gone = tokio::time::timeout(Duration::from_secs(5), tokio::process::Command::new("python3")
         .args(["-c", "import os, sys\nfor pid in sys.argv[1:]:\n    try: os.kill(int(pid), 0)\n    except ProcessLookupError: continue\n    raise SystemExit('fixture process remains alive: ' + pid)\n"])
@@ -1262,10 +1272,6 @@ async fn assert_fixture_processes_gone(processes: &BTreeSet<u64>) {
         String::from_utf8_lossy(&gone.stderr)
     );
 }
-
-
-
-
 
 fn settlement_evidence(
     storage: &axial_app::storage::MetadataStore,
@@ -4515,10 +4521,7 @@ async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
                 .iter()
                 .any(|line| line.text == "Fixture heap MiB 1024")
         );
-        assert_eq!(
-            reopened.reports.get(first).unwrap().unwrap(),
-            original
-        );
+        assert_eq!(reopened.reports.get(first).unwrap().unwrap(), original);
         reopened.server.shutdown().await.unwrap();
         assert!(reopened.server.is_shutdown_settled());
     })
@@ -4620,7 +4623,6 @@ async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
     Ok(())
 }
 
-
 fn diagnostic_runtime() -> (tokio::runtime::Runtime, tracing::dispatcher::DefaultGuard) {
     use tracing_subscriber::prelude::*;
 
@@ -4671,7 +4673,6 @@ fn runtime_with_diagnostics(
         .unwrap();
     (runtime, current_thread)
 }
-
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_refuses_held_materialization_then_installation_survives_reopen() {

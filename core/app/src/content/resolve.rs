@@ -3007,7 +3007,10 @@ mod tests {
     #[test]
     fn resolution_limits_admit_exact_and_reject_one_over() {
         for (kind, limit) in [
-            (ResolutionLimitKind::Selections, MAX_RESOLUTION_SELECTIONS as u64),
+            (
+                ResolutionLimitKind::Selections,
+                MAX_RESOLUTION_SELECTIONS as u64,
+            ),
             (ResolutionLimitKind::Queue, MAX_RESOLUTION_QUEUE as u64),
         ] {
             ensure_within_limit(kind, limit, limit).unwrap();
@@ -3223,9 +3226,10 @@ mod tests {
     fn installed_conflicts_follow_both_edge_directions_and_exact_versions() {
         let candidate = CanonicalId::for_project(ProviderId::Modrinth, "candidate");
         let release = |id: &str| version(id, ReleaseChannel::Release, vec![file("c.jar", None)]);
-        let conflicts = |update: &ContentVersion, own: &CanonicalId, installed: &[ManifestEntry]| {
-            version_conflicts_with_installed(update, own, installed)
-        };
+        let conflicts =
+            |update: &ContentVersion, own: &CanonicalId, installed: &[ManifestEntry]| {
+                version_conflicts_with_installed(update, own, installed)
+            };
 
         // The candidate declares another installed project incompatible.
         let mut update = release("v1");
@@ -3243,13 +3247,21 @@ mod tests {
             ("candidate", Some("candidate-v1"), true, false),
             ("", Some("candidate-v1"), true, false),
         ] {
-            let installed = installed_entry("installed", "installed-v1", vec![incompatible(project, pin)]);
+            let installed = installed_entry(
+                "installed",
+                "installed-v1",
+                vec![incompatible(project, pin)],
+            );
             let mut manifest = ContentManifest::default();
             manifest.try_upsert(installed.clone()).unwrap();
             let live = LiveManagedContent::from_entries(manifest.entries());
             for (id, blocked) in [("candidate-v1", blocked_v1), ("candidate-v2", blocked_v2)] {
                 let installed = std::slice::from_ref(&installed);
-                assert_eq!(conflicts(&release(id), &candidate, installed), blocked, "{project} {pin:?} {id}");
+                assert_eq!(
+                    conflicts(&release(id), &candidate, installed),
+                    blocked,
+                    "{project} {pin:?} {id}"
+                );
                 assert_eq!(
                     installed_entries_incompatible_with(&manifest, &candidate, id, &live).len(),
                     usize::from(blocked),
@@ -3269,7 +3281,10 @@ mod tests {
                     kind: DependencyKind::Required,
                 }],
             );
-            let installed = [installed_entry("candidate", "candidate-v1", Vec::new()), dependent];
+            let installed = [
+                installed_entry("candidate", "candidate-v1", Vec::new()),
+                dependent,
+            ];
             assert!(!conflicts(&release("candidate-v1"), &candidate, &installed));
             assert!(conflicts(&release("candidate-v2"), &candidate, &installed));
         }
@@ -3284,7 +3299,10 @@ mod tests {
         let conflicts = |live: &LiveManagedContent| {
             installed_entries_incompatible_with(&manifest, &candidate, "candidate-v1", live).len()
         };
-        assert_eq!(conflicts(&LiveManagedContent::from_entries(manifest.entries())), 1);
+        assert_eq!(
+            conflicts(&LiveManagedContent::from_entries(manifest.entries())),
+            1
+        );
         assert_eq!(conflicts(&LiveManagedContent::default()), 0);
     }
 
@@ -3400,8 +3418,14 @@ mod tests {
             (Mod, false, true),
             (Modpack, false, false),
         ] {
-            assert_eq!(require_installable_kind(kind, &target(false)).is_ok(), vanilla);
-            assert_eq!(require_installable_kind(kind, &target(true)).is_ok(), modded);
+            assert_eq!(
+                require_installable_kind(kind, &target(false)).is_ok(),
+                vanilla
+            );
+            assert_eq!(
+                require_installable_kind(kind, &target(true)).is_ok(),
+                modded
+            );
         }
     }
 

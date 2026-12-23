@@ -12,8 +12,8 @@ use super::{
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{
-    files::{PortableName, ScopedDirectory},
     composition::duplicate::{PreparedDuplicate, is_reserved_mod_entry},
+    files::{PortableName, ScopedDirectory},
     tasks::{CancellationToken, TaskHandle},
 };
 use serde::{Deserialize, Serialize};
@@ -246,8 +246,8 @@ pub(crate) fn choose_duplicate_name(
 mod tests {
     use super::*;
     use crate::{
-        instances::create::tests::{create, fixture, payload_path},
         composition::duplicate::seed_managed,
+        instances::create::tests::{create, fixture, payload_path},
         storage::rusqlite::params,
         testing::Fixture,
     };
@@ -409,12 +409,11 @@ mod tests {
                     .unwrap()
                     .verify_staged(copied.directory())
                     .unwrap();
-                let (authority, identity) =
-                    crate::composition::ManagedCompositionAuthority::bind(
-                        id.as_str(),
-                        copied.directory().capability().clone(),
-                    )
-                    .unwrap();
+                let (authority, identity) = crate::composition::ManagedCompositionAuthority::bind(
+                    id.as_str(),
+                    copied.directory().capability().clone(),
+                )
+                .unwrap();
                 let effects = authority
                     .bind_instance_effect_authority(&identity)
                     .await
@@ -563,7 +562,11 @@ mod tests {
             ("Pack", None, Ok("Pack copy 2")),
             ("Pack", Some(" \t "), Ok("Pack copy 2")),
             ("Other", None, Ok("Other copy")),
-            ("Pack", Some(" Pack copy "), Err(DuplicateNameError::Conflict)),
+            (
+                "Pack",
+                Some(" Pack copy "),
+                Err(DuplicateNameError::Conflict),
+            ),
             ("Pack", Some(" My copy \n"), Ok("My copy")),
             ("Pack", Some("pack"), Ok("pack")),
         ] {

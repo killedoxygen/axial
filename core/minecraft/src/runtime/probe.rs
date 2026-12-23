@@ -7,7 +7,6 @@ use super::model::JavaRuntimeInfo;
 use super::rosetta::{binary_requires_rosetta, is_rosetta_exec_error};
 use crate::process::{OwnedProcess, SpawnError};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::future::Future;
@@ -17,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use ts_rs::TS;
 
 const MAX_EXECUTABLE_BYTES: u64 = 64 << 20;
 const MAX_OUTPUT_BYTES: usize = 64 << 10;
@@ -172,7 +172,9 @@ impl JavaProbeReceipt {
         let applied = table.is_some_and(|table| flags_applied(&table, options));
         let mut remembered = self.applied.lock().unwrap();
         if remembered.len() < MAX_REMEMBERED_OPTION_SETS
-            && !remembered.iter().any(|(known, _)| known.as_slice() == options)
+            && !remembered
+                .iter()
+                .any(|(known, _)| known.as_slice() == options)
         {
             remembered.push((options.to_vec(), applied));
         }
@@ -213,7 +215,8 @@ fn flag_applied(table: &str, option: &str) -> bool {
             && match expected {
                 FlagValue::Bool(expected) => value == expected,
                 FlagValue::Exact(expected) => {
-                    value == expected || flag_size(expected).is_some_and(|size| value == size.to_string())
+                    value == expected
+                        || flag_size(expected).is_some_and(|size| value == size.to_string())
                 }
             }
     })
@@ -954,7 +957,10 @@ esac
         fs::create_dir(&tables).unwrap();
         for (name, table) in [
             ("g1", include_str!("flag_tables/hotspot25-g1.txt")),
-            ("refused", include_str!("flag_tables/hotspot25-jvmci-refused.txt")),
+            (
+                "refused",
+                include_str!("flag_tables/hotspot25-jvmci-refused.txt"),
+            ),
             ("openj9", include_str!("flag_tables/openj9-no-table.txt")),
         ] {
             fs::write(tables.join(name), table).unwrap();
@@ -979,12 +985,18 @@ esac
             .into();
         let pending = || std::future::pending::<()>();
         assert_eq!(receipt.applies_options(&g1, pending()).await, Ok(true));
-        assert_eq!(receipt.clone().applies_options(&g1, pending()).await, Ok(true));
+        assert_eq!(
+            receipt.clone().applies_options(&g1, pending()).await,
+            Ok(true)
+        );
         assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
         let jvmci: Vec<String> = ["-XX:+EnableJVMCI"].map(String::from).into();
         assert_eq!(receipt.applies_options(&jvmci, pending()).await, Ok(false));
         let ignored: Vec<String> = ["-XX:+UseShenandoahGC"].map(String::from).into();
-        assert_eq!(receipt.applies_options(&ignored, pending()).await, Ok(false));
+        assert_eq!(
+            receipt.applies_options(&ignored, pending()).await,
+            Ok(false)
+        );
         let other: Vec<String> = ["-Xss2m"].map(String::from).into();
         assert_eq!(receipt.applies_options(&other, pending()).await, Ok(false));
         fs::write(&java, "#!/bin/sh\nexit 0\n").unwrap();

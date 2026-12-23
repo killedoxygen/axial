@@ -1,8 +1,8 @@
 use crate::launch::JavaVersion;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use std::path::PathBuf;
 use thiserror::Error;
+use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JavaRuntimeInfo {
@@ -210,7 +210,10 @@ pub struct JavaRequirement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JavaRequirementRefusal {
     InvalidVersion,
-    IncompatibleVersion { required: u32, actual: u32 },
+    IncompatibleVersion {
+        required: u32,
+        actual: u32,
+    },
     OutdatedJava8,
     UnknownArchitecture,
     IncompatibleArchitecture {
@@ -277,7 +280,8 @@ impl JavaRequirement {
         architecture: super::probe::JavaArchitecture,
     ) -> Result<(), JavaRequirementRefusal> {
         use super::probe::JavaArchitecture;
-        if architecture == JavaArchitecture::Unknown || self.architecture == JavaArchitecture::Unknown
+        if architecture == JavaArchitecture::Unknown
+            || self.architecture == JavaArchitecture::Unknown
         {
             return Err(JavaRequirementRefusal::UnknownArchitecture);
         }

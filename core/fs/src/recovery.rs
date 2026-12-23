@@ -1603,12 +1603,17 @@ mod tests {
             ("component count", Box::new(set(HEADER_BYTES + 18, 33))),
             ("payload reserved", Box::new(set(HEADER_BYTES + 20, 1))),
             ("padding", Box::new(set(1_024, 1))),
-            ("zero generation", Box::new(|bytes: &mut Frame| bytes[36..44].fill(0))),
+            (
+                "zero generation",
+                Box::new(|bytes: &mut Frame| bytes[36..44].fill(0)),
+            ),
             ("short payload", Box::new(payload_len(-1))),
             ("long payload", Box::new(payload_len(1))),
             (
                 "excessive payload",
-                Box::new(|bytes: &mut Frame| bytes[44..48].copy_from_slice(&u32::MAX.to_le_bytes())),
+                Box::new(|bytes: &mut Frame| {
+                    bytes[44..48].copy_from_slice(&u32::MAX.to_le_bytes())
+                }),
             ),
             (
                 "excessive name",
@@ -2200,7 +2205,10 @@ mod tests {
         };
         for (durable, reconciled) in [
             (control_with(0, &intended), true),
-            (vec![0; usize::try_from(RECOVERY_CONTROL_BYTES).unwrap()], false),
+            (
+                vec![0; usize::try_from(RECOVERY_CONTROL_BYTES).unwrap()],
+                false,
+            ),
         ] {
             let mut journal = empty_journal();
             let registration = journal.reserve(&prepared).unwrap();

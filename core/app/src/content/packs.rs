@@ -21,13 +21,13 @@ use axial_minecraft::portable_path::{
     PortableFileName, PortableRelativePath, managed_content_name_is_reserved,
 };
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
+use ts_rs::TS;
 use url::{Host, Url};
 
 const INDEX_FILE: &str = "modrinth.index.json";

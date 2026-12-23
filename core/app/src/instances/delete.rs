@@ -1424,7 +1424,11 @@ mod tests {
 
     #[tokio::test]
     async fn setup_removal_commit_failure_restores_files_setup_and_selection() {
-        for intent in [None, Some(DeleteIntent::KeepFiles), Some(DeleteIntent::DeleteFiles)] {
+        for intent in [
+            None,
+            Some(DeleteIntent::KeepFiles),
+            Some(DeleteIntent::DeleteFiles),
+        ] {
             let (_root, service) = creation::fixture();
             let admitted = queued_setup(&service).await;
             let id = admitted.record().instance.id.clone();
@@ -1458,19 +1462,32 @@ mod tests {
                     task.join().await.unwrap().map(|_| ())
                 }
             };
-            assert!(matches!(result, Err(DeletionError::Storage(_))), "{intent:?}");
+            assert!(
+                matches!(result, Err(DeletionError::Storage(_))),
+                "{intent:?}"
+            );
             assert!(source.join("mods").is_dir());
             if intent.is_some() {
-                assert_eq!(std::fs::read(source.join("options.txt")).unwrap(), b"user data");
+                assert_eq!(
+                    std::fs::read(source.join("options.txt")).unwrap(),
+                    b"user data"
+                );
             }
-            assert!(!source.with_file_name(format!("deleted-{operation}")).exists());
+            assert!(
+                !source
+                    .with_file_name(format!("deleted-{operation}"))
+                    .exists()
+            );
             service
                 .directories
                 .admit_for_setup_settlement(&id)
                 .unwrap()
                 .validate_current()
                 .unwrap();
-            assert_eq!(service.registry().last_instance_id().unwrap(), Some(id.clone()));
+            assert_eq!(
+                service.registry().last_instance_id().unwrap(),
+                Some(id.clone())
+            );
             assert!(super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
             if intent == Some(DeleteIntent::KeepFiles) {
                 assert!(matches!(
@@ -1564,7 +1581,8 @@ mod tests {
                 }
                 let displaced = source.with_file_name("moved-by-user");
                 std::fs::rename(&parked, &displaced).unwrap();
-                let occupant = occupant.map(|name| if name == "source" { &source } else { &parked });
+                let occupant =
+                    occupant.map(|name| if name == "source" { &source } else { &parked });
                 if let Some(occupant) = occupant {
                     std::fs::create_dir(occupant).unwrap();
                     std::fs::write(occupant.join("canary"), b"foreign payload").unwrap();
@@ -1591,7 +1609,10 @@ mod tests {
                     assert_eq!(path.exists(), occupant == Some(path));
                 }
                 if let Some(occupant) = occupant {
-                    assert_eq!(std::fs::read(occupant.join("canary")).unwrap(), b"foreign payload");
+                    assert_eq!(
+                        std::fs::read(occupant.join("canary")).unwrap(),
+                        b"foreign payload"
+                    );
                 }
                 assert_eq!(
                     std::fs::read(displaced.join("options.txt")).unwrap(),

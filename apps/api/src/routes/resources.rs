@@ -1,10 +1,10 @@
 //! Resource selectors are resolved only through registered instance authority.
 
-use axial_app::public::StatusResponse;
 use super::{
     error::{ApiError, ApiResult, Extracted},
     media,
 };
+use axial_app::public::StatusResponse;
 use axial_app::{
     instances::model::InstanceId,
     resources::{

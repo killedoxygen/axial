@@ -3,6 +3,7 @@
 
 use axial_app::{
     accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
+    composition::CompositionError,
     content::install::MutationError,
     content::packs::PackError,
     install::queue::InstallError,
@@ -10,9 +11,6 @@ use axial_app::{
     launch::coordinator::{LaunchError, LaunchErrorResponse},
     media::MediaError,
     music::MusicError,
-    composition::{
-        CompositionError,
-    },
     public::{ErrorResponse, Retry},
     resources::{ResourceError, folders::FolderError, mods::ModImportError},
     settings::SettingsError,
@@ -486,7 +484,10 @@ mod tests {
         for (error, status) in [
             (body(InstanceError::Busy).await, StatusCode::CONFLICT),
             (body(InstallError::Busy).await, StatusCode::CONFLICT),
-            (body(InstallError::AtCapacity).await, StatusCode::TOO_MANY_REQUESTS),
+            (
+                body(InstallError::AtCapacity).await,
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
         ] {
             assert_eq!(error.0, status);
             assert_eq!(error.1["retry"], "busy", "{}", error.1);
@@ -494,12 +495,27 @@ mod tests {
         // Genuine conflicts and unavailability with the same status classes
         // keep their own copy and carry no retry.
         for (error, status) in [
-            (body(InstanceError::SettlementRequired).await, StatusCode::CONFLICT),
+            (
+                body(InstanceError::SettlementRequired).await,
+                StatusCode::CONFLICT,
+            ),
             (body(InstallError::NotReady).await, StatusCode::CONFLICT),
-            (body(InstallError::StorageFull).await, StatusCode::INSUFFICIENT_STORAGE),
-            (body(MutationError::StorageFull).await, StatusCode::INSUFFICIENT_STORAGE),
-            (body(InstanceError::SetupUnavailable).await, StatusCode::SERVICE_UNAVAILABLE),
-            (body(SettingsError::Unavailable).await, StatusCode::SERVICE_UNAVAILABLE),
+            (
+                body(InstallError::StorageFull).await,
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                body(MutationError::StorageFull).await,
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                body(InstanceError::SetupUnavailable).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                body(SettingsError::Unavailable).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
         ] {
             assert_eq!(error.0, status);
             let object = error.1.as_object().unwrap();
@@ -520,7 +536,10 @@ mod tests {
                 r#"{"error":"Settings are temporarily unavailable."}"#,
             ),
         ] {
-            assert_eq!(error, serde_json::from_str::<serde_json::Value>(serialized).unwrap());
+            assert_eq!(
+                error,
+                serde_json::from_str::<serde_json::Value>(serialized).unwrap()
+            );
         }
     }
 }

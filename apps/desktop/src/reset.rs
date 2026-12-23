@@ -41,7 +41,10 @@ impl NativeReset {
         })
         .await;
         let mut reset = PendingRootReset::new(session, profile::marker_name());
-        retry_until_settled("Development reset", || std::future::ready(reset.try_clear())).await;
+        retry_until_settled("Development reset", || {
+            std::future::ready(reset.try_clear())
+        })
+        .await;
         tracing::info!("Development profile reset completed");
         true
     }

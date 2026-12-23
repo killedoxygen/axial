@@ -31,7 +31,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         services.telemetry.report_startup_failure();
     }
     // Even a listener or signal error must settle owned application effects.
-    services.server.shutdown_until_settled().await.map_err(std::io::Error::other)?;
+    services
+        .server
+        .shutdown_until_settled()
+        .await
+        .map_err(std::io::Error::other)?;
     outcome?;
     Ok(())
 }

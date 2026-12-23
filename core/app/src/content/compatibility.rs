@@ -400,7 +400,14 @@ mod tests {
 
     #[test]
     fn packs_and_shader_tags_never_choose_or_veto_a_loader() {
-        let pack = || item("faithful", ContentKind::ResourcePack, &["minecraft"], &["1.21.6"]);
+        let pack = || {
+            item(
+                "faithful",
+                ContentKind::ResourcePack,
+                &["minecraft"],
+                &["1.21.6"],
+            )
+        };
         let shader = item(
             "complementary",
             ContentKind::ShaderPack,

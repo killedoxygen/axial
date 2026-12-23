@@ -636,7 +636,12 @@ mod tests {
             (Fabric, "0.8.13+mc1.21.1", "0.8.x", Some(true)),
             (Fabric, "0.7.4+mc1.21", "=0.8.13+mc1.21.1", Some(false)),
             (Fabric, "0.8.13+mc1.21.1", "0.8.13+mc1.21.1", Some(true)),
-            (Fabric, "1.0.0-beta.5+mc1.21.1", "1.0.0-beta.5+mc1.21.1", Some(true)),
+            (
+                Fabric,
+                "1.0.0-beta.5+mc1.21.1",
+                "1.0.0-beta.5+mc1.21.1",
+                Some(true),
+            ),
             (Fabric, "1.0.0-beta.4", ">=1.0.0-beta.5", Some(false)),
             (Fabric, "1.21.1", "*", Some(true)),
             (Fabric, "24w14a", ">=1.21", None),

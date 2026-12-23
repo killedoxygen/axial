@@ -3,12 +3,12 @@ use crate::{
     accounts::{
         credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
     },
+    composition::CompositionService,
     launch::{
         coordinator::{LaunchCoordinator, LaunchError},
         session::SessionManager,
     },
     network::{ClientConfig, ProviderClient},
-    composition::CompositionService,
     runtime::discovery::RuntimeDiscovery,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
 };
@@ -86,12 +86,8 @@ fn compose_fixture(
         Arc::new(CredentialStore::isolated_for_tests()),
         tasks.clone(),
     ));
-    let compositions = CompositionService::new(
-        storage.clone(),
-        directories.clone(),
-        tasks.clone(),
-    )
-    .unwrap();
+    let compositions =
+        CompositionService::new(storage.clone(), directories.clone(), tasks.clone()).unwrap();
     let root_pin = library.admit_application_root().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
@@ -3755,7 +3751,10 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
     let versions = service.installed().await.unwrap();
     select_unowned_microsoft_account(&accounts);
     let account_block = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(account_block.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+    assert_eq!(
+        account_block.launch_action.primary_action,
+        LaunchPrimaryAction::Blocked
+    );
     assert!(account_block.status_detail.contains("account"));
     accounts
         .create_offline_with_preconditions(
@@ -3770,12 +3769,18 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
     let busy = service.launch.preflight(instance.id.clone()).await;
     assert_eq!(busy.error.unwrap().code, LaunchError::InstanceBusy);
     let blocked = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+    assert_eq!(
+        blocked.launch_action.primary_action,
+        LaunchPrimaryAction::Blocked
+    );
     assert_eq!(blocked.launch_action.label, "Unavailable");
     assert!(blocked.needs_install.is_empty());
     drop(publication);
     let runtime_block = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(runtime_block.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+    assert_eq!(
+        runtime_block.launch_action.primary_action,
+        LaunchPrimaryAction::Blocked
+    );
     assert_eq!(
         runtime_block.status_detail,
         "The selected Java executable is missing."
@@ -3797,7 +3802,10 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
         LaunchError::InstallUnavailable
     );
     let drifted = service.enrich(instance, &scanned).await;
-    assert_eq!(drifted.launch_action.primary_action, LaunchPrimaryAction::Install);
+    assert_eq!(
+        drifted.launch_action.primary_action,
+        LaunchPrimaryAction::Install
+    );
     assert_eq!(drifted.launch_action.label, "Install");
     assert_eq!(drifted.needs_install, "1.21.4");
     assert!(!drifted.launchable);
@@ -3927,7 +3935,10 @@ async fn absent_or_unready_catalog_does_not_turn_launch_blocks_into_install_perm
     );
     for catalog in unready_catalogs(&versions) {
         let blocked = service.enrich(instance.clone(), &catalog).await;
-        assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+        assert_eq!(
+            blocked.launch_action.primary_action,
+            LaunchPrimaryAction::Blocked
+        );
         assert_eq!(blocked.launch_action.label, "Unavailable");
         assert!(blocked.status_detail.contains("account"));
         assert!(blocked.needs_install.is_empty());
@@ -3948,7 +3959,10 @@ async fn absent_or_unready_catalog_does_not_turn_launch_blocks_into_install_perm
     assert_eq!(busy.error.unwrap().code, LaunchError::InstanceBusy);
     for catalog in unready_catalogs(&versions) {
         let blocked = service.enrich(instance.clone(), &catalog).await;
-        assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+        assert_eq!(
+            blocked.launch_action.primary_action,
+            LaunchPrimaryAction::Blocked
+        );
         assert_eq!(blocked.launch_action.label, "Unavailable");
         assert_eq!(blocked.status_detail, LaunchError::InstanceBusy.to_string());
         assert!(blocked.needs_install.is_empty());
@@ -3962,7 +3976,10 @@ async fn absent_or_unready_catalog_does_not_turn_launch_blocks_into_install_perm
     );
     for catalog in unready_catalogs(&versions) {
         let blocked = service.enrich(instance.clone(), &catalog).await;
-        assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+        assert_eq!(
+            blocked.launch_action.primary_action,
+            LaunchPrimaryAction::Blocked
+        );
         assert_eq!(
             blocked.status_detail,
             "The selected Java executable is missing."
@@ -4005,7 +4022,10 @@ async fn guarded_missing_install_evidence_offers_install_without_a_selected_acco
         );
         for catalog in std::iter::once(versions.clone()).chain(unready_catalogs(&versions)) {
             let missing = service.enrich(instance.clone(), &catalog).await;
-            assert_eq!(missing.launch_action.primary_action, LaunchPrimaryAction::Install);
+            assert_eq!(
+                missing.launch_action.primary_action,
+                LaunchPrimaryAction::Install
+            );
             assert_eq!(missing.launch_action.label, "Install");
             assert_eq!(missing.needs_install, instance.version_id);
             assert!(!missing.launchable);
@@ -4045,7 +4065,10 @@ async fn unavailable_install_metadata_does_not_offer_reinstall() {
     );
     for catalog in std::iter::once(versions.clone()).chain(unready_catalogs(&versions)) {
         let blocked = service.enrich(instance.clone(), &catalog).await;
-        assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+        assert_eq!(
+            blocked.launch_action.primary_action,
+            LaunchPrimaryAction::Blocked
+        );
         assert_eq!(blocked.launch_action.label, "Unavailable");
         assert!(blocked.needs_install.is_empty());
     }
@@ -4065,7 +4088,10 @@ async fn assert_setup_unreadable(
         assert!(!blocked.launchable);
         assert!(!blocked.launch_action.launchable);
         assert_eq!(blocked.launch_action.state_id, "blocked");
-        assert_eq!(blocked.launch_action.primary_action, LaunchPrimaryAction::Blocked);
+        assert_eq!(
+            blocked.launch_action.primary_action,
+            LaunchPrimaryAction::Blocked
+        );
         assert_eq!(blocked.launch_action.label, "Unavailable");
         assert!(blocked.needs_install.is_empty());
         assert_eq!(
@@ -4215,7 +4241,10 @@ async fn resumed_setup_response_is_ready_after_accepted_admission_releases() {
         "{}",
         response.instance.status_detail
     );
-    assert_eq!(response.instance.launch_action.primary_action, LaunchPrimaryAction::Launch);
+    assert_eq!(
+        response.instance.launch_action.primary_action,
+        LaunchPrimaryAction::Launch
+    );
 }
 
 #[tokio::test]
@@ -4714,7 +4743,10 @@ async fn unavailable_setup_metadata_blocks_an_otherwise_launchable_instance() {
     use_probe_java(root.path(), &service, "");
     let ready = service.enrich(instance.clone(), &versions).await;
     assert!(ready.launchable, "{}", ready.status_detail);
-    assert_eq!(ready.launch_action.primary_action, LaunchPrimaryAction::Launch);
+    assert_eq!(
+        ready.launch_action.primary_action,
+        LaunchPrimaryAction::Launch
+    );
     service
         .instances
         .registry()
@@ -4793,9 +4825,15 @@ async fn grouped_readiness_preserves_row_results_order_and_waiter_scope() {
         input.iter().map(|row| &row.id).collect::<Vec<_>>()
     );
     assert!(rows[0].launchable && rows[3].launchable);
-    assert_eq!(rows[1].launch_action.primary_action, LaunchPrimaryAction::Install);
+    assert_eq!(
+        rows[1].launch_action.primary_action,
+        LaunchPrimaryAction::Install
+    );
     assert_eq!(rows[1].needs_install, "1.20.1");
-    assert_eq!(rows[2].launch_action.primary_action, LaunchPrimaryAction::Blocked);
+    assert_eq!(
+        rows[2].launch_action.primary_action,
+        LaunchPrimaryAction::Blocked
+    );
     assert_eq!(
         rows[2].status_detail,
         "The selected Java executable is missing."
@@ -4927,7 +4965,10 @@ async fn grouped_readiness_scans_empty_and_busy_lists_without_erasing_rows() {
     assert_eq!(rows[0].instance.id, instance.id);
     assert_eq!(rows[0].version_display.minecraft_label, "1.21.4");
     assert!(!rows[0].launchable);
-    assert_eq!(rows[0].launch_action.primary_action, LaunchPrimaryAction::Blocked);
+    assert_eq!(
+        rows[0].launch_action.primary_action,
+        LaunchPrimaryAction::Blocked
+    );
     assert!(rows[0].needs_install.is_empty());
     assert!(unavailable.unwrap().is_empty());
 }
@@ -5672,8 +5713,18 @@ fn check_grouped_target_change(change: TargetChange) {
                 },
             )
             .unwrap();
-        let first = service.instances.registry().get_live(&first.id).unwrap().instance;
-        let second = service.instances.registry().get_live(&second.id).unwrap().instance;
+        let first = service
+            .instances
+            .registry()
+            .get_live(&first.id)
+            .unwrap()
+            .instance;
+        let second = service
+            .instances
+            .registry()
+            .get_live(&second.id)
+            .unwrap()
+            .instance;
         let input = vec![first.clone(), second.clone()];
         let record = service.instances.registry().get_live(&first.id).unwrap();
         let original = root.path().join("instances").join(&record.directory_name);
@@ -6144,5 +6195,8 @@ async fn first_instance_still_queues_uninstalled_runtime() {
     assert!(queue.active.is_none());
     assert_eq!(queue.items.len(), 1);
     assert_eq!(queue.items[0].install_item.version_id, "1.21.4");
-    assert_eq!(created.instance.launch_action.primary_action, LaunchPrimaryAction::Install);
+    assert_eq!(
+        created.instance.launch_action.primary_action,
+        LaunchPrimaryAction::Install
+    );
 }

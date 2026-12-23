@@ -20,9 +20,9 @@ use crate::public::Tone;
 use crate::tasks::CancellationToken;
 use axial_minecraft::loaders::{build_id_for, installed_version_id_for};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use sha2::{Digest, Sha256, Sha512};
 use std::sync::Arc;
+use ts_rs::TS;
 
 /// The reserved launcher name of a file-imported pack archive kept in the
 /// instance until its setup settles. Pack destinations can never use it.
@@ -750,7 +750,9 @@ mod tests {
     }
 
     /// A transfer client admitting only the scripted loopback `member.zip`.
-    fn member_client(server: &crate::testing::Server) -> (reqwest::Url, axial_minecraft::download::TransferClient) {
+    fn member_client(
+        server: &crate::testing::Server,
+    ) -> (reqwest::Url, axial_minecraft::download::TransferClient) {
         use axial_minecraft::download::{TransferClient, TransferClientConfig, TransferOrigin};
         use std::time::Duration;
         let url = reqwest::Url::parse(&server.url("/member.zip")).unwrap();

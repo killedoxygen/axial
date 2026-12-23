@@ -80,7 +80,6 @@ pub(super) fn comparison_baseline_snapshot(
     })
 }
 
-
 pub(super) fn comparison_baseline_mode_rank(
     current: &LaunchProofRecord,
     candidate: &LaunchProofRecord,

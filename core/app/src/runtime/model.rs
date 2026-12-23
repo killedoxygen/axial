@@ -1,13 +1,14 @@
 //! Runtime wire compatibility and explicit selection policy.
 
 pub use axial_minecraft::{
-    JavaArchitecture, JavaProbeError, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo, JavaRuntimeResult, JavaVersion,
-    ManagedRuntimeCache, ManagedRuntimeLaunchReceipt, RuntimeEnsureEvent, RuntimeId,
-    RuntimeInstallState, RuntimeOverride, RuntimeRecord, RuntimeRequirement, RuntimeSource,
+    JavaArchitecture, JavaProbeError, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
+    JavaRuntimeResult, JavaVersion, ManagedRuntimeCache, ManagedRuntimeLaunchReceipt,
+    RuntimeEnsureEvent, RuntimeId, RuntimeInstallState, RuntimeOverride, RuntimeRecord,
+    RuntimeRequirement, RuntimeSource,
 };
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use thiserror::Error;
+use ts_rs::TS;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct JavaRuntimesResponse {
@@ -132,9 +133,7 @@ mod tests {
             request(&info(8, 311), JavaArchitecture::Aarch64),
             Err(JavaDiscoveryError::OutdatedJava8)
         );
-        assert!(
-            request(&info(8, 312), JavaArchitecture::Aarch64).is_ok()
-        );
+        assert!(request(&info(8, 312), JavaArchitecture::Aarch64).is_ok());
         assert!(matches!(
             request(&info(17, 10), JavaArchitecture::Aarch64),
             Err(JavaDiscoveryError::IncompatibleVersion { .. })

@@ -993,7 +993,9 @@ mod tests {
             ("embedded", None, Some(""), Some(label)),
         ]
         .into_iter()
-        .chain(["", " ", "bad\nlabel", long.as_str()].map(|bad| ("embedded", None, None, Some(bad))))
+        .chain(
+            ["", " ", "bad\nlabel", long.as_str()].map(|bad| ("embedded", None, None, Some(bad))),
+        )
         .chain(["", "bad\nlabel", long.as_str()].map(|bad| ("required", None, None, Some(bad))));
         for (kind, project, version, file) in refused {
             let raw = json!({"project_id":project,"version_id":version,

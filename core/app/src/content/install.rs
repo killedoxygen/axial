@@ -3432,7 +3432,10 @@ pub(crate) mod tests {
         responses: Vec<String>,
     ) -> (ContentService, tokio::task::JoinHandle<()>) {
         let server = crate::testing::Server::start(
-            responses.into_iter().map(crate::testing::Reply::ok).collect(),
+            responses
+                .into_iter()
+                .map(crate::testing::Reply::ok)
+                .collect(),
         );
         let service = ContentService::with_base_url(
             ProviderClient::new(ClientConfig::default()).unwrap(),
@@ -4461,7 +4464,11 @@ pub(crate) mod tests {
             .chain([accepted.clone()])
             .collect();
         let server = crate::testing::Server::start(
-            payloads.iter().cloned().map(crate::testing::Reply::ok).collect(),
+            payloads
+                .iter()
+                .cloned()
+                .map(crate::testing::Reply::ok)
+                .collect(),
         );
         let url = reqwest::Url::parse(&server.url("/extra.jar")).unwrap();
         let client = axial_minecraft::download::TransferClient::build(
@@ -5787,7 +5794,10 @@ pub(crate) mod tests {
                 &[ORIGINAL, REPLACEMENT]
             };
             let server = crate::testing::Server::start(
-                payloads.iter().map(|bytes| crate::testing::Reply::ok(*bytes)).collect(),
+                payloads
+                    .iter()
+                    .map(|bytes| crate::testing::Reply::ok(*bytes))
+                    .collect(),
             );
             let url = reqwest::Url::parse(&server.url("/replacement.zip")).unwrap();
             let client = TransferClient::build(
@@ -5968,7 +5978,12 @@ pub(crate) mod tests {
             .join()
             .await;
             let served = server.finish();
-            assert!(served.requests.iter().all(|request| request.path() == "/replacement.zip"));
+            assert!(
+                served
+                    .requests
+                    .iter()
+                    .all(|request| request.path() == "/replacement.zip")
+            );
             if let Some(observer) = observer {
                 observer.join().unwrap();
             }

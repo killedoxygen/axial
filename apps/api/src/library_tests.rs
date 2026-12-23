@@ -1181,7 +1181,10 @@ async fn interrupted_content_exit(boundary: ContentExit) {
             "historical Content must permit preserve-only exit"
         );
         assert!(settled && http_closed);
-        assert!(update_refused, "quiescent update must retain durable Content");
+        assert!(
+            update_refused,
+            "quiescent update must retain durable Content"
+        );
         assert!(
             before_fence.2 && after_fence.2,
             "update must retain the Content fence"

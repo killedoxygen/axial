@@ -39,8 +39,8 @@ use axial_app::{
     },
     runtime::model::JavaRuntimesResponse,
     settings::{
-        ConfigPatch, ConfigView, FlagsResponse, InterfacePreferencesReceipt, InterfacePreferencesSnapshot,
-        InterfacePreferencesUpdate,
+        ConfigPatch, ConfigView, FlagsResponse, InterfacePreferencesReceipt,
+        InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
     },
     skins::{
         library::SkinNormalizeResponse,

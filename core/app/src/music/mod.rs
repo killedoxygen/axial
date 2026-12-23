@@ -12,13 +12,13 @@ use axial_minecraft::download::{
     transfer_cancellation_channel,
 };
 use serde::Serialize;
-use ts_rs::TS;
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::watch;
+use ts_rs::TS;
 
 pub const MUSIC_MAX_BYTES: u64 = 32 * 1024 * 1024;
 pub const MUSIC_FILES: [&str; 2] = ["vapor-halo.mp3", "sublunar-hum.mp3"];

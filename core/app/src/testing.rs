@@ -147,7 +147,12 @@ impl Builder {
             library.clone(),
             Exclusions::new(),
         );
-        (library, storage, directories, TaskOwner::new(self.tasks).unwrap())
+        (
+            library,
+            storage,
+            directories,
+            TaskOwner::new(self.tasks).unwrap(),
+        )
     }
 }
 
@@ -298,7 +303,10 @@ fn accept(listener: &TcpListener) -> TcpStream {
                 return stream;
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "scripted request was not received");
+                assert!(
+                    Instant::now() < deadline,
+                    "scripted request was not received"
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => panic!("scripted accept failed: {error}"),
