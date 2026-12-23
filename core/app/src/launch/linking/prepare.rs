@@ -157,7 +157,9 @@ pub(in crate::launch) fn folder(library: &Path) -> PathBuf {
 impl Preparation {
     /// Links this launch unless that already happened.
     pub(in crate::launch) async fn run(self) -> io::Result<()> {
-        let Some(launch) = Launch::of(&self.command, self.mods.as_ref()) else {
+        let Some(launch) = Launch::of(&self.command, self.mods.as_ref())
+            .inspect_err(|error| tracing::info!(%error, "This launch cannot be linked"))?
+        else {
             return Ok(());
         };
         let this = Arc::new((self, launch));
