@@ -28,6 +28,9 @@ final class Watch {
         new Hook("sun/nio/fs/WindowsNativeDispatcher", false, TEXT, Set.of(), Set.of("CreateFile", "GetFileAttributes", "GetFileAttributesEx"), Set.of()),
         new Hook("sun/nio/fs/WindowsFileSystemProvider", false, PATH, Set.of(), Set.of(), Set.of("newDirectoryStream")));
 
+    /** Calls to the system that open a file, and who reads their second argument. */
+    private static final Map<String, String> OPENS = Map.of("open", "open", "CreateFile", "create");
+
     static void write(Path home, Path output) throws IOException {
         Path runtime = home.resolve("lib/rt.jar");
         boolean old = Files.isRegularFile(runtime);
@@ -83,9 +86,9 @@ final class Watch {
                         visitVarInsn(ALOAD, hook.own || (access & ACC_STATIC) != 0 ? 0 : 1);
                         if (hook.own) visitFieldInsn(GETFIELD, hook.owner, "path", TEXT);
                         // Only the call to the system says what the file is opened for.
-                        boolean flags = name.equals("open") && (access & ACC_STATIC) != 0;
-                        if (flags) visitVarInsn(ILOAD, 1);
-                        visitMethodInsn(INVOKESTATIC, LOOKUPS, flags ? "open" : report, flags ? "(Ljava/lang/Object;I)V" : "(Ljava/lang/Object;)V", false);
+                        String open = (access & ACC_STATIC) != 0 ? OPENS.get(name) : null;
+                        if (open != null) visitVarInsn(ILOAD, 1);
+                        visitMethodInsn(INVOKESTATIC, LOOKUPS, open != null ? open : report, open != null ? "(Ljava/lang/Object;I)V" : "(Ljava/lang/Object;)V", false);
                     }
                 };
             }
