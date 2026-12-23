@@ -139,7 +139,7 @@ impl Build {
         let game = instance.minecraft_version.as_str();
         let backend = backend(instance, version)?;
         let java = u32::try_from(version.java_for(game).major_version).map_err(|_| refused())?;
-        if !(8..=25).contains(&java) || (mods.is_none() && backend != Backend::Vanilla) {
+        if !(8..=25).contains(&java) {
             return Err(refused());
         }
         let installed_paths: BTreeSet<_> = installed.library_paths().collect();
@@ -158,7 +158,10 @@ impl Build {
             return Err(refused());
         }
         let signed = installed.client_jar().to_owned();
-        let key = compiler::key("delivery", installed, mods.as_ref());
+        let slot = |result, mods| {
+            let key = compiler::key(result, installed, mods);
+            Slot::new(storage, key.finalize().into())
+        };
         let mut build = Self {
             op: op.clone(),
             root: root.to_owned(),
@@ -171,8 +174,8 @@ impl Build {
             libraries,
             loader_libraries: Vec::new(),
             mappings: None,
-            mods,
-            slot: Slot::new(storage, key.finalize().into()),
+            slot: slot("delivery", None),
+            failure: slot("failed delivery", mods.as_ref()),
         };
         match backend {
             Backend::Vanilla => {}

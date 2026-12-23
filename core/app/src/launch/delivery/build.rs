@@ -10,7 +10,6 @@ use crate::{
     launch::{
         compiler::{self, java_path},
         libraries::REVALIDATION,
-        mods::ModSet,
         tool::{self, Stop, blocking},
     },
     tasks::CancellationToken,
@@ -53,8 +52,9 @@ pub(in super::super) struct Build {
     /// FML finds these itself. They are not on the class path.
     pub(super) loader_libraries: Vec<PathBuf>,
     pub(super) mappings: Option<PathBuf>,
-    pub(super) mods: Option<ModSet>,
     pub(super) slot: Slot,
+    /// Says that a game with these mods failed with the delivery.
+    pub(super) failure: Slot,
 }
 
 /// The inputs as they were before the compiler ran.
@@ -136,7 +136,7 @@ impl Build {
         }
         Ok(Prepared {
             slot: self.slot.clone(),
-            mods: self.mods.clone(),
+            failure: self.failure.clone(),
             backend: self.backend,
             classpath: self
                 .libraries

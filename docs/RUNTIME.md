@@ -730,7 +730,9 @@ A loader reads, remaps and transforms every class of the game at each Play, and 
 1. **Link.** The [launcher](../core/app/src/launch/linking.rs) runs the original command in a private copy of the game folder with one [changed loader archive](../runtime/compiler/Loaders.java). The loader finds its mods, starts Mixin and stops where it would enter the game. [Link](../runtime/load/Link.java) gives every class in every archive to the loader's own transformers and records the bytes that they return. It defines no game class, opens no window and names no account.
 2. **Table.** [Linked](../runtime/compiler/Linked.java) turns that record into one mapped file and adds the lambda classes. [Table](../runtime/load/Table.java) serves it in the same changed loader. A class without an entry takes the loader's own path.
 3. **Class image.** For Java 17 and later, the game's own VM writes a static class archive for the finished classes, the libraries and the platform. The list comes from class files alone. Vanilla gets such an image as well. It is mapped at one fixed address, which took 261 MB off the memory of Fabric 26.4.1, because the VM otherwise copies the image to a random address. The VM also ignores an image that was made for another object layout, so ZGC and 32 GB of memory or more get their own, and one whose archives carry another time, so a replaced archive leads to a new image.
-4. **Play.** [Admission](../core/app/src/launch/linking.rs) checks the instance, mods, installation, compiler, arguments and settings, and the revisions of all files. Any difference starts the original command.
+4. **Play.** [Admission](../core/app/src/launch/linking.rs) checks the instance, mods, installation, compiler, arguments and settings, and the revisions of all files. Any difference starts the original command. The process owner compares the mods once more right before the game starts.
+
+The compiled game code depends on the game, its loader and the compiler, not on the mods. A change of mods therefore only links again. If a game fails with compiled code, that code stays off for this set of mods.
 
 Linking replaces no adapter of the [loader pipeline](#two-delivery-backends-from-the-same-compiled-subsystems). The compiler's edits run during the link, in the loader's own order, and their proofs are stored with the table.
 
@@ -825,7 +827,7 @@ Turning with a real mouse on 1.0–1.5.2 is untested, because those versions rea
 - A linked instance takes 350–600 MB, most of it the class image. The 268-mod pack takes 1.1 GB. All tables and images together may use 8 GB, and the launches played last keep theirs. Linking needs 3 GB of free space.
 - Preparation takes 15–40 s of background work, and 40 s for the large pack. Linking that pack again after a change took 16 s. Preparation stops when a game starts or an install needs the disk, and the application quits within 0.3 s meanwhile.
 - The first Play after a new image reads it from disk, which takes 200–250 ms longer.
-- Prepared files leave once no instance uses them: after its deletion, after a change of its mods, or with a new compiler. The owner of the work ahead of Play removes them between two preparations. Files that a launch or running game names stay for a later pass, and Play never waits for this. On a used test profile, 247 of 251 files left, about 170 MB.
+- Prepared files leave once no instance uses them: after its deletion, after a change of its mods (except the compiled game code, which does not depend on them), or with a new compiler. The owner of the work ahead of Play removes them between two preparations. Files that a launch or running game names stay for a later pass, and Play never waits for this. On a used test profile, 247 of 251 files left, about 170 MB.
 
 #### Open points for M9
 

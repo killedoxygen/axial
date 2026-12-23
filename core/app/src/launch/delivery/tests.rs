@@ -52,8 +52,8 @@ impl Fixture {
                 libraries: vec![library],
                 loader_libraries: Vec::new(),
                 mappings: None,
-                mods: None,
                 slot: Slot::new(&storage, [2; 32]),
+                failure: Slot::new(&storage, [1; 32]),
             },
             stock: vec![
                 "-cp".into(),
@@ -201,6 +201,11 @@ fn a_game_that_failed_gets_no_other_delivery() {
     let offer = fixture.offer();
     assert!(offer.ready.is_none() && offer.build.is_none());
     assert_eq!(offer.missing(), "failed");
+
+    // Other mods may still start with it.
+    let mut other = fixture.build.clone();
+    other.failure = Slot::new(fixture.build.slot.storage(), [4; 32]);
+    assert!(Offer::of(other).unwrap().ready.is_some());
 }
 
 #[test]
@@ -267,7 +272,7 @@ fn a_delivery_leaves_with_the_last_instance_that_used_it() {
     sweep();
     assert_eq!(fixture.compiled(), all);
 
-    // The second one changed its mods. Its delivery stays the same.
+    // The second one has another version now. Its delivery is equal.
     let ready = fixture.ready();
     let selection = fixture.admit(&ready).unwrap();
     let mut other = fixture.build.clone();
@@ -301,30 +306,4 @@ fn a_receipt_of_another_compiler_keeps_nothing() {
     assert!(current.is_superset(&fixture.compiled()));
     let later = needed(storage, op, "later").unwrap();
     assert_eq!(later, BTreeSet::from(["later.jar".to_owned()]));
-}
-
-#[test]
-fn replacing_a_mod_before_spawn_discards_the_whole_selection() {
-    use crate::{
-        files::ScopedDirectory,
-        library::{LibraryLifecycle, LibraryOpenOutcome},
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let game = dir.path().canonicalize().unwrap();
-    let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(&game) else {
-        panic!("test root unavailable")
-    };
-    let pin = library.admit().unwrap();
-    let scope = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
-    let mods = game.join("mods");
-    fs::create_dir(&mods).unwrap();
-    let path = mods.join("content.jar");
-    fs::write(&path, "original").unwrap();
-    let mut fixture = Fixture::made();
-    fixture.build.mods = Some(ModSet::observe(&scope).unwrap());
-    let selection = fixture.admit(&fixture.ready()).unwrap();
-    assert!(fixture.selects(&selection));
-    fs::rename(&path, game.join("removed.jar")).unwrap();
-    fs::write(&path, "original").unwrap();
-    assert!(!fixture.selects(&selection));
 }

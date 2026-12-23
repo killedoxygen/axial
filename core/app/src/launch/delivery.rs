@@ -1,6 +1,7 @@
 //! A delivery is one archive of classes that the compiler made for exactly this
-//! game, its loader and its mods. Play only looks whether every file is still
-//! the same and puts the archive on the command. The original is always complete.
+//! game and its loader, whatever its mods. Play only looks whether every file is
+//! still the same and puts the archive on the command. The original is always
+//! complete.
 
 mod build;
 mod discover;
@@ -84,6 +85,10 @@ impl Offer {
         if !super::compiler::is_present() {
             return None;
         }
+        // Without the mods nobody knows whether they failed with it.
+        if mods.is_none() && instance.loader_key != "vanilla" {
+            return None;
+        }
         let build = Build::discover(storage, instance, mods, installed, root, env, op).ok()?;
         tokio::task::spawn_blocking(move || Self::of(build).ok())
             .await
@@ -91,13 +96,13 @@ impl Offer {
     }
 
     fn of(build: Build) -> io::Result<Self> {
-        let answer = build.slot.get()?;
-        if answer == Some(Answer::No) {
+        if build.failure.get()?.is_some() {
             return Ok(Self {
                 refused: true,
                 ..Self::default()
             });
         }
+        let answer = build.slot.get()?;
         if let Some(Answer::Receipt(receipt)) = answer
             && let Ok(prepared) = build.reopen(receipt)
         {
@@ -127,7 +132,7 @@ impl Offer {
 /// A finished delivery. It holds no file open, so Play admits each one again.
 pub(crate) struct Prepared {
     slot: Slot,
-    mods: Option<ModSet>,
+    failure: Slot,
     backend: Backend,
     classpath: Vec<String>,
     inputs: Revisions,
@@ -136,8 +141,7 @@ pub(crate) struct Prepared {
 
 /// A delivery that fits one command.
 pub(crate) struct Selection {
-    slot: Slot,
-    mods: Option<ModSet>,
+    failure: Slot,
     backend: Backend,
     operation: ManagedLibraryOperation,
     inputs: Revisions,
@@ -211,8 +215,7 @@ impl Prepared {
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
-                slot: self.slot.clone(),
-                mods: self.mods.clone(),
+                failure: self.failure.clone(),
                 backend: self.backend,
                 operation: op.clone(),
                 inputs: self.inputs.clone(),
@@ -241,18 +244,16 @@ impl Selection {
 
     /// The game failed with it, so it starts the plain way until its mods change.
     pub(super) fn refuse(&self) -> io::Result<()> {
-        self.slot.put(Answer::No)
+        self.failure.put(Answer::No)
     }
 
     fn valid(&self) -> bool {
-        self.mods.as_ref().is_none_or(ModSet::valid)
-            && self
-                .operation
-                .observe_validated(|| {
-                    unchanged(&self.operation, &self.inputs).is_ok()
-                        && self.artifact.revalidate().is_ok()
-                })
-                .unwrap_or(false)
+        self.operation
+            .observe_validated(|| {
+                unchanged(&self.operation, &self.inputs).is_ok()
+                    && self.artifact.revalidate().is_ok()
+            })
+            .unwrap_or(false)
     }
 }
 
