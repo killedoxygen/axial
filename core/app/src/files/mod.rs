@@ -190,13 +190,32 @@ impl ScopedDirectory {
 
     /// Only for an unpublished tree whose creation journal owns crash recovery.
     pub(crate) fn stage_in_build(&self, name: &PortableName) -> StageCreateOutcome {
-        match self.directory.create_stage() {
+        self.stage(name, self.directory.create_stage(), false)
+    }
+
+    /// As `stage_in_build`, for a copy of `source`.
+    pub(crate) fn stage_copy_in_build(
+        &self,
+        name: &PortableName,
+        source: &axial_fs::FileCapability,
+    ) -> StageCreateOutcome {
+        let (created, cloned) = self.directory.create_stage_from(source);
+        self.stage(name, created, cloned)
+    }
+
+    fn stage(
+        &self,
+        name: &PortableName,
+        created: axial_fs::FileCreateOutcome,
+        written: bool,
+    ) -> StageCreateOutcome {
+        match created {
             axial_fs::FileCreateOutcome::Created(stage) => {
                 StageCreateOutcome::Created(StagedFile {
                     stage,
                     parent: self.clone(),
                     destination: name.clone(),
-                    started: false,
+                    started: written,
                 })
             }
             axial_fs::FileCreateOutcome::NoEffect(_) => StageCreateOutcome::NoEffect,
@@ -381,6 +400,15 @@ impl StagedFile {
         }
         writer.finish()?;
         Ok(written)
+    }
+
+    /// Whether the stage already shares the content of the file it copies.
+    pub(crate) fn is_clone(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn keep_date(&mut self, source: &axial_fs::FileRevision) -> io::Result<()> {
+        self.stage.keep_date(source)
     }
 
     pub(crate) fn seal(self, sync: axial_fs::SyncMode<'_>) -> Result<SealedFile, StageSealFailure> {

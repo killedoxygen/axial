@@ -12,6 +12,7 @@ use super::{
 use crate::{
     content::{catalog::ContentService, install::MutationError, model::ContentKind},
     instances::{
+        copy::Room,
         create::{ImportedInstance, InstanceService},
         directory::instances_parent,
         model::{InstanceError, InstanceId},
@@ -545,14 +546,7 @@ impl ImportService {
             .await
         };
         let (total, free, files) = prepared.map_err(|error| problem(error, &payload, 0, None))?;
-        if let Some(free) = free
-            && !has_install_space(free, total)
-        {
-            return Err(Some(Problem::NoSpace {
-                needed: total,
-                free,
-            }));
-        }
+        payload.room = free.map(|free| Room { free, bytes: total });
         self.0.update(id, |candidate| {
             candidate.bytes = Some(total);
             candidate.progress = Progress::Copying {

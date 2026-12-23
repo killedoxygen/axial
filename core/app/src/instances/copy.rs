@@ -6,16 +6,26 @@ use super::{
     model::{InstanceError, InstanceResult},
 };
 use crate::{
-    files::{PortableName, ScopedDirectory, StageCreateOutcome},
+    files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
     tasks::CancellationToken,
 };
-use axial_minecraft::portable_path::PortablePathKey;
-use std::collections::HashSet;
+use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 pub(crate) struct CopyBudget {
     pub(crate) entries: usize,
     pub(crate) bytes: u64,
     pub(crate) file_bytes: u64,
+}
+
+/// The space for a copy that needs `bytes` where files cannot be cloned.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    pub(crate) free: u64,
+    pub(crate) bytes: u64,
 }
 
 /// Decides what a copy from another launcher's folder leaves behind, and hears
@@ -37,7 +47,8 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
 }
 
 /// Copies files below an unpublished instance. The creation journal removes the
-/// whole tree unless every copy succeeded.
+/// whole tree unless every copy succeeded. A copy keeps the date of its original
+/// and shares its blocks where the file system can.
 pub(crate) struct Copier<'a> {
     pub service: &'a InstanceService,
     pub cancel: &'a CancellationToken,
@@ -46,7 +57,8 @@ pub(crate) struct Copier<'a> {
     pub sync: axial_fs::SyncMode<'a>,
     /// Without it, links and unusable names fail the copy.
     pub leave_out: Option<&'a mut dyn LeaveOut>,
-    pub copied: Option<&'a std::sync::atomic::AtomicU64>,
+    pub copied: Option<&'a AtomicU64>,
+    pub room: Option<Room>,
 }
 
 impl Copier<'_> {
@@ -244,23 +256,23 @@ impl Copier<'_> {
             .revision()
             .map_err(|_| InstanceError::DirectoryUnavailable)?;
         let limit = self.budget.bytes.min(self.budget.file_bytes);
-        let mut reader = file
-            .reader(limit)
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
-        let mut stage = new_stage(service, destination, name)?;
-        let copied = stage
-            .copy_from(
-                &mut CancellationReader {
-                    inner: &mut reader,
-                    cancel,
-                    copied: self.copied,
-                },
-                limit,
-            )
-            .and_then(|bytes| reader.finish().map(|()| bytes))
-            .and_then(|bytes| file.validate_revision(&revision).map(|()| bytes));
-        let bytes = match copied {
-            Ok(bytes) if !cancel.is_cancelled() => bytes,
+        if revision.size() > limit {
+            return Err(InstanceError::DirectoryUnavailable);
+        }
+        let mut stage = created_stage(service, destination.stage_copy_in_build(name, file))?;
+        let filled = if stage.is_clone() {
+            if let Some(copied) = self.copied {
+                copied.fetch_add(revision.size(), Ordering::Relaxed);
+            }
+            Ok(())
+        } else {
+            self.read_into(&mut stage, file, limit)
+        };
+        let kept = filled
+            .and_then(|()| stage.keep_date(&revision))
+            .and_then(|()| file.validate_revision(&revision));
+        match kept {
+            Ok(()) if !cancel.is_cancelled() => {}
             result => {
                 let (discard, pin) = stage.discard().into_parts();
                 if !matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
@@ -275,17 +287,42 @@ impl Copier<'_> {
             }
         };
         publish(service, stage, self.sync)?;
-        self.budget.bytes -= bytes;
+        self.budget.bytes -= revision.size();
         Ok(())
+    }
+
+    fn read_into(
+        &self,
+        stage: &mut StagedFile,
+        file: &axial_fs::FileCapability,
+        limit: u64,
+    ) -> std::io::Result<()> {
+        if let Some(room) = self.room {
+            let copied = self
+                .copied
+                .map_or(0, |copied| copied.load(Ordering::Relaxed));
+            if !has_install_space(room.free, room.bytes.saturating_sub(copied)) {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+        }
+        let mut reader = file.reader(limit)?;
+        stage.copy_from(
+            &mut CancellationReader {
+                inner: &mut reader,
+                cancel: self.cancel,
+                copied: self.copied,
+            },
+            limit,
+        )?;
+        reader.finish()
     }
 }
 
-fn new_stage(
+fn created_stage(
     service: &InstanceService,
-    destination: &ScopedDirectory,
-    name: &PortableName,
-) -> InstanceResult<crate::files::StagedFile> {
-    match destination.stage_in_build(name) {
+    created: StageCreateOutcome,
+) -> InstanceResult<StagedFile> {
+    match created {
         StageCreateOutcome::Created(stage) => Ok(stage),
         StageCreateOutcome::NoEffect => Err(InstanceError::DirectoryUnavailable),
         unresolved => {
@@ -301,7 +338,7 @@ pub(crate) fn write_file(
     name: &PortableName,
     bytes: &[u8],
 ) -> InstanceResult<()> {
-    let mut stage = new_stage(service, destination, name)?;
+    let mut stage = created_stage(service, destination.stage_in_build(name))?;
     if stage.write_all(bytes).is_err() {
         let (discard, pin) = stage.discard().into_parts();
         if !matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
@@ -315,7 +352,7 @@ pub(crate) fn write_file(
 
 fn publish(
     service: &InstanceService,
-    stage: crate::files::StagedFile,
+    stage: StagedFile,
     sync: axial_fs::SyncMode<'_>,
 ) -> InstanceResult<()> {
     let sealed = match stage.seal(sync) {
@@ -338,7 +375,7 @@ fn publish(
 struct CancellationReader<'a, R> {
     inner: R,
     cancel: &'a CancellationToken,
-    copied: Option<&'a std::sync::atomic::AtomicU64>,
+    copied: Option<&'a AtomicU64>,
 }
 impl<R: std::io::Read> std::io::Read for CancellationReader<'_, R> {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
@@ -350,7 +387,7 @@ impl<R: std::io::Read> std::io::Read for CancellationReader<'_, R> {
         }
         let read = self.inner.read(bytes)?;
         if let Some(copied) = self.copied {
-            copied.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+            copied.fetch_add(read as u64, Ordering::Relaxed);
         }
         Ok(read)
     }

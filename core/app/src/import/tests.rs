@@ -475,6 +475,8 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
             std::fs::read(game.join(path)).unwrap(),
             "{path}"
         );
+        let date = |folder: &Path| folder.join(path).metadata().unwrap().modified().unwrap();
+        assert_eq!(date(&copy), date(&game), "{path}");
     }
     for path in [
         "saves/Island/session.lock",

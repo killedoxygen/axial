@@ -120,6 +120,7 @@ pub(crate) fn copy_payload(
         sync: axial_fs::SyncMode::Full,
         leave_out: None,
         copied: None,
+        room: None,
     };
     for name in COPIED_DIRECTORIES {
         check_cancel(cancel)?;

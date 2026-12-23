@@ -14,7 +14,7 @@ use crate::{
     },
     files::{PortableName, ScopedDirectory},
     instances::{
-        copy::{Copier, CopyBudget, LeaveOut, write_file},
+        copy::{Copier, CopyBudget, LeaveOut, Room, write_file},
         create::{INITIAL_DIRECTORIES, InstanceService},
         model::{InstanceError, InstanceResult},
     },
@@ -153,6 +153,7 @@ pub(crate) struct Payload {
     with_mods: bool,
     manifest: Option<Arc<Vec<u8>>>,
     pub(super) copied: Arc<AtomicU64>,
+    pub(super) room: Option<Room>,
     left_behind: Arc<Mutex<LeftBehind>>,
 }
 
@@ -164,6 +165,7 @@ impl Payload {
             with_mods,
             manifest: None,
             copied: Arc::default(),
+            room: None,
             left_behind: Arc::default(),
         }
     }
@@ -178,7 +180,7 @@ impl Payload {
         let source = self.source.directory();
         source
             .observe_validated(|| {
-                copier(service, cancel, SyncMode::Full, &mut choice, None).measure(source, "")
+                copier(service, cancel, SyncMode::Full, &mut choice).measure(source, "")
             })
             .map_err(|_| InstanceError::Conflict)?
     }
@@ -190,14 +192,15 @@ impl Payload {
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
         let mut choice = self.choice()?;
-        let copied = copier(
+        let mut copier = copier(
             service,
             cancel,
             SyncMode::Before(stage.capability()),
             &mut choice,
-            Some(&self.copied),
-        )
-        .tree(self.source.directory(), stage);
+        );
+        copier.copied = Some(&self.copied);
+        copier.room = self.room;
+        let copied = copier.tree(self.source.directory(), stage);
         *self
             .left_behind
             .lock()
@@ -375,7 +378,6 @@ fn copier<'a>(
     cancel: &'a CancellationToken,
     sync: SyncMode<'a>,
     choice: &'a mut Choice,
-    copied: Option<&'a AtomicU64>,
 ) -> Copier<'a> {
     Copier {
         service,
@@ -387,7 +389,8 @@ fn copier<'a>(
         },
         sync,
         leave_out: Some(choice),
-        copied,
+        copied: None,
+        room: None,
     }
 }
 

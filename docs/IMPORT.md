@@ -69,4 +69,6 @@ Sources: [Minecraft Wiki](https://minecraft.wiki/w/Launcher_profiles.json), [Fab
 | Java path | Left out: Axial provides Java |
 | Play time, own icon, notes, groups, environment variables, start commands | Left out |
 
+Files keep their dates. Where the file system can clone them (APFS, Btrfs, XFS), a copy takes no space until one side changes; elsewhere the free space is checked before the first file is written.
+
 The copy is built as an unpublished instance by the [creation owner](../core/app/src/instances/create.rs). Stopping, quitting or a crash removes it on the spot or on the next start.
