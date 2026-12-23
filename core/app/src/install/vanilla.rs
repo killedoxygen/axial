@@ -1721,6 +1721,8 @@ mod tests {
             .await
         };
         let work = axial_resource::process_physical_work();
+        // Then only the running game can defer it.
+        work.ignore_pressure_for_test();
         let active = work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
         let deferred = warm().await;
         drop(active);

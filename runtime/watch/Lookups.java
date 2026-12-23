@@ -29,11 +29,20 @@ public final class Lookups {
     /** Who only writes to a file learns nothing from it. */
     public static void open(Object path, int flags) { note(String.valueOf(path), (flags & 3) == 1 ? 'p' : 'r'); }
 
+    /** The same on Windows, where the two highest bits ask to read and to write. */
+    public static void create(Object path, int access) { note(String.valueOf(path), access == 1 << 30 ? 'p' : 'r'); }
+
     /** The names in a folder count as well, whichever they are. */
     public static void list(Object path) { note(String.valueOf(path), 'n'); }
 
     private static void note(String name, char kind) {
-        if (known(name, kind) || polls()) return;
+        if (known(name, kind)) return;
+        for (StackTraceElement frame : new Throwable().getStackTrace()) {
+            // A watcher that polls looks at everything in its folder, but only to find later changes.
+            if (frame.getClassName().startsWith("sun.nio.fs.PollingWatchService")) return;
+            // Windows reads attributes or opens the file even if someone only asks whether it is there.
+            if (frame.getClassName().equals("sun.nio.fs.WindowsFileSystemProvider") && frame.getMethodName().equals("checkAccess")) kind = 'p';
+        }
         synchronized (seen) {
             if (!known(name, kind)) seen.put(name, kind);
         }
@@ -42,12 +51,6 @@ public final class Lookups {
     private static boolean known(String name, char kind) {
         Character known = seen.get(name);
         return known != null && KINDS.indexOf(known) >= KINDS.indexOf(kind);
-    }
-
-    /** A watcher that polls looks at everything in its folder, but only to find later changes. */
-    private static boolean polls() {
-        for (StackTraceElement frame : new Throwable().getStackTrace()) if (frame.getClassName().startsWith("sun.nio.fs.PollingWatchService")) return true;
-        return false;
     }
 
     private static void report(String target) {

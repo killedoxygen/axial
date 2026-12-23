@@ -102,7 +102,7 @@ final class TestDelivery {
             "-keystore", "fixture.p12", "-storepass:env", "TEST_STORE_PASSWORD"));
         command.addAll(List.of(args));
         var process = new ProcessBuilder(command).directory(root.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD);
-        process.environment().put("TEST_STORE_PASSWORD", root.getFileName().toString() + "-fixture");
+        process.environment().put("TEST_STORE_PASSWORD", root.hashCode() + "-fixture");
         if (process.redirectError(ProcessBuilder.Redirect.INHERIT).start().waitFor() != 0)
             throw new AssertionError(tool);
     }

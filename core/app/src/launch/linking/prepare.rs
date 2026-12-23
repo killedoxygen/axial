@@ -40,6 +40,19 @@ const BASE: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch
 } else {
     None
 };
+/// The VM compares these with the ones of the image, and Java 25 prints an error for each difference.
+const MODULE_OPTIONS: [&str; 5] = [
+    "--add-modules",
+    "--add-exports",
+    "--add-opens",
+    "--add-reads",
+    "--enable-native-access",
+];
+/// What a VM needs for [Origins](../../../../../runtime/compiler/Origins.java), whose archive ends the class path.
+const PLAIN_ORIGINS: [&str; 2] = [
+    "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED",
+    "-Djava.system.class.loader=axial.Origins",
+];
 /// Room for one large pack and for everything else on the disk.
 const HEADROOM: u64 = 3 << 30;
 
@@ -57,13 +70,25 @@ pub(in crate::launch) struct Preparation {
     pub(in crate::launch) stop: Stop,
 }
 
+/// Whether the VM finds this archive for an image. Up to Java 21 it looks for the
+/// file under the address that a module or a class came from: Java 17 as it is,
+/// with `%20` for a space, and Java 21 as UTF-8, which Windows does not expect.
+fn finds_archive(java: u32, archive: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || r"/\:;@&=+$,_-!.~'()*".contains(c);
+    match java {
+        ..21 => archive.chars().all(is_plain),
+        21 => !cfg!(windows) || archive.is_ascii(),
+        _ => true,
+    }
+}
+
 /// What decides the contents of a class image and whether the VM accepts it.
 pub(super) struct Dump {
     pub(super) inputs: String,
-    class_path: String,
-    modules: Vec<String>,
-    /// Every archive that can hold the classes of this launch.
-    archives: String,
+    pub(super) class_path: String,
+    pub(super) options: Vec<String>,
+    /// Every archive that the image can take a class from.
+    pub(super) archives: String,
 }
 
 impl Dump {
@@ -86,28 +111,51 @@ impl Dump {
                 args[class_path] = own_classes(&args[class_path], &patched);
             }
         }
-        let mut modules = Vec::new();
-        for (i, flag) in module_paths(&args) {
+        // A module that is not found ends the dump, while an image without modules works.
+        let has_modules = module_paths(&args)
+            .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
+            .all(|archive| finds_archive(launch.java, archive));
+        let mut options = Vec::new();
+        for (i, flag) in module_paths(&args).filter(|_| has_modules) {
             if flag == 0 {
-                modules.push(args[i - 1].clone());
+                options.push(args[i - 1].clone());
             }
-            modules.push(args[i].clone());
+            options.push(args[i].clone());
         }
-        for (i, arg) in args.iter().enumerate() {
-            if arg.starts_with("--add-modules=") {
-                modules.push(arg.clone());
-            } else if arg == "--add-modules" {
-                modules.extend(args[i..].iter().take(2).cloned());
+        for (i, arg) in args.iter().enumerate().filter(|_| has_modules) {
+            match arg.split_once('=') {
+                Some((name, _)) if MODULE_OPTIONS.contains(&name) => options.push(arg.clone()),
+                None if MODULE_OPTIONS.contains(&arg.as_str()) => {
+                    options.extend(args[i..].iter().take(2).cloned());
+                }
+                _ => {}
             }
         }
-        let class_path = args[class_path].clone();
+        let mut class_path = args[class_path].clone();
+        let archives = if has_modules {
+            archives(&args)
+        } else {
+            class_path
+                .split(PATH_SEPARATOR)
+                .map(str::to_owned)
+                .collect()
+        };
+        // The class path is in the same library as the compiler. Under plain addresses
+        // an older Java finds what Java 21 finds.
+        let compiler = compiler::path(library)?;
+        if !finds_archive(launch.java, &compiler) && finds_archive(21, &compiler) {
+            options.extend(PLAIN_ORIGINS.map(str::to_owned));
+            class_path = [&class_path, &compiler]
+                .map(String::as_str)
+                .join(PATH_SEPARATOR);
+        }
         let mut inputs = Sha256::new();
         for part in [
             launch.program.as_os_str().as_encoded_bytes(),
             class_path.as_bytes(),
         ]
         .into_iter()
-        .chain(modules.iter().map(String::as_bytes))
+        .chain(options.iter().map(String::as_bytes))
         .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
         .chain(launch.layout.iter().map(String::as_bytes))
         .chain(BASE.map(str::as_bytes))
@@ -115,7 +163,6 @@ impl Dump {
             inputs.update(part);
             inputs.update([0]);
         }
-        let archives = archives(&args);
         // The VM compares these itself, and without a match it shares no class at all.
         let stamp = |file: &Path| {
             let file = fs::metadata(file).ok()?;
@@ -133,7 +180,7 @@ impl Dump {
             inputs: hex::encode(inputs.finalize()),
             archives: archives.join(PATH_SEPARATOR),
             class_path,
-            modules,
+            options,
         })
     }
 }
@@ -157,7 +204,9 @@ pub(in crate::launch) fn folder(library: &Path) -> PathBuf {
 impl Preparation {
     /// Links this launch unless that already happened.
     pub(in crate::launch) async fn run(self) -> io::Result<()> {
-        let Some(launch) = Launch::of(&self.command, self.mods.as_ref()) else {
+        let Some(launch) = Launch::of(&self.command, self.mods.as_ref())
+            .inspect_err(|error| tracing::info!(%error, "This launch cannot be linked"))?
+        else {
             return Ok(());
         };
         let this = Arc::new((self, launch));
@@ -183,7 +232,7 @@ impl Preparation {
         }
         let op = this.0.library().clone();
         let workspace = Arc::new(blocking(move || op.workspace()).await?);
-        let result = Self::prepare(this.clone(), workspace.clone(), record).await;
+        let result = Self::prepare(this.clone(), workspace.clone(), record, failures).await;
         let stopped = (this.0.stop)();
         blocking(move || {
             let (this, launch) = &*this;
@@ -221,6 +270,7 @@ impl Preparation {
         this: Arc<(Self, Launch)>,
         workspace: Arc<ManagedWorkspace>,
         record: Option<Record>,
+        failures: i64,
     ) -> io::Result<()> {
         let source = this.clone();
         let images: Vec<_> = blocking(move || {
@@ -299,8 +349,12 @@ impl Preparation {
                     return Err(error);
                 }
                 Err(error) => {
-                    tracing::debug!(%error, "This launch gets no class image");
-                    Image::Absent
+                    tracing::info!(%error, "This launch has no class image yet");
+                    let store = this.0.store();
+                    return blocking(move || {
+                        store.put(&this.1.inputs, failures + 1, Some(&record))
+                    })
+                    .await;
                 }
             };
             save(&record).await?;
@@ -494,17 +548,22 @@ impl Preparation {
         };
         let mut command = own.compiler(
             own.memory_mb,
-            &[format!("-Daxial.home={}", java_home(&launch.program)?)],
+            &[
+                format!("-Daxial.home={}", java_home(&launch.program)?),
+                format!("-Daxial.java={}", launch.java),
+            ],
         )?;
         command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
         let mut command = process::java(&launch.program);
         command
+            // The list names its archive from here.
+            .current_dir(java_path(&folder)?)
             .arg("-Xshare:dump")
             .arg(format!("-Xmx{}m", own.memory_mb))
             .args(BASE)
             .args(&launch.layout)
-            .args(dump.modules)
+            .args(dump.options)
             .arg(format!(
                 "-XX:SharedClassListFile={}",
                 java_path(&folder.join("classes.lst"))?

@@ -298,6 +298,8 @@ mod tests {
         let (digest, file) = workspace.publish("table", "tab").unwrap();
         assert_eq!(digest, hex::encode(Sha256::digest("linked")));
         assert_eq!(file.read_bounded(6).unwrap(), b"linked");
+        // Windows removes no folder whose files are open, so a pass needs them closed.
+        drop(file);
         assert_eq!(workspace.publish("again", "tab").unwrap().0, digest);
         assert!(workspace.publish("empty", "tab").is_err());
 

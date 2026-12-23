@@ -30,20 +30,24 @@ pub(super) fn publish(op: &ManagedLibraryOperation) -> io::Result<()> {
     op.publish_compiled(JAR, "jar").map(drop)
 }
 
-/// The compiler as `publish` left it, still without what it has to do.
+/// Where `publish` left the compiler.
+pub(super) fn path(library: &Path) -> io::Result<String> {
+    java_path(&library.join("compiled").join(format!("{}.jar", digest())))
+}
+
+/// The compiler, still without what it has to do.
 pub(super) fn command(
     java: &Path,
     library: &Path,
     memory_mb: u64,
     properties: &[String],
 ) -> io::Result<Command> {
-    let jar = library.join("compiled").join(format!("{}.jar", digest()));
     let mut command = process::java(java);
     command
         .arg(format!("-Xmx{memory_mb}m"))
         .args(properties)
         .arg("-jar")
-        .arg(java_path(&jar)?);
+        .arg(path(library)?);
     Ok(command)
 }
 

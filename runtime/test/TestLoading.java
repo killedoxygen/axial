@@ -8,11 +8,13 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.*;
 import java.util.jar.*;
 import java.util.zip.*;
 import net.minecraft.launchwrapper.*;
 import org.objectweb.asm.*;
+import org.objectweb.asm.commons.*;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.tree.analysis.*;
 
@@ -30,7 +32,10 @@ final class TestLoading {
         test.archives();
         test.records();
         test.generated();
+        test.sound();
         test.library();
+        test.image();
+        test.origins();
         test.wrapper();
         test.newer();
     }
@@ -88,6 +93,13 @@ final class TestLoading {
             }
             System.out.println(UUID.randomUUID() + " " + UUID.randomUUID());
             System.out.flush();
+        }
+    }
+
+    /** Edits a loader in a Java that orders its maps in another way. */
+    public static final class Edit {
+        public static void main(String[] args) throws Exception {
+            System.out.print(Arrays.hashCode(Loaders.patch(Files.readAllBytes(Path.of(args[0])))));
         }
     }
 
@@ -256,6 +268,59 @@ final class TestLoading {
         assert new ClassReader(classes.get(kept)).getClassName().equals(kept);
     }
 
+    /** The device of the game's old sound library, which opens once. */
+    public static final class Device {
+        public static int opened;
+        private static boolean created;
+
+        public static boolean isCreated() { return created; }
+
+        public static void create() throws InterruptedException {
+            if (created) throw new IllegalStateException();
+            created = true;
+            opened++;
+            Thread.sleep(50);
+        }
+    }
+
+    /** A second sound system that starts while the first one opens the device shares it. */
+    private void sound() throws Exception {
+        String device = "org/lwjgl/openal/AL";
+        IntFunction<byte[]> library = version -> type(version, Sound.LIBRARY, node -> {
+            var code = node.visitMethod(ACC_PUBLIC | ACC_STATIC, "init", "()V", null, null);
+            code.visitMethodInsn(INVOKESTATIC, device, "create", "()V", false);
+            code.visitInsn(RETURN);
+        });
+        byte[] original = library.apply(V1_5), other = type(V1_5, Sound.LIBRARY, node -> {
+            var code = node.visitMethod(ACC_STATIC, "init", "()V", null, null);
+            for (int i = 0; i < 2; i++) code.visitMethodInsn(INVOKESTATIC, device, "create", "()V", false);
+            code.visitInsn(RETURN);
+        });
+        assert Sound.share(other) == other;
+        Path table = folder.resolve("sound-table");
+        table(record("sound", List.of(0), original), table);
+        for (byte[] bytes : List.of(original, Linked.read(table).get(Sound.LIBRARY), Sound.share(library.apply(V1_8)))) {
+            var game = new ClassLoader(null) {
+                Class<?> define(byte[] type) { return defineClass(null, type, 0, type.length); }
+            };
+            byte[] own;
+            try (var in = TestLoading.class.getResourceAsStream("TestLoading$Device.class")) { own = in.readAllBytes(); }
+            var writer = new ClassWriter(0);
+            new ClassReader(own).accept(new ClassRemapper(writer, new SimpleRemapper(ASM9, "axial/TestLoading$Device", device)), 0);
+            var opened = game.define(writer.toByteArray()).getField("opened");
+            var init = game.define(bytes).getMethod("init");
+            var failed = new AtomicInteger();
+            Runnable load = () -> {
+                try { init.invoke(null); }
+                catch (ReflectiveOperationException failure) { failed.incrementAndGet(); }
+            };
+            var systems = List.of(new Thread(load), new Thread(load));
+            systems.forEach(Thread::start);
+            for (var system : systems) system.join();
+            assert opened.getInt(null) == 1 && failed.get() == (bytes == original ? 1 : 0) : failed;
+        }
+    }
+
     /** A library as large as fastutil adds only what the game reaches. A small one stays whole. */
     private void library() throws Exception {
         var game = Map.of("net/minecraft/client/main/Main.class", type(V17, "net/minecraft/client/main/Main", node -> {}), "Uses.class", type(V17, "Uses", node -> node.superName = "large/Used"));
@@ -267,6 +332,47 @@ final class TestLoading {
         for (int i = 0; i < 3; i++) Files.write(folder.resolve(path[i]), zip(List.of(small, large, game).get(i)));
         var used = Linked.used(Arrays.stream(path).map(name -> folder.resolve(name).toString()).toArray(String[]::new));
         assert used.equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
+    }
+
+    /** The platform takes the classes of a table into its image, wherever the library is. */
+    private void image() throws Exception {
+        Path table = folder.resolve("image-table"), library = folder.resolve("library.jar"), image = Files.createDirectory(folder.resolve("image"));
+        table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        System.setProperty("axial.home", System.getProperty("java.home"));
+        String[] path = {library.toString()};
+        Path other = Files.createDirectory(folder.resolve("without-sources"));
+        Linked.image(table, other, path, false);
+        var list = Files.readString(other.resolve("classes.lst"));
+        assert list.contains("library/Type id: ") && !list.contains("linked/") && !list.contains("source:");
+        Linked.image(table, image, path, true);
+        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:dump", "-Xlog:cds",
+            "-XX:SharedClassListFile=" + image.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image.resolve("image"), "-cp", library.toString())
+            .directory(image.toFile()).redirectErrorStream(true).start();
+        String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assert process.waitFor() == 0 && Files.size(image.resolve("image")) > 0 : log;
+        assert log.matches("(?s).*unregistered +(classes +)?= +2\\b.*") : log;
+    }
+
+    /** Java 17 finds the class path of an image in a folder with a space only under plain addresses. */
+    private void origins() throws Exception {
+        if (Runtime.version().feature() > 21) return;
+        Path own = Files.createDirectory(folder.getParent().resolveSibling("Application Support")),
+            library = own.resolve("library.jar"), compiler = own.resolve("compiler.jar"), image = own.resolve("image");
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        Files.write(compiler, archive(Origins.class));
+        System.setProperty("axial.home", System.getProperty("java.home"));
+        Linked.image(own.resolve("no-table"), own, new String[] {library.toString()}, false);
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        for (var command : List.of(
+                List.of(java, "-Xshare:dump", "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED", "-Djava.system.class.loader=axial.Origins",
+                    "-XX:SharedClassListFile=" + own.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image, "-cp", library + File.pathSeparator + compiler),
+                List.of(java, "-XX:SharedArchiveFile=" + image, "-Xlog:class+load", "-cp", library.toString(), "library.Type"))) {
+            var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            status = process.waitFor();
+        }
+        assert log.contains("library.Type source: shared objects file") : log;
     }
 
     /** Runs one class of this test with a changed loader before the original one, and returns what it printed. */
@@ -300,6 +406,9 @@ final class TestLoading {
             node.visitMethod(ACC_STATIC, "use", "()V", null, null).visitTypeInsn(NEW, "game/" + name)));
         Files.write(game, zip(classes));
         Files.write(loader, Loaders.patch(archive(LaunchClassLoader.class)));
+        Path knot = Files.write(folder.resolve("knot.jar"), archive(net.fabricmc.loader.impl.launch.knot.Knot.class));
+        String same = String.valueOf(Arrays.hashCode(Loaders.patch(Files.readAllBytes(knot))));
+        for (int i = 0; i < 4; i++) assert java(List.of(), knot, "Edit", knot.toString()).equals(same) : log;
         Watch.write(Path.of(System.getProperty("java.home")), watch);
         String rename = "axial.TestLoading$Rename", later = "axial.TestLoading$Later";
         var start = List.of(game.toString(), files.toString(), rename);
@@ -336,8 +445,8 @@ final class TestLoading {
         changed.add(later);
         // One that comes late sees what the linked ones returned.
         assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 4") : log;
-        Files.write(table, new byte[64]);
-        assert java(serve, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
+        var damaged = List.of("-Daxial.table=" + Files.write(folder.resolve("damaged-table"), new byte[64]));
+        assert java(damaged, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
     }
 
     private Path home(String name, String... members) throws IOException {

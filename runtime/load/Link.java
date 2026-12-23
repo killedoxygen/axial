@@ -39,14 +39,39 @@ public final class Link {
     }
 
     static void requireBound(Path source) throws IOException {
+        URI address = source.toUri();
+        String text = address.toString();
+        // An archive's file system is named after the archive. Every Java writes its address in another way.
+        if (text.startsWith("jar:file:")) source = Paths.get(source.getFileSystem().toString());
+        else if (text.startsWith("jar:jar:")) source = outermost(address);
+        // Loaders keep what they unpack from a bound archive in memory.
+        else if (!text.startsWith("file:")) return;
         Path real = source.toRealPath();
         for (Path root : bound) if (real.startsWith(root)) return;
         throw new IOException("UNBOUND_SOURCE " + real.getFileName());
     }
 
-    static void requireBound(URI source) throws IOException {
-        while (source.getScheme().equals("jar")) source = URI.create(source.getSchemeSpecificPart().split("!/", 2)[0]);
-        if (source.getScheme().equals("file")) requireBound(Paths.get(source));
+    /** The archive on disk around an archive that was opened inside it. Only its address names both. */
+    private static Path outermost(URI address) throws IOException {
+        String inner = address.getSchemeSpecificPart();
+        int start = inner.indexOf("file://") + 7;
+        try {
+            return Paths.get(new URI("file", null, inner.substring(start, inner.indexOf("!/", start)), null));
+        } catch (URISyntaxException failure) {
+            throw new IOException("UNBOUND_SOURCE", failure);
+        }
+    }
+
+    /** The archive or folder behind an address, or null for one that a loader made up. */
+    static File file(URL source) throws MalformedURLException {
+        if (source.getProtocol().equals("jar")) source = new URL(source.getFile().substring(0, source.getFile().lastIndexOf("!/")));
+        if (!source.getProtocol().equals("file")) return null;
+        try {
+            return new File(source.toURI());
+        } catch (URISyntaxException | IllegalArgumentException plain) {
+            // Tweakers also add files without encoding their names.
+            return new File(source.getPath());
+        }
     }
 
     public static boolean code(String entry) {

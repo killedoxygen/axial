@@ -240,10 +240,17 @@ pub(crate) struct AssetStage {
     pub(crate) parallel: bool,
     parent: ManagedDir,
     tree: ManagedDir,
-    objects: ManagedDir,
     lock: ManagedPersistentFile,
     resumed: ManagedTreeSnapshot,
-    buckets: Mutex<BTreeMap<String, ManagedDir>>,
+    open: Mutex<OpenObjects>,
+}
+
+/// Every directory that writers hold open below the tree. Windows moves a directory
+/// only while nothing below it is open, so publication drops all of them first.
+#[derive(Default)]
+struct OpenObjects {
+    root: Option<ManagedDir>,
+    buckets: BTreeMap<String, ManagedDir>,
 }
 
 impl AssetStage {
@@ -269,34 +276,39 @@ impl AssetStage {
         for path in resumed.files().keys() {
             tree.sync_staged_file(path)?;
         }
-        let objects = tree.open_or_create_child("objects")?;
+        tree.open_or_create_child("objects")?;
         Ok(Some(Self {
             parallel: std::thread::available_parallelism().is_ok_and(|n| n.get() > 4),
             parent,
             tree,
-            objects,
             lock,
             resumed,
-            buckets: Mutex::default(),
+            open: Mutex::default(),
         }))
     }
 
-    fn buckets(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ManagedDir>> {
-        self.buckets
+    fn open_objects(&self) -> std::sync::MutexGuard<'_, OpenObjects> {
+        self.open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// One writer at a time looks for its bucket. Assets arrive sorted, so several
+    /// need the same new one, and its name stays reserved until it is confirmed.
     fn bucket(&self, prefix: &str) -> Result<ManagedDir, LoaderError> {
-        if let Some(bucket) = self.buckets().get(prefix).cloned() {
-            return Ok(bucket);
+        let mut open = self.open_objects();
+        if let Some(bucket) = open.buckets.get(prefix) {
+            return Ok(bucket.clone());
         }
-        let bucket = self.objects.stage_bucket(prefix)?;
-        let mut buckets = self.buckets();
-        if buckets.len() == 8 {
-            buckets.clear();
+        let objects = match &open.root {
+            Some(root) => root.clone(),
+            None => open.root.insert(self.tree.open_child("objects")?).clone(),
+        };
+        let bucket = objects.stage_bucket(prefix)?;
+        if open.buckets.len() == 8 {
+            open.buckets.clear();
         }
-        buckets.insert(prefix.to_owned(), bucket.clone());
+        open.buckets.insert(prefix.to_owned(), bucket.clone());
         Ok(bucket)
     }
 
@@ -338,7 +350,7 @@ impl AssetStage {
         lease: ManagedRootPublicationLease,
         projection: ManagedComponentProjection<'_>,
     ) -> Result<ManagedComponentLifecycleOutcome, ComponentLifecycleError> {
-        self.buckets().clear();
+        *self.open_objects() = OpenObjects::default();
         let component = ManagedComponentKind::Assets;
         let lease = settle_prior_component_transaction(lease, component).await?;
         let rows = projection_rows(component, &projection)?;
@@ -352,13 +364,15 @@ impl AssetStage {
                 return Err(PrepareComponentIntentError::CanonicalChanged);
             }
             // Flush each containing directory once, after all file writers have joined.
+            let objects = self.tree.open_child("objects")?;
             for dir in expected.directories().iter().rev() {
                 let parent = match dir.as_str().strip_prefix("objects/") {
-                    Some(prefix) => self.objects.open_child(prefix)?,
+                    Some(prefix) => objects.open_child(prefix)?,
                     None => self.tree.open_child(dir.as_str())?,
                 };
                 parent.sync_with(self.tree.before_sync())?;
             }
+            drop(objects);
             self.tree.sync()?;
             lease.revalidate()?;
             self.lock.revalidate()?;
@@ -368,7 +382,8 @@ impl AssetStage {
             let moved = self
                 .parent
                 .move_child_guarded_no_replace("assets", self.tree.clone(), lease.root(), "assets")
-                .map_err(|_| PrepareComponentIntentError::CanonicalChanged)?;
+                .map_err(|_| std::io::Error::other("the assets could not be moved into place"))
+                .map_err(LoaderError::from)?;
             if moved.asset_snapshot(&expected)? != expected {
                 return Err(PrepareComponentIntentError::CanonicalChanged);
             }
@@ -1660,6 +1675,47 @@ mod tests {
                 assert!(!canonical.join("objects").exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn writers_that_start_together_share_a_new_bucket() {
+        const WRITERS: usize = 8;
+        let buckets: Vec<Vec<_>> = (0..=u8::MAX)
+            .map(|bucket| {
+                (0..WRITERS)
+                    .map(|writer| {
+                        let path = format!("objects/{bucket:02x}/{bucket:02x}{writer:038x}");
+                        PortableRelativePath::new(&path).unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        let sha1: [u8; 20] = Sha1::digest(b"data").into();
+        let expected = ManagedTreeSnapshot::assets(
+            buckets.iter().flatten().map(|path| (path.clone(), 4, sha1)),
+        )
+        .unwrap();
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let lease = test_lease(&temporary).await;
+        let stage = AssetStage::open(lease.root(), &expected).unwrap().unwrap();
+        let start = std::sync::Barrier::new(WRITERS);
+        let failures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let (stage, start, failures, buckets) = (&stage, &start, &failures, &buckets);
+                scope.spawn(move || {
+                    for bucket in buckets {
+                        start.wait();
+                        let bytes = bytes::Bytes::from_static(b"data");
+                        if let Err(error) = stage.write(&bucket[writer], bytes, sha1) {
+                            failures.lock().unwrap().push(error.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failures.into_inner().unwrap(), Vec::<String>::new());
+        assert!(stage.tree.asset_snapshot(&expected).unwrap() == expected);
     }
 
     #[tokio::test]

@@ -2919,9 +2919,10 @@ impl ManagedDir {
                 ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None }
             }),
             FilePromotionOutcome::NoEffect {
-                error: _,
+                error,
                 item: staged,
             } => {
+                log_refusal("create", "none", &error);
                 if self
                     .discard_sealed_stage_locked(&transition, staged)
                     .is_err()
@@ -2933,6 +2934,7 @@ impl ManagedDir {
                 Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard: None })
             }
             FilePromotionOutcome::AppliedUnverified(obligation) => {
+                log_refusal("create", "unverified", obligation.error());
                 let receipt = root.retain_linear_locked(
                     &transition,
                     obligation,
@@ -3461,10 +3463,12 @@ impl ManagedDir {
             DirectoryMoveOutcome::Applied(directory) => destination
                 .child_from_directory_locked(&transition, destination_name, directory)
                 .map_err(|_| ManagedDirectoryMoveFailure::MoveAttempted),
-            DirectoryMoveOutcome::NoEffect { error: _, item: _ } => {
+            DirectoryMoveOutcome::NoEffect { error, item: _ } => {
+                log_refusal("move_directory", "none", &error);
                 Err(ManagedDirectoryMoveFailure::MoveAttempted)
             }
             DirectoryMoveOutcome::AppliedUnverified(obligation) => {
+                log_refusal("move_directory", "unverified", obligation.error());
                 let receipt = root.retain_linear_locked(
                     &transition,
                     obligation,
@@ -4261,8 +4265,10 @@ impl ManagedDir {
         allow_links: bool,
     ) -> Result<ManagedTreeUsage, LoaderError> {
         let mut state = ManagedTreeCaptureState::new(limits);
-        // One observation window validates each directory once per walk.
-        self.observe(|| self.capture_tree_directory(None, 0, &mut state, None, allow_links))?;
+        self.revalidate()?;
+        let live = self.inner.directory.sample()?;
+        sample_tree_directory(&live, None, 0, &mut state, allow_links)?;
+        self.revalidate()?;
         Ok(ManagedTreeUsage {
             entries: limits.max_entries - state.remaining_entries,
             bytes: limits.max_total_bytes - state.remaining_bytes,
@@ -4310,7 +4316,7 @@ impl ManagedDir {
     fn capture_tree(&self, limits: ManagedTreeLimits) -> Result<ManagedTreeSnapshot, LoaderError> {
         let mut state = ManagedTreeCaptureState::new(limits);
         let mut snapshot = ManagedTreeSnapshot::default();
-        self.capture_tree_directory(None, 0, &mut state, Some(&mut snapshot), false)?;
+        self.capture_tree_directory(None, 0, &mut state, &mut snapshot)?;
         Ok(snapshot)
     }
 
@@ -4319,92 +4325,38 @@ impl ManagedDir {
         prefix: Option<&str>,
         depth: usize,
         state: &mut ManagedTreeCaptureState,
-        mut snapshot: Option<&mut ManagedTreeSnapshot>,
-        allow_links: bool,
+        snapshot: &mut ManagedTreeSnapshot,
     ) -> Result<(), LoaderError> {
-        if depth > state.limits.max_depth {
-            return Err(LoaderError::Verify(
-                "managed tree exceeds its depth bound".to_string(),
-            ));
-        }
-        let scan_limit = state.remaining_entries.saturating_add(1).max(1);
-        let mut entries = self.listing(scan_limit)?;
+        let mut entries = self.listing(state.scan_limit())?;
         entries.sort_by(|left, right| left.name().cmp(right.name()));
-        if entries.len() > state.remaining_entries {
-            return Err(LoaderError::Verify(
-                "managed tree exceeds its entry bound".to_string(),
-            ));
-        }
-        state.remaining_entries -= entries.len();
+        state.admit_entries(entries.len())?;
         for entry in entries {
-            let name = entry.utf8_name().ok_or_else(|| {
-                LoaderError::Verify("managed tree contains a non-UTF-8 name".to_string())
-            })?;
-            let authored =
-                prefix.map_or_else(|| name.to_string(), |prefix| format!("{prefix}/{name}"));
-            let relative = PortableRelativePath::new_exact(&authored).map_err(|_| {
-                LoaderError::Verify("managed tree contains a non-portable path".to_string())
-            })?;
-            let key = relative.key();
-            if state.aliases.insert(key, authored.clone()).is_some() {
-                return Err(LoaderError::Verify(
-                    "managed tree contains a portable path alias".to_string(),
-                ));
-            }
+            let name = tree_entry_name(entry.name())?;
+            let (authored, relative) = state.admit_name(prefix, name)?;
             match entry.kind() {
                 EntryKind::File => {
-                    let limit = state.limits.max_file_bytes.min(state.remaining_bytes);
-                    let size = if let Some(snapshot) = snapshot.as_deref_mut() {
-                        let (guard, sha1) = self
-                            .inspect_hashed_file(name, limit, true)?
-                            .ok_or_else(|| {
-                                LoaderError::Verify("managed tree file disappeared".to_string())
-                            })?;
-                        let size = guard.size();
-                        snapshot
-                            .files
-                            .insert(relative, ManagedFileFact { size, sha1 });
-                        size
-                    } else {
-                        // Live usage samples sizes without requiring a settled revision.
-                        self.revalidate()?;
-                        let file = self.inner.directory.open_file(&leaf(name)?)?;
-                        let size = file.revision()?.size();
-                        self.revalidate()?;
-                        size
-                    };
-                    state.remaining_bytes = state
-                        .remaining_bytes
-                        .checked_sub(size)
-                        .filter(|_| size <= limit)
+                    let (guard, sha1) = self
+                        .inspect_hashed_file(name, state.file_limit(), true)?
                         .ok_or_else(|| {
-                            LoaderError::Verify("managed tree exceeds its byte bound".into())
-                        })?;
+                        LoaderError::Verify("managed tree file disappeared".to_string())
+                    })?;
+                    let size = guard.size();
+                    snapshot
+                        .files
+                        .insert(relative, ManagedFileFact { size, sha1 });
+                    state.admit_file(size)?;
                 }
                 EntryKind::Directory => {
-                    if depth == state.limits.max_depth {
-                        return Err(LoaderError::Verify(
-                            "managed tree exceeds its depth bound".to_string(),
-                        ));
-                    }
-                    if let Some(snapshot) = snapshot.as_deref_mut() {
-                        snapshot.directories.insert(relative);
-                    }
-                    let child = self.open_observed_child(&entry)?;
-                    child.capture_tree_directory(
+                    state.admit_depth(depth + 1)?;
+                    snapshot.directories.insert(relative);
+                    self.open_observed_child(&entry)?.capture_tree_directory(
                         Some(&authored),
                         depth + 1,
                         state,
-                        snapshot.as_deref_mut(),
-                        allow_links,
+                        snapshot,
                     )?;
                 }
-                EntryKind::Link if allow_links => {}
-                EntryKind::Link | EntryKind::Other => {
-                    return Err(LoaderError::Verify(
-                        "managed tree contains a link or unsupported entry".to_string(),
-                    ));
-                }
+                EntryKind::Link | EntryKind::Other => return Err(unsupported_tree_entry()),
             }
         }
         self.revalidate()
@@ -4450,6 +4402,102 @@ impl ManagedTreeCaptureState {
             aliases: HashMap::new(),
         }
     }
+
+    /// One entry more than the bound still admits shows that a folder exceeds it.
+    fn scan_limit(&self) -> usize {
+        self.remaining_entries.saturating_add(1)
+    }
+
+    fn admit_entries(&mut self, count: usize) -> Result<(), LoaderError> {
+        self.remaining_entries = self.remaining_entries.checked_sub(count).ok_or_else(|| {
+            LoaderError::Verify("managed tree exceeds its entry bound".to_string())
+        })?;
+        Ok(())
+    }
+
+    fn admit_depth(&self, depth: usize) -> Result<(), LoaderError> {
+        if depth > self.limits.max_depth {
+            return Err(LoaderError::Verify(
+                "managed tree exceeds its depth bound".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn admit_name(
+        &mut self,
+        prefix: Option<&str>,
+        name: &str,
+    ) -> Result<(String, PortableRelativePath), LoaderError> {
+        let authored = prefix.map_or_else(|| name.to_string(), |prefix| format!("{prefix}/{name}"));
+        let relative = PortableRelativePath::new_exact(&authored).map_err(|_| {
+            LoaderError::Verify("managed tree contains a non-portable path".to_string())
+        })?;
+        if self
+            .aliases
+            .insert(relative.key(), authored.clone())
+            .is_some()
+        {
+            return Err(LoaderError::Verify(
+                "managed tree contains a portable path alias".to_string(),
+            ));
+        }
+        Ok((authored, relative))
+    }
+
+    fn file_limit(&self) -> u64 {
+        self.limits.max_file_bytes.min(self.remaining_bytes)
+    }
+
+    fn admit_file(&mut self, size: u64) -> Result<(), LoaderError> {
+        let limit = self.file_limit();
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(size)
+            .filter(|_| size <= limit)
+            .ok_or_else(|| LoaderError::Verify("managed tree exceeds its byte bound".into()))?;
+        Ok(())
+    }
+}
+
+fn tree_entry_name(name: &OsStr) -> Result<&str, LoaderError> {
+    name.to_str()
+        .ok_or_else(|| LoaderError::Verify("managed tree contains a non-UTF-8 name".to_string()))
+}
+
+fn unsupported_tree_entry() -> LoaderError {
+    LoaderError::Verify("managed tree contains a link or unsupported entry".to_string())
+}
+
+/// Measures a tree while its process may still change it.
+fn sample_tree_directory(
+    directory: &axial_fs::LiveDirectory,
+    prefix: Option<&str>,
+    depth: usize,
+    state: &mut ManagedTreeCaptureState,
+    allow_links: bool,
+) -> Result<(), LoaderError> {
+    let entries = directory.entries(state.scan_limit())?;
+    state.admit_entries(entries.len())?;
+    for (name, kind) in entries {
+        let (authored, _) = state.admit_name(prefix, tree_entry_name(&name)?)?;
+        match kind {
+            EntryKind::File => {
+                if let Some(size) = directory.file_size(&name)? {
+                    state.admit_file(size)?;
+                }
+            }
+            EntryKind::Directory => {
+                state.admit_depth(depth + 1)?;
+                if let Some(child) = directory.directory(&name)? {
+                    sample_tree_directory(&child, Some(&authored), depth + 1, state, allow_links)?;
+                }
+            }
+            EntryKind::Link if allow_links => {}
+            EntryKind::Link | EntryKind::Other => return Err(unsupported_tree_entry()),
+        }
+    }
+    Ok(())
 }
 
 impl ManagedDir {
@@ -4661,6 +4709,18 @@ fn sha256_file_revision(
         ));
     }
     Ok(hasher.finalize().into())
+}
+
+/// Callers learn what a refused operation left behind. Only the log keeps the reason of
+/// the system, without its text, which can name private folders.
+fn log_refusal(operation: &'static str, effect: &'static str, error: &io::Error) {
+    tracing::warn!(
+        operation,
+        effect,
+        kind = ?error.kind(),
+        raw_os_error = error.raw_os_error(),
+        "A file operation was refused."
+    );
 }
 
 fn unsettled(message: &'static str) -> LoaderError {

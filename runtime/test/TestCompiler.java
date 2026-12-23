@@ -276,10 +276,12 @@ public final class TestCompiler {
     }
 
     public static void main(String[] args) throws Throwable {
+        // Players choose where their games are.
+        Path folder = Files.createDirectory(Path.of(args[0], "Größe Spiele #1 100%25+"));
         packing();
-        axial.link.TestMembers.run(Path.of(args[0]));
-        axial.load.TestPlugins.verify();
+        axial.link.TestMembers.run(folder);
+        axial.load.TestPlugins.verify(folder);
         axial.runtime.TestPreparation.verify();
-        new TestCompiler(Path.of(args[0])).test();
+        new TestCompiler(folder).test();
     }
 }

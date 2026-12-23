@@ -933,9 +933,14 @@ impl LoaderInstallPublicationRecovery {
                 LoaderPublicationOrigin::Child => {
                     Err(LoaderInstallError::Active(LoaderActiveInstallFailure {
                         kind: LoaderInstallFailureKind::VerifyFailed,
-                        source: LoaderError::Verify(
-                            "loader managed install publication failed".to_string(),
-                        ),
+                        source: match error {
+                            crate::download::DownloadError::FileOperation(error) => {
+                                LoaderError::Io(error)
+                            }
+                            _ => LoaderError::Verify(
+                                "loader managed install publication failed".to_string(),
+                            ),
+                        },
                     }))
                 }
             },

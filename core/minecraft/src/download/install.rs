@@ -3649,14 +3649,12 @@ impl ManagedProjectionSequenceError {
 
     fn publication(component: ManagedKnownGoodComponent, error: ComponentLifecycleError) -> Self {
         use crate::managed::component::lifecycle::PrepareComponentIntentError;
-        if let ComponentLifecycleError::Prepare(PrepareComponentIntentError::Filesystem(
-            crate::loaders::LoaderError::Io(error),
-        )) = error
-            && crate::download::is_storage_full(error.kind())
-        {
-            return Self::Failed(error.into());
+        match error {
+            ComponentLifecycleError::Prepare(PrepareComponentIntentError::Filesystem(
+                crate::loaders::LoaderError::Io(error),
+            )) => Self::Failed(error.into()),
+            _ => Self::failed(component),
         }
-        Self::failed(component)
     }
 }
 
@@ -3944,7 +3942,7 @@ async fn retry_recovered_managed_install_publication(
 fn managed_projection_sequence_install_error(
     component: ManagedKnownGoodComponent,
 ) -> DownloadError {
-    version_bundle_install_error(format!(
+    publication_file_error(format!(
         "managed {} publication failed",
         managed_projection_sequence_component_name(component)
     ))
@@ -3953,7 +3951,7 @@ fn managed_projection_sequence_install_error(
 fn managed_projection_sequence_rolled_back_install_error(
     component: ManagedKnownGoodComponent,
 ) -> DownloadError {
-    version_bundle_install_error(format!(
+    publication_file_error(format!(
         "managed {} publication rolled back",
         managed_projection_sequence_component_name(component)
     ))
@@ -3975,13 +3973,13 @@ async fn acquire_managed_install_publication_lease(
 ) -> Result<ManagedRootPublicationLease, DownloadError> {
     let root = run_publication_blocking(move || managed_root.managed_directory())
         .await
-        .map_err(|_| version_bundle_install_error("version bundle root task stopped"))?
-        .map_err(|_| version_bundle_install_error("version bundle root is unavailable"))?;
+        .map_err(|_| publication_file_error("version bundle root task stopped"))?
+        .map_err(|_| publication_file_error("version bundle root is unavailable"))?;
     #[cfg(test)]
     notify_managed_install_lease_wait_for_test(_version_id);
     ManagedRootPublicationLease::acquire(root)
         .await
-        .map_err(|_| version_bundle_install_error("version bundle publication lock failed"))
+        .map_err(|_| publication_file_error("version bundle publication lock failed"))
 }
 
 #[cfg(test)]
@@ -4154,6 +4152,11 @@ fn notify_managed_install_lease_wait_for_test(version_id: &str) {
     if let Some(observer) = observer {
         let _ = observer.send(());
     }
+}
+
+/// Everything is downloaded by the time of publication, so what fails then is local.
+fn publication_file_error(message: impl Into<String>) -> DownloadError {
+    DownloadError::FileOperation(io::Error::other(message.into()))
 }
 
 fn version_bundle_install_error(message: impl Into<String>) -> DownloadError {

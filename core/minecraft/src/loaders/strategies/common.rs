@@ -951,6 +951,7 @@ fn loader_managed_install_error(error: crate::download::DownloadError) -> Loader
         crate::download::DownloadError::PublicationIndeterminate(recovery) => {
             LoaderError::PublicationIndeterminate(recovery)
         }
+        crate::download::DownloadError::FileOperation(error) => LoaderError::Io(error),
         _ => LoaderError::Verify("loader managed install publication failed".to_string()),
     }
 }
@@ -4342,7 +4343,7 @@ printf '%s' 'processor-terminal' > "$last"
             .await
             .expect_err("injected loader publication failure");
 
-        assert!(matches!(error, LoaderError::Verify(_)));
+        assert!(matches!(error, LoaderError::Io(_)));
         let child = root.join("versions").join(&record.version_id);
         assert!(!child.join(format!("{}.json", record.version_id)).exists());
         assert!(!child.join(format!("{}.jar", record.version_id)).exists());

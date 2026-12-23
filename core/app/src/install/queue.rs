@@ -169,6 +169,8 @@ pub enum InstallError {
         "There is not enough disk space to install this version. Free some space and try again."
     )]
     StorageFull,
+    #[error("The game files could not be saved. Check the library folder and try again.")]
+    Files,
     #[error("The installation failed. Check your connection and try again.")]
     Failed,
 }
@@ -189,6 +191,7 @@ impl InstallFailureCause for DownloadError {
             {
                 InstallError::StorageFull
             }
+            DownloadError::FileOperation(_) => InstallError::Files,
             _ => InstallError::Failed,
         }
     }
@@ -213,6 +216,7 @@ impl InstallFailureCause for axial_minecraft::LoaderError {
             Self::Io(error) if axial_minecraft::download::is_storage_full(error.kind()) => {
                 InstallError::StorageFull
             }
+            Self::Io(_) => InstallError::Files,
             Self::ProcessorFailed(_) => InstallError::LoaderProcessor,
             _ => InstallError::Failed,
         }
@@ -4128,6 +4132,14 @@ pub(crate) mod tests {
             (
                 DownloadError::FileOperation(std::io::Error::from(std::io::ErrorKind::StorageFull)),
                 InstallError::StorageFull,
+                true,
+            ),
+            (
+                DownloadError::FileOperation(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "/private/path is unsettled",
+                )),
+                InstallError::Files,
                 true,
             ),
             (

@@ -90,7 +90,7 @@ final class Loaders {
         entries.computeIfPresent(JarFile.MANIFEST_NAME, (name, data) -> unsigned(data));
         // Forge looks for mods in this archive as well, and versions of that time read no class newer than Java 7.
         var helpers = new ArrayDeque<String>();
-        for (String edited : edits.keySet()) helpers.addAll(helpers(entries.get(edited)));
+        for (String edited : new TreeSet<>(edits.keySet())) helpers.addAll(helpers(entries.get(edited)));
         while (!helpers.isEmpty()) {
             String helper = helpers.pop() + ".class";
             if (entries.containsKey(helper)) continue;

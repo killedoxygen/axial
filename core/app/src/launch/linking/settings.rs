@@ -4,7 +4,10 @@
 //! not, to be in one of the two states that they had around that run.
 
 use super::refused;
-use crate::files::{PortableName, ScopedDirectory, ScopedPath};
+use crate::{
+    files::{PortableName, ScopedDirectory, ScopedPath},
+    launch::compiler::java_path,
+};
 use axial_minecraft::managed_path::ManagedLibraryOperation;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -311,7 +314,7 @@ impl Copy {
             .map_err(|_| refused())?;
         let copy = game.pin().files()?.directory(&folder)?;
         let mut settings = Settings::default();
-        for (path, seen) in self.looks(&fs::read_to_string(report)?) {
+        for (path, seen) in self.looks(&fs::read_to_string(report)?)? {
             let Some((before, revision)) = observe(game, &path, seen, None)? else {
                 return Err(refused());
             };
@@ -346,8 +349,10 @@ impl Copy {
     }
 
     /// Paths inside the game folder.
-    fn looks(&self, report: &str) -> BTreeMap<String, Seen> {
+    fn looks(&self, report: &str) -> io::Result<BTreeMap<String, Seen>> {
         let mut looks = BTreeMap::new();
+        // Windows has two spellings of an absolute path. Axial uses one and Java the other.
+        let folder = PathBuf::from(java_path(&self.folder)?);
         for entry in report.split('\0') {
             let Some((kind, path)) = entry.split_at_checked(1) else {
                 continue;
@@ -357,9 +362,9 @@ impl Copy {
                 "n" => Seen::Names,
                 _ => Seen::Contents,
             };
-            let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+            let path = java_path(Path::new(path)).unwrap_or_else(|_| path.to_owned());
             let mut inside = PathBuf::new();
-            for part in self.folder.join(path).components() {
+            for part in folder.join(path).components() {
                 match part {
                     Component::ParentDir => {
                         inside.pop();
@@ -368,7 +373,7 @@ impl Copy {
                     part => inside.push(part),
                 }
             }
-            let Ok(path) = inside.strip_prefix(&self.folder) else {
+            let Ok(path) = inside.strip_prefix(&folder) else {
                 continue;
             };
             let Some(names) = path
@@ -389,7 +394,7 @@ impl Copy {
             let known = looks.entry(names.join("/")).or_insert(seen);
             *known = seen.max(*known);
         }
-        looks
+        Ok(looks)
     }
 }
 
@@ -420,6 +425,7 @@ mod tests {
     use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
 
     /// A game folder, its copy after a loader ran there, and what that loader looked at.
+    /// Java names a file in `COPY` in its own spelling.
     fn linked_settings(
         window: bool,
         loader: impl FnOnce(&Path),
@@ -461,7 +467,8 @@ mod tests {
         assert_eq!(fs::read(target.join("mods/one.jar")).unwrap(), b"mod");
         loader(&target);
         let report = temp.path().join("report");
-        fs::write(&report, looks.join("\0") + "\0").unwrap();
+        let looks = looks.join("\0") + "\0";
+        fs::write(&report, looks.replace("COPY", &java_path(&target).unwrap())).unwrap();
         test(&folder, &game, copy.settle(&game, &report));
         drop((game, root));
         owner.close_admission();
@@ -479,7 +486,7 @@ mod tests {
         };
         let looks = [
             "p",
-            "rconfig/read.toml",
+            "rCOPY/config/read.toml",
             "rconfig/rewritten.toml",
             "rconfig/created.toml",
             "r./config/../config/absent.toml",

@@ -3,7 +3,7 @@
 use super::refused;
 use axial_minecraft::launch::PATH_SEPARATOR;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, ffi::OsStr, io, path::Path};
+use std::{ffi::OsStr, io, path::Path};
 
 /// The libraries that load the classes of a game with mods, by their folder. A
 /// launch uses the first one that it has.
@@ -102,14 +102,16 @@ pub(super) fn archives(args: &[String]) -> Vec<String> {
 
 /// Puts the patched loader where the original stands. A module must not also be on the class path.
 pub(super) fn replace(args: &mut [String], original: &str, patched: &str) -> io::Result<()> {
+    // Some loaders spell the paths of their modules with other separators than the launcher.
+    let is_original = |path: &str| Path::new(path) == Path::new(original);
     let paths: Vec<_> = module_paths(args).collect();
     let mut module = false;
     for (i, flag) in paths {
         let (prefix, value) = args[i].split_at(flag);
-        if value.split(PATH_SEPARATOR).any(|path| path == original) {
+        if value.split(PATH_SEPARATOR).any(is_original) {
             let value: Vec<_> = value
                 .split(PATH_SEPARATOR)
-                .map(|path| if path == original { patched } else { path })
+                .map(|path| if is_original(path) { patched } else { path })
                 .collect();
             args[i] = format!("{prefix}{}", value.join(PATH_SEPARATOR));
             module = true;
@@ -120,7 +122,7 @@ pub(super) fn replace(args: &mut [String], original: &str, patched: &str) -> io:
     let paths: Vec<_> = args[value]
         .split(PATH_SEPARATOR)
         .filter_map(|path| {
-            if path != original {
+            if !is_original(path) {
                 return Some(path);
             }
             found = true;
@@ -143,18 +145,23 @@ pub(super) fn loader(
         let folder = names[..names.len().checked_sub(2)?].join("/");
         LOADERS.iter().position(|loader| *loader == folder)
     };
-    let found: BTreeSet<_> = archives
+    let found: Vec<_> = archives
         .into_iter()
         .filter_map(|path| kind(&path).map(|kind| (kind, path)))
         .collect();
-    let mut found = found.into_iter();
-    let Some((first, path)) = found.next() else {
+    let Some((first, path)) = found.iter().min_by_key(|(kind, _)| kind) else {
         return Ok(None);
     };
-    if found.next().is_some_and(|(second, _)| second == first) {
-        return Err(refused());
+    // A launcher of modules names one archive twice, and not always with the same separators.
+    if found
+        .iter()
+        .any(|(kind, other)| kind == first && Path::new(other) != Path::new(path))
+    {
+        return Err(io::Error::other(
+            "two archives load the classes of the game",
+        ));
     }
-    Ok(Some((LOADERS[first], path)))
+    Ok(Some((LOADERS[*first], path.clone())))
 }
 
 /// The loader that leaves the libraries of the game to the class path.
@@ -206,6 +213,41 @@ mod tests {
             replace(&mut args, "loader.jar", "patched.jar").unwrap();
             assert_eq!(args[1], join(&["a.jar", "b.jar"]));
             assert!(args[args.len() - 2].ends_with(&join(&["patched.jar", "asm.jar"])));
+        }
+    }
+
+    /// One path in the spelling of the launcher and in that of a loader's own arguments.
+    const SPELLINGS: [&str; 2] = if cfg!(windows) {
+        [
+            r"C:\library\cpw\mods\securejarhandler\2\s.jar",
+            "C:/library/cpw/mods/securejarhandler/2/s.jar",
+        ]
+    } else {
+        [
+            "/library/cpw/mods/securejarhandler/2/s.jar",
+            "/library//cpw/mods/securejarhandler/2/s.jar",
+        ]
+    };
+
+    #[test]
+    fn a_module_can_have_another_spelling_than_its_class_path_entry() {
+        let library = if cfg!(windows) {
+            r"C:\library"
+        } else {
+            "/library"
+        };
+        for (class_path, module) in [(0, 1), (1, 0)] {
+            let mut args = strings(&[
+                "-cp",
+                SPELLINGS[class_path],
+                "-p",
+                SPELLINGS[module],
+                "Main",
+            ]);
+            let (kind, path) = loader(archives(&args), library).unwrap().unwrap();
+            assert_eq!(kind, "cpw/mods/securejarhandler");
+            replace(&mut args, &path, "patched.jar").unwrap();
+            assert_eq!(args, strings(&["-cp", "", "-p", "patched.jar", "Main"]));
         }
     }
 

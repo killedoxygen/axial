@@ -312,12 +312,18 @@ public final class TestPreparation {
         for (String inside : List.of("/assets/a.json", "/assets/../a.json", "/assets/A.json", "/other/a.json", "/")) {
             var path = new File(new File(first.toURI()).getParent() + "/x/../y.jar!" + inside);
             var url = new File("file:" + path.getPath());
-            assert Assets.getCanonicalPath(url).equals(url.getCanonicalPath()) && Assets.getCanonicalPath(url).equals(url.getCanonicalPath());
+            // Windows takes no colon there. The first answer and the kept one are both compared.
+            for (int turn = 0; turn < 2; turn++) assert canonical(() -> Assets.getCanonicalPath(url)).equals(canonical(url::getCanonicalPath));
             assert Assets.getCanonicalPath(path).equals(path.getCanonicalPath());
         }
         for (String name : List.of("/axial/runtime/Assets.class", "/assets/absent.png", "assets/absent.png"))
             assert Objects.equals(Assets.getResource(Assets.class, name), Assets.class.getResource(name))
                 && (Assets.getResourceAsStream(Assets.class, name) == null) == (Assets.class.getResource(name) == null);
+    }
+
+    private static String canonical(Callable<String> path) throws Exception {
+        try { return path.call(); }
+        catch (IOException refusal) { return refusal.toString(); }
     }
 
     private static final List<Long> closed = Collections.synchronizedList(new ArrayList<>());

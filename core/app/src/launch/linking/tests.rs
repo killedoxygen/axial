@@ -7,8 +7,8 @@ use crate::{
     launch::compiler::Output,
     library::{LibraryLifecycle, LibraryOpenOutcome},
 };
-use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
-use std::fs;
+use axial_minecraft::{launch::PATH_SEPARATOR, managed_path::ManagedLibraryTestAuthority};
+use std::{fs, path::Path};
 
 pub(super) fn temporary() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
@@ -127,23 +127,110 @@ fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
     assert!(!compiled.join("own.jsa").exists() && compiled.join("other.jsa").exists());
 }
 
-#[test]
-fn an_image_serves_only_the_archives_that_it_was_made_with() {
-    let temp = temporary();
-    let jar = temp.path().join("game.jar");
-    fs::write(&jar, b"game").unwrap();
-    let launch = Launch {
-        program: temp.path().join("bin/java"),
+fn launch(folder: &Path, args: &[&str]) -> Launch {
+    Launch {
+        program: folder.join("bin/java"),
         java: 21,
         main: "Main".into(),
-        args: strings(&["-cp", &java_path(&jar).unwrap(), "Main"]),
+        args: strings(args),
         folders: Vec::new(),
         loader: None,
         shares_libraries: false,
         layout: Vec::new(),
         arguments: [0; 32],
         inputs: [0; 32],
+    }
+}
+
+#[test]
+fn an_image_is_made_with_the_module_options_of_its_launch() {
+    let temp = temporary();
+    let options = [
+        "--add-exports",
+        "java.base/jdk.internal.misc=ALL-UNNAMED",
+        "--enable-native-access=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+        "--add-modules=ALL-MODULE-PATH",
+    ];
+    let dump = |options: &[&str], after: &[&str]| {
+        let args = [&["-Xmx4096M"], options, &["-cp", "a.jar", "Main"], after].concat();
+        Dump::of(&launch(temp.path(), &args), None, temp.path()).unwrap()
     };
+    let own = dump(&options, &[]);
+    assert_eq!(own.options, options);
+    assert_eq!(own.inputs, dump(&options, &["--add-reads", "a=b"]).inputs);
+    assert_ne!(own.inputs, dump(&options[2..], &[]).inputs);
+}
+
+#[test]
+fn an_image_leaves_out_modules_that_its_java_cannot_find() {
+    let temp = temporary();
+    let kept = |java: u32, folder: &str| {
+        // Forge names its first modules on the class path as well.
+        let loader = format!("/{folder}/loader.jar");
+        let modules = [loader.clone(), format!("/{folder}/module.jar")];
+        let args = [
+            "-p",
+            &modules.join(PATH_SEPARATOR),
+            "--add-opens=java.base/java.lang=module",
+            "-cp",
+            &loader,
+            "Main",
+        ];
+        let launch = Launch {
+            java,
+            ..launch(temp.path(), &args)
+        };
+        let dump = Dump::of(&launch, None, temp.path()).unwrap();
+        assert_eq!(
+            dump.archives.contains("module.jar"),
+            !dump.options.is_empty()
+        );
+        assert!(dump.archives.starts_with(&loader));
+        !dump.options.is_empty()
+    };
+    for (folder, by_java_17, by_java_21) in [
+        ("a+b/forge-47.4.0", true, true),
+        ("a b", false, true),
+        ("a%b#c", false, true),
+        ("Größe", false, !cfg!(windows)),
+    ] {
+        assert_eq!(kept(17, folder), by_java_17, "{folder}");
+        assert_eq!(kept(21, folder), by_java_21, "{folder}");
+        assert!(kept(25, folder), "{folder}");
+    }
+}
+
+#[test]
+fn an_image_of_java_17_takes_the_class_path_from_a_folder_with_a_space() {
+    let temp = temporary();
+    let has_origins = |java: u32, folder: &str| {
+        let library = temp.path().join(folder);
+        let launch = Launch {
+            java,
+            ..launch(temp.path(), &["-cp", "game.jar", "Main"])
+        };
+        let dump = Dump::of(&launch, None, &library).unwrap();
+        let mut class_path = vec!["game.jar".to_owned()];
+        if !dump.options.is_empty() {
+            class_path.push(compiler::path(&library).unwrap());
+        }
+        assert_eq!(dump.class_path, class_path.join(PATH_SEPARATOR));
+        assert_eq!(dump.archives, "game.jar");
+        !dump.options.is_empty()
+    };
+    assert!(has_origins(17, "Application Support"));
+    assert_eq!(has_origins(17, "Größe"), !cfg!(windows));
+    assert!(!has_origins(17, "plain"));
+    assert!(!has_origins(21, "Application Support"));
+}
+
+#[test]
+fn an_image_serves_only_the_archives_that_it_was_made_with() {
+    let temp = temporary();
+    let jar = temp.path().join("game.jar");
+    fs::write(&jar, b"game").unwrap();
+    let launch = launch(temp.path(), &["-cp", &java_path(&jar).unwrap(), "Main"]);
     let mut record = image("game", 1);
     record.image = Image::Ready {
         inputs: Dump::of(&launch, None, temp.path()).unwrap().inputs,

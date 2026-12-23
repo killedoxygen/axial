@@ -60,7 +60,8 @@ struct Launch {
 }
 
 impl Launch {
-    fn of(command: &ValidatedLaunchCommand, mods: Option<&ModSet>) -> Option<Self> {
+    /// Nothing for a launch that neither product exists for.
+    fn of(command: &ValidatedLaunchCommand, mods: Option<&ModSet>) -> io::Result<Option<Self>> {
         let Execution { args, .. } = planned(command.delivery.as_ref(), &command.args);
         let java = command.runtime.info().major;
         let program = command.program().to_owned();
@@ -70,17 +71,16 @@ impl Launch {
         let folders = std::iter::once(command.cwd.as_path())
             .chain(natives.map(|natives| natives.path()))
             .map(java_path)
-            .collect::<io::Result<Vec<_>>>()
-            .ok()?;
-        let libraries = java_path(&command.library_dir.join("libraries")).ok()?;
-        let jvm = args.iter().position(|arg| *arg == main)?;
+            .collect::<io::Result<Vec<_>>>()?;
+        let libraries = java_path(&command.library_dir.join("libraries"))?;
+        let jvm = args.iter().position(|arg| *arg == main);
+        let jvm = jvm.ok_or_else(refused)?;
         let loader = match mods {
-            Some(_) => loader(archives(&args[..jvm]), &libraries).ok()?,
+            Some(_) => loader(archives(&args[..jvm]), &libraries)?,
             None => None,
         };
-        // Neither product exists for the remaining launches.
         if loader.is_none() && java < 17 {
-            return None;
+            return Ok(None);
         }
         let shares_libraries = loader
             .as_ref()
@@ -96,7 +96,7 @@ impl Launch {
             inputs.update(option);
             inputs.update([0]);
         }
-        Some(Self {
+        Ok(Some(Self {
             program,
             java,
             main,
@@ -107,7 +107,7 @@ impl Launch {
             layout,
             arguments,
             inputs: inputs.finalize().into(),
-        })
+        }))
     }
 }
 
@@ -134,7 +134,7 @@ pub(super) async fn lookup(
     mods: Option<&ModSet>,
     game: &ScopedDirectory,
 ) -> Option<Linked> {
-    let launch = Launch::of(command, mods)?;
+    let launch = Launch::of(command, mods).ok()??;
     let store = Store {
         db: storage.clone(),
         instance: instance.to_string(),
