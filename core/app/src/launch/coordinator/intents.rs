@@ -699,8 +699,8 @@ impl LaunchIntents {
         .transpose()
     }
 
-    /// Look up the original targets only for acknowledged sessions that
-    /// reached a world directly. No destination is inferred from log text.
+    /// The world and the server that the player last went to directly, in a
+    /// game that came up and ended well.
     pub(super) fn recent_targets(
         &self,
         id: &InstanceId,
@@ -733,15 +733,12 @@ impl LaunchIntents {
                     || binding.version != 1 || binding.library_id != library || binding.directory_name != id.as_str()
                     || binding.directory_receipt != directory { continue }
                 let Ok(report) = decode_stored_report(&intent.session_id, id.as_str(), &row.get::<_,String>(4)?, &row.get::<_,Vec<u8>>(2)?) else { continue };
-                if !matches!(report.outcome.as_str(), "exited" | "stopped")
+                if report.boot_duration_ms.is_none()
+                    || !matches!(report.outcome.as_str(), "exited" | "stopped")
                     || terminal_snapshot(&intent, &report).is_err()
                     || row.get::<_,Option<Vec<u8>>>(3)?.is_some_and(|proof| {
                         !decode_settlement(&intent, &payload, &proof).is_ok_and(|s| s.matches_report(&report))
                     }) { continue }
-                let first = report.stages.iter().find(|stage| matches!(stage.stage.as_str(), "first_title" | "first_world"));
-                if !first.is_some_and(|stage| stage.stage == "first_world" && stage.result.as_deref() == Some("observed")) {
-                    continue;
-                }
                 match intent.request.quick_play {
                     Some(target @ QuickPlay::World { .. }) => { world.get_or_insert(target); }
                     Some(target @ QuickPlay::Server { .. }) => { server.get_or_insert(target); }

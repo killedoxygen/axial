@@ -2863,7 +2863,7 @@ fn terminal_report(
 }
 
 #[test]
-fn shortcuts_require_acknowledged_direct_world_entry_and_the_original_directory() {
+fn shortcuts_name_what_came_up_in_the_original_directory() {
     use crate::launch::{
         QuickPlay,
         logs::Redactor,
@@ -2884,7 +2884,7 @@ fn shortcuts_require_acknowledged_direct_world_entry_and_the_original_directory(
         world.clone(),
         server.clone(),
         QuickPlay::World {
-            name: "Not loaded".into(),
+            name: "Did not come up".into(),
         },
     ]
     .into_iter()
@@ -2906,13 +2906,7 @@ fn shortcuts_require_acknowledged_direct_world_entry_and_the_original_directory(
         report.session_outcome.reason = SessionExitReason::CleanExit;
         report.session_outcome.summary = "Game closed".into();
         report.exit_code = Some(0);
-        let stage = if n == 2 { "first_title" } else { "first_world" };
-        report.stages.push(crate::launch::reports::observed(
-            stage,
-            "Minecraft",
-            200,
-            150,
-        ));
+        report.boot_duration_ms = (n != 2).then_some(900);
         intents
             .reports
             .as_ref()
