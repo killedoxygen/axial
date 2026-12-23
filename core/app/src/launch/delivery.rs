@@ -65,6 +65,8 @@ pub(super) struct Offer {
     pub(super) ready: Option<Arc<Prepared>>,
     /// Makes the delivery that is missing.
     pub(super) build: Option<Box<Build>>,
+    /// A game with these mods failed with its delivery, so nothing is prepared for it.
+    pub(super) refused: bool,
     changed: bool,
 }
 
@@ -89,6 +91,12 @@ impl Offer {
 
     fn of(build: Build) -> io::Result<Self> {
         let answer = build.slot.get()?;
+        if answer == Some(Answer::No) {
+            return Ok(Self {
+                refused: true,
+                ..Self::default()
+            });
+        }
         if let Some(Answer::Receipt(receipt)) = answer
             && let Ok(prepared) = build.reopen(receipt)
         {
@@ -98,15 +106,16 @@ impl Offer {
             });
         }
         Ok(Self {
-            ready: None,
             build: Some(Box::new(build)),
             changed: answer.is_some(),
+            ..Self::default()
         })
     }
 
     /// Why a launch goes on without a delivery.
     pub(super) fn missing(&self) -> &'static str {
         match &self.build {
+            None if self.refused => "failed",
             None => "incompatible",
             Some(_) if self.changed => "changed",
             Some(_) => "preparing",
@@ -126,6 +135,7 @@ pub(crate) struct Prepared {
 
 /// A delivery that fits one command.
 pub(crate) struct Selection {
+    slot: Slot,
     mods: Option<ModSet>,
     backend: Backend,
     operation: ManagedLibraryOperation,
@@ -200,6 +210,7 @@ impl Prepared {
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
+                slot: self.slot.clone(),
                 mods: self.mods.clone(),
                 backend: self.backend,
                 operation: op.clone(),
@@ -225,6 +236,11 @@ impl Selection {
     pub(super) fn with_properties(mut self, properties: Vec<String>) -> Self {
         self.properties.extend(properties);
         self
+    }
+
+    /// The game failed with it, so it starts the plain way until its mods change.
+    pub(super) fn refuse(&self) -> io::Result<()> {
+        self.slot.put(Answer::No)
     }
 
     fn valid(&self) -> bool {

@@ -56,7 +56,7 @@ A capability is `resolved` or `refused`. Resolving includes emitting and verifyi
 
 When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation, the compiler and the observed mod set. An unsupported client, a custom runtime or extra JVM arguments rule a delivery out. Unreadable or ambiguous mod directories also use the original path.
 
-A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then hashes the inputs, rechecks the inventory and runs the compiler. New game activity and shutdown end the compiler with its whole process tree. The metadata store retains the digests of up to 128 receipts. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved.
+A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then hashes the inputs, rechecks the inventory and runs the compiler. New game activity and shutdown end the compiler with its whole process tree. The metadata store retains the digests of up to 128 receipts. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved. A game that fails on its own with a delivery starts the plain way from then on, until its mods change.
 
 Preparation uses the game's verified VM when it can run the compiler. For an older game, runtime discovery checks the installed managed VMs for a verified compiler host. If none qualifies, preparation installs Mojang's Java 17 once in the background. It never changes the executable used to play.
 

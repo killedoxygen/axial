@@ -194,6 +194,16 @@ fn a_changed_delivery_yields_to_the_original() {
 }
 
 #[test]
+fn a_game_that_failed_gets_no_other_delivery() {
+    let fixture = Fixture::made();
+    let selection = fixture.admit(&fixture.ready()).unwrap();
+    selection.refuse().unwrap();
+    let offer = fixture.offer();
+    assert!(offer.ready.is_none() && offer.build.is_none());
+    assert_eq!(offer.missing(), "failed");
+}
+
+#[test]
 fn only_the_published_client_is_compiled() {
     let mut fixture = Fixture::new();
     fixture.build.inspect().unwrap();

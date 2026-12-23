@@ -188,26 +188,35 @@ pub(super) async fn run(
     )
     .await;
     sentinel.settled = true;
-    let newer = prepared.validated_command().newer.clone();
-    if failed && (linked || newer.is_some()) {
-        let refused = async {
-            if let Some(newer) = newer {
-                newer.refuse().await?;
-            }
-            tokio::task::spawn_blocking(move || {
-                let linked = prepared
-                    .validated_command()
-                    .linked
-                    .as_ref()
-                    .filter(|_| linked);
-                linked.map_or(Ok(()), |candidate| candidate.refuse())
-            })
-            .await?
-        };
-        if refused.await.is_err() {
-            tracing::warn!("A failed launch could not be recorded");
-        }
+    if failed
+        && refuse(prepared, selected != "original", linked)
+            .await
+            .is_err()
+    {
+        tracing::warn!("A failed launch could not be recorded");
     }
+}
+
+/// Whatever this launch had beside its original command must not fail the same way twice.
+async fn refuse(
+    prepared: Arc<PreparedSession>,
+    delivered: bool,
+    linked: bool,
+) -> std::io::Result<()> {
+    if let Some(newer) = prepared.validated_command().newer.clone() {
+        newer.refuse().await?;
+    }
+    super::tool::blocking(move || {
+        let command = prepared.validated_command();
+        if let Some(delivery) = command.delivery.as_ref().filter(|_| delivered) {
+            delivery.refuse()?;
+        }
+        if let Some(linked) = command.linked.as_ref().filter(|_| linked) {
+            linked.refuse()?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn refuse_input(

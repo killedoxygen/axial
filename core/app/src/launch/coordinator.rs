@@ -704,7 +704,8 @@ impl LaunchCoordinator {
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
         let began = std::time::Instant::now();
-        let linkable = optimizes(&effective, &options) && runtime.managed.is_some();
+        let linkable =
+            optimizes(&effective, &options) && runtime.managed.is_some() && !offer.refused;
         let fallback = if !effective.auto_optimize {
             "disabled"
         } else if runtime.managed.is_some() {

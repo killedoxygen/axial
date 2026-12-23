@@ -347,6 +347,9 @@ impl LaunchCoordinator {
             .unwrap_or_default()
         };
         let mut offer = lookup(&mods, &installed).await;
+        if offer.refused {
+            return Some(());
+        }
         let missing = offer.build.take();
         if let Some(build) = missing.filter(|build| !self.ahead.failed().contains(&build.key())) {
             let key = build.key();
