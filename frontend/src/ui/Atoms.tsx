@@ -167,6 +167,15 @@ export function Chip({
   );
 }
 
+/** How many, beside the words it counts, in their colour. With a `label` it is also read out as it changes. */
+export function Count({ children, label }: { children: number; label?: string }): JSX.Element {
+  return (
+    <span class="cp-count" aria-live={label ? 'polite' : undefined} aria-label={label}>
+      {children}
+    </span>
+  );
+}
+
 const RING =
   'M8 1.75H10.1A4.15 4.15 0 0 1 14.25 5.9V10.1A4.15 4.15 0 0 1 10.1 14.25H5.9A4.15 4.15 0 0 1 1.75 10.1V5.9A4.15 4.15 0 0 1 5.9 1.75Z';
 
@@ -426,7 +435,7 @@ export function Tabs<T extends string>({
             <Icon name={tab.icon} size={15} stroke={1.8} />
           </span>
           <span class="cp-tab-label">{tab.label}</span>
-          {tab.count != null && <span class="cp-tab-count">{tab.count}</span>}
+          {tab.count != null && <Count>{tab.count}</Count>}
         </button>
       ))}
     </div>

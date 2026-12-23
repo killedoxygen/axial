@@ -153,25 +153,12 @@
   margin-left: 4px;
 }
 .cp-update-all.cp-btn {
-  padding: 0 6px 0 11px;
+  padding: 0 8px 0 11px;
 }
 .cp-update-all.cp-btn svg {
   width: 13px;
   height: 13px;
   stroke-width: 2.4;
-}
-.cp-update-all-n {
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: var(--rad-chip);
-  background: color-mix(in oklab, var(--accent) 22%, transparent);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
 }
 /* The toolbar's free space says what is being done to the files. */
 .cp-pane-doing {

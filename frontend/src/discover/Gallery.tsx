@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
+import { Count } from '../ui/Atoms';
 import { Modal, ModalContent } from '../ui/Modal';
 import type { GalleryImage } from '../generated/GalleryImage';
 
@@ -10,7 +11,7 @@ export function Gallery({ images }: { images: GalleryImage[] }): JSX.Element {
     <section class="cp-content-section">
       <div class="cp-head">
         <h2>Gallery</h2>
-        <span class="cp-tab-count">{images.length}</span>
+        <Count>{images.length}</Count>
       </div>
       <div class="cp-content-gallery">
         {images.map((image, index) => (

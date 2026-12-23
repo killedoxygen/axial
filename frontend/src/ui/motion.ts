@@ -1,27 +1,36 @@
 /* Motion that CSS alone cannot do, as plain DOM so any component can use it. The rules of the motion itself
    (curves, times, where things enter from) stay in `base.css`. */
 
+/** The item each thumb was last under, and where that was. */
+const seated = new WeakMap<HTMLElement, { item: HTMLElement; at: string }>();
+
 /**
  * Keeps a thumb under the active item of its track, so a choice glides from one item to the next instead of
- * blinking. Given as the thumb's `ref`: it runs after every render, and again whenever the track changes size.
+ * blinking. Given as the thumb's `ref`: it runs after every render, and again whenever the track or an item
+ * changes size. An item that grows takes its thumb along at once, so nothing ever stands outside it.
  */
 export function glideThumb(thumb: HTMLElement | null): (() => void) | undefined {
   const track = thumb?.parentElement;
   if (!thumb || !track) return;
   const place = (): void => {
-    const active = track.querySelector<HTMLElement>(':scope > [data-active="true"]');
-    if (!active) {
+    const item = track.querySelector<HTMLElement>(':scope > [data-active="true"]');
+    if (!item) {
+      seated.delete(thumb);
       thumb.style.opacity = '0';
       return;
     }
-    // The first placement, and one after it was hidden, must not travel from nowhere.
-    const jump = thumb.style.opacity !== '1';
-    if (jump) thumb.style.transition = 'none';
+    const box = [item.offsetLeft, item.offsetTop, item.offsetWidth, item.offsetHeight];
+    const last = seated.get(thumb);
+    const at = box.join();
+    if (last?.item === item && last.at === at) return;
+    seated.set(thumb, { item, at });
+    const glides = last && last.item !== item;
+    if (!glides) thumb.style.transition = 'none';
     thumb.style.opacity = '1';
-    thumb.style.translate = `${active.offsetLeft}px ${active.offsetTop}px`;
-    thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.height = `${active.offsetHeight}px`;
-    if (jump) {
+    thumb.style.translate = `${box[0]}px ${box[1]}px`;
+    thumb.style.width = `${box[2]}px`;
+    thumb.style.height = `${box[3]}px`;
+    if (!glides) {
       void thumb.offsetWidth;
       thumb.style.transition = '';
     }
@@ -29,6 +38,7 @@ export function glideThumb(thumb: HTMLElement | null): (() => void) | undefined 
   place();
   const observer = new ResizeObserver(place);
   observer.observe(track);
+  for (const item of track.children) if (item !== thumb) observer.observe(item);
   return () => observer.disconnect();
 }
 

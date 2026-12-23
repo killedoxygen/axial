@@ -2,7 +2,7 @@ import type { ComponentChildren, JSX, Ref } from 'preact';
 import { memo } from 'preact/compat';
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon, type IconName } from '../../../ui/Icons';
-import { Chip, Empty, Input } from '../../../ui/Atoms';
+import { Chip, Count, Empty, Input } from '../../../ui/Atoms';
 import { Art } from '../../../ui/Art';
 import { RowId, RowLead, RowMenu } from '../../../ui/Rows';
 import { openContextMenu, type ContextMenuItem } from '../../../ui/ContextMenu';
@@ -150,7 +150,7 @@ function UpdateAll({
     >
       <Icon name="arrow-up" size={13} />
       <span>Update all</span>
-      <span class="cp-update-all-n">{count}</span>
+      <Count>{count}</Count>
     </button>
   );
 }

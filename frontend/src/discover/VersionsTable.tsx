@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
-import { Button, Chip } from '../ui/Atoms';
+import { Button, Chip, Count } from '../ui/Atoms';
 import { SelectField, type SelectFieldOption } from '../ui/Select';
 import { formatBytes, formatCount, formatDate, plural } from '../ui/format';
 import type { ContentDetail } from '../generated/ContentDetail';
@@ -81,9 +81,7 @@ export function VersionsTable({
     <section class="cp-content-section">
       <div class="cp-head">
         <h2>Versions</h2>
-        <span class="cp-tab-count" aria-live="polite" aria-label={plural(filtered.length, 'version', 'versions')}>
-          {filtered.length}
-        </span>
+        <Count label={plural(filtered.length, 'version', 'versions')}>{filtered.length}</Count>
         <span class="cp-head-fill" />
         {options.channel.length > 2 && (
           <SelectField value={channel} onChange={setChannel} options={options.channel} ariaLabel="Channel" />

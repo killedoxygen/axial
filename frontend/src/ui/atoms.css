@@ -641,6 +641,22 @@
   border-radius: 1.9px;
   background: var(--accent);
 }
+/* ── Count ── */
+.cp-count {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--rad-xs);
+  background: color-mix(in oklab, currentColor 14%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
 /* ── Progress bar ── */
 .cp-meter {
   height: 4px;
@@ -710,7 +726,7 @@
     color var(--t-quick) var(--ease-out),
     scale var(--t-press) var(--ease-spring);
 }
-.cp-tabs button:has(.cp-tab-count) {
+.cp-tabs button:has(.cp-count) {
   padding-right: 8px;
 }
 .cp-tab-icon {
@@ -761,21 +777,10 @@
 .cp-tabs button[data-active='true'] .cp-tab-icon {
   color: var(--accent);
 }
-.cp-tab-count {
-  display: inline-grid;
-  place-items: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--rad-xs);
-  background: color-mix(in oklab, var(--text) 7%, transparent);
+.cp-tabs .cp-count {
   color: var(--text-mute);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
 }
-.cp-tabs button[data-active='true'] .cp-tab-count {
-  background: color-mix(in oklab, var(--text) 12%, transparent);
+.cp-tabs button[data-active='true'] .cp-count {
   color: var(--text);
 }
 @media (max-width: 640px) {

@@ -77,8 +77,7 @@
 }
 
 /* On these tabs a count is what has been picked of that kind, so it takes the accent. */
-.cp-discover-what .cp-tab-count {
-  background: var(--accent-soft);
+.cp-discover-what .cp-count {
   color: var(--accent);
 }
 
@@ -632,9 +631,8 @@
 .cp-content-section > .cp-head {
   min-height: var(--h);
 }
-.cp-content-section .cp-tab-count {
+.cp-content-section .cp-count {
   color: var(--text-dim);
-  font-weight: 600;
 }
 .cp-content-versions {
   grid-template-columns:
