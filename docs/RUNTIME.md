@@ -2,7 +2,7 @@
 
 Axial builds a **Minecraft compatibility compiler** that turns write-once subsystem implementations into direct, verified executable code for both **vanilla** and **modloaders** (Fabric, Quilt, Forge, NeoForge).
 
-> **Qualification is specific to the compiler build.** The current pin adds [linking ahead of Play](#m9-linking-ahead-of-play), which was measured on one Apple Silicon Mac. Compiler `8f0381b0` passed the [M8.7 offline checks](#offline-checks-for-m87) and reached Options sooner in all 33 clean [managed Play pairs](#m87-managed-play) there. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used an older compiler. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Native Windows, Linux and Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
+> **Qualification is specific to the compiler build.** The current pin adds [linking ahead of Play](#m9-linking-ahead-of-play), which was measured on one Apple Silicon Mac and on [hosted Windows and Linux machines](#windows-and-linux). Compiler `8f0381b0` passed the [M8.7 offline checks](#offline-checks-for-m87) and reached Options sooner in all 33 clean [managed Play pairs](#m87-managed-play) there. **Gameplay qualification remains open.** [M8.5 resource readback](#m85-managed-play) used an older compiler. The [candidate workflow](../.github/workflows/release.yml) embeds the [pinned compiler](../runtime/README.md#build-and-test). Local builds omit it by default. Gameplay on Windows and Linux, Intel Mac runs, physical low-end hardware, online authentication, multiplayer and desktop presentation remain unverified.
 
 The [mapped release expansion](#m7a-mapped-releases) and [historical discovery](#m7b-historical-releases) use structural checks. The compiler recognized all 105 releases in the tested catalog. The JDK accepted the signatures on 79 for local delivery.
 
@@ -87,7 +87,7 @@ Execute sequentially. Stop and review with the owner at each milestone boundary 
 - [ ] **M7b — Historical releases.** [Structural discovery](#m7b-historical-releases) covers all 59 earlier clients. Delivery remains unavailable for 26.
 - [ ] **M8 — One semantic pipeline.** [Every capability](#m8-semantic-pipeline) resolves from the structure of the client. Call edits can survive unrelated Mixins, and startup classes load ahead of use. [Compiler `8f0381b0`](#offline-checks-for-m87) passed the catalog offline. [M8.7](#m87-managed-play) covers five launch and five traversal profiles. The wider [M8.6 launch matrix](#m86-managed-play) used the previous pin. Resolve the frame, tick and memory differences before qualifying gameplay.
 
-- [ ] **M9 — Linking ahead of Play.** [Every loader](#m9-linking-ahead-of-play) from Forge 1.1 to 26.4.1 links in the background after an install or a change of mods, and vanilla from 1.13 gets a class image. The owner reopened class archives and the target of 2 s for this milestone on 2026-12-22. Large packs still spend most of their start in serial work of their mods. [Play by hand](#play-by-hand) worked on 26 installations. Frame and tick measurements, Windows, Linux and Intel Macs remain open.
+- [ ] **M9 — Linking ahead of Play.** [Every loader](#m9-linking-ahead-of-play) from Forge 1.1 to 26.4.1 links in the background after an install or a change of mods, and vanilla from 1.13 gets a class image. The owner reopened class archives and the target of 2 s for this milestone on 2026-12-22. Large packs still spend most of their start in serial work of their mods. [Play by hand](#play-by-hand) worked on 26 installations. Launches also ran on [hosted Windows and Linux machines](#windows-and-linux). Frame and tick measurements, gameplay there and Intel Macs remain open.
 
 ### M2 verification scope
 
@@ -729,7 +729,7 @@ A loader reads, remaps and transforms every class of the game at each Play, and 
 
 1. **Link.** The [launcher](../core/app/src/launch/linking.rs) runs the original command in a private copy of the game folder with one [changed loader archive](../runtime/compiler/Loaders.java). The loader finds its mods, starts Mixin and stops where it would enter the game. [Link](../runtime/load/Link.java) gives every class in every archive to the loader's own transformers and records the bytes that they return. It defines no game class, opens no window and names no account.
 2. **Table.** [Linked](../runtime/compiler/Linked.java) turns that record into one mapped file and adds the lambda classes. [Table](../runtime/load/Table.java) serves it in the same changed loader. A class without an entry takes the loader's own path.
-3. **Class image.** For Java 17 and later, the game's own VM writes a static class archive for the finished classes, the libraries and the platform. The list comes from class files alone. Vanilla gets such an image as well. It is mapped at one fixed address, which took 261 MB off the memory of Fabric 26.4.1, because the VM otherwise copies the image to a random address. The VM also ignores an image that was made for another object layout, so ZGC and 32 GB of memory or more get their own, and one whose archives carry another time, so a replaced archive leads to a new image. Java 17 on Windows [refuses](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/cds/classListParser.cpp) every list that names a class of another loader. An image there holds only the platform and the class path, and the table serves the finished classes.
+3. **Class image.** For Java 17 and later, the game's own VM writes a static class archive for the finished classes, the libraries and the platform. The list comes from class files alone. Vanilla gets such an image as well. It is mapped at one fixed address, which took 261 MB off the memory of Fabric 26.4.1, because the VM otherwise copies the image to a random address. The VM also ignores an image that was made for another object layout, so ZGC and 32 GB of memory or more get their own, and one whose archives carry another time, so a replaced archive leads to a new image. Java 17 on Windows [refuses](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/cds/classListParser.cpp) every list that names a class of another loader. An image there holds only the platform and the class path, and the table serves the finished classes. Up to Java 21 the VM looks for a module, and for the archive of a class on the class path, under an address instead of a path. In that address Java 17 [leaves](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/classfile/classLoader.cpp) a space as `%20`, as in the usual folder on macOS. There the image leaves the modules out, which costs little, because the classes of the game, the loader and the mods come from elsewhere. For the class path, [Origins](../runtime/compiler/Origins.java) gives the same archives plain addresses during that one run, so vanilla keeps its classes.
 4. **Play.** [Admission](../core/app/src/launch/linking.rs) checks the instance, mods, installation, compiler, arguments and settings, and the revisions of all files. Any difference starts the original command.
 
 Linking replaces no adapter of the [loader pipeline](#two-delivery-backends-from-the-same-compiled-subsystems). The compiler's edits run during the link, in the loader's own order, and their proofs are stored with the table.
@@ -749,6 +749,7 @@ Linking replaces no adapter of the [loader pipeline](#two-delivery-backends-from
 - Forge 1.3.2–1.4.4, 1.5 and 1.5.1 could not install, because only one of Forge's three [library lists](../core/minecraft/src/loaders/game_libraries.rs) was known and because 1.5 and 1.5.1 have no installer. Forge 1.5.2 and 1.6.1–1.6.4 failed on libraries that they repeat without a source.
 - Forge 1.20.3 never found its libraries outside Mojang's folder layout.
 - Current updates of Java 8 broke Forge 1.6.4 (signature of the game archive), 1.7.2 (order of its tweakers) and 1.16.1–1.16.4 (a changed constructor). All three are repaired for every launch, with or without optimization. The last one gets ModLauncher 8.1.3, in which Forge fixed this itself. For 1.7 Axial adds a [small tweaker](../runtime/libraries/Tweaks.java).
+- Forge 1.6.2–1.7.10 loads its sounds a second time after the mods. The faster the start, the more often the first sound system was still opening then, and the game stayed silent. The second one now [shares its device](../runtime/compiler/Sound.java).
 - The first Play of 1.0–1.5.2 copies 749 sounds into the instance. They now share one flush of the disk instead of two each, so the game process starts after 1.2–2.2 s instead of 8.8 s.
 
 #### Native Java
@@ -806,6 +807,42 @@ The first Play of ten more NeoForge versions from 1.20.2 to 26.3 took 2.9–3.6 
 
 Existing worlds opened on linked profiles and ran for a minute with the same log messages as without Axial. From the request until the player joined: vanilla 26.4.1 3.3 s instead of 7.9 s, Fabric 1.21.1 with mods 6.7 s instead of 10.1 s, NeoForge 1.21.1 with mods 7.7 s instead of 10.8 s, Forge 1.20.1 with mods 13.0 s instead of 15.5 s.
 
+#### Windows and Linux
+
+Release builds on GitHub's hosted x64 machines (4 processors, 16 GB, graphics in software) on 23 December 2026. Each profile was new and installed at the first try, 21 of them on Windows. Times run from the request to the last texture atlas, with one start each. The machines differ in speed, so only times in the same row and on the same system compare.
+
+| Installation | Windows: first Play | Next Play | Optimization off | Linux: first Play | Next Play | Optimization off |
+| --- | --- | --- | --- | --- | --- | --- |
+| Vanilla 1.20.1 | 4.6 s | 4.4 s | 7.5 s | 5.0 s | 4.6 s | 7.6 s |
+| Vanilla 26.4.1 | 9.3 s | 8.8 s | 15.3 s | 4.8 s | 4.6 s | 8.6 s |
+| Fabric 1.21.1, mods | 8.3 s | 8.2 s | 15.3 s | 6.6 s | 6.6 s | 12.7 s |
+| Quilt 1.20.1, mods | 13.1 s | 13.0 s | 20.4 s | 7.9 s | 7.0 s | 12.5 s |
+| Forge 1.16.5, mods | 22.2 s | 23.0 s | 26.7 s | 14.0 s | 13.3 s | 19.1 s |
+| Forge 1.20.1, mods | 18.2 s | 18.0 s | 25.3 s | 13.5 s | 12.6 s | 20.3 s |
+| NeoForge 1.21.1, mods | 10.3 s | 10.0 s | 18.7 s | 7.0 s | 6.7 s | 12.2 s |
+| Vanilla 1.16.5, `Game Files` | 5.9 s | 5.7 s | 13.4 s | 5.7 s | 5.7 s | 15.3 s |
+| Vanilla 1.20.1, `Game Files` | 7.8 s | 7.4 s | 12.4 s | 4.2 s | 3.8 s | 6.4 s |
+| Fabric 1.21.1, mods, `Größe Spiele` | 11.8 s | 11.6 s | 21.1 s | 5.3 s | 5.2 s | 9.6 s |
+| Forge 1.20.1, mods, `Größe Spiele` | 13.8 s | 13.9 s | 19.9 s | 9.5 s | 9.2 s | 14.8 s |
+| NeoForge 1.21.1, mods, `Größe Spiele` | 17.5 s | 12.9 s | 23.1 s | 8.0 s | 7.4 s | 12.7 s |
+
+The last five rows name the profile folder. Minecraft 26.4.1 asks for an sRGB screen format, which the software graphics of these machines offer to X11 only through EGL. It ran there with `SDL_VIDEO_FORCE_EGL=1`, and also on Wayland, both with the libraries that Axial installs.
+
+#### A folder with a space
+
+The usual folder on macOS is `~/Library/Application Support`, while the M4 times above come from a folder without a space. There the first version could not link Fabric, and the images of Forge and NeoForge failed, as did vanilla's own classes on Java 17. This compares that version with the current one in a folder of that name, on the same M4, as medians of four later Plays and three without optimization.
+
+| Installation | First Play before | First Play now | Later Plays before | Later Plays now | Optimization off |
+| --- | --- | --- | --- | --- | --- |
+| Vanilla 1.16.5 | 3.1 s | 2.1 s | 1.9 s | 1.7 s | 5.3 s |
+| Vanilla 1.20.1 | 3.1 s | 2.4 s | 2.3 s | 2.1 s | 3.9 s |
+| Vanilla 26.4.1 | 4.8 s | 4.8 s | 2.3 s | 2.3 s | 5.0 s |
+| Fabric 1.21.1, mods | 6.9 s | 2.9 s | 4.6 s | 2.9 s | 5.4 s |
+| Forge 1.20.1, mods | 4.3 s | 4.6 s | 4.3 s | 3.8 s | 6.4 s |
+| NeoForge 1.21.1, mods | 4.6 s | 3.6 s | 4.0 s | 3.4 s | 6.1 s |
+
+The first Play is a single start.
+
 #### Play by hand
 
 On 23 December 2026 we played each of these on an M4, once without optimization and once linked. The driver pressed buttons and keys inside the game: create a world, walk, turn, pause, save, leave and quit. Both runs of each installation exited cleanly, and linking added no error to the log of any of them.
@@ -832,7 +869,8 @@ Turning with a real mouse on 1.0–1.5.2 is untested, because those versions rea
 - **Minecraft 26.4.1** waits for Mojang's account server inside its constructor, between 0.1 and 1.3 s.
 - **Quilt Loader** needs about 1.5 s for its own scan before the first class.
 - **Assets of 1.6.1–1.7.2.** These versions need their assets under readable names. Play now compares each copy with its last full check and repairs only what changed. With debug builds on an M4, this step fell from 0.8–1.8 s to 0.07–0.12 s, and to 0.18–0.29 s for the first Play after the application starts, because that one hashes every copy once.
-- **Not covered:** Windows, Linux, Intel Macs, and a real mouse on 1.0–1.5.2. The removal of old files is only type-checked on Windows, where a file that a game maps should stay for a later pass.
+- **Letters outside ASCII on Windows.** For a user or folder name such as `Größe`, Java 17 and 21 there misread the address of each archive, so the image of vanilla before 26.1 holds only the platform. On a hosted machine 1.20.1 on Java 17 then took 11.0 s instead of 13.3 s, against 7.7 s instead of 13.1 s in a plain folder. Loaders keep their table and are not affected.
+- **Not covered:** gameplay on Windows and Linux, Intel Macs, and a real mouse on 1.0–1.5.2. The removal of old files passes its tests on Windows, but none of them lets a game map a file meanwhile. Such a file should stay for a later pass.
 
 ## Release gates
 
