@@ -1,6 +1,6 @@
 package axial.runtime;
 
-import java.io.IOException;
+import java.io.*;
 import java.net.URI;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -40,8 +40,8 @@ public final class PackIndex {
                     && Paths.get(owner.getResource("/assets/.mcassetsroot").toURI()).getFileSystem() == fs;
             }
             if (!fs.getClass().getName().equals("jdk.nio.zipfs.ZipFileSystem")) return false;
-            String jar = root.toUri().getRawSchemeSpecificPart();
-            return Paths.get(URI.create(jar.substring(0, jar.indexOf("!/")))).equals(Paths.get(source));
+            // The file system is named after its archive, in the same way in every folder.
+            return root.toUri().toString().startsWith("jar:file:") && Files.isSameFile(Paths.get(fs.toString()), new File(source).toPath());
         } catch (Exception unavailable) {
             return false;
         }

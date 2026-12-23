@@ -58,9 +58,9 @@ public final class Knot {
             Collection<?> roots = several ? (Collection<?>) container.getMethod("getRootPaths").invoke(mod)
                 : Collections.singleton(container.getMethod(quilt ? "rootPath" : "getRootPath").invoke(mod));
             // Quilt keeps mods in memory and names the archive that each one came from.
-            if (quilt) for (Object chain : (Collection<?>) container.getMethod("getSourcePaths").invoke(mod)) Link.requireBound(((List<?>) chain).get(0) instanceof Path ? ((Path) ((List<?>) chain).get(0)).toUri() : null);
+            if (quilt) for (Object chain : (Collection<?>) container.getMethod("getSourcePaths").invoke(mod)) Link.requireBound((Path) ((List<?>) chain).get(0));
             for (Object root : roots) if (!root.toString().equals(System.getProperty("java.home"))) {
-                if (!quilt) Link.requireBound(((Path) root).toUri());
+                if (!quilt) Link.requireBound((Path) root);
                 walk((Path) root, names);
             }
         }

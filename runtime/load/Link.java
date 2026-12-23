@@ -39,14 +39,26 @@ public final class Link {
     }
 
     static void requireBound(Path source) throws IOException {
+        String address = source.toUri().toString();
+        // An archive's file system is named after the archive. Every Java writes its address in another way.
+        if (address.startsWith("jar:file:")) source = Paths.get(source.getFileSystem().toString());
+        // Loaders keep what they unpack from a bound archive in memory.
+        else if (!address.startsWith("file:") && !address.startsWith("jar:jar:")) return;
         Path real = source.toRealPath();
         for (Path root : bound) if (real.startsWith(root)) return;
         throw new IOException("UNBOUND_SOURCE " + real.getFileName());
     }
 
-    static void requireBound(URI source) throws IOException {
-        while (source.getScheme().equals("jar")) source = URI.create(source.getSchemeSpecificPart().split("!/", 2)[0]);
-        if (source.getScheme().equals("file")) requireBound(Paths.get(source));
+    /** The archive or folder behind an address, or null for one that a loader made up. */
+    static File file(URL source) throws MalformedURLException {
+        if (source.getProtocol().equals("jar")) source = new URL(source.getFile().substring(0, source.getFile().lastIndexOf("!/")));
+        if (!source.getProtocol().equals("file")) return null;
+        try {
+            return new File(source.toURI());
+        } catch (URISyntaxException | IllegalArgumentException plain) {
+            // Tweakers also add files without encoding their names.
+            return new File(source.getPath());
+        }
     }
 
     public static boolean code(String entry) {

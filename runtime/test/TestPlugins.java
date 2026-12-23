@@ -1,7 +1,11 @@
 package axial.load;
 
+import java.io.IOException;
+import java.net.URL;
+import java.nio.file.*;
 import java.util.*;
 import java.util.function.*;
+import java.util.zip.*;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.*;
 
@@ -127,7 +131,36 @@ public final class TestPlugins {
         assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
     }
 
-    public static void verify() throws Exception {
+    /** Archives inside an archive have its folder, and a loader can name each of them in several ways. */
+    private static void sources(Path folder) throws Exception {
+        Path mods = Files.createDirectory(folder.resolve("sources")).toRealPath(), mod = mods.resolve("a #1 100%25+ ü.jar"), foreign = folder.resolve("foreign.jar");
+        for (Path archive : List.of(mod, foreign)) try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("inner!/file"));
+        }
+        System.setProperty("axial.sources", mods.toString());
+        Link.bind();
+        for (Path archive : List.of(mod, foreign)) try (var files = FileSystems.newFileSystem(archive)) {
+            for (Path source : List.of(archive, files.getPath("/"), files.getPath("inner!"))) {
+                boolean bound = true;
+                try {
+                    Link.requireBound(source);
+                } catch (IOException refusal) {
+                    assert refusal.getMessage().equals("UNBOUND_SOURCE foreign.jar") : refusal;
+                    bound = false;
+                }
+                assert bound == (archive == mod) : source;
+            }
+        }
+        var address = mod.toUri().toURL();
+        for (var source : List.of(address, new URL("jar:" + address + "!/"), new URL("jar:" + address + "!/inner")))
+            assert Files.isSameFile(Link.file(source).toPath(), mod) : source;
+        var plain = new java.io.File("a mod.jar").getAbsoluteFile();
+        assert Link.file(plain.toURL()).equals(plain);
+        assert Link.file(new URL("jrt:/java.base")) == null;
+    }
+
+    public static void verify(Path folder) throws Exception {
+        sources(folder);
         spares();
         Consumer<Plugin> same = plugin -> {};
         byte[] answers = record(processor(same, same));

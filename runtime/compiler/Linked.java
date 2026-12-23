@@ -128,13 +128,13 @@ final class Linked {
      */
     static void image(Path table, Path folder, String[] path) throws IOException {
         var classes = Files.isRegularFile(table) ? read(table) : Map.<String, byte[]>of();
-        Path archive = folder.resolve("linked.jar"), list = folder.resolve("classes.lst");
+        Path archive = folder.resolve(ARCHIVE), list = folder.resolve("classes.lst");
         try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive, CREATE_NEW), 1 << 20))) {
             for (var entry : classes.entrySet()) Delivery.write(zip, entry.getKey() + ".class", entry.getValue(), true);
         }
         try (var out = new PrintWriter(Files.newBufferedWriter(list, CREATE_NEW));
              var platform = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", System.getProperty("axial.home")))) {
-            var names = new Names(classes, archive, platform, out);
+            var names = new Names(classes, platform, out);
             var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
             names.path.addAll(used(path));
             names.all();
@@ -142,6 +142,8 @@ final class Linked {
         }
     }
 
+    /** Relative to the folder of the list, because the platform ends this name at its first space. */
+    private static final String ARCHIVE = "linked.jar";
     private static final String GAME = "net/minecraft/client/main/Main";
     private static final int LARGE = 5000;
 
@@ -171,15 +173,13 @@ final class Linked {
 
     private static final class Names {
         private final Map<String, byte[]> linked;
-        private final Path archive;
         private final FileSystem platform;
         private final PrintWriter out;
         private final Map<String, Integer> ids = new HashMap<>();
         private final Set<String> refused = new HashSet<>(), path = new TreeSet<>(), system = new TreeSet<>();
 
-        Names(Map<String, byte[]> linked, Path archive, FileSystem platform, PrintWriter out) throws IOException {
+        Names(Map<String, byte[]> linked, FileSystem platform, PrintWriter out) throws IOException {
             this.linked = linked;
-            this.archive = archive;
             this.platform = platform;
             this.out = out;
             for (String module : List.of("java.base", "java.xml", "java.management", "jdk.management", "java.logging", "java.naming",
@@ -224,7 +224,7 @@ final class Linked {
                 line += ids.size() + " super: " + ids.get(reader.getSuperName());
                 if (reader.getInterfaces().length > 0) line += " interfaces:";
                 for (String api : reader.getInterfaces()) line += " " + ids.get(api);
-                line += " source: " + archive;
+                line += " source: " + ARCHIVE;
             } else if (path.contains(name) || system.contains(name) || platform(name)) line += ids.size();
             else return false;
             refused.remove(name);

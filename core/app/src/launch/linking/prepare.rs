@@ -502,6 +502,8 @@ impl Preparation {
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
         let mut command = process::java(&launch.program);
         command
+            // The list names its archive from here.
+            .current_dir(java_path(&folder)?)
             .arg("-Xshare:dump")
             .arg(format!("-Xmx{}m", own.memory_mb))
             .args(BASE)

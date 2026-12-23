@@ -87,11 +87,14 @@ public final class LaunchPlugin implements ILaunchPluginService {
     private static Path archive(URI location) {
         String name = location.toString();
         return switch (location.getScheme()) {
-            case "union" -> Path.of(URI.create("file" + name.substring(5, name.lastIndexOf("%23"))));
-            case "jar" -> Path.of(URI.create(name.substring(4, name.lastIndexOf('!'))));
-            default -> Path.of(location);
+            case "union" -> file("file" + name.substring(5, name.lastIndexOf("%23")));
+            case "jar" -> file(name.substring(4, name.lastIndexOf('!')));
+            default -> file(name);
         };
     }
+
+    /** A path refuses an address that has letters outside ASCII. A file does not. */
+    private static Path file(String address) { return new File(URI.create(address)).toPath(); }
 
     /** Early loaders know one per mod. */
     private static List<?> accessTransformers(Object file) throws ReflectiveOperationException {

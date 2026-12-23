@@ -51,7 +51,7 @@ public final class Jars {
             // This loader checks what the archive holds, not what its transformers return.
             Set<String> names = new LinkedHashSet<>(), signed = new HashSet<>();
             for (URL jar : (URL[]) Decisions.field(loader, "specialJars")) {
-                File file = new File(jar.toURI());
+                File file = Link.file(jar);
                 Link.requireBound(file.toPath());
                 Link.archive(file, names);
                 if (Link.signed(file)) Link.archive(file, signed);

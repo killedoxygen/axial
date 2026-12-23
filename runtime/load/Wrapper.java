@@ -64,10 +64,10 @@ public final class Wrapper {
                 run = method("runTransformers", String.class, String.class, byte[].class);
             Set<String> excluded = prefixes(loader, "classLoaderExceptions"), untouched = prefixes(loader, "transformerExceptions"), names = new LinkedHashSet<>();
             for (URL source : new LinkedHashSet<>(Arrays.asList(sources))) {
-                Link.requireBound(source.toURI());
-                if (!source.getProtocol().equals("file")) continue;
-                File file = new File(source.toURI());
-                if (file.isFile()) Link.archive(file, names);
+                File file = Link.file(source);
+                if (file == null) continue;
+                Link.requireBound(file.toPath());
+                if (source.getProtocol().equals("file") && file.isFile()) Link.archive(file, names);
             }
             Link link = new Link();
             Link.Transform bytes = name -> {

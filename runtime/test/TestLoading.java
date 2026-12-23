@@ -31,6 +31,7 @@ final class TestLoading {
         test.records();
         test.generated();
         test.library();
+        test.image();
         test.wrapper();
         test.newer();
     }
@@ -274,6 +275,21 @@ final class TestLoading {
         for (int i = 0; i < 3; i++) Files.write(folder.resolve(path[i]), zip(List.of(small, large, game).get(i)));
         var used = Linked.used(Arrays.stream(path).map(name -> folder.resolve(name).toString()).toArray(String[]::new));
         assert used.equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
+    }
+
+    /** The platform takes the classes of a table into its image, wherever the library is. */
+    private void image() throws Exception {
+        Path table = folder.resolve("image-table"), library = folder.resolve("library.jar"), image = Files.createDirectory(folder.resolve("image"));
+        table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        System.setProperty("axial.home", System.getProperty("java.home"));
+        Linked.image(table, image, new String[]{library.toString()});
+        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:dump", "-Xlog:cds",
+            "-XX:SharedClassListFile=" + image.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image.resolve("image"), "-cp", library.toString())
+            .directory(image.toFile()).redirectErrorStream(true).start();
+        String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assert process.waitFor() == 0 && Files.size(image.resolve("image")) > 0 : log;
+        assert log.matches("(?s).*unregistered +(classes +)?= +2\\b.*") : log;
     }
 
     /** Runs one class of this test with a changed loader before the original one, and returns what it printed. */
