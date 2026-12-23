@@ -4,7 +4,9 @@
 use axial_fs::FileRevisionObservation;
 use axial_minecraft::{
     launch::java_path_argument,
-    managed_path::{ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation},
+    managed_path::{
+        ManagedInputRevision, ManagedLibraryFile, ManagedLibraryOperation, PublishedUse,
+    },
     portable_path::PortableRelativePath,
 };
 use serde::{Deserialize, Serialize};
@@ -120,6 +122,8 @@ pub struct Prepared {
     artifact: Input,
     record_revision: FileRevisionObservation,
     artifact_revision: FileRevisionObservation,
+    /// The names of all files above that Axial published.
+    published: Vec<String>,
 }
 
 pub struct Selection {
@@ -134,6 +138,8 @@ pub struct Selection {
     jvm_args: usize,
     class_path: String,
     properties: Vec<String>,
+    /// The game reads these files for as long as it runs.
+    _published: PublishedUse,
 }
 
 impl Prepared {
@@ -191,6 +197,7 @@ impl Prepared {
             Backend::Forge | Backend::Neoforge => paths.push(&path),
         }
         let class_path = paths.join(&separator.to_string());
+        let published = op.use_published(self.published.iter().cloned()).ok()?;
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
@@ -205,6 +212,7 @@ impl Prepared {
                 jvm_args: args.len(),
                 class_path,
                 properties,
+                _published: published,
             })
         })
         .ok()?

@@ -467,6 +467,13 @@ impl Build {
                 (pin, record, revision, artifact, inputs)
             };
         let record = output(root, hex::encode(pin), "json");
+        let used = self.inputs();
+        let published = used
+            .iter()
+            .chain([&record, &artifact])
+            .filter_map(|file| file.path.strip_prefix(root.join("compiled")).ok()?.to_str())
+            .map(str::to_owned)
+            .collect();
         let classpath = q
             .libraries
             .iter()
@@ -482,6 +489,7 @@ impl Build {
             record_revision,
             artifact,
             artifact_revision,
+            published,
         })
     }
 }

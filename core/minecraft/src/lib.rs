@@ -40,7 +40,7 @@ pub mod managed_path {
         ManagedLibraryOperation, ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
         ManagedNativePublicationFailure, ManagedTreeCopyFailure, ManagedTreeCopyLimits,
         ManagedTreeCopyOutcome, ManagedTreeDirectory, ManagedTreeOperation, ManagedTreeRoot,
-        ManagedWorkspace,
+        ManagedWorkspace, PublishedUse,
     };
 }
 pub mod manifest;

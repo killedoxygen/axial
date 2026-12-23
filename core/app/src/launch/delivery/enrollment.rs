@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     files::{PortableName, ScopedDirectory},
     install::artifacts::{InstalledVersionReceipt, InventoryEvidence},
-    instances::model::Instance,
+    instances::model::{Instance, InstanceId},
     storage::{MetadataStore, Migration, StorageError, rusqlite::OptionalExtension},
     tasks::CancellationToken,
 };
@@ -39,6 +39,17 @@ pub(crate) const MIGRATION: Migration = Migration {
         receipt BLOB NOT NULL CHECK(length(receipt)=32)
     ) STRICT;",
 };
+
+pub(crate) const USES: Migration = Migration {
+    id: "runtime_uses.v1",
+    sql: "CREATE TABLE runtime_uses (
+        instance TEXT NOT NULL UNIQUE,
+        inputs BLOB NOT NULL CHECK(length(inputs)=32)
+    ) STRICT;",
+};
+
+/// A row can also hold the answer of a check, which has no files: no or yes.
+pub(crate) const ANSWERS: [[u8; 32]; 2] = [[0; 32], [1; 32]];
 
 /// Whether work ahead of Play has to give way.
 pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -321,6 +332,7 @@ pub(crate) struct Offer {
     pub(crate) ready: Option<Arc<Prepared>>,
     job: Option<Box<Job>>,
     changed: bool,
+    key: [u8; 32],
 }
 
 impl Offer {
@@ -372,6 +384,24 @@ impl Offer {
         }
     }
 
+    /// Records that this instance now uses the delivery that is ready, instead
+    /// of the one that it had before its mods changed.
+    pub(crate) fn claim(&self, storage: &MetadataStore, instance: &InstanceId) -> io::Result<()> {
+        if self.ready.is_none() {
+            return Ok(());
+        }
+        let instance = instance.to_string();
+        storage
+            .transaction::<_, StorageError>(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO runtime_uses(instance,inputs) VALUES (?1,?2)",
+                    (&instance, self.key.as_slice()),
+                )?;
+                Ok(())
+            })
+            .map_err(|_| refused())
+    }
+
     pub(crate) fn job_key(&self) -> Option<[u8; 32]> {
         self.job.as_ref().map(|job| job.key)
     }
@@ -421,6 +451,67 @@ pub(crate) fn put_receipt(
         .map_err(|_| refused())
 }
 
+/// A deleted instance uses nothing.
+pub(crate) fn forget(storage: &MetadataStore, instance: &InstanceId) -> io::Result<()> {
+    let instance = instance.to_string();
+    storage
+        .transaction::<_, StorageError>(|tx| {
+            tx.execute("DELETE FROM runtime_uses WHERE instance=?1", [&instance])?;
+            Ok(())
+        })
+        .map_err(|_| refused())
+}
+
+/// Drops the receipts that no instance claimed. Called once the instances that
+/// a player returns to had their turn. Any other one is prepared again.
+pub(crate) fn forget_unclaimed(storage: &MetadataStore) -> io::Result<()> {
+    storage
+        .transaction::<_, StorageError>(|tx| {
+            tx.execute(
+                "DELETE FROM runtime_receipts WHERE receipt NOT IN (?1,?2)
+                 AND inputs NOT IN (SELECT inputs FROM runtime_uses)",
+                (ANSWERS[0].as_slice(), ANSWERS[1].as_slice()),
+            )?;
+            Ok(())
+        })
+        .map_err(|_| refused())
+}
+
+/// The names of all files that this compiler and its stored receipts need.
+pub(crate) fn needed(
+    storage: &MetadataStore,
+    op: &ManagedLibraryOperation,
+    compiler: &str,
+) -> io::Result<BTreeSet<String>> {
+    let pins = storage
+        .read::<_, StorageError>(|db| {
+            let mut query = db.prepare("SELECT receipt FROM runtime_receipts")?;
+            Ok(query
+                .query_map([], |row| row.get::<_, [u8; 32]>(0))?
+                .collect::<Result<BTreeSet<_>, _>>()?)
+        })
+        .map_err(|_| refused())?;
+    let mut names = BTreeSet::from([format!("{compiler}.jar")]);
+    for pin in pins.iter().filter(|pin| !ANSWERS.contains(pin)) {
+        let name = format!("{}.json", hex::encode(pin));
+        let path = PortableRelativePath::new_exact(&format!("compiled/{name}"));
+        let Some(file) = op.observe_file(&path.map_err(|_| refused())?)? else {
+            continue;
+        };
+        // Nothing can use a damaged receipt or that of another compiler.
+        let Ok(saved) = serde_json::from_slice::<Receipt>(&file.read_bounded(MAX_RECORD)?) else {
+            continue;
+        };
+        if saved.manifest["compilerDigest"] != compiler {
+            continue;
+        }
+        names.extend([name, format!("{}.jar", saved.artifact)]);
+        let official = saved.inputs.into_iter().filter_map(|input| input.official);
+        names.extend(official.map(|sha1| format!("{sha1}.txt")));
+    }
+    Ok(names)
+}
+
 impl Job {
     fn identified(mut self, id: &str) -> Option<Self> {
         let mut digest = Sha256::new();
@@ -456,6 +547,7 @@ impl Job {
             prepared.mods = self.mods;
             return Some(Offer {
                 ready: Some(Arc::new(prepared)),
+                key: self.key,
                 ..Offer::default()
             });
         }
@@ -616,6 +708,86 @@ mod tests {
             std::fs::write(&prepared.artifact.path, b"tampered").unwrap();
             let changed = lookup(1);
             assert!(changed.changed && changed.ready.is_none() && changed.job.is_some());
+        });
+    }
+
+    #[test]
+    fn a_delivery_leaves_with_the_last_instance_that_used_it() {
+        with_published_delivery(|root, op, prepared, stock, build, base| {
+            let storage = Arc::new(MetadataStore::in_memory().unwrap());
+            storage.migrate(&[MIGRATION, USES]).unwrap();
+            let compiled = root.join("compiled");
+            let left = || {
+                let names = std::fs::read_dir(&compiled).unwrap();
+                let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+                names.collect::<BTreeSet<_>>()
+            };
+            let all = left();
+            assert_eq!(all.len(), 2);
+            let sweep = || {
+                forget_unclaimed(&storage).unwrap();
+                let needed = needed(&storage, op, &build.compiler.sha256).unwrap();
+                op.sweep_published(|name| needed.contains(name)).unwrap();
+            };
+            let job = |key| Job {
+                build: build.clone(),
+                key: [key; 32],
+                base: base.clone(),
+                root: root.into(),
+                op: op.clone(),
+                mods: None,
+                storage: storage.clone(),
+            };
+            job(1).publish(prepared).unwrap();
+            put_receipt(&storage, &[9; 32], &ANSWERS[1]).unwrap();
+            let users = [InstanceId::new(), InstanceId::new()];
+            for user in &users {
+                job(1).resolve().unwrap().claim(&storage, user).unwrap();
+            }
+            forget(&storage, &users[0]).unwrap();
+            sweep();
+            assert_eq!(left(), all);
+
+            // The second one changed its mods. A game still runs with the files.
+            let ready = job(1).resolve().unwrap().ready.unwrap();
+            let selection = ready.admit(op, root, stock).unwrap();
+            job(2).publish(prepared).unwrap();
+            job(2)
+                .resolve()
+                .unwrap()
+                .claim(&storage, &users[1])
+                .unwrap();
+            sweep();
+            assert_eq!(left(), all);
+            assert_eq!(receipt(&storage, &[1; 32]).unwrap(), None);
+            forget(&storage, &users[1]).unwrap();
+            sweep();
+            assert_eq!(left(), all);
+            assert_eq!(select(Some(&selection), stock).backend, "vanilla");
+            drop(selection);
+            sweep();
+            assert_eq!(left(), BTreeSet::new());
+            assert_eq!(receipt(&storage, &[9; 32]).unwrap(), Some(ANSWERS[1]));
+
+            // A launch that was found just before gets no missing file.
+            assert!(ready.admit(op, root, stock).is_none());
+            job(1).publish(prepared).unwrap();
+            let again = job(1).resolve().unwrap();
+            assert!(again.ready.is_none() && again.job.is_some());
+        });
+    }
+
+    #[test]
+    fn a_receipt_of_another_compiler_keeps_nothing() {
+        with_published_delivery(|_, op, prepared, _, build, _| {
+            let storage = MetadataStore::in_memory().unwrap();
+            storage.migrate(&[MIGRATION, USES]).unwrap();
+            let pin = hex::decode(prepared.receipt()).unwrap();
+            put_receipt(&storage, &[1; 32], &pin).unwrap();
+            let names = |compiler| needed(&storage, op, compiler).unwrap();
+            let record = format!("{}.json", prepared.receipt());
+            assert!(names(&build.compiler.sha256).contains(&record));
+            assert_eq!(names("later"), BTreeSet::from(["later.jar".to_owned()]));
         });
     }
 }

@@ -6,7 +6,11 @@
 mod settings;
 
 use super::{
-    delivery::{Execution, ModSet, enrollment::Stop, planned},
+    delivery::{
+        Execution, ModSet,
+        enrollment::{self, Stop},
+        planned,
+    },
     model::ValidatedLaunchCommand,
     tool,
 };
@@ -17,7 +21,7 @@ use crate::{
 };
 use axial_minecraft::{
     launch::java_path_argument,
-    managed_path::{ManagedLibraryFile, ManagedLibraryOperation, ManagedWorkspace},
+    managed_path::{ManagedLibraryFile, ManagedLibraryOperation, ManagedWorkspace, PublishedUse},
     portable_path::PortableRelativePath,
 };
 use serde::{Deserialize, Serialize};
@@ -478,8 +482,11 @@ impl Store {
             .collect())
     }
 
-    /// Forgets the launches that no longer fit, then removes what nothing uses.
-    fn sweep(&self, op: &ManagedLibraryOperation) -> io::Result<()> {
+    /// Forgets the launches that no longer fit, then removes every published
+    /// file that no launch, receipt or running game uses. Only the one owner of
+    /// this work calls it, so nothing here is half published. It gives way to
+    /// Play like the rest of that work.
+    fn sweep(&self, op: &ManagedLibraryOperation, stop: &Stop) -> io::Result<()> {
         let mut kept = BTreeSet::new();
         let (mut bytes, mut full) = (0, false);
         for (inputs, record) in self.all()? {
@@ -507,9 +514,9 @@ impl Store {
              )",
             [],
         )?;
-        op.sweep_compiled(|name| {
-            !name.ends_with(".tab") && !name.ends_with(".jsa") || kept.contains(name)
-        })
+        let compiler = super::delivery::compiler_digest();
+        kept.extend(enrollment::needed(&self.db, op, compiler)?);
+        op.sweep_published(|name| kept.contains(name) || stop())
     }
 }
 
@@ -529,6 +536,8 @@ pub(crate) struct Linked {
     loader: Option<(String, String)>,
     properties: Vec<String>,
     files: Vec<ManagedLibraryFile>,
+    /// The game reads these files for as long as it runs.
+    _published: PublishedUse,
 }
 
 pub(super) async fn lookup(
@@ -548,6 +557,8 @@ pub(super) async fn lookup(
     let game = game.clone();
     tokio::task::spawn_blocking(move || {
         let record = store.get(&launch.inputs)?.1?;
+        let names = record.outputs().map(|(output, kind)| output.name(kind));
+        let published = op.use_published(names).ok()?;
         let files = record.open(&op, &game).ok()?;
         let mut properties = Vec::new();
         let mut loader = None;
@@ -575,6 +586,7 @@ pub(super) async fn lookup(
             loader,
             properties,
             files,
+            _published: published,
         })
     })
     .await
@@ -584,7 +596,10 @@ pub(super) async fn lookup(
 /// Every instance that has something here, including those that were deleted since.
 pub(super) fn instances(storage: &MetadataStore) -> Vec<InstanceId> {
     let rows = storage.read::<_, StorageError>(|db| {
-        let mut query = db.prepare("SELECT DISTINCT instance FROM linked_launches LIMIT 256")?;
+        let mut query = db.prepare(
+            "SELECT instance FROM linked_launches UNION SELECT instance FROM runtime_uses
+             LIMIT 256",
+        )?;
         Ok(query
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?)
@@ -593,12 +608,8 @@ pub(super) fn instances(storage: &MetadataStore) -> Vec<InstanceId> {
     rows.iter().filter_map(|id| id.parse().ok()).collect()
 }
 
-/// Drops everything that a deleted instance alone used.
-pub(super) fn forget(
-    storage: &Arc<MetadataStore>,
-    instance: &InstanceId,
-    op: &ManagedLibraryOperation,
-) -> io::Result<()> {
+/// Gives up everything that a deleted instance used. The next pass removes it.
+pub(super) fn forget(storage: &Arc<MetadataStore>, instance: &InstanceId) -> io::Result<()> {
     let store = Store {
         db: storage.clone(),
         instance: instance.to_string(),
@@ -607,7 +618,21 @@ pub(super) fn forget(
         "DELETE FROM linked_launches WHERE instance=?1",
         [&store.instance],
     )?;
-    store.sweep(op)
+    enrollment::forget(storage, instance)
+}
+
+/// The pass after all wanted launches are prepared.
+pub(super) fn clean(
+    storage: &Arc<MetadataStore>,
+    op: &ManagedLibraryOperation,
+    stop: &Stop,
+) -> io::Result<()> {
+    enrollment::forget_unclaimed(storage)?;
+    let store = Store {
+        db: storage.clone(),
+        instance: String::new(),
+    };
+    store.sweep(op, stop)
 }
 
 impl Linked {
@@ -775,7 +800,6 @@ impl Preparation {
             if let Ok(workspace) = Arc::try_unwrap(workspace) {
                 workspace.clear()?;
             }
-            store.sweep(this.library())?;
             result
         })
         .await
@@ -855,7 +879,14 @@ impl Preparation {
         save(&record).await?;
         if let (Some(dump), Image::Pending) = (dump, &record.image) {
             let source = this.clone();
-            blocking(move || source.0.store().sweep(source.0.library())).await?;
+            // The image needs the room, but not the success of this.
+            let swept = blocking(move || {
+                let (own, _) = &*source;
+                own.store().sweep(own.library(), &own.stop)
+            });
+            if let Err(error) = swept.await {
+                tracing::debug!(%error, "Old files stay for now");
+            }
             let table = record.classes.as_ref().map(|classes| &classes.table);
             record.image = match Self::dump(this.clone(), workspace, table, dump).await {
                 Ok(image) => image,

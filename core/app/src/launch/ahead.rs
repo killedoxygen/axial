@@ -211,9 +211,29 @@ impl LaunchCoordinator {
             // An install may have waited for the library.
             self.installs.resume_queued();
             tracing::debug!(instance = %id, prepared = prepared.is_some(), "Launch preparation settled");
+            if self.ahead.wanted().is_empty() && !stop() {
+                self.clean(stop.clone()).await;
+            }
             if prepared.is_none() && stop() && !cancel.is_cancelled() {
                 self.ahead.want(id, false);
             }
+        }
+    }
+
+    /// Removes the files of launches that nobody can start any more.
+    async fn clean(&self, stop: Stop) {
+        let Some(storage) = self.intents.storage.clone() else {
+            return;
+        };
+        let library = self.instances.library().clone();
+        let cleaned = tokio::task::spawn_blocking(move || {
+            let pin = library.admit().map_err(std::io::Error::other)?;
+            linking::clean(&storage, &pin.managed_library()?, &stop)
+        });
+        match cleaned.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!(%error, "Old files stay for now"),
+            Err(error) => tracing::warn!(%error, "The removal of old files ended early"),
         }
     }
 
@@ -229,11 +249,9 @@ impl LaunchCoordinator {
         let admitted = match self.instances.admit_read(id) {
             Ok(admitted) => admitted,
             Err(InstanceError::NotFound) => {
-                let pin = self.instances.library().admit().ok()?;
-                let op = pin.managed_library().ok()?;
                 let id = id.clone();
                 let forgotten =
-                    tokio::task::spawn_blocking(move || linking::forget(&storage, &id, &op)).await;
+                    tokio::task::spawn_blocking(move || linking::forget(&storage, &id)).await;
                 return forgotten.ok()?.ok();
             }
             Err(_) => return None,
@@ -352,7 +370,12 @@ impl LaunchCoordinator {
             self.ahead.want(id.clone(), false);
             return None;
         }
-        options.delivery = offer.ready;
+        let (uses, user) = (storage.clone(), id.clone());
+        options.delivery =
+            tokio::task::spawn_blocking(move || offer.claim(&uses, &user).map(|()| offer.ready))
+                .await
+                .ok()?
+                .ok()?;
 
         let natives = installed
             .prepare_natives(

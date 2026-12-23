@@ -6,6 +6,8 @@ use super::*;
 const PARENT: &str = "compiled";
 const NAME: &str = "workspace";
 const UNUSED: &str = "unused";
+/// Everything that this folder publishes. Other files in it are not ours.
+const EXTENSIONS: [&str; 5] = ["jar", "json", "jsa", "tab", "txt"];
 const MAX_OUTPUT_BYTES: u64 = 1 << 30;
 
 pub struct ManagedWorkspace {
@@ -35,23 +37,56 @@ impl ManagedLibraryOperation {
         })
     }
 
-    /// Removes published outputs that nothing refers to any more. They leave as
-    /// one folder, because removing a single file reads all of it first. A file
-    /// that a running game still maps can stay for a later pass.
-    pub fn sweep_compiled(&self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
+    /// Keeps published files from `sweep_published` while a command names them.
+    /// Refuses without waiting when one of them is leaving. Open the files only
+    /// after this.
+    pub fn use_published(
+        &self,
+        names: impl IntoIterator<Item = String>,
+    ) -> io::Result<PublishedUse> {
+        let mut hold = PublishedUse {
+            published: self.authority.published.clone(),
+            names: Vec::new(),
+        };
+        let mut state = self.authority.published.state();
+        for name in names {
+            if state.leaving.contains(&name) {
+                drop(state);
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            *state.used.entry(name.clone()).or_default() += 1;
+            hold.names.push(name);
+        }
+        drop(state);
+        Ok(hold)
+    }
+
+    /// Removes published files that nothing refers to any more. The caller asks
+    /// for this between its own publications, never during one. A file in use
+    /// stays for a later pass. The others leave as one folder, because removing
+    /// a single file reads all of it first.
+    pub fn sweep_published(&self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
         let root = self.managed_directory().map_err(loader_io)?;
         let Some(parent) = root.open_child_if_exists(PARENT).map_err(loader_io)? else {
             return Ok(());
         };
         let mut unused = parent.open_child_if_exists(UNUSED).map_err(loader_io)?;
+        let mut leaving = Leaving {
+            published: &self.authority.published,
+            names: Vec::new(),
+        };
+        // An interrupted move only brings its file back for the next pass.
+        let mut syncs = ManagedDeferredDirectorySyncs::default();
         for name in parent
             .entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)
             .map_err(loader_io)?
         {
-            let Some(name) = name
-                .to_str()
-                .filter(|name| ![NAME, UNUSED].contains(name) && !keep(name))
-            else {
+            let Some(name) = name.to_str().filter(|name| {
+                let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+                extension.is_some_and(|extension| EXTENSIONS.contains(&extension))
+                    && !keep(name)
+                    && leaving.admit(name)
+            }) else {
                 continue;
             };
             let Some(mut guard) = parent.inspect_regular_file(name).map_err(loader_io)? else {
@@ -61,11 +96,78 @@ impl ManagedLibraryOperation {
                 Some(folder) => folder,
                 None => unused.insert(parent.create_child_new(UNUSED).map_err(loader_io)?),
             };
-            let _ = parent.rename_guarded_file_no_replace(name, &mut guard, folder, name);
+            let _ = parent.rename_guarded_file_no_replace_deferring_sync(
+                name, &mut guard, folder, name, &mut syncs,
+            );
         }
         unused.map_or(Ok(()), |unused| {
             parent.remove_child_tree(UNUSED, unused).map_err(loader_io)
         })
+    }
+}
+
+/// Which published files a command names and which are leaving. No file is ever
+/// both, and nobody holds the lock during file work.
+#[derive(Default)]
+pub(super) struct Published(Mutex<PublishedState>);
+
+#[derive(Default)]
+struct PublishedState {
+    used: HashMap<String, usize>,
+    leaving: BTreeSet<String>,
+}
+
+impl Published {
+    fn state(&self) -> MutexGuard<'_, PublishedState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Published files that must stay, until this is dropped.
+pub struct PublishedUse {
+    published: Arc<Published>,
+    names: Vec<String>,
+}
+
+impl Drop for PublishedUse {
+    fn drop(&mut self) {
+        let mut state = self.published.state();
+        for name in &self.names {
+            if let Some(count) = state.used.get_mut(name) {
+                *count -= 1;
+                if *count == 0 {
+                    state.used.remove(name);
+                }
+            }
+        }
+    }
+}
+
+struct Leaving<'a> {
+    published: &'a Published,
+    names: Vec<String>,
+}
+
+impl Leaving<'_> {
+    fn admit(&mut self, name: &str) -> bool {
+        let mut state = self.published.state();
+        let admitted = !state.used.contains_key(name) && state.leaving.insert(name.to_owned());
+        drop(state);
+        if admitted {
+            self.names.push(name.to_owned());
+        }
+        admitted
+    }
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        let mut state = self.published.state();
+        for name in &self.names {
+            state.leaving.remove(name);
+        }
     }
 }
 
@@ -216,19 +318,56 @@ mod tests {
 
         workspace.clear().unwrap();
         assert!(!folder.exists());
-        std::fs::write(compiled.join("other.jar"), "kept").unwrap();
+        let left = || {
+            let names = std::fs::read_dir(compiled).unwrap();
+            let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            names.collect::<BTreeSet<_>>()
+        };
+        let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let names = ["kept.jar", "old.jar", "old.json", "old.txt", "notes.md"];
+        for name in names {
+            std::fs::write(compiled.join(name), name).unwrap();
+        }
         // The next pass finishes one that was interrupted.
         std::fs::create_dir(compiled.join(UNUSED)).unwrap();
         std::fs::write(compiled.join(UNUSED).join("old.tab"), "old").unwrap();
-        let left = || {
-            let names = std::fs::read_dir(compiled).unwrap();
-            let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
-            names
-        };
-        assert_eq!(left().len(), 3);
-        for _ in 0..2 {
-            op.sweep_compiled(|name| !name.ends_with(".tab")).unwrap();
-            assert_eq!(left(), ["other.jar"]);
+        let keep = |name: &str| name == "kept.jar";
+
+        let first = op.use_published(["old.jar".to_owned()]).unwrap();
+        let second = op.use_published(["old.jar".to_owned()]).unwrap();
+        drop(first);
+        op.sweep_published(keep).unwrap();
+        assert_eq!(left(), set(&["kept.jar", "notes.md", "old.jar"]));
+        drop(second);
+        op.sweep_published(keep).unwrap();
+        assert_eq!(left(), set(&["kept.jar", "notes.md"]));
+    }
+
+    #[test]
+    fn a_leaving_file_is_refused_until_the_pass_ends() {
+        let temp = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let root = ManagedLibraryRoot::open_for_test(temp.path()).unwrap();
+        let op = root.try_acquire().unwrap();
+        let compiled = temp.path().join(PARENT);
+        std::fs::create_dir(&compiled).unwrap();
+        for name in ["a.jar", "b.jar"] {
+            std::fs::write(compiled.join(name), name).unwrap();
+        }
+        let refused = std::cell::RefCell::new(Vec::new());
+        let other = root.try_acquire().unwrap();
+        // The second question comes while the first file is already leaving.
+        op.sweep_published(|_| {
+            let asked = ["a.jar", "b.jar"].map(|name| other.use_published([name.into()]).is_err());
+            refused.borrow_mut().push(asked);
+            false
+        })
+        .unwrap();
+        let refused = refused.into_inner();
+        assert_eq!(refused[0], [false, false]);
+        assert_eq!(refused[1].iter().filter(|refused| **refused).count(), 1);
+        assert_eq!(std::fs::read_dir(&compiled).unwrap().count(), 0);
+        for name in ["a.jar", "b.jar"] {
+            assert!(other.use_published([name.into()]).is_ok());
         }
     }
 }

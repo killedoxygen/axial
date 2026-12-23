@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use std::{io, path::Path, sync::Arc, time::Duration};
 
 /// What a check stores where a delivery has its receipt.
-const RUNS: [u8; 32] = [1; 32];
-const NEEDS_OLD_JAVA: [u8; 32] = [0; 32];
+const NEEDS_OLD_JAVA: [u8; 32] = enrollment::ANSWERS[0];
+const RUNS: [u8; 32] = enrollment::ANSWERS[1];
 
 pub(super) fn version() -> JavaVersion {
     JavaVersion {

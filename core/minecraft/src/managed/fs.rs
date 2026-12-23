@@ -42,7 +42,7 @@ pub use content_transaction::{
     ManagedContentTransactionSession, ManagedContentTransferAdvance, ManagedContentTransferBatch,
     ManagedContentTransferSettlement, ManagedContentTransferStep, ManagedContentTransferTask,
 };
-pub use workspace::ManagedWorkspace;
+pub use workspace::{ManagedWorkspace, PublishedUse};
 
 pub(crate) const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_READ_BYTES: u64 = 512 << 20;
@@ -294,6 +294,7 @@ struct ManagedLibraryAuthority {
     root: ManagedDir,
     admission: Arc<ManagedLibraryAdmissionVerifier>,
     lifecycle: Arc<ManagedAuthorityLifecycle>,
+    published: Arc<workspace::Published>,
 }
 
 struct ManagedLibraryAdmissionVerifier {
@@ -4765,6 +4766,7 @@ impl ManagedLibraryRoot {
                 root,
                 admission,
                 lifecycle: ManagedAuthorityLifecycle::new(),
+                published: Arc::default(),
             }),
         };
         managed.revalidate()?;

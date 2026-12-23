@@ -318,11 +318,17 @@ fn image(name: &str, size: u64) -> Record {
 
 fn store() -> Store {
     let storage = MetadataStore::in_memory().unwrap();
-    storage.migrate(&[MIGRATION]).unwrap();
+    storage
+        .migrate(&[MIGRATION, enrollment::MIGRATION, enrollment::USES])
+        .unwrap();
     Store {
         db: Arc::new(storage),
         instance: String::new(),
     }
+}
+
+fn never() -> Stop {
+    Arc::new(|| false)
 }
 
 #[test]
@@ -337,7 +343,11 @@ fn the_launches_played_last_keep_their_files() {
         "new.jsa",
         "stale.jsa",
         "orphan.tab",
-        "other.jar",
+        "orphan.jar",
+        "orphan.json",
+        "orphan.txt",
+        "used.jar",
+        "other.md",
     ];
     for name in names {
         fs::write(compiled.join(name), name).unwrap();
@@ -357,12 +367,19 @@ fn the_launches_played_last_keep_their_files() {
     store.instance = "stale".into();
     store.put(&[6; 32], 0, Some(&stale)).unwrap();
     store.put(&[5; 32], REFUSED, None).unwrap();
-    store.sweep(&op).unwrap();
+    let used = op.use_published(["used.jar".to_owned()]).unwrap();
+    let stop: Stop = Arc::new(|| true);
+    store.sweep(&op, &stop).unwrap();
+    assert!(names.iter().all(|name| compiled.join(name).exists()));
+    store.sweep(&op, &never()).unwrap();
     let left: Vec<_> = names
         .into_iter()
         .filter(|name| compiled.join(name).exists())
         .collect();
-    assert_eq!(left, ["shared.jsa", "new.jsa", "other.jar"]);
+    assert_eq!(left, ["shared.jsa", "new.jsa", "used.jar", "other.md"]);
+    drop(used);
+    store.sweep(&op, &never()).unwrap();
+    assert!(!compiled.join("used.jar").exists());
     assert!(store.get(&[1; 32]).is_none());
     assert!(store.get(&[2; 32]).unwrap().1.is_some());
     assert_eq!(store.get(&[5; 32]).unwrap().0, REFUSED);
@@ -384,8 +401,9 @@ fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
     let mut known = instances(&store.db);
     known.sort_by_key(|id| *id == ids[1]);
     assert_eq!(known, ids);
-    forget(&store.db, &ids[0], &op).unwrap();
+    forget(&store.db, &ids[0]).unwrap();
     assert_eq!(instances(&store.db), ids[1..]);
+    clean(&store.db, &op, &never()).unwrap();
     assert!(!compiled.join("own.jsa").exists() && compiled.join("other.jsa").exists());
 }
 
@@ -405,6 +423,7 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         loader: Some(("loader.jar".into(), "patched.jar".into())),
         properties: vec!["-Daxial.table=t".into()],
         files: vec![file],
+        _published: op.use_published([]).unwrap(),
     };
     let expected = strings(&["-Daxial.table=t", "-Xmx4G", "-cp", "patched.jar", "Main"]);
     assert_eq!(
