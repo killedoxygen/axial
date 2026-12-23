@@ -293,19 +293,18 @@ impl AssetStage {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// One writer at a time looks for its bucket. Assets arrive sorted, so several
+    /// need the same new one, and its name stays reserved until it is confirmed.
     fn bucket(&self, prefix: &str) -> Result<ManagedDir, LoaderError> {
-        let objects = {
-            let mut open = self.open_objects();
-            if let Some(bucket) = open.buckets.get(prefix) {
-                return Ok(bucket.clone());
-            }
-            match &open.root {
-                Some(root) => root.clone(),
-                None => open.root.insert(self.tree.open_child("objects")?).clone(),
-            }
+        let mut open = self.open_objects();
+        if let Some(bucket) = open.buckets.get(prefix) {
+            return Ok(bucket.clone());
+        }
+        let objects = match &open.root {
+            Some(root) => root.clone(),
+            None => open.root.insert(self.tree.open_child("objects")?).clone(),
         };
         let bucket = objects.stage_bucket(prefix)?;
-        let mut open = self.open_objects();
         if open.buckets.len() == 8 {
             open.buckets.clear();
         }
@@ -1676,6 +1675,47 @@ mod tests {
                 assert!(!canonical.join("objects").exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn writers_that_start_together_share_a_new_bucket() {
+        const WRITERS: usize = 8;
+        let buckets: Vec<Vec<_>> = (0..=u8::MAX)
+            .map(|bucket| {
+                (0..WRITERS)
+                    .map(|writer| {
+                        let path = format!("objects/{bucket:02x}/{bucket:02x}{writer:038x}");
+                        PortableRelativePath::new(&path).unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        let sha1: [u8; 20] = Sha1::digest(b"data").into();
+        let expected = ManagedTreeSnapshot::assets(
+            buckets.iter().flatten().map(|path| (path.clone(), 4, sha1)),
+        )
+        .unwrap();
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
+        let lease = test_lease(&temporary).await;
+        let stage = AssetStage::open(lease.root(), &expected).unwrap().unwrap();
+        let start = std::sync::Barrier::new(WRITERS);
+        let failures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let (stage, start, failures, buckets) = (&stage, &start, &failures, &buckets);
+                scope.spawn(move || {
+                    for bucket in buckets {
+                        start.wait();
+                        let bytes = bytes::Bytes::from_static(b"data");
+                        if let Err(error) = stage.write(&bucket[writer], bytes, sha1) {
+                            failures.lock().unwrap().push(error.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failures.into_inner().unwrap(), Vec::<String>::new());
+        assert!(stage.tree.asset_snapshot(&expected).unwrap() == expected);
     }
 
     #[tokio::test]
