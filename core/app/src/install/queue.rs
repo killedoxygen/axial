@@ -763,8 +763,9 @@ impl InstallQueue {
                 // by available bytes and the OS still reports normal pressure.
                 for _ in 0..45 {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let work = self.work.clone();
                     if !matches!(
-                        tokio::task::spawn_blocking(crate::launch::resources::host_pressure).await,
+                        tokio::task::spawn_blocking(move || work.host_pressure()).await,
                         Ok(HostPressure::Normal | HostPressure::LowReserve)
                     ) {
                         break;

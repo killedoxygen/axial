@@ -271,6 +271,11 @@ impl PhysicalWorkOwner {
         let _ = self.inner.pressure.probe.set(probe);
     }
 
+    /// Asks the host now instead of relying on the latest sample. This can block.
+    pub fn host_pressure(&self) -> HostPressure {
+        self.inner.pressure.host()
+    }
+
     pub fn under_pressure(&self) -> bool {
         self.inner.pressure.constrained()
     }
@@ -285,6 +290,12 @@ impl PhysicalWorkOwner {
 
     pub fn worker_limit(&self) -> usize {
         self.inner.worker_limit
+    }
+
+    /// Optional work yields to a busy host, which a test of that work cannot rule out.
+    #[cfg(feature = "test-support")]
+    pub fn ignore_pressure_for_test(&self) {
+        self.inner.pressure.ignored.store(true, Ordering::Relaxed);
     }
 
     #[cfg(feature = "test-support")]

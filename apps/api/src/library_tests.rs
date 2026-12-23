@@ -1077,6 +1077,8 @@ async fn interrupted_content_exit(boundary: ContentExit) {
     let mut observations = Vec::new();
     for _ in 0..2 {
         let services = start_in_profile(root.clone(), None).await.unwrap();
+        // Preparing launches ahead of Play observes for as long as the application runs.
+        let observers = services.tasks.status().running;
         let bootstrap = services.server.bootstrap();
         let before = (
             content_receipt(services.instances.registry().storage(), &id),
@@ -1100,7 +1102,9 @@ async fn interrupted_content_exit(boundary: ContentExit) {
             content_receipt(services.instances.registry().storage(), &id),
             content_tree(&payload),
         );
-        let idle = services.tasks.status().is_idle();
+        let work = services.tasks.status();
+        let idle =
+            work.unsettled.is_empty() && work.running.iter().all(|id| observers.contains(id));
         let shutdown = services.server.shutdown().await;
         let shutdown_settled = services.server.is_shutdown_settled();
         let joined = services.tasks.shutdown_receipt().is_some();

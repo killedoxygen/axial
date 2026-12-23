@@ -459,6 +459,8 @@ struct Provider {
 
 impl Provider {
     async fn open_profile(&self, profile: &std::path::Path) -> DesktopServices {
+        // Early downloads and the download cache pause while the host is busy.
+        axial_resource::process_physical_work().ignore_pressure_for_test();
         start_profile_with_test_endpoints(profile.to_owned(), self.endpoints())
             .await
             .unwrap()

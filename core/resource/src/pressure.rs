@@ -26,6 +26,8 @@ pub(super) struct Pressure {
     next_sample: AtomicU64,
     quiet_until: AtomicU64,
     slow_until: AtomicU64,
+    #[cfg(feature = "test-support")]
+    pub ignored: std::sync::atomic::AtomicBool,
 }
 
 impl Pressure {
@@ -33,11 +35,32 @@ impl Pressure {
         self.origin.get_or_init(Instant::now).elapsed().as_millis() as u64
     }
 
+    /// What the host reports right now.
+    pub fn host(&self) -> HostPressure {
+        match self.probe.get() {
+            Some(probe) if !self.ignored() => probe(),
+            _ => HostPressure::Normal,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn ignored(&self) -> bool {
+        self.ignored.load(Relaxed)
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    fn ignored(&self) -> bool {
+        false
+    }
+
     pub fn constrained(&self) -> bool {
         self.level() != HostPressure::Normal
     }
 
     pub fn level(&self) -> HostPressure {
+        if self.ignored() {
+            return HostPressure::Normal;
+        }
         let now = self.millis();
         if self
             .quiet_until
@@ -56,7 +79,7 @@ impl Pressure {
     }
 
     pub fn storage_slow(&self) -> bool {
-        self.slow_until.load(Relaxed) > self.millis()
+        !self.ignored() && self.slow_until.load(Relaxed) > self.millis()
     }
 
     pub fn dispatched(&self, latency: Duration) {
@@ -67,9 +90,6 @@ impl Pressure {
     }
 
     pub fn sample_host(&self) {
-        let Some(probe) = self.probe.get() else {
-            return;
-        };
         let now = self.millis();
         let next = self.next_sample.load(Relaxed);
         if now >= next
@@ -78,7 +98,7 @@ impl Pressure {
                 .compare_exchange(next, now + 1_000, Relaxed, Relaxed)
                 .is_ok()
         {
-            let until = match probe() {
+            let until = match self.host() {
                 HostPressure::Normal => return,
                 HostPressure::LowReserve => &self.reserve_until,
                 HostPressure::LimitedMemory => &self.limited_until,
