@@ -40,6 +40,14 @@ const BASE: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch
 } else {
     None
 };
+/// The VM compares these with the ones of the image, and Java 25 prints an error for each difference.
+const MODULE_OPTIONS: [&str; 5] = [
+    "--add-modules",
+    "--add-exports",
+    "--add-opens",
+    "--add-reads",
+    "--enable-native-access",
+];
 /// Room for one large pack and for everything else on the disk.
 const HEADROOM: u64 = 3 << 30;
 
@@ -61,7 +69,7 @@ pub(in crate::launch) struct Preparation {
 pub(super) struct Dump {
     pub(super) inputs: String,
     class_path: String,
-    modules: Vec<String>,
+    pub(super) modules: Vec<String>,
     /// Every archive that can hold the classes of this launch.
     archives: String,
 }
@@ -94,10 +102,12 @@ impl Dump {
             modules.push(args[i].clone());
         }
         for (i, arg) in args.iter().enumerate() {
-            if arg.starts_with("--add-modules=") {
-                modules.push(arg.clone());
-            } else if arg == "--add-modules" {
-                modules.extend(args[i..].iter().take(2).cloned());
+            match arg.split_once('=') {
+                Some((name, _)) if MODULE_OPTIONS.contains(&name) => modules.push(arg.clone()),
+                None if MODULE_OPTIONS.contains(&arg.as_str()) => {
+                    modules.extend(args[i..].iter().take(2).cloned());
+                }
+                _ => {}
             }
         }
         let class_path = args[class_path].clone();

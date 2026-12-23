@@ -5,7 +5,7 @@ use super::{
 };
 use crate::launch::compiler::Output;
 use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
-use std::fs;
+use std::{fs, path::Path};
 
 pub(super) fn temporary() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
@@ -124,23 +124,47 @@ fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
     assert!(!compiled.join("own.jsa").exists() && compiled.join("other.jsa").exists());
 }
 
-#[test]
-fn an_image_serves_only_the_archives_that_it_was_made_with() {
-    let temp = temporary();
-    let jar = temp.path().join("game.jar");
-    fs::write(&jar, b"game").unwrap();
-    let launch = Launch {
-        program: temp.path().join("bin/java"),
+fn launch(folder: &Path, args: &[&str]) -> Launch {
+    Launch {
+        program: folder.join("bin/java"),
         java: 21,
         main: "Main".into(),
-        args: strings(&["-cp", &java_path(&jar).unwrap(), "Main"]),
+        args: strings(args),
         folders: Vec::new(),
         loader: None,
         shares_libraries: false,
         layout: Vec::new(),
         arguments: [0; 32],
         inputs: [0; 32],
+    }
+}
+
+#[test]
+fn an_image_is_made_with_the_module_options_of_its_launch() {
+    let temp = temporary();
+    let options = [
+        "--add-exports",
+        "java.base/jdk.internal.misc=ALL-UNNAMED",
+        "--enable-native-access=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+        "--add-modules=ALL-MODULE-PATH",
+    ];
+    let dump = |options: &[&str], after: &[&str]| {
+        let args = [&["-Xmx4096M"], options, &["-cp", "a.jar", "Main"], after].concat();
+        Dump::of(&launch(temp.path(), &args), None, temp.path()).unwrap()
     };
+    let own = dump(&options, &[]);
+    assert_eq!(own.modules, options);
+    assert_eq!(own.inputs, dump(&options, &["--add-reads", "a=b"]).inputs);
+    assert_ne!(own.inputs, dump(&options[2..], &[]).inputs);
+}
+
+#[test]
+fn an_image_serves_only_the_archives_that_it_was_made_with() {
+    let temp = temporary();
+    let jar = temp.path().join("game.jar");
+    fs::write(&jar, b"game").unwrap();
+    let launch = launch(temp.path(), &["-cp", &java_path(&jar).unwrap(), "Main"]);
     let mut record = image("game", 1);
     record.image = Image::Ready {
         inputs: Dump::of(&launch, None, temp.path()).unwrap().inputs,
