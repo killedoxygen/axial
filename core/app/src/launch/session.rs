@@ -136,31 +136,6 @@ pub struct SessionLogsResponse {
     pub entries: Vec<LogEntry>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeMilestone {
-    Title,
-    World,
-    GameplaySampled,
-}
-
-impl RuntimeMilestone {
-    fn observed(stages: &[super::reports::LaunchProofStage], sampled: bool) -> Option<Self> {
-        if stages.iter().any(|stage| stage.stage == "first_world") {
-            Some(if sampled {
-                Self::GameplaySampled
-            } else {
-                Self::World
-            })
-        } else {
-            stages
-                .iter()
-                .any(|stage| stage.stage == "first_title")
-                .then_some(Self::Title)
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct SessionSnapshot {
     pub session_id: String,
@@ -177,9 +152,6 @@ pub struct SessionSnapshot {
     pub tree_settled: bool,
     pub output_drained: bool,
     pub boot_observed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub runtime_milestone: Option<RuntimeMilestone>,
     pub outcome: Option<SessionOutcome>,
     pub notice: Option<SessionNotice>,
     pub view_model: SessionViewModel,
@@ -201,7 +173,6 @@ impl SessionSnapshot {
             tree_settled: false,
             output_drained: false,
             boot_observed: false,
-            runtime_milestone: None,
             outcome: None,
             notice: None,
             view_model: SessionViewModel {
@@ -229,10 +200,6 @@ impl SessionSnapshot {
         snapshot.tree_settled = true;
         snapshot.output_drained = true;
         snapshot.boot_observed = report.boot_duration_ms.is_some();
-        snapshot.runtime_milestone = RuntimeMilestone::observed(
-            &report.stages,
-            report.frame_p95_us.is_some() && report.tick_p95_us.is_some(),
-        );
         snapshot.outcome = Some(report.session_outcome.clone());
         snapshot.project();
         snapshot

@@ -11,7 +11,6 @@ pub use views::{LaunchProofView, LaunchReportsResponse, proof_view};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::crash::CrashEvidence;
 use super::logs::{LogEntry, MAX_LOG_ENTRIES, MAX_LOG_LINE_CHARS, Redactor};
 use super::outcome::{SessionOutcome, SessionOutcomeKind};
 use crate::storage::{
@@ -53,17 +52,6 @@ impl From<rusqlite::Error> for ReportError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchProofStageEvidence {
-    pub id: String,
-    pub system: String,
-    pub summary: String,
-    #[serde(default)]
-    pub details: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
 pub struct LaunchProofStage {
     pub stage: String,
     pub label: String,
@@ -71,11 +59,7 @@ pub struct LaunchProofStage {
     pub ended_at_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub result: Option<String>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
     pub fallback_reason: Option<String>,
-    #[serde(default)]
-    pub evidence: Vec<LaunchProofStageEvidence>,
 }
 
 /// Wall-clock timings of the launch owner's own preparation stages, carried
@@ -101,9 +85,7 @@ impl StageTimings {
             ended_at_ms: Some(started_at_ms.saturating_add(duration_ms)),
             duration_ms: Some(duration_ms),
             result: Some(if result.is_ok() { "ok" } else { "failed" }.to_owned()),
-            warnings: Vec::new(),
             fallback_reason: None,
-            evidence: Vec::new(),
         });
         result
     }
@@ -193,9 +175,7 @@ pub(super) fn observed(stage: &str, label: &str, end: u64, elapsed: u64) -> Laun
         ended_at_ms: Some(end),
         duration_ms: Some(elapsed),
         result: Some("observed".into()),
-        warnings: Vec::new(),
         fallback_reason: None,
-        evidence: Vec::new(),
     }
 }
 
@@ -207,10 +187,10 @@ fn epoch_ms() -> u64 {
         })
 }
 
-/// Schema 4 removes Guardian/healing fields and includes sanitized historical output.
-/// IDs identify metadata only and never grant authority to a filesystem location.
+/// Schema 4 includes sanitized output. Reading ignores the fields of it that
+/// Axial no longer writes. IDs identify metadata only and never grant
+/// authority to a filesystem location.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
 pub struct LaunchProofRecord {
     pub schema: String,
     pub schema_version: u32,
@@ -226,13 +206,6 @@ pub struct LaunchProofRecord {
     pub resource_budget: Option<LaunchProofResourceBudget>,
     pub exit_code: Option<i32>,
     pub boot_duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub frame_p95_us: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tick_p95_us: Option<u64>,
-    pub crash_evidence: Option<CrashEvidence>,
     pub stages: Vec<LaunchProofStage>,
     pub comparison: Option<LaunchProofComparison>,
     pub logs: Vec<LogEntry>,
@@ -271,9 +244,6 @@ impl LaunchProofRecord {
             resource_budget: None,
             exit_code: input.exit_code,
             boot_duration_ms: input.boot_duration_ms,
-            frame_p95_us: None,
-            tick_p95_us: None,
-            crash_evidence: None,
             stages: Vec::new(),
             comparison: None,
             logs: input.entries,
@@ -542,17 +512,6 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
     report.device.tier =
         safe_token(&report.device.tier, redactor).unwrap_or_else(|| "unknown".into());
     report.stages.truncate(32);
-    if [report.frame_p95_us, report.tick_p95_us]
-        .into_iter()
-        .flatten()
-        .any(|us| !(1..=60_000_000).contains(&us))
-        || ((report.frame_p95_us.is_some() || report.tick_p95_us.is_some())
-            && !report.stages.iter().any(|stage| {
-                stage.stage == "first_world" && stage.result.as_deref() == Some("observed")
-            }))
-    {
-        return Err(ReportError::Invalid);
-    }
     for stage in &mut report.stages {
         stage.stage = safe_token(&stage.stage, redactor).unwrap_or_else(|| "unknown".into());
         stage.label = safe_detail(&stage.label, redactor).unwrap_or_else(|| "Launch stage".into());
@@ -564,30 +523,6 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
             .fallback_reason
             .as_deref()
             .and_then(|value| safe_detail(value, redactor));
-        stage.warnings = stage
-            .warnings
-            .iter()
-            .filter_map(|value| safe_detail(value, redactor))
-            .take(8)
-            .collect();
-        stage.evidence = stage
-            .evidence
-            .iter()
-            .filter_map(|evidence| {
-                Some(LaunchProofStageEvidence {
-                    id: safe_token(&evidence.id, redactor)?,
-                    system: safe_token(&evidence.system, redactor)?,
-                    summary: safe_detail(&evidence.summary, redactor)?,
-                    details: evidence
-                        .details
-                        .iter()
-                        .filter_map(|value| safe_detail(value, redactor))
-                        .take(4)
-                        .collect(),
-                })
-            })
-            .take(4)
-            .collect();
         if let Some(end) = stage.ended_at_ms {
             if end < stage.started_at_ms {
                 return Err(ReportError::Invalid);
@@ -596,11 +531,6 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
         } else {
             stage.duration_ms = None;
         }
-    }
-    if report.crash_evidence.as_ref().is_some_and(|evidence| {
-        serde_json::to_string(evidence).is_ok_and(|value| redactor.contains_secret(&value))
-    }) {
-        report.crash_evidence = None;
     }
     let mut previous = 0;
     for entry in &mut report.logs {

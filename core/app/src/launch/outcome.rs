@@ -262,7 +262,43 @@ pub fn boot_marker_detected(text: &str) -> bool {
             && (text.contains("textures/atlas/") || text.contains("-atlas")))
 }
 
-use super::crash::is_out_of_memory_failure_line;
+fn is_out_of_memory_failure_line(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    let marker = "java.lang.outofmemoryerror";
+    let throwable = lower
+        .strip_prefix(marker)
+        .is_some_and(has_throwable_boundary)
+        || lower
+            .strip_prefix("caused by: ")
+            .and_then(|value| value.strip_prefix(marker))
+            .is_some_and(has_throwable_boundary)
+        || lower
+            .strip_prefix("exception in thread ")
+            .is_some_and(|value| {
+                value.find(marker).is_some_and(|index| {
+                    index > 0 && has_throwable_boundary(&value[index + marker.len()..])
+                })
+            });
+    throwable
+        || lower == "gc overhead limit exceeded"
+        || lower == "# there is insufficient memory for the java runtime environment to continue."
+        || lower
+            .strip_prefix("# native memory allocation (")
+            .and_then(|detail| detail.split_once(") failed to "))
+            .is_some_and(|(_, failure)| {
+                failure.starts_with("allocate ") || failure.starts_with("map ")
+            })
+        || lower
+            .strip_prefix("# out of memory error (")
+            .is_some_and(|detail| detail.ends_with(')'))
+}
+
+fn has_throwable_boundary(remainder: &str) -> bool {
+    remainder
+        .chars()
+        .next()
+        .is_none_or(|character| character == ':' || character.is_ascii_whitespace())
+}
 
 pub fn classify_startup_failure_text(text: &str) -> FailureClass {
     if is_graphics_unavailable_failure(text) {
@@ -502,6 +538,25 @@ fn contains_failure_context(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_lines_require_a_throwable_boundary() {
+        for line in [
+            "java.lang.OutOfMemoryError: Java heap space",
+            "Caused by: java.lang.OutOfMemoryError",
+            "Exception in thread main java.lang.OutOfMemoryError: Metaspace",
+        ] {
+            assert!(is_out_of_memory_failure_line(line), "{line}");
+        }
+        for line in [
+            "java.lang.OutOfMemoryErrorHelper: decoy",
+            "Caused by: java.lang.OutOfMemoryErrorGuide: decoy",
+            "Exception in thread main java.lang.OutOfMemoryErrorHelper: decoy",
+            "Comment: Out of Memory Error is the title of this guide",
+        ] {
+            assert!(!is_out_of_memory_failure_line(line), "{line}");
+        }
+    }
 
     fn exit_facts() -> SessionExitFacts {
         SessionExitFacts {

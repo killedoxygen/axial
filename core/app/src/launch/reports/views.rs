@@ -22,16 +22,8 @@ pub struct LaunchProofView {
 pub struct LaunchProofViewModel {
     pub outcome_label: String,
     pub outcome_tone: Tone,
-    pub evidence: Option<LaunchProofEvidenceView>,
     pub comparison: LaunchProofComparisonView,
     pub resource_budget: Option<LaunchProofResourceBudgetView>,
-}
-
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct LaunchProofEvidenceView {
-    pub tone: Tone,
-    pub label: String,
-    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -49,25 +41,14 @@ pub struct LaunchProofResourceBudgetView {
 }
 
 pub fn proof_view(report: LaunchProofRecord) -> LaunchProofView {
-    let evidence = report
-        .stages
-        .iter()
-        .flat_map(|stage| &stage.evidence)
-        .last()
-        .map(|evidence| LaunchProofEvidenceView {
-            tone: Tone::Info,
-            label: evidence.summary.clone(),
-            detail: evidence.details.first().cloned(),
-        });
     let view_model = LaunchProofViewModel {
         outcome_label: public_token_label(&report.outcome, "Unknown"),
         outcome_tone: match report.outcome.as_str() {
-            "running" | "exited" | "completed" => Tone::Ok,
+            "exited" => Tone::Ok,
             "failed" => Tone::Err,
-            "stopped" | "interrupted" => Tone::Warn,
+            "stopped" => Tone::Warn,
             _ => Tone::Mute,
         },
-        evidence,
         comparison: launch_proof_comparison_view_model(report.comparison.as_ref()),
         resource_budget: launch_proof_resource_budget_view_model(report.resource_budget.as_ref()),
     };
