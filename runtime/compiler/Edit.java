@@ -222,33 +222,33 @@ final class Edit {
     }
 
     /** A handle to a method that this class declares. */
-    LdcInsnNode handle(Names.Symbol symbol) {
+    LdcInsnNode handle(Symbol symbol) {
         var method = Objects.requireNonNull(find(symbol.name(), symbol.descriptor()));
         return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
             type.name, method.name, method.desc, false));
     }
 
     /** Drop a member that the match proved unused after this edit. */
-    void remove(Names.Symbol member) {
+    void remove(Symbol member) {
         type.fields.removeIf(f -> f.name.equals(member.name()) && f.desc.equals(member.descriptor()));
         type.methods.removeIf(m -> m.name.equals(member.name()) && m.desc.equals(member.descriptor()));
     }
 
     /** Add state that only this edit uses. */
-    Names.Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
+    Symbol field(String name, String desc) { return field(ACC_PRIVATE | ACC_SYNTHETIC, name, desc); }
     /** Add state that another class of the same capability fills. */
-    Names.Symbol shared(String name, String desc) { return field(ACC_SYNTHETIC, name, desc); }
-    Names.Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
+    Symbol shared(String name, String desc) { return field(ACC_SYNTHETIC, name, desc); }
+    Symbol constant(String name, String desc) { return field(ACC_PRIVATE | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC, name, desc); }
 
-    private Names.Symbol field(int access, String name, String desc) {
+    private Symbol field(int access, String name, String desc) {
         type.fields.add(new FieldNode(access, name, desc, null, null));
-        return new Names.Symbol(type.name, name, desc);
+        return new Symbol(type.name, name, desc);
     }
 
-    FieldInsnNode get(Names.Symbol field) { return access(field, GETSTATIC, GETFIELD); }
-    FieldInsnNode put(Names.Symbol field) { return access(field, PUTSTATIC, PUTFIELD); }
+    FieldInsnNode get(Symbol field) { return access(field, GETSTATIC, GETFIELD); }
+    FieldInsnNode put(Symbol field) { return access(field, PUTSTATIC, PUTFIELD); }
 
-    private FieldInsnNode access(Names.Symbol field, int shared, int instance) {
+    private FieldInsnNode access(Symbol field, int shared, int instance) {
         var declared = field.owner().equals(type.name) ? type : program.code(field.owner());
         boolean constant = declared.fields.stream().anyMatch(f -> (f.access & ACC_STATIC) != 0
             && f.name.equals(field.name()) && f.desc.equals(field.descriptor()));
@@ -256,7 +256,7 @@ final class Edit {
     }
 
     /** Call a pristine method the way its declaration requires. */
-    MethodInsnNode call(Names.Symbol method) {
+    MethodInsnNode call(Symbol method) {
         int access = program.method(method).access;
         boolean api = program.type(method.owner()).isInterface();
         int opcode = (access & ACC_STATIC) != 0 ? INVOKESTATIC : (access & ACC_PRIVATE) != 0 || method.name().equals("<init>")

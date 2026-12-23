@@ -8,7 +8,6 @@ import org.objectweb.asm.Opcodes;
 
 /** A namespace edge translates owners and the entire descriptor in the same source namespace. */
 final class Names {
-    record Symbol(String owner, String name, String descriptor) {}
     private static final class Edge extends Remapper {
         final Map<String, String> classes = new HashMap<>();
         final Map<Symbol, String> members = new HashMap<>();
@@ -19,9 +18,9 @@ final class Names {
         }
         String apply(Symbol key) {
             String name = members.get(key);
-            if (name == null && !key.descriptor.startsWith("("))
-                name = members.get(new Symbol(key.owner, key.name, ""));
-            return name == null ? key.name : name;
+            if (name == null && !key.descriptor().startsWith("("))
+                name = members.get(new Symbol(key.owner(), key.name(), ""));
+            return name == null ? key.name() : name;
         }
     }
 

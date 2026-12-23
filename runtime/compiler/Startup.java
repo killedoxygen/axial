@@ -184,15 +184,15 @@ final class Startup {
     }
 
     /** The types that both sides need start first when the fixers certainly begin with them. Null when the two can still meet. */
-    private static List<Names.Symbol> apart(Overlap overlap, Overlap.Method other, Overlap.Method... fixers) {
-        var symbols = new ArrayList<Names.Symbol>();
-        for (var fixer : fixers) symbols.add(new Names.Symbol(fixer.owner(), "<clinit>", "()V"));
+    private static List<Symbol> apart(Overlap overlap, Overlap.Method other, Overlap.Method... fixers) {
+        var symbols = new ArrayList<Symbol>();
+        for (var fixer : fixers) symbols.add(new Symbol(fixer.owner(), "<clinit>", "()V"));
         for (int left = SETTLED;; left--) {
             var conflict = overlap.conflict(other, fixers);
             if (conflict.isEmpty()) return symbols;
             var shared = overlap.settle(conflict.get(), fixers);
             if (left == 0 || shared.isEmpty()) return null;
-            symbols.add(new Names.Symbol(shared.get(), "<clinit>", "()V"));
+            symbols.add(new Symbol(shared.get(), "<clinit>", "()V"));
         }
     }
 

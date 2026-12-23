@@ -10,9 +10,9 @@ interface Pass {
     record Proof(String id, Set<String> types) {}
 
     /** All edits to one class. Each pass fixes the order and meaning of its points and symbols. */
-    record Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols, Template template, Proof proof) {
-        Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols, Template template) { this(owner, points, symbols, template, null); }
-        Site(String owner, List<Program.Point> points, List<Names.Symbol> symbols) { this(owner, points, symbols, null, null); }
+    record Site(String owner, List<Program.Point> points, List<Symbol> symbols, Template template, Proof proof) {
+        Site(String owner, List<Program.Point> points, List<Symbol> symbols, Template template) { this(owner, points, symbols, template, null); }
+        Site(String owner, List<Program.Point> points, List<Symbol> symbols) { this(owner, points, symbols, null, null); }
     }
 
     String id();

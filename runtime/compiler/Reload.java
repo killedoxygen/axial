@@ -8,7 +8,7 @@ import static axial.Facts.unique;
 import static org.objectweb.asm.Opcodes.*;
 
 /** The first resource reload: the call that starts it, the method that runs it and its instance. */
-record Reload(Program.Point start, Names.Symbol run, Names.Symbol done) {
+record Reload(Program.Point start, Symbol run, Symbol done) {
     static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
     private static final String EXECUTOR = "Ljava/util/concurrent/Executor;";
 
@@ -49,6 +49,6 @@ record Reload(Program.Point start, Names.Symbol run, Names.Symbol done) {
             type -> p.declares(type, call.name, call.desc), "reload");
         String instance = Type.getReturnType(call.desc).getInternalName();
         var done = unique(p.code(instance).methods, m -> m.desc.equals("()" + FUTURE), "reload");
-        return new Reload(start, new Names.Symbol(owner, call.name, call.desc), new Names.Symbol(instance, done.name, done.desc));
+        return new Reload(start, new Symbol(owner, call.name, call.desc), new Symbol(instance, done.name, done.desc));
     }
 }

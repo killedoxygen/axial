@@ -11,7 +11,7 @@ import static axial.Contracts.*;
 final class Facts {
     private final Program program;
     private final NavigableMap<String, List<String>> users = new TreeMap<>(), strings = new TreeMap<>();
-    private final NavigableMap<String, List<Names.Symbol>> members = new TreeMap<>();
+    private final NavigableMap<String, List<Symbol>> members = new TreeMap<>();
     private final Map<String, List<String>> implementors = new HashMap<>();
     private final Inputs inputs;
     private Map<String, List<String>> subclasses;
@@ -43,11 +43,11 @@ final class Facts {
         for (String api : reader.getInterfaces()) add(implementors, api, name);
         reader.accept(new ClassVisitor(Opcodes.ASM9) {
             @Override public FieldVisitor visitField(int access, String field, String desc, String signature, Object value) {
-                add(members, desc, new Names.Symbol(name, field, desc));
+                add(members, desc, new Symbol(name, field, desc));
                 return null;
             }
             @Override public MethodVisitor visitMethod(int access, String method, String desc, String signature, String[] thrown) {
-                add(members, desc, new Names.Symbol(name, method, desc));
+                add(members, desc, new Symbol(name, method, desc));
                 return null;
             }
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
@@ -63,7 +63,7 @@ final class Facts {
     Set<String> literal(String value) { return union(strings, value); }
 
     /** Members declared with this descriptor prefix. A field descriptor is always complete. */
-    Set<Names.Symbol> declared(String desc) { return union(members, desc); }
+    Set<Symbol> declared(String desc) { return union(members, desc); }
 
     List<String> implementors(String api) { return implementors.getOrDefault(api, List.of()); }
 

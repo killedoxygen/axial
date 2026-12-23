@@ -68,7 +68,7 @@ final class Program {
         return found;
     }
 
-    MethodNode method(Names.Symbol symbol) {
+    MethodNode method(Symbol symbol) {
         for (var method : code(symbol.owner()).methods)
             if (method.name.equals(symbol.name()) && method.desc.equals(symbol.descriptor())) return method;
         throw new Refused(Reason.MISSING_MEMBER, symbol.owner() + "." + symbol.name());
@@ -80,12 +80,12 @@ final class Program {
     }
 
     /** The only member that a class declares with this descriptor. */
-    Names.Symbol only(String owner, String desc) {
+    Symbol only(String owner, String desc) {
         var type = code(owner);
         var names = new ArrayList<String>();
         for (var m : type.methods) if (m.desc.equals(desc) && (m.access & ACC_SYNTHETIC) == 0) names.add(m.name);
         for (var f : type.fields) if (f.desc.equals(desc) && (f.access & ACC_SYNTHETIC) == 0) names.add(f.name);
-        return new Names.Symbol(owner, Facts.unique(names, n -> true, owner + desc), desc);
+        return new Symbol(owner, Facts.unique(names, n -> true, owner + desc), desc);
     }
 
     Flow flow(String owner, MethodNode method) {

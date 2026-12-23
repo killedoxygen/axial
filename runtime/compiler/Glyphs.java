@@ -48,11 +48,11 @@ final class Glyphs {
             var merge = unique(flow.uses(glyphs), node -> Facts.is(node, SET, "addAll", "(L" + INTS + "IntCollection;)Z"), "glyphs");
             if (!flow.owns(add) || !(flow.definition(merge, 1) instanceof MethodInsnNode supported) || !supported.desc.equals(KEYS)) continue;
             String provider = supported.owner;
-            var symbols = new ArrayList<Names.Symbol>();
+            var symbols = new ArrayList<Symbol>();
             for (String type : p.facts().implementors(provider)) for (var method : p.code(type).methods)
-                if (method.desc.equals(KEYS) && loaded(p, type)) symbols.add(new Names.Symbol(type, method.name, method.desc));
+                if (method.desc.equals(KEYS) && loaded(p, type)) symbols.add(new Symbol(type, method.name, method.desc));
             if (flow.definition(supported, 0) instanceof MethodInsnNode unwrap && p.game(unwrap.owner))
-                symbols.add(new Names.Symbol(unwrap.owner, unwrap.name, unwrap.desc));
+                symbols.add(Symbol.of(unwrap));
             sites.add(new Pass.Site(visit.owner(), List.of(new Program.Point(visit.owner(), visit.method(), add)), symbols));
         }
         return sites;
@@ -63,7 +63,7 @@ final class Glyphs {
         boolean wrapped = !last.descriptor().equals(KEYS);
         var added = new ArrayList<AbstractInsnNode>(List.of(e.parameter(add, 0),
             wrapped ? new LdcInsnNode(Edit.handle(e.call(last))) : new InsnNode(ACONST_NULL)));
-        added.addAll(List.of(e.types(symbols.subList(0, symbols.size() - (wrapped ? 1 : 0)).stream().map(Names.Symbol::owner).toList())));
+        added.addAll(List.of(e.types(symbols.subList(0, symbols.size() - (wrapped ? 1 : 0)).stream().map(Symbol::owner).toList())));
         var ask = new LabelNode();
         added.addAll(List.of(Edit.helper("Glyphs", "loaded", "(Ljava/util/List;" + Edit.HANDLE + "[Ljava/lang/Class;)Z"),
             new JumpInsnNode(IFEQ, ask), new InsnNode(RETURN), ask));

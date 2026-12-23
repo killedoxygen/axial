@@ -90,7 +90,7 @@ final class Geometry {
         return sites;
     }
 
-    private static Pass.Site wall(Program p, Names.Symbol factory, int boxes, int turns, int joins) {
+    private static Pass.Site wall(Program p, Symbol factory, int boxes, int turns, int joins) {
         var counts = new HashMap<String, Integer>();
         var points = new ArrayList<Program.Point>();
         for (var method : p.code(factory.owner()).methods) for (var node : method.instructions) {

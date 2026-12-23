@@ -22,7 +22,7 @@ final class StateLink {
     /** Points: optionally the write after which the old layout only builds states. Symbols: the fields that remain. */
     static final Pass CONSTRUCTION = new Edges("state_construction", ONE, p -> {
         var sites = new ArrayList<Pass.Site>();
-        for (String owner : new TreeSet<>(p.facts().declared(ref(FROZEN)).stream().map(Names.Symbol::owner).toList())) {
+        for (String owner : new TreeSet<>(p.facts().declared(ref(FROZEN)).stream().map(Symbol::owner).toList())) {
             var type = p.code(owner);
             var constructors = type.methods.stream().filter(m -> m.name.equals("<init>")).toList();
             var fields = type.fields.stream().filter(f -> (f.access & ACC_STATIC) == 0).map(f -> f.desc).toList();
@@ -79,9 +79,9 @@ final class StateLink {
         var template = states(p, type, "Classic", "StateSpace", "Rows", "ImmutableValues")
             .type("Block", args[0].getInternalName()).type("Direct", state.owner)
             .type("Hidden", Type.getArgumentTypes(state.desc)[2].getInternalName()).type("Factory", "java/lang/Object")
-            .member("Direct.<init>", new Names.Symbol(state.owner, state.name, state.desc));
+            .member("Direct.<init>", Symbol.of(state));
         return new Pass.Site(type.name, List.of(new Program.Point(type.name, ctor, writes.get(1))),
-            writes.stream().map(f -> new Names.Symbol(f.owner, f.name, f.desc)).toList(), template);
+            writes.stream().map(Symbol::of).toList(), template);
     }
 
     // Nothing but the retired end of the constructor fills the table, and one lookup reads it.
@@ -108,7 +108,7 @@ final class StateLink {
         return new Pass.Site(type.name, List.of(read, new Program.Point(type.name, read.method(), get)), List.of(table, populate));
     }
 
-    private static boolean inherited(Program p, String type, Names.Symbol method) {
+    private static boolean inherited(Program p, String type, Symbol method) {
         var parents = p.type(type);
         return Stream.concat(Stream.ofNullable(parents.parent()), parents.interfaces().stream()).anyMatch(parent -> p.members(parent).stream()
             .anyMatch(m -> m.name.equals(method.name()) && m.desc.equals(method.descriptor())) || inherited(p, parent, method));
@@ -130,8 +130,8 @@ final class StateLink {
             else sources.addAll(grid ? List.of("ByValue") : codec ? List.of("ImmutableValues", "ByMap") : List.of("ImmutableValues"));
         }
         var template = states(p, type, sources.toArray(String[]::new)).type("Factory", factory)
-            .member("Factory.create", new Names.Symbol(factory, create.name, create.desc))
-            .member("<init>", new Names.Symbol(type.name, ctor.name, ctor.desc))
+            .member("Factory.create", new Symbol(factory, create.name, create.desc))
+            .member("<init>", new Symbol(type.name, ctor.name, ctor.desc))
             .member("owner", p.only(type.name, OBJECT)).member("propertiesByName", p.only(type.name, ref(SORTED)))
             .member("states", p.only(type.name, ref(FROZEN)));
         if (indexed) template.member("propertiesCodec", p.only(type.name, ref(CODEC)))
@@ -160,27 +160,27 @@ final class StateLink {
         var values = unique(p.code(connect.owner()).methods, m -> (m.access & ACC_PUBLIC) != 0
             && List.of("()" + ref(IMMUTABLE), "()" + MAP).contains(m.desc), "values");
         return template.type("Values", Type.getReturnType(values.desc).getInternalName())
-            .member("State.getValues", new Names.Symbol(connect.owner(), values.name, values.desc))
+            .member("State.getValues", new Symbol(connect.owner(), values.name, values.desc))
             .member("State.populateNeighbours", connect).member("State.neighbours", neighbours(p, type));
     }
 
-    private static Names.Symbol property(Program p, ClassNode type) {
+    private static Symbol property(Program p, ClassNode type) {
         return called(p, type, "()Ljava/util/Collection;", "()Ljava/util/List;");
     }
 
     /** The field that a state fills when it learns about all other states. */
-    private static Names.Symbol neighbours(Program p, ClassNode type) {
+    private static Symbol neighbours(Program p, ClassNode type) {
         var populate = called(p, type, "(" + MAP + ")V");
         var write = (FieldInsnNode) unique(p.method(populate).instructions, n -> n.getOpcode() == PUTFIELD, "neighbours");
-        return new Names.Symbol(write.owner, write.name, write.desc);
+        return Symbol.of(write);
     }
 
     /** The one method of another game class that this class calls with such a descriptor. */
-    private static Names.Symbol called(Program p, ClassNode type, String... descriptors) {
-        var found = new LinkedHashSet<Names.Symbol>();
+    private static Symbol called(Program p, ClassNode type, String... descriptors) {
+        var found = new LinkedHashSet<Symbol>();
         for (var method : type.methods) for (var node : method.instructions)
             if (node instanceof MethodInsnNode call && !call.owner.equals(type.name) && !call.name.equals("<init>")
-                    && List.of(descriptors).contains(call.desc) && p.game(call.owner)) found.add(new Names.Symbol(call.owner, call.name, call.desc));
+                    && List.of(descriptors).contains(call.desc) && p.game(call.owner)) found.add(Symbol.of(call));
         return unique(found, s -> true, type.name);
     }
 }

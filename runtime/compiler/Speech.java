@@ -68,19 +68,19 @@ final class Speech {
     }
 
     /** The narrator's own setting and its OFF constant. Older clients store a plain number instead. */
-    private static List<Names.Symbol> status(Program p, ClassNode owner) {
-        var found = new ArrayList<List<Names.Symbol>>();
+    private static List<Symbol> status(Program p, ClassNode owner) {
+        var found = new ArrayList<List<Symbol>>();
         for (var method : owner.methods) {
             if (!method.desc.startsWith("()L")) continue;
             var off = constant(p, Type.getReturnType(method.desc).getInternalName(), "OFF");
-            if (off != null) found.add(List.of(new Names.Symbol(owner.name, method.name, method.desc), off));
+            if (off != null) found.add(List.of(new Symbol(owner.name, method.name, method.desc), off));
         }
         if (found.size() > 1) throw new Refused(Reason.AMBIGUOUS, owner.name);
         return found.isEmpty() ? List.of() : found.get(0);
     }
 
     // Enum.valueOf needs the source name at run time, so it survives as a constructor argument.
-    private static Names.Symbol constant(Program p, String type, String name) {
+    private static Symbol constant(Program p, String type, String name) {
         if (!p.game(type) || !p.type(type).parent().equals("java/lang/Enum")) return null;
         for (var method : p.code(type).methods) {
             if (!method.name.equals("<clinit>")) continue;
@@ -90,7 +90,7 @@ final class Speech {
                         || !(flow.definition(init, 1) instanceof LdcInsnNode label) || !label.cst.equals(name)) continue;
                 for (var use : flow.uses(flow.definition(init, 0)))
                     if (use instanceof FieldInsnNode field && field.getOpcode() == PUTSTATIC)
-                        return new Names.Symbol(type, field.name, field.desc);
+                        return new Symbol(type, field.name, field.desc);
             }
         }
         return null;
@@ -118,7 +118,7 @@ final class Speech {
     private static List<AbstractInsnNode> setting(Program p, Flow flow, JumpInsnNode compare) {
         for (int i = 0; i < 2; i++) {
             if (!(flow.definition(compare, i) instanceof FieldInsnNode off) || off.getOpcode() != GETSTATIC
-                    || !new Names.Symbol(off.owner, off.name, off.desc).equals(constant(p, off.owner, "OFF"))) continue;
+                    || !Symbol.of(off).equals(constant(p, off.owner, "OFF"))) continue;
             var reads = new ArrayList<AbstractInsnNode>();
             for (var next = flow.definition(compare, 1 - i); next != null; next = flow.definition(next, 0)) {
                 reads.add(0, next);

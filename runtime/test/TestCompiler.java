@@ -17,7 +17,7 @@ import static org.objectweb.asm.Opcodes.*;
 /** Small generated archives exercise the production index, resolver, and refusal boundaries. */
 public final class TestCompiler {
     private static final String MAIN = "net/minecraft/client/main/Main";
-    private static final Names.Symbol HELPER = new Names.Symbol("a/Helper", "read", "()I");
+    private static final Symbol HELPER = new Symbol("a/Helper", "read", "()I");
     private static final Family ROOT = family("read", "a/Owner", List.of(HELPER), e -> {});
     private static final Family NEXT = new Family("next", List.of("read"), List.of(new Edges("next", EACH, p -> List.of(
         new Pass.Site("a/Next", List.of(), List.of())), (site, e) -> {})));
@@ -25,7 +25,7 @@ public final class TestCompiler {
     private static final List<Family> RULES = List.of(NEXT, ROOT, OTHER);
 
     /** Match the methods that answer with a counter. */
-    private static Family family(String id, String owner, List<Names.Symbol> symbols, Consumer<Edit> edit) {
+    private static Family family(String id, String owner, List<Symbol> symbols, Consumer<Edit> edit) {
         return new Family(id, List.of(), List.of(new Edges(id, ONE, p -> {
             var sites = new ArrayList<Pass.Site>();
             for (var method : p.code(owner).methods) for (var node : method.instructions)
@@ -131,8 +131,8 @@ public final class TestCompiler {
                 "a A\n\tf F\n\tg ([Lb;I)Lb; G\nb B",
                 "tsrg2 obf srg id\na A 1\n\tf F 2\n\tg ([Lb;I)Lb; G 3\nb B 4")) {
             var names = Names.read(text.contains("intermediary") ? "intermediary" : "srg", pg, text, Set.of());
-            check(names.symbol("demo/Owner", "get", desc).equals(new Names.Symbol("A", "G", "([LB;I)LB;")));
-            check(names.symbol("demo/Owner", "items", "[Ldemo/Item;").equals(new Names.Symbol("A", "F", "[LB;")));
+            check(names.symbol("demo/Owner", "get", desc).equals(new Symbol("A", "G", "([LB;I)LB;")));
+            check(names.symbol("demo/Owner", "items", "[Ldemo/Item;").equals(new Symbol("A", "F", "[LB;")));
             boolean tiny = text.contains("intermediary");
             var packed = mappingArchive(tiny ? "mappings/mappings.tiny" : "config/joined.tsrg", text);
             var request = new Inputs.Request(21, tiny ? "intermediary" : "srg", jar("", MAIN),
@@ -142,7 +142,7 @@ public final class TestCompiler {
             check(names.symbol("demo/Owner", "get", desc).equals(index.names.symbol("demo/Owner", "get", desc)));
         }
         check(Names.read("official", pg, null, Set.of()).symbol("demo/Owner", "get", desc)
-            .equals(new Names.Symbol("a", "g", "([Lb;I)Lb;")));
+            .equals(new Symbol("a", "g", "([Lb;I)Lb;")));
         invalid("AMBIGUOUS_MAPPING", () -> Names.read("official", pg + "demo.Item -> c:\n", null, Set.of()));
         invalid("MISSING_NAMESPACE_MAPPINGS", () -> Names.read("srg", pg, null, Set.of()));
     }

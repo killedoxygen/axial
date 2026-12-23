@@ -40,7 +40,7 @@ final class Palettes {
     private static Pass.Site pack(Program p, String owner, MethodNode method, String result) {
         var flow = p.flow(owner, method);
         var calls = Stream.of(method.instructions.toArray()).filter(MethodInsnNode.class::isInstance).map(MethodInsnNode.class::cast).toList();
-        var guards = calls.stream().filter(call -> call.owner.equals(owner) && call.desc.equals("()V")).map(Palettes::symbol).distinct().toList();
+        var guards = calls.stream().filter(call -> call.owner.equals(owner) && call.desc.equals("()V")).map(Symbol::of).distinct().toList();
         var words = unique(calls, call -> call.name.equals("<init>") && call.desc.equals("(II[I)V"), "storage");
         var values = unique(calls, call -> call.name.equals("<init>") && !call.owner.equals(result) && call != words, "palette");
         var record = unique(calls, call -> call.name.equals("<init>") && call.owner.equals(result), "result");
@@ -61,26 +61,25 @@ final class Palettes {
             .type("Packed", result).type("Data", data.owner.equals(owner) ? Type.getType(data.desc).getInternalName() : data.owner)
             .type("Strategy", size.owner).type("IdMap", registry ? Type.getArgumentTypes(method.desc)[0].getInternalName() : "java/lang/Object")
             .type("Configuration", width.owner).type("BitStorage", bits.owner).type("Palette", palette)
-            .type("SimpleStorage", words.owner).type("ZeroStorage", constant(p, bits.owner, symbol(bits), ICONST_0))
-            .type("HashPalette", values.owner).type("SinglePalette", constant(p, palette, symbol(used), ICONST_1))
+            .type("SimpleStorage", words.owner).type("ZeroStorage", constant(p, bits.owner, Symbol.of(bits), ICONST_0))
+            .type("HashPalette", values.owner).type("SinglePalette", constant(p, palette, Symbol.of(used), ICONST_1))
             .type("LinearPalette", unique(p.facts().implementors(palette), type -> p.code(type).fields.stream()
                 .anyMatch(f -> f.desc.equals("[Ljava/lang/Object;")), "linear"))
             .member("acquire", guards.get(0)).member("release", guards.get(1))
-            .member("data", new Names.Symbol(data.owner, data.name, data.desc)).member("strategy", p.only(owner, "L" + size.owner + ";"))
-            .member("Data.storage", new Names.Symbol(storage.owner, storage.name, storage.desc))
+            .member("data", Symbol.of(data)).member("strategy", p.only(owner, "L" + size.owner + ";"))
+            .member("Data.storage", Symbol.of(storage))
             .member("Data.palette", p.only(storage.owner, "L" + palette + ";"))
-            .member("BitStorage.getBits", symbol(bits)).member("BitStorage.getRaw", p.only(bits.owner, "()[J"))
+            .member("BitStorage.getBits", Symbol.of(bits)).member("BitStorage.getRaw", p.only(bits.owner, "()[J"))
             .member("Palette.valueFor", p.only(palette, "(I)Ljava/lang/Object;"))
-            .member("Strategy.size", symbol(size)).member(registry ? "Strategy.width" : "Strategy.configuration", symbol(layout))
-            .member("Configuration.width", symbol(width)).member("Packed.<init>", symbol(record));
+            .member("Strategy.size", Symbol.of(size)).member(registry ? "Strategy.width" : "Strategy.configuration", Symbol.of(layout))
+            .member("Configuration.width", Symbol.of(width)).member("Packed.<init>", Symbol.of(record));
         return new Pass.Site(owner, List.of(new Program.Point(owner, method, Flow.entry(method))), List.of(), template);
     }
 
     /** The implementation whose answer never changes. */
-    private static String constant(Program p, String api, Names.Symbol method, int opcode) {
+    private static String constant(Program p, String api, Symbol method, int opcode) {
         return unique(p.facts().implementors(api), type -> p.code(type).methods.stream().anyMatch(m -> m.name.equals(method.name())
             && m.desc.equals(method.descriptor()) && Flow.entry(m).getOpcode() == opcode), api);
     }
 
-    private static Names.Symbol symbol(MethodInsnNode call) { return new Names.Symbol(call.owner, call.name, call.desc); }
 }

@@ -52,16 +52,16 @@ final class Atlas {
         var template = new Template(p, owner, "Upload").type("Name", named[0].getInternalName()).type("Frame", named[1].getInternalName())
             .type("Texture", Type.getType(texture).getInternalName()).type("Format", format.getInternalName()).type("View", view)
             .type("Bitmap", image).type("Contents", width.owner).type("Sprite", sprite).type("Memory", "org/lwjgl/system/MemoryUtil")
-            .member("name", field(p, owner, named[0].getDescriptor())).member("sprites", symbol(flow.definition(still, 0)))
-            .member("views", symbol(views)).member("width", symbol(flow.definition(describe, 4))).member("height", symbol(flow.definition(describe, 5)))
+            .member("name", field(p, owner, named[0].getDescriptor())).member("sprites", Symbol.of(flow.definition(still, 0)))
+            .member("views", Symbol.of(views)).member("width", Symbol.of(flow.definition(describe, 4))).member("height", Symbol.of(flow.definition(describe, 5)))
             .member("View.texture", p.only(view, "()" + texture)).member("Frame.<init>", constructor(p, named[1].getInternalName(), "\\(II\\)V"))
-            .member("Bitmap.<init>", constructor(p, image, "\\(IIZ\\)V")).member("Bitmap.close", new Names.Symbol(image, "close", "()V"))
+            .member("Bitmap.<init>", constructor(p, image, "\\(IIZ\\)V")).member("Bitmap.close", new Symbol(image, "close", "()V"))
             .member("Bitmap.width", extent(p, image, typed, 2)).member("Bitmap.height", extent(p, image, typed, 3))
             .member("Bitmap.address", p.only(image, "()J")).member("Bitmap.format", p.only(image, "()" + format.getDescriptor()))
-            .member("Contents.<init>", whole).member("Contents.width", symbol(width)).member("Contents.height", symbol(flow.definition(create, 5)))
-            .member("Contents.upload", new Names.Symbol(width.owner, write.name, write.desc)).member("Contents.levels", symbol(levels))
-            .member("Sprite.animated", p.only(sprite, "()Z")).member("Sprite.contents", symbol(contents)).member("Sprite.describe", symbol(describe));
-        return new Pass.Site(owner, List.of(new Program.Point(owner, method, Flow.entry(method))), List.of(symbol(redraw)), template);
+            .member("Contents.<init>", whole).member("Contents.width", Symbol.of(width)).member("Contents.height", Symbol.of(flow.definition(create, 5)))
+            .member("Contents.upload", new Symbol(width.owner, write.name, write.desc)).member("Contents.levels", Symbol.of(levels))
+            .member("Sprite.animated", p.only(sprite, "()Z")).member("Sprite.contents", Symbol.of(contents)).member("Sprite.describe", Symbol.of(describe));
+        return new Pass.Site(owner, List.of(new Program.Point(owner, method, Flow.entry(method))), List.of(Symbol.of(redraw)), template);
     }
 
     private static MethodInsnNode call(MethodNode method, String desc) {
@@ -76,28 +76,23 @@ final class Atlas {
         return found.values();
     }
 
-    private static Names.Symbol symbol(AbstractInsnNode node) {
-        return node instanceof MethodInsnNode call ? new Names.Symbol(call.owner, call.name, call.desc)
-            : new Names.Symbol(((FieldInsnNode) node).owner, ((FieldInsnNode) node).name, ((FieldInsnNode) node).desc);
-    }
-
-    private static Names.Symbol field(Program p, String owner, String desc) {
+    private static Symbol field(Program p, String owner, String desc) {
         var field = unique(p.code(owner).fields, f -> (f.access & ACC_STATIC) == 0 && f.desc.equals(desc), owner + desc);
-        return new Names.Symbol(owner, field.name, field.desc);
+        return new Symbol(owner, field.name, field.desc);
     }
 
-    private static Names.Symbol constructor(Program p, String owner, String desc) {
+    private static Symbol constructor(Program p, String owner, String desc) {
         var method = unique(p.code(owner).methods, m -> m.name.equals("<init>") && m.desc.matches(desc), owner + desc);
-        return new Names.Symbol(owner, method.name, method.desc);
+        return new Symbol(owner, method.name, method.desc);
     }
 
     /** The getter of the field that a constructor fills from one of its parameters. */
-    private static Names.Symbol extent(Program p, String owner, Names.Symbol constructor, int parameter) {
+    private static Symbol extent(Program p, String owner, Symbol constructor, int parameter) {
         var write = (FieldInsnNode) unique(p.method(constructor).instructions, node -> node.getOpcode() == PUTFIELD
             && node.getPrevious() instanceof VarInsnNode load && load.var == parameter, "extent");
         var getter = unique(p.code(owner).methods, m -> m.desc.equals("()I") && m.instructions.size() > 0
             && Flow.entry(m) instanceof VarInsnNode self && self.getNext() instanceof FieldInsnNode read
             && read.name.equals(write.name) && read.getNext().getOpcode() == IRETURN, "extent");
-        return new Names.Symbol(owner, getter.name, getter.desc);
+        return new Symbol(owner, getter.name, getter.desc);
     }
 }

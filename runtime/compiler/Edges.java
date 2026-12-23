@@ -101,7 +101,7 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static List<Site> listings(Program p) {
         var owners = p.facts().declared("(Ljava/lang/String;Ljava/nio/file/Path;Ljava/util/List;L");
         return p.facts().calls(FILES, "find", LIST).stream().filter(call -> owners.contains(
-            new Names.Symbol(call.owner(), call.method().name, call.method().desc))).map(call -> new Site(call.owner(), List.of(call), List.of())).toList();
+            new Symbol(call.owner(), call.method().name, call.method().desc))).map(call -> new Site(call.owner(), List.of(call), List.of())).toList();
     }
 
     // Later clients decode their textures natively and rarely need ImageIO. The oldest packs read their own icon
@@ -137,14 +137,9 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
                     && call.desc.equals("(I)Ljava/nio/ByteBuffer;"), "allocation");
                 for (var call : p.facts().calls(compiler, method.name, method.desc)) for (String texts : p.facts().implementors(source))
                     if (p.type(texts).parent().equals("java/lang/Record") && p.declares(texts, read.name, read.desc))
-                        sites.add(new Site(call.owner(), List.of(call), List.of(new Names.Symbol(texts, read.name, read.desc), symbol(allocate))));
+                        sites.add(new Site(call.owner(), List.of(call), List.of(new Symbol(texts, read.name, read.desc), Symbol.of(allocate))));
             }
         return sites;
-    }
-
-    private static Names.Symbol symbol(AbstractInsnNode node) {
-        var call = (MethodInsnNode) node;
-        return new Names.Symbol(call.owner, call.name, call.desc);
     }
 
     // The share of samples above a cutoff, on a fixed grid between each four neighbouring texels.
@@ -162,20 +157,20 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
             if (reads.size() != 4 || !constants.equals(Set.of(.5f, 4f, 16f))) continue;
             var flow = p.flow(owner, method);
             sites.add(new Site(owner, List.of(), List.of(), new Template(p, owner, "Cutout").type("Image", image)
-                .member("coverage", new Names.Symbol(owner, method.name, method.desc)).member("Image.getPixel", symbol(reads.get(0)))
+                .member("coverage", new Symbol(owner, method.name, method.desc)).member("Image.getPixel", Symbol.of(reads.get(0)))
                 .member("Image.getWidth", extent(flow, method, reads.get(0), 1)).member("Image.getHeight", extent(flow, method, reads.get(0), 2))));
         }
         return sites;
     }
 
     /** The size that bounds a coordinate, less the one neighbour that each step also reads. */
-    private static Names.Symbol extent(Flow flow, MethodNode method, MethodInsnNode read, int coordinate) {
+    private static Symbol extent(Flow flow, MethodNode method, MethodInsnNode read, int coordinate) {
         var bound = Facts.unique(method.instructions, node -> node.getOpcode() == IF_ICMPGE
             && flow.source(node, 0).equals(flow.source(read, coordinate)), "extent");
         var last = flow.definition(bound, 1);
         if (last == null || last.getOpcode() != ISUB || flow.definition(last, 1).getOpcode() != ICONST_1
                 || !(flow.definition(last, 0) instanceof MethodInsnNode size)) throw new Contracts.Refused(Contracts.Reason.BEHAVIOR, "extent");
-        return symbol(size);
+        return Symbol.of(size);
     }
 
     private static List<Site> channels(Program p) {

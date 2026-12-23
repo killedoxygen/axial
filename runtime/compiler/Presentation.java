@@ -56,9 +56,9 @@ final class Presentation {
         var scales = scales(p, check.owner());
         var fades = p.code(check.owner()).fields.stream().filter(f -> f.desc.equals("Z")).toList();
         if (ready == null || success == null || scales.size() != 1 || fades.size() > 1) return Optional.empty();
-        var symbols = new ArrayList<>(List.of(new Names.Symbol(call.owner, ready.name, ready.desc),
-            new Names.Symbol(call.owner, call.name, call.desc)));
-        for (var fade : fades) symbols.add(new Names.Symbol(check.owner(), fade.name, fade.desc));
+        var symbols = new ArrayList<>(List.of(new Symbol(call.owner, ready.name, ready.desc),
+            Symbol.of(call)));
+        for (var fade : fades) symbols.add(new Symbol(check.owner(), fade.name, fade.desc));
         return Optional.of(new Pass.Site(check.owner(), List.of(scales.get(0),
             new Program.Point(check.owner(), check.method(), success)), symbols));
     }

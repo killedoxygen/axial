@@ -22,7 +22,7 @@ final class Models {
                 for (var call : p.facts().calls(condition, method.name, method.desc)) {
                     var use = p.flow(call).use(call.at());
                     if (use != null && use.getOpcode() == ARETURN && call.method().desc.equals(method.desc))
-                        sites.add(new Pass.Site(call.owner(), List.of(call), List.of(new Names.Symbol(simple, method.name, method.desc))));
+                        sites.add(new Pass.Site(call.owner(), List.of(call), List.of(new Symbol(simple, method.name, method.desc))));
                 }
             }
         }
@@ -39,16 +39,16 @@ final class Models {
             String root = ((Type) action.bsmArgs[2]).getArgumentTypes()[0].getInternalName();
             var target = (Handle) action.bsmArgs[1];
             if (!p.game(root) || !p.type(root).isInterface() || !p.game(target.getOwner()) || p.type(target.getOwner()).isInterface()) continue;
-            var resolve = resolver(p, p.method(new Names.Symbol(target.getOwner(), target.getName(), target.getDesc())), root);
+            var resolve = resolver(p, p.method(new Symbol(target.getOwner(), target.getName(), target.getDesc())), root);
             var owners = resolve == null ? List.<String>of() : p.facts().implementors(root).stream()
                 .filter(type -> p.declares(type, resolve.name, resolve.desc)).toList();
             if (!owners.isEmpty()) sites.add(new Pass.Site(walk.owner(), List.of(walk),
-                owners.stream().map(type -> new Names.Symbol(type, resolve.name, resolve.desc)).toList()));
+                owners.stream().map(type -> new Symbol(type, resolve.name, resolve.desc)).toList()));
         }
         return sites;
     }, (site, e) -> {
         var walk = site.points().get(0);
-        e.before(walk, e.types(site.symbols().stream().map(Names.Symbol::owner).toList()));
+        e.before(walk, e.types(site.symbols().stream().map(Symbol::owner).toList()));
         e.replace(walk, Edit.helper("Models", "roots", "(Ljava/util/Collection;Ljava/util/function/Consumer;[Ljava/lang/Class;)V"));
     });
 
@@ -76,8 +76,8 @@ final class Models {
                     || valid.getOpcode() != GETFIELD || mark.getOpcode() != PUTFIELD || !mark.name.equals(valid.name)) continue;
             sites.add(new Pass.Site(method.owner(), List.of(), List.of(), new Template(p, method.owner(), "Parents")
                 .type("Model", parent.owner).member("propagateValidity", method)
-                .member("Model.parent", new Names.Symbol(parent.owner, parent.name, parent.desc))
-                .member("Model.valid", new Names.Symbol(valid.owner, valid.name, valid.desc))));
+                .member("Model.parent", Symbol.of(parent))
+                .member("Model.valid", Symbol.of(valid))));
         }
         return sites;
     }, (site, e) -> e.link(site.template()));

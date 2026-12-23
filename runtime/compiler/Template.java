@@ -19,7 +19,7 @@ final class Template extends Remapper {
     private final String owner;
     private final List<String> sources;
     private final Map<String, String> types = new HashMap<>();
-    private final Map<String, Names.Symbol> members = new TreeMap<>();
+    private final Map<String, Symbol> members = new TreeMap<>();
 
     /** Every source class contributes its methods to one owner. */
     Template(Program program, String owner, String... sources) {
@@ -36,12 +36,12 @@ final class Template extends Remapper {
     }
 
     /** The owner's members go by their own name. Any other member follows its type and a dot. */
-    Template member(String alias, Names.Symbol actual) {
+    Template member(String alias, Symbol actual) {
         members.put(alias, actual);
         return this;
     }
 
-    Collection<Names.Symbol> evidence() { return members.values(); }
+    Collection<Symbol> evidence() { return members.values(); }
 
     @Override public String map(String type) {
         if (!type.startsWith(SCHEMA)) return type;
@@ -90,7 +90,7 @@ final class Template extends Remapper {
         return false;
     }
 
-    private int access(Names.Symbol symbol) {
+    private int access(Symbol symbol) {
         var type = program.code(symbol.owner());
         for (var m : type.methods) if (m.name.equals(symbol.name()) && m.desc.equals(symbol.descriptor())) return m.access;
         for (var f : type.fields) if (f.name.equals(symbol.name()) && f.desc.equals(symbol.descriptor())) return f.access;
