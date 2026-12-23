@@ -4343,7 +4343,7 @@ printf '%s' 'processor-terminal' > "$last"
             .await
             .expect_err("injected loader publication failure");
 
-        assert!(matches!(error, LoaderError::Verify(_)));
+        assert!(matches!(error, LoaderError::Io(_)));
         let child = root.join("versions").join(&record.version_id);
         assert!(!child.join(format!("{}.json", record.version_id)).exists());
         assert!(!child.join(format!("{}.jar", record.version_id)).exists());
