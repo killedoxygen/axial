@@ -383,8 +383,8 @@ impl StagedFile {
         Ok(written)
     }
 
-    pub(crate) fn seal(self) -> Result<SealedFile, StageSealFailure> {
-        match self.stage.seal() {
+    pub(crate) fn seal(self, sync: axial_fs::SyncMode<'_>) -> Result<SealedFile, StageSealFailure> {
+        match self.stage.seal_with_sync(sync) {
             Ok(stage) => Ok(SealedFile {
                 stage,
                 parent: self.parent,
@@ -432,12 +432,16 @@ pub(crate) struct SealedFile {
 }
 
 impl SealedFile {
-    pub(crate) fn publish(self) -> Retained<axial_fs::FilePromotionOutcome> {
+    pub(crate) fn publish(
+        self,
+        sync: axial_fs::SyncMode<'_>,
+    ) -> Retained<axial_fs::FilePromotionOutcome> {
         Retained::new(
-            self.stage.promote_no_replace(
+            self.stage.promote_no_replace_with_sync(
                 &self.parent.directory,
                 &self.parent.directory,
                 &leaf(&self.destination),
+                sync,
             ),
             self.parent.pin,
         )

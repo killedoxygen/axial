@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use super::{
-    copy::{CopyBudget, check_cancel, copy_file, copy_tree, copy_tree_excluding},
-    create::{DuplicateSource, InstanceService},
+    copy::{Copier, CopyBudget, check_cancel},
+    create::{Contents, DuplicateSource, InstanceService},
     directory::{InstanceDirectories, RegisteredInstance},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
@@ -79,7 +79,7 @@ impl InstanceService {
                             instance,
                             pin,
                             lease,
-                            Some(DuplicateSource {
+                            Contents::Duplicate(DuplicateSource {
                                 source,
                                 performance,
                             }),
@@ -109,48 +109,34 @@ pub(crate) fn copy_payload(
     destination: &ScopedDirectory,
     cancel: &CancellationToken,
 ) -> InstanceResult<()> {
-    let mut budget = CopyBudget {
-        entries: 100_000,
-        bytes: 128 * 1024 * 1024 * 1024,
-        file_bytes: 4 * 1024 * 1024 * 1024,
+    let mut copier = Copier {
+        service,
+        cancel,
+        budget: CopyBudget {
+            entries: 100_000,
+            bytes: 128 * 1024 * 1024 * 1024,
+            file_bytes: 4 * 1024 * 1024 * 1024,
+        },
+        sync: axial_fs::SyncMode::Full,
+        leave_out: None,
+        copied: None,
     };
     for name in COPIED_DIRECTORIES {
         check_cancel(cancel)?;
         let name = PortableName::new_exact(name).expect("fixed portable name");
         let target = service.fresh_directory(destination, &name)?;
         match source.directory().open_directory(&name) {
-            Ok(directory) if name.as_str() == "mods" => copy_tree_excluding(
-                service,
-                directory.capability(),
-                &target,
-                cancel,
-                &mut budget,
-                0,
-                is_reserved_mod_entry,
-            )?,
-            Ok(directory) => copy_tree(
-                service,
-                directory.capability(),
-                &target,
-                cancel,
-                &mut budget,
-                0,
-            )?,
+            Ok(directory) if name.as_str() == "mods" => {
+                copier.tree_excluding(directory.capability(), &target, is_reserved_mod_entry)?
+            }
+            Ok(directory) => copier.tree(directory.capability(), &target)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(InstanceError::DirectoryUnavailable),
         }
     }
     for name in COPIED_FILES {
         let name = PortableName::new_exact(name).expect("fixed portable name");
-        copy_file(
-            service,
-            source.directory().capability(),
-            destination,
-            &name,
-            cancel,
-            &mut budget,
-            true,
-        )?;
+        copier.file(source.directory().capability(), destination, &name, true)?;
     }
     for name in EMPTY_DIRECTORIES {
         service.fresh_directory(
@@ -160,7 +146,8 @@ pub(crate) fn copy_payload(
     }
     for file in performance.files() {
         check_cancel(cancel)?;
-        budget.entries = budget
+        copier.budget.entries = copier
+            .budget
             .entries
             .checked_sub(1)
             .ok_or(InstanceError::InvalidInput)?;
@@ -182,15 +169,7 @@ pub(crate) fn copy_payload(
         }
         let name = PortableName::new_exact(file.filename())
             .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-        copy_file(
-            service,
-            file.source_directory(),
-            &parent,
-            &name,
-            cancel,
-            &mut budget,
-            false,
-        )?;
+        copier.file(file.source_directory(), &parent, &name, false)?;
     }
     Ok(())
 }
@@ -227,19 +206,22 @@ pub(crate) fn choose_duplicate_name(
             Ok(name.to_owned())
         };
     }
-    let base = format!("{source_name} copy");
-    if !occupied.contains(base.as_str()) {
-        return Ok(base);
+    Ok(numbered(&format!("{source_name} copy"), &occupied))
+}
+
+/// `name`, or the first of `name 2`, `name 3`, ... that nothing uses.
+pub(crate) fn free_name(name: &str, occupied: &[String]) -> String {
+    numbered(name, &occupied.iter().map(String::as_str).collect())
+}
+
+fn numbered(base: &str, occupied: &HashSet<&str>) -> String {
+    if !occupied.contains(base) {
+        return base.to_owned();
     }
-    // At most `occupied.len()` suffixes can be occupied. The extra candidate
-    // guarantees a free name without an unbounded search.
-    for index in 2..=occupied.len().saturating_add(2) {
-        let name = format!("{base} {index}");
-        if !occupied.contains(name.as_str()) {
-            return Ok(name);
-        }
-    }
-    Err(DuplicateNameError::Conflict)
+    (2_u64..)
+        .map(|index| format!("{base} {index}"))
+        .find(|name| !occupied.contains(name.as_str()))
+        .expect("finitely many names are occupied")
 }
 
 #[cfg(test)]
