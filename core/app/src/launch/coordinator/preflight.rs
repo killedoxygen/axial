@@ -161,6 +161,51 @@ pub struct PreflightReadinessReason {
     pub message: &'static str,
 }
 
+impl PreflightReadinessReason {
+    fn blocking(id: PreflightReadinessReasonId, message: &'static str) -> Self {
+        Self {
+            id,
+            severity: PreflightReadinessSeverity::Blocking,
+            message,
+        }
+    }
+
+    fn damage(error: InstallError) -> Result<Self, LaunchError> {
+        let (id, message) = match error {
+            InstallError::ClientJarMissing => (
+                PreflightReadinessReasonId::ClientJarMissing,
+                "Client game files are missing. Install this version before launching.",
+            ),
+            InstallError::ClientJarCorrupt => (
+                PreflightReadinessReasonId::ClientJarCorrupt,
+                "Client game files are corrupt. Repair this version before launching.",
+            ),
+            InstallError::VersionJsonMissing => (
+                PreflightReadinessReasonId::VersionJsonMissing,
+                "Installed version metadata is missing. Install this version before launching.",
+            ),
+            InstallError::LibrariesMissing => (
+                PreflightReadinessReasonId::LibrariesMissing,
+                "Required libraries are missing. Install this version before launching.",
+            ),
+            InstallError::LibrariesCorrupt => (
+                PreflightReadinessReasonId::LibrariesCorrupt,
+                "Required libraries are corrupt. Repair this version before launching.",
+            ),
+            InstallError::AssetIndexMissing => (
+                PreflightReadinessReasonId::AssetIndexMissing,
+                "Asset index is missing. Install this version before launching.",
+            ),
+            InstallError::AssetIndexCorrupt => (
+                PreflightReadinessReasonId::AssetIndexCorrupt,
+                "Asset index is corrupt. Repair this version before launching.",
+            ),
+            _ => return Err(install_read_error(error)),
+        };
+        Ok(Self::blocking(id, message))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PreflightReadinessReasonId {
@@ -742,11 +787,7 @@ impl LaunchCoordinator {
                                         (PreflightReadinessReasonId::InstalledVersionsDegraded,
                                             "Installed versions could not be inspected safely.")
                                     };
-                                    refused_reasons = Some(vec![PreflightReadinessReason {
-                                        id,
-                                        severity: PreflightReadinessSeverity::Blocking,
-                                        message,
-                                    }]);
+                                    refused_reasons = Some(vec![PreflightReadinessReason::blocking(id, message)]);
                                 }
                                 return Ok(LaunchPreflight::refused(
                                     admitted.record().instance.id.clone(),
@@ -873,11 +914,10 @@ impl LaunchCoordinator {
                                         disk_mb,
                                         PreflightReadiness {
                                             launchable: false,
-                                            reasons: vec![PreflightReadinessReason {
-                                                id: PreflightReadinessReasonId::JavaOverrideMissing,
-                                                severity: PreflightReadinessSeverity::Blocking,
-                                                message: "Selected Java override is unavailable. Choose another Java runtime.",
-                                            }],
+                                            reasons: vec![PreflightReadinessReason::blocking(
+                                                PreflightReadinessReasonId::JavaOverrideMissing,
+                                                "Selected Java override is unavailable. Choose another Java runtime.",
+                                            )],
                                         },
                                     )
                                     .ok();
@@ -1050,44 +1090,13 @@ impl LaunchCoordinator {
                         .unwrap()
                         .revalidate()
                         .map_err(bundle_read_error)?;
-                    refused_reasons = Some(damage.reasons().iter().map(|&error| {
-                        let (id, message) = match error {
-                            InstallError::ClientJarMissing => (
-                                PreflightReadinessReasonId::ClientJarMissing,
-                                "Client game files are missing. Install this version before launching.",
-                            ),
-                            InstallError::ClientJarCorrupt => (
-                                PreflightReadinessReasonId::ClientJarCorrupt,
-                                "Client game files are corrupt. Repair this version before launching.",
-                            ),
-                            InstallError::VersionJsonMissing => (
-                                PreflightReadinessReasonId::VersionJsonMissing,
-                                "Installed version metadata is missing. Install this version before launching.",
-                            ),
-                            InstallError::LibrariesMissing => (
-                                PreflightReadinessReasonId::LibrariesMissing,
-                                "Required libraries are missing. Install this version before launching.",
-                            ),
-                            InstallError::LibrariesCorrupt => (
-                                PreflightReadinessReasonId::LibrariesCorrupt,
-                                "Required libraries are corrupt. Repair this version before launching.",
-                            ),
-                            InstallError::AssetIndexMissing => (
-                                PreflightReadinessReasonId::AssetIndexMissing,
-                                "Asset index is missing. Install this version before launching.",
-                            ),
-                            InstallError::AssetIndexCorrupt => (
-                                PreflightReadinessReasonId::AssetIndexCorrupt,
-                                "Asset index is corrupt. Repair this version before launching.",
-                            ),
-                            _ => return Err(install_read_error(error)),
-                        };
-                        Ok(PreflightReadinessReason {
-                            id,
-                            severity: PreflightReadinessSeverity::Blocking,
-                            message,
-                        })
-                    }).collect::<Result<Vec<_>, _>>()?);
+                    refused_reasons = Some(
+                        damage
+                            .reasons()
+                            .iter()
+                            .map(|&error| PreflightReadinessReason::damage(error))
+                            .collect::<Result<_, _>>()?,
+                    );
                     let evidence = damage.retain_inventory().map_err(install_read_error)?;
                     inventories.lock().unwrap().push(Arc::new(PreflightInventory {
                         pin: admitted.game_directory().pin().clone(),
@@ -1127,11 +1136,10 @@ impl LaunchCoordinator {
                     preflight.error = Some(LaunchError::InstalledVersionsDegraded.into());
                     if let Some(facts) = &mut preflight.diagnostics {
                         facts.readiness.launchable = false;
-                        facts.readiness.reasons.push(PreflightReadinessReason {
-                            id: PreflightReadinessReasonId::InstalledVersionsDegraded,
-                            severity: PreflightReadinessSeverity::Blocking,
-                            message: "Could not verify installed versions. Check the library folder and try again.",
-                        });
+                        facts.readiness.reasons.push(PreflightReadinessReason::blocking(
+                            PreflightReadinessReasonId::InstalledVersionsDegraded,
+                            "Could not verify installed versions. Check the library folder and try again.",
+                        ));
                     }
                 }
                 drop(bundle_guard);
