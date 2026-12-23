@@ -83,7 +83,7 @@ pub(super) struct Dump {
     pub(super) inputs: String,
     class_path: String,
     pub(super) modules: Vec<String>,
-    /// Every archive that can hold the classes of this launch.
+    /// Every archive that the image can take a class from.
     pub(super) archives: String,
 }
 
@@ -107,12 +107,8 @@ impl Dump {
                 args[class_path] = own_classes(&args[class_path], &patched);
             }
         }
-        let module_archives: Vec<_> = module_paths(&args)
+        let has_modules = module_paths(&args)
             .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
-            .map(str::to_owned)
-            .collect();
-        let has_modules = module_archives
-            .iter()
             .all(|archive| finds_module(launch.java, archive));
         let mut modules = Vec::new();
         for (i, flag) in module_paths(&args).filter(|_| has_modules) {
@@ -145,8 +141,14 @@ impl Dump {
             inputs.update(part);
             inputs.update([0]);
         }
-        let mut archives = archives(&args);
-        archives.retain(|archive| has_modules || !module_archives.contains(archive));
+        let archives = if has_modules {
+            archives(&args)
+        } else {
+            class_path
+                .split(PATH_SEPARATOR)
+                .map(str::to_owned)
+                .collect()
+        };
         // The VM compares these itself, and without a match it shares no class at all.
         let stamp = |file: &Path| {
             let file = fs::metadata(file).ok()?;

@@ -163,14 +163,15 @@ fn an_image_is_made_with_the_module_options_of_its_launch() {
 fn an_image_leaves_out_modules_that_its_java_cannot_find() {
     let temp = temporary();
     let kept = |java: u32, folder: &str| {
-        let module = format!("/{folder}/module.jar");
-        let class_path = ["/a b/a.jar", &module].join(PATH_SEPARATOR);
+        // Forge names its first modules on the class path as well.
+        let loader = format!("/{folder}/loader.jar");
+        let modules = [loader.clone(), format!("/{folder}/module.jar")];
         let args = [
             "-p",
-            &module,
+            &modules.join(PATH_SEPARATOR),
             "--add-opens=java.base/java.lang=module",
             "-cp",
-            &class_path,
+            &loader,
             "Main",
         ];
         let launch = Launch {
@@ -178,9 +179,11 @@ fn an_image_leaves_out_modules_that_its_java_cannot_find() {
             ..launch(temp.path(), &args)
         };
         let dump = Dump::of(&launch, None, temp.path()).unwrap();
-        let archives = dump.archives.matches("module.jar").count();
-        assert_eq!(archives > 0, !dump.modules.is_empty());
-        assert!(dump.archives.starts_with("/a b/a.jar"));
+        assert_eq!(
+            dump.archives.contains("module.jar"),
+            !dump.modules.is_empty()
+        );
+        assert!(dump.archives.starts_with(&loader));
         !dump.modules.is_empty()
     };
     for (folder, by_java_17, by_java_21) in [
