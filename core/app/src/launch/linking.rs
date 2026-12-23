@@ -120,6 +120,8 @@ pub(crate) struct Linked {
     arguments: [u8; 32],
     loader: Option<(String, String)>,
     properties: Vec<String>,
+    /// The table holds the classes as exactly these mods changed them.
+    mods: Option<ModSet>,
     files: Vec<ManagedLibraryFile>,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
@@ -140,6 +142,7 @@ pub(super) async fn lookup(
     let op = command.library_operation.clone();
     let library = command.library_dir.clone();
     let game = game.clone();
+    let mods = mods.cloned();
     tokio::task::spawn_blocking(move || {
         let record = store.get(&launch.inputs)?.1?;
         let names = record.outputs().map(|(output, kind)| output.name(kind));
@@ -171,6 +174,7 @@ pub(super) async fn lookup(
             arguments: launch.arguments,
             loader,
             properties,
+            mods,
             files,
             _published: published,
         })
@@ -223,6 +227,7 @@ impl Linked {
     /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.
     pub(super) fn apply<'a>(&self, stock: Cow<'a, [String]>) -> (bool, Cow<'a, [String]>) {
         if self.files.iter().any(|file| file.revalidate().is_err())
+            || self.mods.as_ref().is_some_and(|mods| !mods.valid())
             || arguments(&stock, &self.main, &self.folders) != self.arguments
         {
             return (false, stock);

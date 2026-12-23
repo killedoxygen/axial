@@ -3,7 +3,10 @@ use super::{
     records::{BUDGET, Image, Record},
     *,
 };
-use crate::launch::compiler::Output;
+use crate::{
+    launch::compiler::Output,
+    library::{LibraryLifecycle, LibraryOpenOutcome},
+};
 use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
 use std::fs;
 
@@ -162,7 +165,16 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
     let (sha, file) = op.publish_compiled(b"patched", "jar").unwrap();
     let jar = temp.path().join("compiled").join(hex::encode(sha) + ".jar");
     let stock = strings(&["-Xmx4G", "-cp", "loader.jar", "Main"]);
-    let linked = Linked {
+    let home = temporary();
+    let mods = home.path().join("mods");
+    fs::create_dir(&mods).unwrap();
+    fs::write(mods.join("mod.jar"), "mod").unwrap();
+    let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(home.path()) else {
+        panic!("the game folder cannot be opened")
+    };
+    let pin = library.admit().unwrap();
+    let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
+    let mut linked = Linked {
         store: store(),
         inputs: [0; 32],
         main: "Main".into(),
@@ -170,6 +182,7 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         arguments: arguments(&stock, "Main", &[]),
         loader: Some(("loader.jar".into(), "patched.jar".into())),
         properties: vec!["-Daxial.table=t".into()],
+        mods: Some(ModSet::observe(&game).unwrap()),
         files: vec![file],
         _published: op.use_published([]).unwrap(),
     };
@@ -183,6 +196,16 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         linked.apply(Cow::Borrowed(&other)),
         (false, Cow::Borrowed(&other[..]))
     );
+
+    // An equal mod in the place of another one is another mod.
+    fs::rename(mods.join("mod.jar"), home.path().join("old.jar")).unwrap();
+    fs::write(mods.join("mod.jar"), "mod").unwrap();
+    assert_eq!(
+        linked.apply(Cow::Borrowed(&stock)),
+        (false, Cow::Borrowed(&stock[..]))
+    );
+    linked.mods = None;
+    assert!(linked.apply(Cow::Borrowed(&stock)).0);
 
     // A platform that locks mapped files cannot replace one either.
     if fs::rename(&jar, temp.path().join("moved.jar")).is_ok() {
