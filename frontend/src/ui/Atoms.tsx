@@ -257,6 +257,7 @@ export function Status({
   );
 }
 
+/** What a page has to say. The face leads the first line, and all that follows starts at the same edge as the face. */
 export function Notice({
   tone = 'info',
   title,
@@ -280,10 +281,8 @@ export function Notice({
       aria-live={role ? undefined : 'polite'}
     >
       <Face tone={tone} />
-      <div class="cp-notice-copy">
-        {title != null && <strong>{title}</strong>}
-        {children}
-      </div>
+      {title != null && <strong>{title}</strong>}
+      <div class="cp-notice-copy">{children}</div>
       {onDismiss && <IconButton icon="x" size={28} tooltip="Dismiss" onClick={onDismiss} />}
     </section>
   );
