@@ -18,7 +18,7 @@ use crate::managed::component::cache::ManagedComponentExactCache;
 use crate::managed::component::table::ManagedComponentKind;
 use crate::managed::fs::{ManagedDir, ManagedLibraryOperation};
 use crate::portable_path::{PortableFileName, PortableRelativePath};
-use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
+use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::io;
@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 
 pub(crate) const ASSET_OBJECT_BASE_URL: &str = "https://resources.download.minecraft.net";
 pub(super) const ASSET_TREE_IO_SCRATCH_BYTES: u64 = 64 * 1024;
+const VIRTUAL_ASSET_READERS: usize = 4;
 
 pub(super) struct AssetDownloadPipeline {
     task: Option<tokio::task::JoinHandle<Result<RetainedAssetsAcquisition, DownloadError>>>,
@@ -386,6 +387,7 @@ where
 
 /// Copies each verified object to `assets/virtual/<index id>/<name>`, replacing
 /// stale or missing copies. The library owns this tree; nothing else writes it.
+/// A copy that kept the revision of its last full hash needs no other check.
 pub async fn materialize_virtual_assets(
     library: &ManagedLibraryOperation,
     asset_index_id: &str,
@@ -398,8 +400,12 @@ pub async fn materialize_virtual_assets(
     }
     let tree_name = PortableFileName::new_exact(asset_index_id)
         .map_err(|_| DownloadError::Integrity("asset index identity is invalid".to_string()))?;
+    let stale = stale_virtual_assets(library, tree_name.as_str(), assets).await?;
+    if stale.is_empty() {
+        return Ok(());
+    }
     let mut jobs = HashMap::<&str, VirtualAssetJob>::new();
-    for file in &assets.files {
+    for file in stale.into_iter().map(|index| &assets.files[index]) {
         jobs.entry(&file.hash)
             .or_insert_with(|| VirtualAssetJob {
                 hash: file.hash.clone(),
@@ -456,6 +462,53 @@ pub async fn materialize_virtual_assets(
         result??;
     }
     Ok(())
+}
+
+/// The copies that are missing or not proven to hold the bytes of their object.
+/// Neighbours share the checks of their folder, which makes up most of the cost.
+async fn stale_virtual_assets(
+    library: &ManagedLibraryOperation,
+    tree_name: &str,
+    assets: &LegacyAssets,
+) -> Result<Vec<usize>, DownloadError> {
+    let mut files = Vec::with_capacity(assets.files.len());
+    for (index, file) in assets.files.iter().enumerate() {
+        let path = format!("assets/virtual/{tree_name}/{}", file.path.as_str());
+        let path = PortableRelativePath::new_exact(&path)
+            .map_err(|_| DownloadError::Integrity("virtual asset path is invalid".to_string()))?;
+        files.push((path, index, file.size, file.sha1));
+    }
+    files.sort_unstable();
+    let library = library.clone();
+    let stopped = |_| DownloadError::FileOperation(io::ErrorKind::Interrupted.into());
+    process_physical_work()
+        .admit(PhysicalWorkRequest::foreground(
+            PhysicalIoClass::Read,
+            ASSET_TREE_IO_SCRATCH_BYTES * VIRTUAL_ASSET_READERS as u64,
+        ))
+        .await
+        .map_err(stopped)?
+        .run_parallel(move |cancelled, workers| {
+            let ranges = workers.run_ranges(files.len(), VIRTUAL_ASSET_READERS, |range| {
+                let files = &files[range];
+                let stale = library.observe_validated(|| {
+                    let mut batch = library.file_batch();
+                    let stale = files.iter().filter(|(path, _, size, sha1)| {
+                        !cancelled.is_cancelled()
+                            && !matches!(
+                                batch.observe_file_sha1(path, Some(*size), true, None),
+                                Ok((_, Some(digest))) if digest == *sha1
+                            )
+                    });
+                    stale.map(|(_, index, ..)| *index).collect::<Vec<_>>()
+                });
+                // Without a closing proof every copy of this range counts as stale.
+                stale.unwrap_or_else(|_| files.iter().map(|(_, index, ..)| *index).collect())
+            });
+            ranges.into_iter().flatten().collect()
+        })
+        .await
+        .map_err(stopped)
 }
 
 struct VirtualAssetJob {

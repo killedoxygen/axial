@@ -2879,6 +2879,72 @@ async fn virtual_asset_tree_replaces_stale_copies_and_publishes_missing_ones() {
 }
 
 #[tokio::test]
+async fn virtual_asset_tree_checks_only_what_changed_since_its_last_full_check() {
+    let root = temp_dir("virtual-asset-unchanged");
+    let objects = [b"first", b"other"].map(|bytes| write_virtual_asset_object(&root, bytes));
+    let assets = virtual_asset_index(serde_json::json!({
+        "sounds/step.ogg": { "hash": objects[0], "size": 5 },
+        "sounds/deep/hit.ogg": { "hash": objects[1], "size": 5 },
+        "calm.ogg": { "hash": objects[0], "size": 5 }
+    }));
+    let tree = root.join("assets/virtual/legacy");
+    let [step, hit, calm] =
+        ["sounds/step.ogg", "sounds/deep/hit.ogg", "calm.ogg"].map(|name| tree.join(name));
+    let open = || {
+        let library = crate::managed::fs::ManagedLibraryRoot::open_for_test(&root)
+            .expect("managed library root");
+        let operation = library.try_acquire().expect("managed operation");
+        (library, operation)
+    };
+    let assert_tree = || {
+        for (path, bytes) in [(&step, b"first"), (&hit, b"other"), (&calm, b"first")] {
+            assert_eq!(fs::read(path).expect("read copy"), bytes, "{path:?}");
+        }
+    };
+    let (library, operation) = open();
+    let materialize = || materialize_virtual_assets(&operation, "legacy", &assets);
+    materialize().await.expect("first copies");
+    assert_tree();
+
+    // Without the objects only an unchanged tree can pass.
+    let (stored, hidden) = (root.join("assets/objects"), root.join("hidden"));
+    fs::rename(&stored, &hidden).expect("hide objects");
+    fs::create_dir(&stored).expect("empty object store");
+    materialize().await.expect("unchanged copies");
+    let modified = fs::metadata(&step).and_then(|file| file.modified());
+    fs::write(&step, b"wrong").expect("damage copy");
+    fs::File::options()
+        .write(true)
+        .open(&step)
+        .and_then(|file| file.set_modified(modified.expect("modification time")))
+        .expect("restore modification time");
+    assert!(materialize().await.is_err());
+    fs::remove_dir(&stored).expect("remove empty object store");
+    fs::rename(&hidden, &stored).expect("restore objects");
+
+    fs::write(&hit, b"oth").expect("truncate copy");
+    fs::remove_file(&calm).expect("remove copy");
+    materialize().await.expect("repair copies");
+    assert_tree();
+    let replacement = tree.join("replacement");
+    fs::write(&replacement, b"swapp").expect("write replacement");
+    fs::rename(&replacement, &hit).expect("replace copy");
+    materialize().await.expect("repair replaced copy");
+    assert_tree();
+
+    // Another run of the application starts without evidence.
+    drop((operation, library));
+    fs::write(&calm, b"later").expect("damage copy between runs");
+    let (library, operation) = open();
+    materialize_virtual_assets(&operation, "legacy", &assets)
+        .await
+        .expect("repair after reopening");
+    assert_tree();
+    drop((operation, library));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn virtual_asset_tree_refuses_a_missing_source_object() {
     let root = temp_dir("virtual-asset-missing-source");
     let bytes = b"missing";

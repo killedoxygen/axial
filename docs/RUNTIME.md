@@ -830,7 +830,7 @@ Turning with a real mouse on 1.0–1.5.2 is untested, because those versions rea
 - **Not installable:** Forge 1.14.3.
 - **Minecraft 26.4.1** waits for Mojang's account server inside its constructor, between 0.1 and 1.3 s.
 - **Quilt Loader** needs about 1.5 s for its own scan before the first class.
-- **Assets of 1.6.1–1.7.2.** These versions need their assets under readable names. Every Play reads and hashes all of them twice before the game process starts, which takes 0.7–0.8 s.
+- **Assets of 1.6.1–1.7.2.** These versions need their assets under readable names. Play now compares each copy with its last full check and repairs only what changed. With debug builds on an M4, this step fell from 0.8–1.8 s to 0.07–0.12 s, and to 0.18–0.29 s for the first Play after the application starts, because that one hashes every copy once.
 - **Not covered:** Windows, Linux, Intel Macs, a real mouse on 1.0–1.5.2, and a clean-up of old compiled archives.
 
 ## Release gates
