@@ -413,3 +413,198 @@ impl Settings {
         changed.is_none()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::temporary, *};
+    use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+
+    /// A game folder, its copy after a loader ran there, and what that loader looked at.
+    fn linked_settings(
+        window: bool,
+        loader: impl FnOnce(&Path),
+        looks: &[&str],
+        test: impl FnOnce(&Path, &ScopedDirectory, io::Result<Settings>),
+    ) {
+        let temp = temporary();
+        let folder = temp.path().join("game");
+        for (path, text) in [
+            ("config/read.toml", "read"),
+            ("config/rewritten.toml", "old"),
+            ("runs/84500_1797957906627.info", "crash"),
+            ("config/keys.json", "{\"a\": 1, \"b\": [2, 3]}"),
+            (
+                "config/plain.properties",
+                "#Mon Dec 21 16:59:35 CET 2026\nkey=a\\\n#b",
+            ),
+            ("mods/one.jar", "mod"),
+            ("options.txt", "options"),
+            ("saves/world/level.dat", "world"),
+            (".cache/remapped.jar", "cache"),
+        ] {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let LibraryOpenOutcome::Ready(owner) = LibraryLifecycle::open(temp.path()) else {
+            panic!("could not open fixture");
+        };
+        let root = owner.admit().unwrap().files().unwrap();
+        let game = root
+            .open_directory(&crate::files::PortableName::new_exact("game").unwrap())
+            .unwrap();
+        let target = crate::launch::linking::folder(temp.path());
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let copy = Copy::of(&game, target.clone(), window).unwrap();
+        assert!(target.join("saves").is_dir() && !target.join("saves/world").exists());
+        assert!(!target.join(".cache").exists());
+        assert_eq!(fs::read(target.join("mods/one.jar")).unwrap(), b"mod");
+        loader(&target);
+        let report = temp.path().join("report");
+        fs::write(&report, looks.join("\0") + "\0").unwrap();
+        test(&folder, &game, copy.settle(&game, &report));
+        drop((game, root));
+        owner.close_admission();
+        assert!(matches!(
+            owner.revoke_application_root().unwrap(),
+            axial_fs::RootRevokeOutcome::Revoked
+        ));
+    }
+
+    #[test]
+    fn a_linked_launch_needs_the_paths_that_its_loader_saw() {
+        let loader = |copy: &Path| {
+            fs::write(copy.join("config/rewritten.toml"), "new").unwrap();
+            fs::write(copy.join("config/created.toml"), "default").unwrap();
+        };
+        let looks = [
+            "p",
+            "rconfig/read.toml",
+            "rconfig/rewritten.toml",
+            "rconfig/created.toml",
+            "r./config/../config/absent.toml",
+            "rconfig/plain.properties",
+            "rconfig/keys.json",
+            "poptions.txt",
+            "pconfig/created.toml",
+            "nconfig/listed",
+            "r.cache/remapped.jar",
+            "nmods",
+            "r/elsewhere/settings",
+        ];
+        linked_settings(false, loader, &looks, |folder, game, settings| {
+            let settings = settings.unwrap();
+            assert!(settings.hold(game));
+            let set = |name: &str, text: &str| {
+                fs::write(folder.join("config").join(name), text).unwrap();
+            };
+            // The first real launch leaves the same files behind as the copy did.
+            set("created.toml", "default");
+            set("rewritten.toml", "new");
+            set(
+                "plain.properties",
+                "#Tue Dec 22 07:00:01 GMT+01:00 2026\nkey=a\\\n#b",
+            );
+            set("keys.json", "{\"b\":[2,3],\"a\":1}");
+            set("unread.toml", "written by a mod in the running game");
+            fs::write(folder.join("options.txt"), "another volume").unwrap();
+            fs::remove_file(folder.join(".cache/remapped.jar")).unwrap();
+            assert!(settings.hold(game));
+            for (name, text, original) in [
+                ("read.toml", "changed", Some("read")),
+                ("created.toml", "changed", Some("default")),
+                ("rewritten.toml", "changed", Some("new")),
+                (
+                    "keys.json",
+                    "{\"b\":[3,2],\"a\":1}",
+                    Some("{\"a\":1,\"b\":[2,3]}"),
+                ),
+                ("plain.properties", "key=a\\\n#c", Some("key=a\\\n#b")),
+                ("absent.toml", "", None),
+                ("listed/new.toml", "", None),
+            ] {
+                fs::create_dir_all(folder.join("config").join(name).parent().unwrap()).unwrap();
+                set(name, text);
+                assert!(!settings.hold(game), "{name}");
+                match original {
+                    Some(original) => set(name, original),
+                    None => fs::remove_file(folder.join("config").join(name)).unwrap(),
+                }
+                let _ = fs::remove_dir(folder.join("config/listed"));
+                assert!(settings.hold(game), "{name}");
+            }
+            fs::remove_file(folder.join("options.txt")).unwrap();
+            assert!(!settings.hold(game));
+        });
+    }
+
+    #[test]
+    fn only_what_a_run_leaves_behind_can_change_in_a_listed_folder() {
+        let looks = ["nruns", "rruns/loader.log"];
+        linked_settings(
+            false,
+            |_| {},
+            &looks,
+            |folder, game, settings| {
+                let settings = settings.unwrap();
+                let run = |name: &str| folder.join("runs").join(name);
+                fs::rename(run("84500_1797957906627.info"), run("901234_18.info")).unwrap();
+                assert!(!settings.hold(game));
+                fs::rename(run("901234_18.info"), run("901234_1897957906627.info")).unwrap();
+                assert!(settings.hold(game));
+                fs::write(run("renderer12.tmp"), "").unwrap();
+                fs::write(run("loader.log"), "").unwrap();
+                fs::write(run("scan.cache"), "").unwrap();
+                assert!(settings.hold(game));
+                fs::write(run("1_2.info"), "").unwrap();
+                assert!(!settings.hold(game));
+            },
+        );
+    }
+
+    #[test]
+    fn a_loader_cannot_depend_on_what_the_copy_left_out() {
+        let looks = ["psaves", "rsaves/world/level.dat"];
+        linked_settings(
+            false,
+            |_| {},
+            &looks[..1],
+            |_, _, settings| {
+                assert!(settings.is_ok());
+            },
+        );
+        linked_settings(
+            false,
+            |_| {},
+            &looks,
+            |_, _, settings| {
+                assert!(settings.is_err());
+            },
+        );
+    }
+
+    #[test]
+    fn only_the_early_window_of_a_copy_differs() {
+        let written = "earlyWindowControl = true\nearlyWindowWidth = 854\n#threads\nmaxThreads = -1\nempty = {}\n";
+        let loader = |copy: &Path| {
+            let path = copy.join("config/fml.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text, "earlyWindowControl = false\n");
+            fs::write(path, text + "#threads\nmaxThreads = -1\n").unwrap();
+        };
+        linked_settings(
+            true,
+            loader,
+            &["rconfig/fml.toml"],
+            |folder, game, settings| {
+                let settings = settings.unwrap();
+                let path = folder.join("config/fml.toml");
+                assert!(settings.hold(game));
+                fs::write(&path, written).unwrap();
+                assert!(settings.hold(game));
+                fs::write(&path, written.replace("-1", "4")).unwrap();
+                assert!(!settings.hold(game));
+            },
+        );
+    }
+}

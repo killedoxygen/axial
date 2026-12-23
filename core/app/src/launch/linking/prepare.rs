@@ -1,0 +1,501 @@
+//! Links one launch ahead of Play.
+
+use super::{
+    Launch,
+    arguments::{archives, class_path, module_paths, own_classes, replace},
+    records::{Classes, Image, Record, Store},
+    refused, settings,
+};
+use crate::{
+    files::ScopedDirectory,
+    instances::model::InstanceId,
+    launch::{
+        compiler::{self, Output, java_home, java_path},
+        model::ValidatedLaunchCommand,
+        mods::ModSet,
+        tool::{self, Stop, blocking},
+    },
+    storage::MetadataStore,
+};
+use axial_minecraft::{
+    launch::PATH_SEPARATOR,
+    managed_path::{ManagedLibraryOperation, ManagedWorkspace},
+    portable_path::PortableRelativePath,
+    process,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+/// The same launch failed this often, so it stays as it is.
+pub(super) const PATIENCE: i64 = 2;
+/// The system allocator on Apple Silicon spreads over the address that the VM
+/// prefers for an image. Nothing else uses this one.
+const BASE: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some("-XX:SharedBaseAddress=0x3c000000000")
+} else {
+    None
+};
+/// Room for one large pack and for everything else on the disk.
+const HEADROOM: u64 = 3 << 30;
+
+/// Everything that one preparation ahead of Play needs. Its command already
+/// uses the copy of the game folder and names no account.
+pub(in crate::launch) struct Preparation {
+    pub(in crate::launch) storage: Arc<MetadataStore>,
+    pub(in crate::launch) instance: InstanceId,
+    pub(in crate::launch) command: ValidatedLaunchCommand,
+    pub(in crate::launch) mods: Option<ModSet>,
+    pub(in crate::launch) game: ScopedDirectory,
+    /// Runs the compiler, not the game.
+    pub(in crate::launch) host: PathBuf,
+    pub(in crate::launch) memory_mb: u64,
+    pub(in crate::launch) stop: Stop,
+}
+
+/// What decides the contents of a class image.
+struct Dump {
+    inputs: String,
+    class_path: String,
+    modules: Vec<String>,
+    /// Every archive that can hold the classes of this launch.
+    archives: String,
+}
+
+impl Dump {
+    fn of(launch: &Launch, classes: Option<&Classes>, library: &Path) -> io::Result<Self> {
+        let mut args = launch.args.clone();
+        args.truncate(
+            args.iter()
+                .position(|arg| *arg == launch.main)
+                .ok_or_else(refused)?,
+        );
+        let class_path = class_path(&args).ok_or_else(refused)?;
+        if let (Some(classes), Some(original)) = (classes, &launch.loader) {
+            let patched = classes.loader.path(library, "jar")?;
+            replace(&mut args, original, &patched)?;
+            if !launch.shares_libraries {
+                args[class_path] = own_classes(&args[class_path], &patched);
+            }
+        }
+        let mut modules = Vec::new();
+        for (i, flag) in module_paths(&args) {
+            if flag == 0 {
+                modules.push(args[i - 1].clone());
+            }
+            modules.push(args[i].clone());
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if arg.starts_with("--add-modules=") {
+                modules.push(arg.clone());
+            } else if arg == "--add-modules" {
+                modules.extend(args[i..].iter().take(2).cloned());
+            }
+        }
+        let class_path = args[class_path].clone();
+        let mut inputs = Sha256::new();
+        for part in [
+            launch.program.as_os_str().as_encoded_bytes(),
+            class_path.as_bytes(),
+        ]
+        .into_iter()
+        .chain(modules.iter().map(String::as_bytes))
+        .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
+        .chain(BASE.map(str::as_bytes))
+        {
+            inputs.update(part);
+            inputs.update([0]);
+        }
+        Ok(Self {
+            inputs: hex::encode(inputs.finalize()),
+            archives: archives(&args).join(PATH_SEPARATOR),
+            class_path,
+            modules,
+        })
+    }
+}
+
+/// The loader did not start on a newer Java. The next preparation uses the one of its release.
+pub(in crate::launch) fn has_other_java(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+/// The game folder of a rehearsal, inside the library.
+pub(in crate::launch) fn folder(library: &Path) -> PathBuf {
+    library
+        .join(ManagedLibraryOperation::WORKSPACE)
+        .join("game")
+}
+
+impl Preparation {
+    /// Links this launch unless that already happened.
+    pub(in crate::launch) async fn run(self) -> io::Result<()> {
+        let Some(launch) = Launch::of(&self.command, self.mods.as_ref()) else {
+            return Ok(());
+        };
+        let this = Arc::new((self, launch));
+        let known = this.clone();
+        let (failures, record) = blocking(move || {
+            let (this, launch) = &*known;
+            let store = this.store();
+            let (failures, record) = store.get(&launch.inputs).unwrap_or_default();
+            let record = record.filter(|record| record.open(this.library(), &this.game).is_ok());
+            if record.is_some() {
+                store.touch(&launch.inputs)?;
+            }
+            Ok((failures, record))
+        })
+        .await?;
+        let complete = record
+            .as_ref()
+            .is_some_and(|record| !matches!(record.image, Image::Pending));
+        if complete || failures >= PATIENCE {
+            return Ok(());
+        }
+        let op = this.0.library().clone();
+        let workspace = Arc::new(blocking(move || op.workspace()).await?);
+        let result = Self::prepare(this.clone(), workspace.clone(), record).await;
+        let stopped = (this.0.stop)();
+        blocking(move || {
+            let (this, launch) = &*this;
+            let store = this.store();
+            if let Err(error) = &result
+                && !stopped
+                && !matches!(
+                    error.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::Interrupted
+                )
+                && !has_other_java(error)
+            {
+                store.put(&launch.inputs, failures + 1, None)?;
+            }
+            if let Ok(workspace) = Arc::try_unwrap(workspace) {
+                workspace.clear()?;
+            }
+            result
+        })
+        .await
+    }
+
+    fn store(&self) -> Store {
+        Store {
+            db: self.storage.clone(),
+            instance: self.instance.to_string(),
+        }
+    }
+
+    fn library(&self) -> &ManagedLibraryOperation {
+        &self.command.library_operation
+    }
+
+    async fn prepare(
+        this: Arc<(Self, Launch)>,
+        workspace: Arc<ManagedWorkspace>,
+        record: Option<Record>,
+    ) -> io::Result<()> {
+        let source = this.clone();
+        let images: Vec<_> = blocking(move || {
+            let records = source.0.store().all()?;
+            Ok(records
+                .into_iter()
+                .filter_map(|(_, record)| Some(record?.image))
+                .collect())
+        })
+        .await?;
+        let save = |record: &Record| {
+            let (this, record) = (this.clone(), record.clone());
+            blocking(move || this.0.store().put(&this.1.inputs, 0, Some(&record)))
+        };
+        let mut record = match record {
+            Some(record) => record,
+            None => {
+                let classes = match &this.1.loader {
+                    Some(loader) => Some(
+                        Self::link(this.clone(), workspace.clone(), loader.clone())
+                            .await
+                            .inspect_err(|error| tracing::debug!(%error, "Linking ended"))?,
+                    ),
+                    None => None,
+                };
+                Record {
+                    compiler: compiler::digest().into(),
+                    classes,
+                    image: Image::Pending,
+                }
+            }
+        };
+        let dump = (this.1.java >= 17)
+            .then(|| {
+                Dump::of(
+                    &this.1,
+                    record.classes.as_ref(),
+                    &this.0.command.library_dir,
+                )
+            })
+            .transpose()?;
+        record.image = match &dump {
+            None => Image::Absent,
+            Some(dump) => {
+                let (source, wanted) = (this.clone(), dump.inputs.clone());
+                blocking(move || {
+                    Ok(images.into_iter().find(|image| {
+                        matches!(image, Image::Ready { inputs, output }
+                            if *inputs == wanted && output.open(source.0.library(), "jsa").is_ok())
+                    }))
+                })
+                .await?
+                .unwrap_or(Image::Pending)
+            }
+        };
+        // A launch can use the table while the image takes its time.
+        save(&record).await?;
+        if let (Some(dump), Image::Pending) = (dump, &record.image) {
+            let source = this.clone();
+            // The image needs the room, but not the success of this.
+            let swept = blocking(move || {
+                let (own, _) = &*source;
+                own.store().sweep(own.library(), &own.stop)
+            });
+            if let Err(error) = swept.await {
+                tracing::debug!(%error, "Old files stay for now");
+            }
+            let table = record.classes.as_ref().map(|classes| &classes.table);
+            record.image = match Self::dump(this.clone(), workspace, table, dump).await {
+                Ok(image) => image,
+                Err(error)
+                    if (this.0.stop)()
+                        || error.kind() == io::ErrorKind::StorageFull
+                        || record.classes.is_none() =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "This launch gets no class image");
+                    Image::Absent
+                }
+            };
+            save(&record).await?;
+        }
+        Ok(())
+    }
+
+    /// `spare` is what this work will free again.
+    fn check_room(&self, spare: u64) -> io::Result<()> {
+        if self
+            .library()
+            .available_bytes()
+            .is_some_and(|free| free + spare < HEADROOM)
+        {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    }
+
+    fn compiler(
+        &self,
+        memory_mb: u64,
+        properties: &[String],
+    ) -> io::Result<tokio::process::Command> {
+        compiler::command(&self.host, &self.command.library_dir, memory_mb, properties)
+    }
+
+    /// A verdict on a newer Java sends the launch back to the one of its release.
+    async fn refuse_java(&self, error: io::Error) -> io::Result<io::Error> {
+        if tool::is_verdict(&error)
+            && let Some(newer) = &self.command.newer
+        {
+            newer.refuse().await?;
+            return Ok(io::ErrorKind::Unsupported.into());
+        }
+        Ok(error)
+    }
+
+    async fn link(
+        this: Arc<(Self, Launch)>,
+        workspace: Arc<ManagedWorkspace>,
+        original: String,
+    ) -> io::Result<Classes> {
+        let (own, launch) = &*this;
+        let source = this.clone();
+        let spare = blocking(move || source.0.store().own_bytes()).await?;
+        own.check_room(spare)?;
+        let library = own.command.library_dir.clone();
+        let folder = library.join(ManagedLibraryOperation::WORKSPACE);
+        let game = folder.join("game");
+        let source = this.clone();
+        let target = game.clone();
+        let jar = PathBuf::from(&original);
+        let opens_window = ["securejarhandler", "securemodules", "fancymodloader"]
+            .iter()
+            .any(|loader| original.contains(loader));
+        let (copy, digest) = blocking(move || {
+            let copy = settings::Copy::of(&source.0.game, target, opens_window)?;
+            Ok((copy, hex::encode(Sha256::digest(fs::read(jar)?))))
+        })
+        .await?;
+
+        let mut command = own.compiler(512, &[])?;
+        command.args(["loader", &original, &digest]);
+        let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
+        let source = this.clone();
+        let loader = blocking(move || {
+            let jar = compiler::printed(&frame)?;
+            let (sha, file) = source.0.library().publish_compiled(jar, "jar")?;
+            Output::of(hex::encode(sha), &file)
+        })
+        .await?;
+
+        let mut command = own.compiler(512, &[])?;
+        let watch = java_path(&folder.join("watch.jar"))?;
+        command.args(["watch", &java_home(&launch.program)?, &watch]);
+        tool::run(command, Duration::from_secs(30), &own.stop).await?;
+
+        let mut args = launch.args.clone();
+        replace(&mut args, &original, &loader.path(&library, "jar")?)?;
+        let path = |path: PathBuf| java_path(&path);
+        let sources = [
+            library.join("libraries"),
+            library.join("versions"),
+            library.join("compiled"),
+        ];
+        let sources: Vec<_> = sources.into_iter().map(path).collect::<io::Result<_>>()?;
+        let mods = [
+            game.join("mods"),
+            game.join("mods")
+                .join(&own.command.installed.version().inherits_from),
+        ];
+        let mods: Vec<_> = mods.into_iter().map(path).collect::<io::Result<_>>()?;
+        args.splice(
+            0..0,
+            [
+                format!("-Daxial.link={}", path(folder.join("record"))?),
+                format!("-Daxial.sources={}", sources.join(PATH_SEPARATOR)),
+                format!("-Daxial.mods={}", mods.join(PATH_SEPARATOR)),
+                if launch.java == 8 {
+                    format!("-Xbootclasspath/p:{watch}")
+                } else {
+                    format!("--patch-module=java.base={watch}")
+                },
+                "-Djava.awt.headless=true".into(),
+                // No launch asked for anything from the network.
+                "-Dhttp.proxyHost=127.0.0.1".into(),
+                "-Dhttp.proxyPort=9".into(),
+                "-Dhttps.proxyHost=127.0.0.1".into(),
+                "-Dhttps.proxyPort=9".into(),
+                "-DsocksProxyHost=127.0.0.1".into(),
+                "-DsocksProxyPort=9".into(),
+            ],
+        );
+        let mut command = process::java(&launch.program);
+        command.args(args).current_dir(&game);
+        if let Err(error) = tool::run(command, Duration::from_secs(300), &own.stop).await {
+            if tool::is_verdict(&error) {
+                let report = fs::read_to_string(folder.join("record.log")).unwrap_or_default();
+                tracing::info!(
+                    reason = tool::reason(&report),
+                    "The loader could not link this launch"
+                );
+            }
+            return Err(own.refuse_java(error).await?);
+        }
+        let source = this.clone();
+        let lookups = folder.join("record.lookups");
+        let settings = blocking(move || {
+            if source.0.mods.as_ref().is_some_and(|mods| !mods.valid()) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            copy.settle(&source.0.game, &lookups)
+        })
+        .await?;
+
+        let mut command =
+            own.compiler(own.memory_mb, &[format!("-Daxial.java={}", launch.java)])?;
+        command.args([
+            "table",
+            &path(folder.join("record"))?,
+            &path(folder.join("table"))?,
+        ]);
+        if let Err(error) = tool::run(command, Duration::from_secs(180), &own.stop).await {
+            return Err(own.refuse_java(error).await?);
+        }
+        let source = this.clone();
+        blocking(move || {
+            let (sha, file) = workspace.publish("table", "tab")?;
+            fs::remove_file(folder.join("record"))?;
+            source.0.keep_loader_cache(&workspace)?;
+            Ok(Classes {
+                loader,
+                table: Output::of(sha, &file)?,
+                settings,
+            })
+        })
+        .await
+    }
+
+    /// Loaders remap the game and foreign mods into these folders on a first launch. That happened already.
+    fn keep_loader_cache(&self, workspace: &ManagedWorkspace) -> io::Result<()> {
+        let game = self.game.read_projection()?;
+        let game = game
+            .strip_prefix(&self.command.library_dir)
+            .map_err(|_| refused())?;
+        let relative = |path: &Path| PortableRelativePath::from_path(path).map_err(|_| refused());
+        for cache in [".fabric", ".cache", "mods/.connector"] {
+            // An instance that has one keeps it.
+            let _ = workspace.release(
+                &relative(&Path::new("game").join(cache))?,
+                &relative(&game.join(cache))?,
+            );
+        }
+        Ok(())
+    }
+
+    async fn dump(
+        this: Arc<(Self, Launch)>,
+        workspace: Arc<ManagedWorkspace>,
+        table: Option<&Output>,
+        dump: Dump,
+    ) -> io::Result<Image> {
+        let (own, launch) = &*this;
+        own.check_room(0)?;
+        let library = own.command.library_dir.clone();
+        let folder = library.join(ManagedLibraryOperation::WORKSPACE);
+        let table = match table {
+            Some(table) => table.path(&library, "tab")?,
+            None => java_path(&folder.join("no-table"))?,
+        };
+        let mut command = own.compiler(
+            own.memory_mb,
+            &[format!("-Daxial.home={}", java_home(&launch.program)?)],
+        )?;
+        command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
+        tool::run(command, Duration::from_secs(120), &own.stop).await?;
+        let mut command = process::java(&launch.program);
+        command
+            .arg("-Xshare:dump")
+            .arg(format!("-Xmx{}m", own.memory_mb))
+            .args(BASE)
+            .args(dump.modules)
+            .arg(format!(
+                "-XX:SharedClassListFile={}",
+                java_path(&folder.join("classes.lst"))?
+            ))
+            .arg(format!(
+                "-XX:SharedArchiveFile={}",
+                java_path(&folder.join("image"))?
+            ))
+            .args(["-cp", &dump.class_path]);
+        tool::run(command, Duration::from_secs(600), &own.stop).await?;
+        blocking(move || {
+            let (sha, file) = workspace.publish("image", "jsa")?;
+            Ok(Image::Ready {
+                inputs: dump.inputs,
+                output: Output::of(sha, &file)?,
+            })
+        })
+        .await
+    }
+}
