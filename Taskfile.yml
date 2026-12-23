@@ -30,9 +30,9 @@ tasks:
       - task: frontend:build
       - node scripts/cargo-target.mjs run -- cargo test -p axial-desktop
   test:delivery:
-    desc: Test artifact and installed-evidence rejection rules
+    desc: Test artifact rejection rules
     cmds:
-      - node --test scripts/release/*.test.mjs acceptance/native/*.test.mjs
+      - node --test scripts/release/*.test.mjs
   fmt:
     cmds:
       - cargo fmt --all

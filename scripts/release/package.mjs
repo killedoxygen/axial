@@ -118,7 +118,7 @@ export async function packageArtifacts({ platform, source, binary, bundleRoot, o
     }
     const manifest = { schema: "axial.artifacts.v1", app_id: APPLICATION_ID, platform,
       tag: source.tag, source_sha: source.source_sha, files,
-      authenticity: "not-verified", native_acceptance: "not-run" };
+      authenticity: "not-verified" };
     await writeJson(path.join(output, "artifacts.json"), manifest);
     return manifest;
   } finally {

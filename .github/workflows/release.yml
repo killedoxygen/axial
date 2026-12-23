@@ -1,7 +1,6 @@
 name: Candidate artifacts
 
 # Builds and signs update packages with the updater key; it publishes nothing.
-# Installed-machine evidence is supplied separately.
 on:
   workflow_dispatch:
     inputs:

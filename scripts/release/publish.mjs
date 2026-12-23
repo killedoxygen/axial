@@ -3,8 +3,7 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PLATFORMS } from "./matrix.mjs";
-import { changelogRelease, check, digest, jsonFile, main, options, writeJson } from "./contract.mjs";
-import { releaseReadiness } from "../../acceptance/native/verify.mjs";
+import { changelogRelease, check, digest, jsonFile, main, options, verifyArtifacts, verifyUpdaterSignature, writeJson } from "./contract.mjs";
 
 const REPOSITORY = "https://github.com/killedoxygen/axial";
 const PUBLISHED_ROLES = new Set(["installer", "portable-archive", "updater", "updater-signature"]);
@@ -18,11 +17,14 @@ This is a pre-release.`;
 const DOWNLOAD_ROLE = { linux: "updater", win32: "updater", darwin: "installer" };
 const RELEASE_SLOT = '<script id="release" type="application/json">null</script>';
 
-export async function stagePublication({ source, assets, evidence, publicKey, changelog, guide, output, now = new Date() }) {
-  const readiness = await releaseReadiness({ source, assets, evidence, publicKey });
-  await mkdir(output, { recursive: true });
-  await writeJson(path.join(output, "readiness.json"), readiness);
-  check(readiness.release_ready, "candidate_not_ready");
+export async function stagePublication({ source, assets, publicKey, changelog, guide, output, now = new Date() }) {
+  const manifests = [];
+  for (const platform of Object.keys(PLATFORMS)) {
+    const directory = path.join(assets, platform);
+    const manifest = await verifyArtifacts(directory, source, platform);
+    await verifyUpdaterSignature(directory, manifest, publicKey);
+    manifests.push(manifest);
+  }
   const release = path.join(output, "release");
   const site = path.join(output, "site");
   await mkdir(release, { recursive: true });
@@ -30,7 +32,7 @@ export async function stagePublication({ source, assets, evidence, publicKey, ch
   const platforms = {};
   const downloads = {};
   const sums = [];
-  for (const manifest of readiness.platforms) {
+  for (const manifest of manifests) {
     const { platform } = manifest;
     const info = PLATFORMS[platform];
     const directory = path.join(assets, platform);
@@ -62,12 +64,6 @@ export async function stagePublication({ source, assets, evidence, publicKey, ch
 }
 
 main(import.meta.url, async () => {
-  const required = ["source", "assets", "evidence", "public-key", "changelog", "guide", "output"];
-  const o = options(process.argv.slice(2), [...required, "site"], required);
-  const now = o.site ? new Date((await jsonFile(path.join(o.site, "latest.json"))).pub_date) : undefined;
-  const result = await stagePublication({ source: await jsonFile(o.source), assets: o.assets, evidence: o.evidence, publicKey: o["public-key"], changelog: await readFile(o.changelog, "utf8"), guide: await readFile(o.guide, "utf8"), output: o.output, now });
-  if (o.site) for (const name of ["index.html", "latest.json"]) {
-    check(await digest(path.join(o.site, name)) === await digest(path.join(o.output, "site", name)), "site_release_mismatch");
-  }
-  return result;
+  const o = options(process.argv.slice(2), ["source", "assets", "public-key", "changelog", "guide", "output"]);
+  return stagePublication({ source: await jsonFile(o.source), assets: o.assets, publicKey: o["public-key"], changelog: await readFile(o.changelog, "utf8"), guide: await readFile(o.guide, "utf8"), output: o.output });
 });

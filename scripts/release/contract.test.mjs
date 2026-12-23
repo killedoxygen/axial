@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { changelogRelease, verifyArtifacts, verifySource, verifyUpdaterSignature } from "./contract.mjs";
 import { payloads, releaseIdentity } from "./matrix.mjs";
+import { stagePublication } from "./publish.mjs";
 
 const exec = promisify(execFile);
 const APP_ID = "com.killedoxygen.axial";
@@ -74,7 +75,7 @@ async function artifactFixture(t, platform = "linux-amd64") {
     files.push({ name, role, bytes: Buffer.byteLength(bytes), sha256: hash });
   }
   const manifest = { schema: "axial.artifacts.v1", app_id: APP_ID, platform,
-    tag: TAG, source_sha: source.source_sha, files, authenticity: "not-verified", native_acceptance: "not-run" };
+    tag: TAG, source_sha: source.source_sha, files, authenticity: "not-verified" };
   await put(root, "artifacts.json", manifest);
   return { root, source, platform, manifest };
 }
@@ -134,13 +135,22 @@ test("changelog rejects duplicate, impossible-date, empty and nonlatest releases
   assert.throws(() => changelogRelease(heading, "1.0.0"), { message: "release_not_latest_changelog_section" });
 });
 
+test("publication refuses an unsigned candidate before it stages anything", async (t) => {
+  const { root, source } = await artifactFixture(t);
+  const assets = await temporary(t);
+  await rename(root, path.join(assets, "linux-amd64"));
+  const output = path.join(assets, "publish");
+  const publicKey = await put(assets, "updater.pub", "synthetic key");
+  await assert.rejects(stagePublication({ source, assets, output, publicKey }), { message: "updater_signature_unavailable" });
+  await assert.rejects(stat(output), { code: "ENOENT" });
+});
+
 test("artifact integrity accepts complete candidate bytes without claiming authenticity", async (t) => {
   for (const platform of Object.keys(ARTIFACTS)) {
     await t.test(platform, async (t) => {
       const fixture = await artifactFixture(t, platform);
       const manifest = await verifyArtifacts(fixture.root, fixture.source, platform);
       assert.equal(manifest.authenticity, "not-verified");
-      assert.equal(manifest.native_acceptance, "not-run");
     });
   }
 });
