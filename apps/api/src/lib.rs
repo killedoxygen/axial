@@ -19,6 +19,7 @@ use axial_app::{
     catalog::Catalog,
     composition::CompositionService,
     content::{catalog::ContentService, install::ContentMutations},
+    import::ImportService,
     install::queue::InstallQueue,
     instances::{
         create::InstanceService,
@@ -625,6 +626,7 @@ async fn start_profile_inner(
         sessions,
         launch,
         setup,
+        import,
         content_mutations,
         content_routes,
         resources,
@@ -767,7 +769,14 @@ async fn start_profile_inner(
                         settings.clone(),
                         launch.clone(),
                     )
-                    .with_content(content, content_mutations.clone()),
+                    .with_content(content.clone(), content_mutations.clone()),
+                );
+                let import = ImportService::new(
+                    instances.clone(),
+                    setup.clone(),
+                    content,
+                    library.clone(),
+                    tasks.clone(),
                 );
                 Ok::<_, String>((
                     instances,
@@ -780,6 +789,7 @@ async fn start_profile_inner(
                     sessions,
                     launch,
                     setup,
+                    import,
                     content_mutations,
                     content_routes,
                     resources,
@@ -863,6 +873,7 @@ async fn start_profile_inner(
             sessions.clone(),
         ))
         .merge(routes::install::router(installs.clone(), setup.clone()))
+        .merge(routes::import::router(import))
         .merge(routes::versions::router(catalogs))
         .merge(routes::java::router(runtimes))
         .merge(routes::launch::router(

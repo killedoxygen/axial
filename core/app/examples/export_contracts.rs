@@ -14,6 +14,7 @@ use axial_app::{
             UpdatesResponse,
         },
     },
+    import::{ImportState, StartImportRequest},
     install::model::{InstallQueueRequest, InstallQueueStateResponse},
     instances::{
         create::{CreateInstanceRequest, PendingInstancesResponse},
@@ -115,6 +116,8 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         InstalledContent, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
         // Installation
         InstallQueueStateResponse, InstallQueueRequest,
+        // Moving in from other launchers
+        ImportState, StartImportRequest,
         // Launch
         LaunchRequest, LaunchErrorResponse, SessionSnapshot, SessionsResponse, SessionLogsResponse,
         LaunchIntentView,

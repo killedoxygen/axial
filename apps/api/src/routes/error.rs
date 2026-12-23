@@ -6,6 +6,7 @@ use axial_app::{
     composition::CompositionError,
     content::install::MutationError,
     content::packs::PackError,
+    import::ImportError,
     install::queue::InstallError,
     instances::{delete::DeletionError, model::InstanceError},
     launch::coordinator::{LaunchError, LaunchErrorResponse},
@@ -309,6 +310,16 @@ impl PublicError for DeletionError {
         match self {
             Self::Instance(error) => error.retry(),
             _ => None,
+        }
+    }
+}
+
+impl PublicError for ImportError {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Nothing => StatusCode::BAD_REQUEST,
+            Self::Busy | Self::Changed => StatusCode::CONFLICT,
+            Self::LibraryUnavailable | Self::Closed => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
