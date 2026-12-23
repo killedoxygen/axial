@@ -55,6 +55,7 @@ public final class Table {
     public static boolean changes(boolean eligible, byte[] bytes) { return eligible && (bytes != null || state != SERVING || Decisions.prepared()); }
 
     private static boolean open(String name) {
+        if (!Decisions.ready()) return false;
         boolean mine;
         synchronized (Table.class) {
             mine = state == WAITING;

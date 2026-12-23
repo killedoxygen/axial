@@ -18,7 +18,8 @@ final class Configs {
     /** Mixin prepares all configs of a phase at once. Its forks for old versions prepare one with the next class after its phase began. */
     static boolean prepared(Object processor) throws ReflectiveOperationException {
         try {
-            return Decisions.field(processor, "currentEnvironment") != null;
+            Object environment = Decisions.field(processor, "currentEnvironment");
+            return environment != null && Decisions.last(environment);
         } catch (NoSuchFieldException fork) {
             return !ready(waiting());
         }

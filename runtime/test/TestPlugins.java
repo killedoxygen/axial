@@ -19,7 +19,9 @@ public final class TestPlugins {
 
     private static final class Environment {
         final Object transformer = new Object();
+        String phase = "DEFAULT";
         public Object getActiveTransformer() { return transformer; }
+        public String getPhase() { return phase; }
     }
 
     private static class Config {
@@ -161,6 +163,15 @@ public final class TestPlugins {
         listener.join();
     }
 
+    /** ModLauncher loads the connectors of mods before the last phase, in which most configs begin. */
+    private static void phases(Processor processor, byte[] answers) throws Exception {
+        var early = new Environment();
+        early.phase = "PREINIT";
+        processor.currentEnvironment = early;
+        assert !Decisions.last(early) && !Configs.prepared(processor);
+        assert Plugins.repeat(new Environment(), processor, answers);
+    }
+
     /** Archives inside an archive have its folder, and a loader can name each of them in several ways. */
     private static void sources(Path folder) throws Exception {
         Path mods = Files.createDirectory(folder.resolve("sources")).toRealPath(), mod = mods.resolve("a #1 100%25+ ü.jar"), foreign = folder.resolve("foreign.jar");
@@ -202,6 +213,7 @@ public final class TestPlugins {
         order(processor(same, same));
         byte[] answers = record(processor(same, same));
         assert answers.length > 0;
+        phases(processor(same, same), answers);
         var again = processor(same, same);
         assert Plugins.repeat(new Environment(), again, answers);
         // Mixin can still prepare by itself, and nothing of it ran.

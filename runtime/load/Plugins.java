@@ -39,7 +39,9 @@ final class Plugins {
 
     /** Chooses the configs of this launch, under the same locks as Mixin itself, and leaves them unread. */
     private static List<?> select(Object environment, Object processor) throws ReflectiveOperationException {
-        if (Decisions.field(processor, "currentEnvironment") != null) return null;
+        Object phase = Decisions.field(processor, "currentEnvironment");
+        // Configs that Mixin has read already chose without a record, in this phase or in an earlier one.
+        if (phase != null && Decisions.last(phase) || !((List<?>) Decisions.field(processor, "configs")).isEmpty()) return null;
         Method select = processor.getClass().getDeclaredMethod("selectConfigs", environment.getClass());
         select.setAccessible(true);
         try {

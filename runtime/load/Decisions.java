@@ -57,6 +57,20 @@ final class Decisions {
         }
     }
 
+    /** Nearly every config belongs to the last phase of Mixin, but a loader can already load classes of mods before it. */
+    static boolean last(Object environment) throws ReflectiveOperationException {
+        return environment.getClass().getMethod("getPhase").invoke(environment).toString().equals("DEFAULT");
+    }
+
+    /** Whether the transformers can decide for the whole game. */
+    static boolean ready() {
+        try {
+            return mixins == null || last(environment());
+        } catch (ReflectiveOperationException unsupported) {
+            return true;
+        }
+    }
+
     private static Object environment() throws ReflectiveOperationException {
         return Class.forName(MIXIN + "MixinEnvironment", true, mixins).getMethod("getCurrentEnvironment").invoke(null);
     }

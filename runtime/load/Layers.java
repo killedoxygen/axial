@@ -25,7 +25,7 @@ public final class Layers {
     public static byte[] get(ClassLoader loader, String name) {
         if (plain(loader)) return Table.plain(name);
         Decisions.mixins = loader;
-        if (linking.get() && linking.getAndSet(false)) link(loader);
+        if (linking.get() && Decisions.ready() && linking.getAndSet(false)) link(loader);
         return Table.get(name);
     }
 
