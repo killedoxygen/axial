@@ -5,6 +5,8 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
@@ -40,6 +42,18 @@ TESTED = {
 }
 
 
+def fetch(url):
+    """A repository refuses a build machine for a while when others there asked too often."""
+    for pause in (5, 20, 60, None):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as source:
+                return source.read(2 << 20)
+        except urllib.error.HTTPError as error:
+            if error.code != 429 or pause is None:
+                raise
+            time.sleep(pause)
+
+
 def download(pins):
     folder = LAB / "downloads"
     folder.mkdir(parents=True, exist_ok=True)
@@ -48,8 +62,7 @@ def download(pins):
         path = folder / url.rsplit("/", 1)[1]
         data = path.read_bytes() if path.exists() else None
         if data is None:
-            with urllib.request.urlopen(url, timeout=30) as source:
-                data = source.read(2 << 20)
+            data = fetch(url)
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError(f"Unexpected bytes: {path.name}")
         if not path.exists():
