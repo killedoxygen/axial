@@ -1,7 +1,7 @@
 package axial.link;
 
 import java.io.*;
-import java.nio.file.Path;
+import java.nio.file.*;
 import java.util.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.ClassNode;
@@ -71,7 +71,7 @@ public final class Knot implements IMixinConfigPlugin, IExtension {
                 for (Object file : (Collection<?>) api.getMethod("getAllMods").invoke(null)) {
                     Object metadata = mod.getMethod("metadata").invoke(file);
                     for (Object resource : (Collection<?>) meta.getMethod("accessWideners").invoke(metadata))
-                        guard.access((Path) mod.getMethod("getPath", String.class).invoke(file, resource), true);
+                        guard.access(Files.newInputStream((Path) mod.getMethod("getPath", String.class).invoke(file, resource)), true);
                 }
             }
         } catch (Exception | LinkageError failure) {

@@ -60,6 +60,16 @@ final class Inputs {
             throw new IOException("JAVA_TARGET");
     }
 
+    /** Final definitions that a loader returned. They have no archives, digests or other names. */
+    Inputs(int java, Map<String, byte[]> linked) {
+        this.java = java;
+        linked.forEach((name, bytes) -> classes.put(name, new Definition("", "", bytes, true)));
+        digests = null;
+        names = null;
+        labelled = false;
+        namespace = "linked";
+    }
+
     // Derive Knot's definitions from the verified client. The game's writable
     // remap cache is never a compiler input. Guard still compares live bytes.
     private void intermediary(Path root, FileSpec client, String tiny) throws IOException {

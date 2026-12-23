@@ -490,6 +490,7 @@ pub(super) mod tests {
             auth: super::super::model::LaunchAuthContext::offline("Player"),
             runtime,
             managed_launch: None,
+            newer: None,
             settings: Default::default(),
             installed,
             prepared_natives: None,

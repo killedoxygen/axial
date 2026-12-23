@@ -1,6 +1,7 @@
 package axial.link;
 
 import java.io.*;
+import java.net.URI;
 import java.nio.file.*;
 import java.util.*;
 import org.objectweb.asm.Type;
@@ -39,7 +40,7 @@ public final class LaunchPlugin implements ILaunchPluginService {
         try {
             verifyServices();
         } catch (Exception | LinkageError unavailable) {
-            guard.reject("unverified-transformers");
+            guard.reject("unverified-" + unavailable.getClass().getSimpleName());
         }
         checked = true;
     }
@@ -53,11 +54,7 @@ public final class LaunchPlugin implements ILaunchPluginService {
                 if (ref.descriptor().provides().stream().noneMatch(p ->
                         p.service().equals("cpw.mods.modlauncher.api.ITransformationService")
                         || p.service().equals(ILaunchPluginService.class.getName()))) continue;
-                Path path = Path.of(ref.location().orElseThrow());
-                var fs = path.getFileSystem();
-                if (fs.provider().getScheme().equals("union"))
-                    path = (Path) fs.getClass().getMethod("getPrimaryPath").invoke(fs);
-                if (!guard.compiledLibrary(path)) {
+                if (!guard.compiledLibrary(archive(ref.location().orElseThrow()))) {
                     guard.reject("foreign-service");
                     return;
                 }
@@ -71,8 +68,8 @@ public final class LaunchPlugin implements ILaunchPluginService {
         for (Object info : files) {
             Object file = info.getClass().getMethod("getFile").invoke(info);
             var type = file.getClass();
-            for (Object path : (List<?>) type.getMethod("getAccessTransformers").invoke(file))
-                guard.access((Path) path, false);
+            for (Object path : accessTransformers(file))
+                guard.access(Files.newInputStream((Path) path), false);
             boolean opaque = !((List<?>) type.getMethod("getCoreMods").invoke(file)).isEmpty();
             for (String service : List.of("api.ITransformationService", "serviceapi.ILaunchPluginService")) {
                 String[] parts = {"META-INF", "services", "cpw.mods.modlauncher." + service};
@@ -83,6 +80,26 @@ public final class LaunchPlugin implements ILaunchPluginService {
                 guard.reject("foreign-transformer");
                 return;
             }
+        }
+    }
+
+    /** The archive that a file system inside it is named after. A union has a number behind that name, and its classes are closed in early loaders. */
+    private static Path archive(URI location) {
+        String name = location.toString();
+        return switch (location.getScheme()) {
+            case "union" -> Path.of(URI.create("file" + name.substring(5, name.lastIndexOf("%23"))));
+            case "jar" -> Path.of(URI.create(name.substring(4, name.lastIndexOf('!'))));
+            default -> Path.of(location);
+        };
+    }
+
+    /** Early loaders know one per mod. */
+    private static List<?> accessTransformers(Object file) throws ReflectiveOperationException {
+        var type = file.getClass();
+        try {
+            return (List<?>) type.getMethod("getAccessTransformers").invoke(file);
+        } catch (NoSuchMethodException early) {
+            return ((Optional<?>) type.getMethod("getAccessTransformer").invoke(file)).stream().toList();
         }
     }
 }

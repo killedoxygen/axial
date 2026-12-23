@@ -277,6 +277,7 @@ impl LaunchCoordinator {
     /// Return a retry delay in milliseconds only for transient contention.
     pub async fn warm(&self, id: InstanceId) -> Option<u32> {
         const AFTER_PRESSURE_MS: u32 = 2_250;
+        self.anticipate(id.clone());
         use crate::launch::resources::{capture_host, preparation_headroom};
         let work = axial_resource::process_physical_work();
         if work.activity().count != 0

@@ -33,6 +33,24 @@ APIS = {
 }
 
 
+FANCY = (
+    "https://maven.neoforged.net/releases/net/neoforged/fancymodloader/loader/10.0.36/loader-10.0.36.jar",
+    "5711bb95b45b421ada6e5f0f4600ac441c3509446178da5de927135f8bd6b0c9",
+)
+
+
+WRAPPER = (
+    "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar",
+    "57f402b626d16cc2705bf2a37add7adbb074f0ca3b3102fa6e23aa303dae682f",
+)
+
+
+KNOT = (
+    "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar",
+    "d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad",
+)
+
+
 def dependency(name, url, expected):
     folder = LAB / "asm"
     folder.mkdir(parents=True, exist_ok=True)
@@ -52,6 +70,8 @@ def dependency(name, url, expected):
 def loader_apis():
     for name, (artifact, expected) in APIS.items():
         yield dependency(name, "https://maven.minecraftforge.net/" + artifact, expected)
+    yield dependency("launchwrapper", *WRAPPER)
+    yield dependency("fancymodloader", *FANCY)
 
 
 def tool(name):
@@ -108,13 +128,19 @@ def build(libs, test):
             )
 
         compile_sources("support", 8, classes, libs)
+        compile_sources("watch", 8, classes, libs)
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
         adapters = classes / "adapters"
-        plugin = ROOT / "link/LaunchPlugin.java"
-        shared = [p for p in plugin.parent.glob("*.java") if p != plugin]
+        plugin, processor = ROOT / "link/LaunchPlugin.java", ROOT / "link/Processor.java"
+        shared = [p for p in plugin.parent.glob("*.java") if p not in (plugin, processor)]
         api = [*libs, *loader_apis(), str(classes)]
         compile_sources("link", 8, adapters, api, shared)
-        compile_sources("link", 17, adapters, [*api, str(adapters)], [plugin])
+        compile_sources("link", 16, adapters, [*api, str(adapters)], [plugin])
+        compile_sources("link", 21, adapters, [*api, str(adapters)], [processor])
+        layers = ROOT / "load/Layers.java"
+        shared = [p for p in layers.parent.glob("*.java") if p != layers]
+        compile_sources("load", 8, classes, api, shared)
+        compile_sources("load", 16, classes, [*api, str(classes)], [layers])
         compile_sources("template", 17, classes / "templates", [str(classes)])
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
@@ -123,14 +149,14 @@ def build(libs, test):
                 b"Manifest-Version: 1.0\r\nMain-Class: axial.Compiler\r\n\r\n",
             )
             for lib in libs:
-                with ZipFile(lib) as dependency:
-                    for name in sorted(dependency.namelist()):
+                with ZipFile(lib) as source:
+                    for name in sorted(source.namelist()):
                         if (
                             name.endswith(".class")
                             and not name.startswith("META-INF/")
                             and name != "module-info.class"
                         ):
-                            archive.writestr(entry(name), dependency.read(name))
+                            archive.writestr(entry(name), source.read(name))
             # Windows paths compare case-insensitively. The archive order is pinned.
             for file in sorted(classes.rglob("*.class"), key=lambda p: p.parts):
                 if file == classes / "com/mojang/text2speech/Narrator.class":
@@ -140,7 +166,13 @@ def build(libs, test):
                 )
         if test:
             tests = Path(tmp) / "tests"
-            cp = [str(jar), str(classes / "adapters"), str(classes), *loader_apis()]
+            cp = [
+                str(jar),
+                str(classes / "adapters"),
+                str(classes),
+                *loader_apis(),
+                dependency("fabric-loader", *KNOT),
+            ]
             compile_sources("test", 17, tests, cp)
             subprocess.run(
                 [
@@ -181,7 +213,9 @@ if __name__ == "__main__":
             *ROOT.glob("compiler/*.java"),
             *ROOT.glob("template/*.java"),
             *ROOT.glob("link/*.java"),
+            *ROOT.glob("load/*.java"),
             *ROOT.glob("support/*.java"),
+            *ROOT.glob("watch/*.java"),
         ]
         if not jar.exists() or any(
             p.stat().st_mtime_ns > jar.stat().st_mtime_ns for p in sources

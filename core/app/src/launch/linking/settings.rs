@@ -1,0 +1,415 @@
+//! Mods choose their changes to the game from the player's files. Linking
+//! therefore runs in a copy of the game folder and reports each path that
+//! anything looked at. A linked launch needs those paths, whether they exist or
+//! not, to be in one of the two states that they had around that run.
+
+use super::refused;
+use crate::files::{PortableName, ScopedDirectory, ScopedPath};
+use axial_minecraft::managed_path::ManagedLibraryOperation;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+const FML: &str = "config/fml.toml";
+const EARLY_WINDOW: &str = "earlyWindow";
+/// Known to matter only to a running game, and often large.
+const LEFT: [&str; 6] = [
+    "saves",
+    "screenshots",
+    "resourcepacks",
+    "shaderpacks",
+    "logs",
+    "crash-reports",
+];
+const MAX_FILES: usize = 4096;
+/// Some mods keep libraries that they downloaded in the game folder.
+const MAX_FILE: u64 = 64 << 20;
+/// A larger folder holds data, not settings.
+const MAX_FOLDER: u64 = 256 << 20;
+const MAX_PATHS: usize = 8192;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct Settings(BTreeMap<String, Look>);
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Look {
+    seen: Seen,
+    /// An unchanged original needs no second read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    states: [State; 2],
+}
+
+/// What the loader learned about a path. A later kind includes the earlier ones.
+#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Seen {
+    Presence,
+    Contents,
+    Names,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Absent,
+    Present,
+    File(String),
+    Folder,
+    Names(String),
+}
+
+fn sha(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// A comment like `#Tue Dec 22 16:59:35 CET 2026`.
+fn is_date(line: &str) -> bool {
+    let parts: Vec<_> = line.split(' ').collect();
+    matches!(parts[..], [day, month, date, time, _, year]
+        if day.starts_with('#') && day.len() == 4 && month.len() == 3
+            && date.parse::<u8>().is_ok() && year.parse::<u16>().is_ok()
+            && time.len() == 8 && time.split(':').all(|part| part.parse::<u8>().is_ok()))
+}
+
+/// What a file means to its reader.
+fn content(path: &str, bytes: &[u8]) -> String {
+    let lines = || std::str::from_utf8(bytes).ok().map(str::lines);
+    if path == FML
+        && let Some(lines) = lines()
+    {
+        // Forge completes this file as it starts, but not with every empty default.
+        let mut lines: Vec<_> = lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with(['#']))
+            .filter(|line| !line.starts_with(EARLY_WINDOW) && !line.ends_with("= {}"))
+            .collect();
+        lines.sort_unstable();
+        return sha(lines.join("\n").as_bytes());
+    }
+    // Some mods write their keys in a new order each time.
+    if path.ends_with(".json")
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes)
+    {
+        return sha(value.to_string().as_bytes());
+    }
+    // Java's own settings writer puts the time into a comment.
+    if let Some(lines) = lines()
+        && bytes.starts_with(b"#")
+    {
+        let lines: Vec<_> = lines.filter(|line| !is_date(line)).collect();
+        return sha(lines.join("\n").as_bytes());
+    }
+    sha(bytes)
+}
+
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Long numbers in the name of a file are a time or a process of an earlier run.
+fn without_runs(name: &str) -> String {
+    let mut kept = String::with_capacity(name.len());
+    for part in name.split_inclusive(|c: char| !c.is_ascii_digit()) {
+        let digits = part.trim_end_matches(|c: char| !c.is_ascii_digit());
+        if digits.len() >= 4 {
+            kept.push('#');
+            kept.push_str(&part[digits.len()..]);
+        } else {
+            kept.push_str(part);
+        }
+    }
+    kept
+}
+
+/// What a system or a program leaves behind. Nothing chooses its changes from
+/// that. A cache only repeats what its mod can read elsewhere.
+fn is_passing(name: &str) -> bool {
+    const ENDS: [&str; 4] = [".tmp", ".lock", ".log", ".cache"];
+    name == ".DS_Store" || ENDS.iter().any(|end| name.ends_with(end))
+}
+
+fn names(folder: &ScopedDirectory) -> io::Result<BTreeSet<String>> {
+    let listing = folder.entries(axial_fs::MAX_DIRECTORY_LIST_ENTRIES)?;
+    listing
+        .entries()
+        .iter()
+        .map(|entry| entry.utf8_name().map(str::to_owned).ok_or_else(refused))
+        .filter(|name| !name.as_deref().is_ok_and(is_passing))
+        .map(|name| name.map(|name| without_runs(&name)))
+        .collect()
+}
+
+/// The state of a path, unless it is still the file with the `known` revision.
+fn observe(
+    game: &ScopedDirectory,
+    path: &str,
+    seen: Seen,
+    known: Option<&str>,
+) -> io::Result<Option<(State, Option<String>)>> {
+    let state = |folder: ScopedDirectory| {
+        Ok(Some((
+            if seen == Seen::Names {
+                State::Names(sha(names(&folder)?
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .as_bytes()))
+            } else {
+                State::Folder
+            },
+            None,
+        )))
+    };
+    if path.is_empty() {
+        return state(game.clone());
+    }
+    let absent = Ok(Some((State::Absent, None)));
+    let (parent, name) = match path.rsplit_once('/') {
+        Some((parent, name)) => {
+            let parent = ScopedPath::new_exact(parent).map_err(|_| refused())?;
+            match game.directory(&parent) {
+                Ok(parent) => (parent, name),
+                Err(error) if is_absent(&error) => return absent,
+                Err(error) => return Err(error),
+            }
+        }
+        None => (game.clone(), path),
+    };
+    let name = PortableName::new_exact(name).map_err(|_| refused())?;
+    match parent.open_file(&name) {
+        Ok(_) if seen == Seen::Presence => Ok(Some((State::Present, None))),
+        Ok(file) => {
+            let revision = file.revision()?.observation().witness().ok();
+            let revision = revision.map(hex::encode);
+            if known.is_some() && known == revision.as_deref() {
+                return Ok(None);
+            }
+            let bytes = file.read_bounded(MAX_FILE)?;
+            Ok(Some((State::File(content(path, &bytes)), revision)))
+        }
+        Err(error) if is_absent(&error) => absent,
+        Err(error) => match parent.open_directory(&name) {
+            Ok(folder) => state(folder),
+            Err(_) => Err(error),
+        },
+    }
+}
+
+pub(super) struct Copy {
+    folder: PathBuf,
+    /// The revision that each copied file had.
+    files: BTreeMap<String, Option<String>>,
+    /// Folders whose contents stayed behind.
+    left: BTreeSet<String>,
+}
+
+impl Copy {
+    /// Fills a fresh folder with what a loader can read before it enters the game.
+    pub(super) fn of(
+        game: &ScopedDirectory,
+        folder: PathBuf,
+        opens_window: bool,
+    ) -> io::Result<Self> {
+        fs::create_dir(&folder)?;
+        let mut copy = Self {
+            folder,
+            files: BTreeMap::new(),
+            left: BTreeSet::new(),
+        };
+        let source = game.read_projection()?;
+        let listing = game.entries(axial_fs::MAX_DIRECTORY_LIST_ENTRIES)?;
+        for entry in listing.entries() {
+            let Some(name) = entry.utf8_name() else {
+                continue;
+            };
+            let Ok(leaf) = PortableName::new_exact(name) else {
+                continue;
+            };
+            match entry.kind() {
+                axial_fs::EntryKind::File if fs::metadata(source.join(name))?.len() <= MAX_FILE => {
+                    copy.add(&source, name.to_owned(), game, &leaf)?;
+                }
+                axial_fs::EntryKind::Directory if !is_private(name) || name == "mods" => {
+                    fs::create_dir(copy.folder.join(name))?;
+                    let folder = game.open_directory(&leaf)?;
+                    if name != "mods" && !Self::holds_settings(&source.join(name), name, &folder) {
+                        copy.left.insert(name.to_owned());
+                        continue;
+                    }
+                    folder.walk(MAX_FILES, &mut |path, folder, leaf| {
+                        copy.add(&source, format!("{name}/{path}"), folder, leaf)
+                    })?;
+                }
+                _ => {}
+            }
+        }
+        if opens_window {
+            copy.without_early_window()?;
+        }
+        Ok(copy)
+    }
+
+    fn holds_settings(source: &Path, name: &str, folder: &ScopedDirectory) -> bool {
+        let mut size = 0;
+        !LEFT.contains(&name)
+            && folder
+                .walk(MAX_FILES, &mut |path, _, _| {
+                    size += fs::metadata(source.join(path))?.len();
+                    Ok(())
+                })
+                .is_ok()
+            && size <= MAX_FOLDER
+    }
+
+    fn add(
+        &mut self,
+        source: &Path,
+        path: String,
+        folder: &ScopedDirectory,
+        name: &PortableName,
+    ) -> io::Result<()> {
+        let revision = folder.open_file(name)?.revision()?.observation().witness();
+        let target = self.folder.join(&path);
+        fs::create_dir_all(target.parent().ok_or_else(refused)?)?;
+        fs::copy(source.join(&path), target)?;
+        self.files.insert(path, revision.ok().map(hex::encode));
+        Ok(())
+    }
+
+    /// Forge opens a window before it reads any mod. Nobody asked for one here.
+    fn without_early_window(&self) -> io::Result<()> {
+        let path = self.folder.join(FML);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        const CONTROL: &str = "earlyWindowControl";
+        let kept = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with(CONTROL));
+        let text: Vec<_> = std::iter::once("earlyWindowControl = false")
+            .chain(kept)
+            .collect();
+        fs::create_dir_all(path.parent().ok_or_else(refused)?)?;
+        fs::write(path, text.join("\n") + "\n")
+    }
+
+    /// The states of every path in the report, in the game folder and in this copy.
+    pub(super) fn settle(self, game: &ScopedDirectory, report: &Path) -> io::Result<Settings> {
+        let folder = ScopedPath::new_exact(&format!("{}/game", ManagedLibraryOperation::WORKSPACE))
+            .map_err(|_| refused())?;
+        let copy = game.pin().files()?.directory(&folder)?;
+        let mut settings = Settings::default();
+        for (path, seen) in self.looks(&fs::read_to_string(report)?) {
+            let Some((before, revision)) = observe(game, &path, seen, None)? else {
+                return Err(refused());
+            };
+            let Some((after, _)) = observe(&copy, &path, seen, None)? else {
+                return Err(refused());
+            };
+            let top = path.split('/').next().unwrap_or_default();
+            let unseen = self.left.contains(top) && before != after && before != State::Absent;
+            if unseen {
+                tracing::debug!("A loader read a folder that was left behind");
+                return Err(refused());
+            }
+            if let State::File(_) = before
+                && self.files.get(&path) != Some(&revision)
+            {
+                // The player changed it meanwhile. The next run starts from there.
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            settings.0.insert(
+                path,
+                Look {
+                    seen,
+                    revision,
+                    states: [before, after],
+                },
+            );
+            if settings.0.len() > MAX_PATHS {
+                return Err(refused());
+            }
+        }
+        Ok(settings)
+    }
+
+    /// Paths inside the game folder.
+    fn looks(&self, report: &str) -> BTreeMap<String, Seen> {
+        let mut looks = BTreeMap::new();
+        for entry in report.split('\0') {
+            let Some((kind, path)) = entry.split_at_checked(1) else {
+                continue;
+            };
+            let seen = match kind {
+                "p" => Seen::Presence,
+                "n" => Seen::Names,
+                _ => Seen::Contents,
+            };
+            let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+            let mut inside = PathBuf::new();
+            for part in self.folder.join(path).components() {
+                match part {
+                    Component::ParentDir => {
+                        inside.pop();
+                    }
+                    Component::CurDir => {}
+                    part => inside.push(part),
+                }
+            }
+            let Ok(path) = inside.strip_prefix(&self.folder) else {
+                continue;
+            };
+            let Some(names) = path
+                .iter()
+                .map(|name| name.to_str())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            if names.first().is_some_and(|name| is_private(name))
+                || names.last().is_some_and(|name| is_passing(name))
+                || names
+                    .iter()
+                    .any(|name| PortableName::new_exact(name).is_err())
+            {
+                continue;
+            }
+            let known = looks.entry(names.join("/")).or_insert(seen);
+            *known = seen.max(*known);
+        }
+        looks
+    }
+}
+
+/// The mods have their own evidence. A loader owns its caches and its log.
+fn is_private(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "mods" | "logs")
+}
+
+impl Settings {
+    pub(super) fn hold(&self, game: &ScopedDirectory) -> bool {
+        let changed = self.0.iter().find(|(path, look)| {
+            match observe(game, path, look.seen, look.revision.as_deref()) {
+                Ok(Some((state, _))) => !look.states.contains(&state),
+                Ok(None) => false,
+                Err(_) => true,
+            }
+        });
+        if let Some((path, _)) = changed {
+            tracing::debug!(path, "A setting changed since its launch was linked");
+        }
+        changed.is_none()
+    }
+}

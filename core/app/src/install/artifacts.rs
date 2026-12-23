@@ -1325,6 +1325,18 @@ impl InstalledVersionReceipt {
             .take_while(|path| path.starts_with("libraries/"))
     }
 
+    /// Identifies every installed file that can hold code or name it.
+    pub(crate) fn code_digest(&self) -> [u8; 32] {
+        use sha2::Digest;
+        let mut digest = sha2::Sha256::new();
+        for (path, (sha1, size)) in self.exact.iter() {
+            if !path.starts_with("assets/") {
+                digest.update(format!("{path}\0{sha1}\0{size}\n"));
+            }
+        }
+        digest.finalize().into()
+    }
+
     pub(crate) fn retain_inventory(
         &mut self,
     ) -> Result<Arc<InventoryEvidence>, super::queue::InstallError> {

@@ -204,11 +204,14 @@ public final class TestMembers {
         var checks = (Map<?, ?>) field.get(null);
         var rule = folder.resolve("access.cfg");
         Files.writeString(rule, "public Owner target()I\n");
-        for (int change = 0; change < 3; change++) {
+        for (int change = 0; change < 4; change++) {
             var guard = guard(bytes, List.of("X"), "Owner", "Library");
             if (change == 0) guard.mixins(Set.of("Owner"));
             if (change == 1) guard.widen(Set.of("Owner"), visitor -> visitor);
-            if (change == 2) guard.access(rule, false);
+            if (change == 2) try (var source = Files.newInputStream(rule)) {
+                guard.access(source, false);
+            }
+            if (change == 3) guard.transformer("Owner"::equals);
             guard.prove("X");
             assert guard.proofs.get(0).refusal.endsWith("Owner") && checks.isEmpty() : change;
         }

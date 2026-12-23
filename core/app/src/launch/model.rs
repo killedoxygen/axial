@@ -98,6 +98,8 @@ pub(crate) struct LaunchPlanRequest {
     pub auth: LaunchAuthContext,
     pub runtime: JavaProbeReceipt,
     pub managed_launch: Option<ManagedRuntimeLaunchReceipt>,
+    /// Set when the runtime is newer than the one that the release names.
+    pub newer: Option<super::newer::NewerJava>,
     pub settings: LaunchOptions,
     pub installed: InstalledVersionReceipt,
     pub version_guard: VersionBundleReadGuard,
@@ -110,6 +112,7 @@ pub(crate) struct LaunchPlanRequest {
 /// session retains this object through process and output settlement.
 pub(crate) struct ValidatedLaunchCommand {
     pub(super) delivery: Option<super::delivery::Selection>,
+    pub(super) linked: Option<super::linking::Linked>,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
@@ -123,6 +126,7 @@ pub(crate) struct ValidatedLaunchCommand {
     pub(super) game_libraries: Option<super::libraries::Prepared>,
     pub(super) runtime: JavaProbeReceipt,
     pub(super) managed_launch: Option<ManagedRuntimeLaunchReceipt>,
+    pub(super) newer: Option<super::newer::NewerJava>,
 }
 
 impl ValidatedLaunchCommand {

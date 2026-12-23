@@ -153,6 +153,7 @@ public final class TestCompiler {
         TestPasses.verify(folder);
         TestStartup.verify(folder);
         TestLambdas.verify(folder);
+        TestLoading.verify(folder);
         visibility();
         var base = jar("", MAIN, "a/Owner", "a/Next");
         var helper = List.of(jar("", "a/Helper"));
@@ -302,6 +303,7 @@ public final class TestCompiler {
     public static void main(String[] args) throws Throwable {
         packing();
         axial.link.TestMembers.run(Path.of(args[0]));
+        axial.load.TestPlugins.verify();
         axial.runtime.TestPreparation.verify();
         new TestCompiler(Path.of(args[0])).test();
     }

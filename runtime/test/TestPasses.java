@@ -110,17 +110,6 @@ final class TestPasses {
         }
     }
 
-    public static class Images {}
-
-    public static class Windows {
-        public static final List<Object> icons = new ArrayList<>();
-        public static void glfwSetWindowIcon(long window, Images images) { icons.add(images); }
-    }
-
-    public static class Frame {
-        public static void show(Object images) { Windows.glfwSetWindowIcon(7, (Images) images); }
-    }
-
     public static class Resources {
         public static URL find(String name) { return Resources.class.getResource(name); }
         public static InputStream open(String name) { return Resources.class.getResourceAsStream("/assets/".concat(name)); }
@@ -215,8 +204,7 @@ final class TestPasses {
     private static final Map<Class<?>, String> LIBRARY = Map.ofEntries(Map.entry(Voice.class, "com/mojang/text2speech/Narrator"),
         Map.entry(Engine.class, "com/mojang/text2speech/Engine"), Map.entry(Rules.class, "com/mojang/datafixers/DataFixerBuilder"),
         Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
-        Map.entry(Access.class, "com/sun/jna/Native"), Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Windows.class, "org/lwjgl/glfw/GLFW"),
-        Map.entry(Images.class, "org/lwjgl/glfw/GLFWImage$Buffer"), Map.entry(Messages.class, "ca/weblite/objc/Runtime"),
+        Map.entry(Access.class, "com/sun/jna/Native"), Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Messages.class, "ca/weblite/objc/Runtime"),
         Map.entry(Bridge.class, "ca/weblite/objc/RuntimeUtils"), Map.entry(Sender.class, "ca/weblite/objc/Client"));
 
     private static byte[] type(Class<?> source, String name) throws IOException {
@@ -264,7 +252,7 @@ final class TestPasses {
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(main, Startup.MAIN));
             for (var type : List.of(Mode.class, Screen.class, Data.class, Kinds.class, Natives.class, Schemas.class,
-                    Reports.class, Registries.class, Icon.class, Frame.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
+                    Reports.class, Registries.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -351,22 +339,6 @@ final class TestPasses {
         assert (threads.get(0) != Thread.currentThread()) == ahead && threads.get((int) second - 1) == Thread.currentThread();
     }
 
-    private static void icons(Client client) throws Exception {
-        var images = client.loadClass("org.lwjgl.glfw.GLFWImage$Buffer").getConstructor().newInstance();
-        var icons = (List<?>) client.loadClass("org.lwjgl.glfw.GLFW").getField("icons").get(null);
-        String system = System.getProperty("os.name");
-        try {
-            for (var name : Map.of("Mac OS X", 0, "Windows 11", 1, "Linux", 1).entrySet()) {
-                icons.clear();
-                System.setProperty("os.name", name.getKey());
-                client.loadClass("game.Frame").getMethod("show", Object.class).invoke(null, images);
-                assert icons.equals(Collections.nCopies(name.getValue(), images));
-            }
-        } finally {
-            System.setProperty("os.name", system);
-        }
-    }
-
     // Only the class path of Java 8 has an index. The platform answers for every other loader.
     private static void files(Client client) throws Exception {
         var type = client.loadClass("game.Resources");
@@ -425,7 +397,6 @@ final class TestPasses {
         startup(client, true, false);
         for (var main : List.of(Main.class, Early.class)) for (boolean unchanged : new boolean[]{false, true})
             startup(loader(new Client(root, main, Speaker.class, Sound.class), unchanged), main == Main.class, unchanged);
-        icons(client);
         files(client);
         devices(root, null);
         devices(root, "headphones");

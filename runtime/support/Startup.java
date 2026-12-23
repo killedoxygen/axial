@@ -4,7 +4,7 @@ import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.*;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
@@ -56,10 +56,10 @@ public final class Startup {
         } catch (SecurityException | OutOfMemoryError unavailable) { /* The entry thread compares them itself. */ }
     }
 
-    /** Whether two threads can share this work. Nothing that a mod changed takes part in a proof. */
+    /** Whether two threads can share this work. Nothing that a mod changed takes part in a proof. Linked classes proved it when Axial recorded them. */
     private static boolean proven(String proof) {
         if (Runtime.getRuntime().availableProcessors() < 2) return false;
-        if (stock()) return true;
+        if (stock() || Arrays.asList(System.getProperty("axial.proofs", "").split(",")).contains(proof)) return true;
         FutureTask<Boolean> check = checks.remove(proof);
         if (check == null) return false;
         check.run();

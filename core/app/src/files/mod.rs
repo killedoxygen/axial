@@ -210,6 +210,59 @@ impl ScopedDirectory {
         }
     }
 
+    /// Visits every file below this directory in name order, with its path from
+    /// here. Folders whose name starts with a dot are private to their owner.
+    pub(crate) fn walk(
+        &self,
+        limit: usize,
+        visit: &mut dyn FnMut(&str, &Self, &PortableName) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.walk_from("", &mut { limit }, 0, visit)
+    }
+
+    fn walk_from(
+        &self,
+        prefix: &str,
+        budget: &mut usize,
+        depth: usize,
+        visit: &mut dyn FnMut(&str, &Self, &PortableName) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let revision = self.revision()?;
+        let listing = self.entries((*budget).min(axial_fs::MAX_DIRECTORY_LIST_ENTRIES))?;
+        let complete = listing.state() == axial_fs::DirectoryListingState::Complete;
+        let mut entries = listing.into_entries();
+        if !complete || depth > 32 {
+            return Err(invalid("folder holds too many entries"));
+        }
+        *budget -= entries.len();
+        entries.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        for entry in entries {
+            let name = entry
+                .utf8_name()
+                .ok_or_else(|| invalid("folder holds a name that is not text"))?;
+            let folder = entry.kind() == axial_fs::EntryKind::Directory;
+            if name == ".DS_Store" || folder && name.starts_with('.') {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            let name = PortableName::new_exact(name)
+                .map_err(|_| invalid("folder holds a name that is not portable"))?;
+            match entry.kind() {
+                axial_fs::EntryKind::File => visit(&path, self, &name)?,
+                axial_fs::EntryKind::Directory => {
+                    self.open_directory(&name)?.walk_from(
+                        &format!("{path}/"),
+                        budget,
+                        depth + 1,
+                        visit,
+                    )?;
+                }
+                _ => return Err(invalid("folder holds a link")),
+            }
+        }
+        self.validate_revision(&revision)
+    }
+
     fn parent_and_name(&self, path: &ScopedPath) -> io::Result<(Self, PortableName)> {
         match path.as_str().rsplit_once('/') {
             Some((parent, name)) => Ok((

@@ -155,7 +155,7 @@ pub(super) struct IntentRecord {
 /// Exact accepted-row authority, handed only to the owning session before spawn.
 #[derive(Clone)]
 pub(in crate::launch) struct AcceptedIntent {
-    pub(super) storage: Option<Arc<MetadataStore>>,
+    pub(in crate::launch) storage: Option<Arc<MetadataStore>>,
     pub(super) key: String,
     pub(super) payload: Vec<u8>,
     pub(super) record: IntentRecord,
@@ -325,7 +325,7 @@ pub(super) struct IntentEntry {
 pub struct LaunchIntents {
     pub(super) entries: Arc<Mutex<BTreeMap<String, IntentEntry>>>,
     pub(super) capacity: usize,
-    pub(super) storage: Option<Arc<MetadataStore>>,
+    pub(in crate::launch) storage: Option<Arc<MetadataStore>>,
     pub(super) reports: Option<crate::launch::reports::LaunchReportStore>,
     pub(super) restored: Arc<Vec<(RegisteredInstance, ApplicationRootPin)>>,
 }

@@ -3,6 +3,7 @@ use std::{
     fmt,
     sync::{Arc, Mutex, Weak},
 };
+use tokio::sync::broadcast;
 
 const MAX_KEYS_PER_LEASE: usize = 256;
 const MAX_IDENTITY_BYTES: usize = 512;
@@ -61,14 +62,29 @@ impl std::error::Error for ExclusionError {}
 /// Shared by all conflicting feature consumers in one application composition.
 /// Acquire the library pin first, this complete reservation second, then short
 /// metadata/filesystem locks. No mutex remains held during effects or I/O.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Exclusions {
     held: Arc<Mutex<BTreeMap<Key, Held>>>,
+    released: broadcast::Sender<String>,
+}
+
+impl Default for Exclusions {
+    fn default() -> Self {
+        Self {
+            held: Arc::default(),
+            released: broadcast::Sender::new(64),
+        }
+    }
 }
 
 impl Exclusions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Names each target whose exclusive holder has finished with it.
+    pub(crate) fn released(&self) -> broadcast::Receiver<String> {
+        self.released.subscribe()
     }
 
     /// Readiness checks share a marker. An admitted writer replaces it, so
@@ -179,6 +195,7 @@ impl Exclusions {
         Ok(ExclusionLease {
             reservation: Arc::new(Reservation {
                 held: Arc::clone(&self.held),
+                released: self.released.clone(),
                 keys,
             }),
         })
@@ -215,6 +232,7 @@ impl Drop for TargetObservation {
 
 struct Reservation {
     held: Arc<Mutex<BTreeMap<Key, Held>>>,
+    released: broadcast::Sender<String>,
     keys: BTreeSet<Key>,
 }
 
@@ -227,6 +245,13 @@ impl Drop for Reservation {
                 _ => {
                     held.remove(key);
                 }
+            }
+        }
+        drop(held);
+        for key in &self.keys {
+            if let Key::Target(target) = key {
+                // Usually nobody listens.
+                let _ = self.released.send(target.clone());
             }
         }
     }
@@ -305,7 +330,11 @@ mod tests {
         let receipt = lease.clone();
         drop(lease);
         assert_busy(exclusions.try_acquire(["a", "b"], []));
+        let mut released = exclusions.released();
+        assert!(released.try_recv().is_err());
         drop(receipt);
+        assert_eq!(released.try_recv().unwrap(), "a");
+        assert_eq!(released.try_recv().unwrap(), "b");
         assert!(exclusions.try_acquire(["a", "b"], []).is_ok());
     }
 

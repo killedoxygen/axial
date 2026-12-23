@@ -643,11 +643,14 @@ impl SessionEntry {
         }
     }
 
-    pub(super) fn runtime_selected(&self, backend: &str) {
-        self.lock().runtime = Some(match backend {
-            "original" => "original",
-            "vanilla" => "composed",
-            _ => "linked",
+    pub(super) fn runtime_selected(&self, backend: &str, prelinked: bool) {
+        self.lock().runtime = Some(match (backend, prelinked) {
+            ("original", false) => "original",
+            ("vanilla", false) => "composed",
+            (_, false) => "linked",
+            ("original", true) => "original_prelinked",
+            ("vanilla", true) => "composed_prelinked",
+            (_, true) => "linked_prelinked",
         });
     }
 
@@ -1615,6 +1618,28 @@ pub(super) mod tests {
         .await
         .unwrap();
         (entry, reports, worker)
+    }
+
+    #[tokio::test]
+    async fn a_crash_soon_after_the_start_counts_as_a_failed_launch() {
+        for (script, failed) in [
+            ("exit 1", true),
+            ("echo 'Setting user: Player'; exit 1", true),
+            ("echo 'Setting user: Player'; exit 0", false),
+        ] {
+            let entry = accepted_entry(Arc::new(
+                crate::storage::MetadataStore::in_memory().unwrap(),
+            ));
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let Ok((process, output)) = OwnedProcess::spawn(command) else {
+                panic!("fixture spawn");
+            };
+            let stop = entry.stop.subscribe();
+            let token = CancellationToken::new();
+            let ended = supervise_process(process, output, false, entry, token, stop, None, None);
+            assert_eq!(ended.await, failed, "{script}");
+        }
     }
 
     async fn finish_watchdog_fixture(

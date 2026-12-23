@@ -16,11 +16,11 @@ use std::{
 };
 
 mod compiler;
-pub(crate) mod platform;
 pub use compiler::Build;
 pub(crate) use compiler::enrollment;
-use enrollment::ModSet;
-use platform::Platform;
+pub(super) use enrollment::{
+    ModSet, compiler_digest, compiler_path, has_compiler, publish_compiler,
+};
 
 const MAX_JAR: u64 = 96 << 20;
 const MAX_RECORD: u64 = 4 << 20;
@@ -112,14 +112,10 @@ fn unchanged(op: &ManagedLibraryOperation, inputs: &Revisions) -> io::Result<()>
 /// No generation lease is held between preparation and Play. Admission reacquires
 /// each exact input from the selected library, including the compiler and maps.
 pub struct Prepared {
-    platform: Option<Arc<Platform>>,
     mods: Option<ModSet>,
-    version: String,
     backend: Backend,
-    java: u32,
     classpath: Vec<String>,
     inputs: Revisions,
-    window_icon: bool,
     record: Input,
     artifact: Input,
     record_revision: FileRevisionObservation,
@@ -127,7 +123,6 @@ pub struct Prepared {
 }
 
 pub struct Selection {
-    platform: Option<Arc<Platform>>,
     mods: Option<ModSet>,
     backend: Backend,
     operation: ManagedLibraryOperation,
@@ -137,7 +132,7 @@ pub struct Selection {
     original: String,
     classpath: usize,
     jvm_args: usize,
-    value: String,
+    class_path: String,
     properties: Vec<String>,
 }
 
@@ -171,10 +166,9 @@ impl Prepared {
         }
         let original = args.get(index)?;
         let separator = if cfg!(windows) { ';' } else { ':' };
-        let stock = self.platform.as_ref().map_or(&self.classpath, |p| &p.stock);
         if !original
             .split(separator)
-            .eq(stock.iter().map(String::as_str))
+            .eq(self.classpath.iter().map(String::as_str))
         {
             return None;
         }
@@ -182,25 +176,24 @@ impl Prepared {
         if path.contains([separator, '\n', '\r', '"']) || path.contains("${") {
             return None;
         }
-        let value = match self.backend {
+        let mut properties = Vec::new();
+        let mut paths: Vec<&str> = self.classpath.iter().map(String::as_str).collect();
+        match self.backend {
             Backend::Vanilla => {
-                let (_, libraries) = self.classpath.split_last()?;
-                if libraries.is_empty() {
+                paths.pop()?;
+                if paths.is_empty() {
                     return None;
                 }
-                format!(
-                    "{}{separator}{path}",
-                    libraries.join(&separator.to_string())
-                )
+                paths.push(&path);
             }
-            Backend::Fabric => format!("-Dfabric.addMods={path}"),
-            Backend::Quilt => format!("-Dloader.addMods={path}"),
-            Backend::Forge | Backend::Neoforge => format!("{original}{separator}{path}"),
-        };
+            Backend::Fabric => properties.push(format!("-Dfabric.addMods={path}")),
+            Backend::Quilt => properties.push(format!("-Dloader.addMods={path}")),
+            Backend::Forge | Backend::Neoforge => paths.push(&path),
+        }
+        let class_path = paths.join(&separator.to_string());
         op.observe_validated(|| {
             unchanged(op, &self.inputs).ok()?;
             Some(Selection {
-                platform: self.platform.clone(),
                 mods: self.mods.clone(),
                 backend: self.backend,
                 operation: op.clone(),
@@ -210,15 +203,11 @@ impl Prepared {
                 artifact: self.artifact.reopen(op, root, &self.artifact_revision)?,
                 classpath: index,
                 jvm_args: args.len(),
-                value,
-                properties: Vec::new(),
+                class_path,
+                properties,
             })
         })
         .ok()?
-    }
-
-    pub fn matches(&self, enabled: bool, loader: &str, version: &str, major: u32) -> bool {
-        enabled && loader == self.backend.key() && self.version == version && self.java == major
     }
 }
 
@@ -228,15 +217,12 @@ impl Selection {
     }
 
     pub(super) fn with_properties(mut self, properties: Vec<String>) -> Self {
-        if self.platform.is_none() {
-            self.properties = properties;
-        }
+        self.properties.extend(properties);
         self
     }
 
     fn valid(&self) -> bool {
-        self.platform.as_ref().is_none_or(|p| p.valid())
-            && self.mods.as_ref().is_none_or(ModSet::valid)
+        self.mods.as_ref().is_none_or(ModSet::valid)
             && self
                 .operation
                 .observe_validated(|| {
@@ -251,55 +237,40 @@ impl Selection {
 #[derive(Debug, PartialEq)]
 pub struct Execution<'a> {
     pub backend: &'static str,
-    pub program: Option<&'a Path>,
     pub args: Cow<'a, [String]>,
 }
 
 /// Called once in the admitted spawn section. Never modify or retry the stock command.
 pub fn select<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
+    planned(candidate.filter(|selection| selection.valid()), stock)
+}
+
+/// What `select` runs while its inputs stay unchanged.
+pub(super) fn planned<'a>(candidate: Option<&'a Selection>, stock: &'a [String]) -> Execution<'a> {
     let original = Execution {
         backend: "original",
-        program: None,
         args: Cow::Borrowed(stock),
     };
-    let Some(selection) = candidate.filter(|s| {
-        stock.len() >= s.jvm_args && stock.get(s.classpath) == Some(&s.original) && s.valid()
-    }) else {
+    let Some(selection) = candidate
+        .filter(|s| stock.len() >= s.jvm_args && stock.get(s.classpath) == Some(&s.original))
+    else {
         return original;
     };
-    let add_property = matches!(selection.backend, Backend::Fabric | Backend::Quilt);
-    let extra = selection.value.len().saturating_sub(if add_property {
-        0
-    } else {
-        selection.original.len()
-    });
-    if stock.len() + usize::from(add_property) + selection.properties.len() > 16_384
-        || stock.iter().map(String::len).sum::<usize>()
-            + extra
-            + selection.properties.iter().map(String::len).sum::<usize>()
-            > 2 << 20
+    let extra = selection.properties.iter().map(String::len).sum::<usize>()
+        + selection
+            .class_path
+            .len()
+            .saturating_sub(selection.original.len());
+    if stock.len() + selection.properties.len() > 16_384
+        || stock.iter().map(String::len).sum::<usize>() + extra > 2 << 20
     {
         return original;
     }
     let mut args = stock.to_vec();
-    match selection.backend {
-        Backend::Fabric | Backend::Quilt => args.insert(0, selection.value.clone()),
-        _ => args[selection.classpath] = selection.value.clone(),
-    }
+    args[selection.classpath].clone_from(&selection.class_path);
     args.splice(0..0, selection.properties.iter().cloned());
-    let program = selection.platform.as_ref().map(|platform| {
-        // Gamma uses its own GC defaults and finds macOS natives on the classpath.
-        // Explicit JVM arguments and presets exclude this path at admission.
-        for i in (0..selection.jvm_args).rev() {
-            if args[i].starts_with("-Djava.library.path=") || args[i] == "-XX:+UseG1GC" {
-                args.remove(i);
-            }
-        }
-        platform.runtime.probe.executable()
-    });
     Execution {
         backend: selection.backend.key(),
-        program,
         args: Cow::Owned(args),
     }
 }

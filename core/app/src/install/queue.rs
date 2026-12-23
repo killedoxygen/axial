@@ -945,6 +945,14 @@ impl InstallQueue {
             .filter(|(id, entry)| !entry.status.phase.is_finished() && !state.queued.contains(id))
             .count()
     }
+    /// Nothing installs and nothing waits to.
+    pub(crate) fn is_idle(&self) -> bool {
+        let state = self.inner.state.lock().expect("install queue lock");
+        state
+            .entries
+            .values()
+            .all(|entry| entry.status.phase.is_finished())
+    }
     pub(crate) fn invalidate_registry(&self) {
         let mut state = self.inner.state.lock().expect("install queue lock");
         state.registry_revision = state.registry_revision.saturating_add(1);

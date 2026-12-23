@@ -1,0 +1,166 @@
+package axial.load;
+
+import java.util.*;
+import java.util.function.*;
+import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.extensibility.*;
+
+/** Plays the part of Mixin, whose state these classes read by name. The plugins are real ones for its interface. */
+public final class TestPlugins {
+    public static final class Lock {
+        int held;
+        public Lock push() { held++; return this; }
+        public Lock pop() { held--; return this; }
+    }
+
+    private static final class Environment {}
+
+    private static class Config {
+        final String name, mixinPackage;
+        final Map<String, List<?>> mixinMapping = new HashMap<>();
+        Object plugin;
+        Config(String name, IMixinConfigPlugin plugin) { this.name = name; this.plugin = plugin; mixinPackage = name + "."; }
+        IMixinConfigPlugin plugin() { return (IMixinConfigPlugin) plugin; }
+        @Override public String toString() { return name; }
+    }
+
+    /** Newer versions put a handle in between. */
+    private static final class Handled extends Config {
+        private static final class Handle {
+            final IMixinConfigPlugin plugin;
+            Handle(IMixinConfigPlugin plugin) { this.plugin = plugin; }
+        }
+        private final Object plugin;
+        Handled(String name, IMixinConfigPlugin plugin) { super(name, plugin); this.plugin = new Handle(plugin); }
+        @Override IMixinConfigPlugin plugin() { return ((Handle) plugin).plugin; }
+    }
+
+    private static final class Processor {
+        final Lock lock = new Lock();
+        final List<Config> configs = new ArrayList<>();
+        final List<Config> waiting, pendingConfigs = new ArrayList<>();
+        Object currentEnvironment;
+
+        Processor(Config... configs) { waiting = new ArrayList<>(List.of(configs)); }
+
+        private void selectConfigs(Environment environment) {
+            assert lock.held == 1;
+            pendingConfigs.addAll(waiting);
+            waiting.clear();
+        }
+
+        /** What Mixin asks while it prepares, in its order. */
+        void prepare(Environment environment) {
+            for (var config : pendingConfigs) if (config.plugin() != null) for (String target : List.of("Game", "Other")) config.plugin().shouldApplyMixin(target, config.name + ".Mixin");
+            for (var config : pendingConfigs) if (config.plugin() != null) config.plugin().acceptTargets(new HashSet<>(Set.of("Game")), Set.of("Other"));
+            for (var config : pendingConfigs) if (config.plugin() != null) config.plugin().getMixins();
+            currentEnvironment = environment;
+            configs.addAll(pendingConfigs);
+            pendingConfigs.clear();
+        }
+    }
+
+    private static final class Plugin implements IMixinConfigPlugin {
+        Predicate<String> applies = "Game"::equals;
+        Consumer<Set<String>> accepts = targets -> {};
+        List<String> brings;
+        int asked;
+
+        public void onLoad(String name) {}
+        public String getRefMapperConfig() { return null; }
+        public boolean shouldApplyMixin(String target, String mixin) { asked++; return applies.test(target); }
+        public void acceptTargets(Set<String> own, Set<String> others) { accepts.accept(others); }
+        public List<String> getMixins() { return brings; }
+        public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
+        public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
+    }
+
+    private static Processor processor(Consumer<Plugin> first, Consumer<Plugin> second) {
+        var plugins = List.of(new Plugin(), new Plugin());
+        plugins.get(1).brings = List.of("Extra");
+        first.accept(plugins.get(0));
+        second.accept(plugins.get(1));
+        return new Processor(new Config("first", plugins.get(0)), new Config("plain", null) , new Handled("second", plugins.get(1)));
+    }
+
+    private static byte[] record(Processor processor) throws Exception {
+        var environment = new Environment();
+        var plugins = new Plugins();
+        plugins.listen(environment, processor);
+        var configs = List.copyOf(processor.pendingConfigs);
+        try {
+            processor.prepare(environment);
+        } catch (IllegalStateException refused) { /* Mixin reports it. */ }
+        byte[] answers = plugins.answers();
+        for (var config : configs) assert config.plugin() == null || config.plugin() instanceof Plugin;
+        assert processor.lock.held == 0;
+        return answers;
+    }
+
+    /** Mixin's list of loaded classes no longer takes a class that no archive has, and is otherwise as before. */
+    private static void spares() throws Exception {
+        var tracker = new org.spongepowered.asm.service.modlauncher.ModLauncherClassTracker();
+        var handlers = new ArrayList<Object>(List.of(tracker));
+        Decisions.spare(handlers);
+        var handler = (org.spongepowered.asm.launch.IClassProcessor) handlers.get(0);
+        var type = org.objectweb.asm.Type.getObjectType("mod/Type");
+        assert handler.handlesClass(type, true, "classloading") == null && tracker.handlesClass(type, true, "classloading") != null;
+        assert handler.handlesClass(type, false, "classloading").equals(tracker.handlesClass(type, false, "classloading"));
+        handler.processClass(null, null, type, "classloading");
+        assert tracker.isClassLoaded("mod.Type");
+        tracker.registerInvalidClass("mod.Type");
+        try {
+            handler.handlesClass(type, true, "classloading");
+            throw new AssertionError();
+        } catch (NoClassDefFoundError expected) { /* Mixin's own refusal. */ }
+    }
+
+    /** A config that comes after linking changes its targets and its own classes. Those from before change nothing more. */
+    private static void late(Processor processor) throws Exception {
+        assert !Configs.late("Game");
+        Configs.follow(processor);
+        processor.prepare(new Environment());
+        assert !Configs.late("Game") && !Configs.late("first.Mixin");
+        var config = new Config("late", null);
+        config.mixinMapping.put("mod.Type", List.of());
+        processor.configs.add(0, config);
+        assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
+    }
+
+    public static void verify() throws Exception {
+        spares();
+        Consumer<Plugin> same = plugin -> {};
+        byte[] answers = record(processor(same, same));
+        assert answers.length > 0;
+        var again = processor(same, same);
+        assert Plugins.repeat(new Environment(), again, answers);
+        // Mixin can still prepare by itself, and nothing of it ran.
+        assert again.currentEnvironment == null && again.pendingConfigs.size() == 3 && again.lock.held == 0;
+        assert again.pendingConfigs.stream().filter(config -> config.plugin() != null).allMatch(config -> ((Plugin) config.plugin()).asked == 2);
+        assert !Plugins.repeat(new Environment(), again, new byte[0]);
+        var changes = List.<Consumer<Plugin>>of(
+            plugin -> plugin.applies = target -> true,
+            plugin -> plugin.applies = target -> { throw new IllegalStateException(); },
+            plugin -> plugin.brings = List.of("Extra", "More"),
+            plugin -> plugin.accepts = targets -> targets.contains("Game"));
+        for (int i = 0; i < changes.size(); i++) for (boolean first : new boolean[]{true, false}) {
+            boolean held;
+            try {
+                held = Plugins.repeat(new Environment(), processor(first ? changes.get(i) : same, first ? same : changes.get(i)), answers);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                held = false;
+            }
+            assert !held : i;
+        }
+        for (int i : new int[]{1, 3}) assert record(processor(changes.get(i), same)).length == 0;
+        assert !Plugins.repeat(new Environment(), new Processor(new Config("first", new Plugin())), answers);
+        var prepared = processor(same, same);
+        prepared.currentEnvironment = new Object();
+        assert !Plugins.repeat(new Environment(), prepared, answers) && record(prepared).length == 0;
+        assert Decisions.prepared();
+        Decisions.waiting = again;
+        assert !Decisions.prepared();
+        late(again);
+        assert Decisions.prepared();
+    }
+}

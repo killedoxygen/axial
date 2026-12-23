@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 mod content_transaction;
+mod workspace;
 
 pub use content_transaction::{
     ManagedContentCancelReceipt, ManagedContentCheckpointError, ManagedContentCommitReceipt,
@@ -41,6 +42,7 @@ pub use content_transaction::{
     ManagedContentTransactionSession, ManagedContentTransferAdvance, ManagedContentTransferBatch,
     ManagedContentTransferSettlement, ManagedContentTransferStep, ManagedContentTransferTask,
 };
+pub use workspace::ManagedWorkspace;
 
 pub(crate) const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_READ_BYTES: u64 = 512 << 20;
@@ -4916,7 +4918,7 @@ impl ManagedLibraryWitness {
 }
 
 impl ManagedLibraryOperation {
-    pub(crate) fn available_bytes(&self) -> Option<u64> {
+    pub fn available_bytes(&self) -> Option<u64> {
         self.authority.root.available_bytes()
     }
 

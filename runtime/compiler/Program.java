@@ -53,6 +53,8 @@ final class Program {
         return type.cast(known);
     }
 
+    byte[] bytes(String name) { return inputs.definition(name).bytes(); }
+
     /** The archive that defines a class, or null when nothing does. */
     String archive(String name) {
         var definition = inputs.definition(name);

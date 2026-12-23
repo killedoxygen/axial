@@ -1,0 +1,449 @@
+//! Prepares launches before anyone presses Play. One launch at a time, only
+//! while no game runs and nothing installs, and Play never waits for it.
+
+use super::{
+    coordinator::{LaunchCoordinator, launch_options, mods},
+    delivery::{
+        self, ModSet,
+        enrollment::{Offer, Stop},
+    },
+    linking,
+    model::{LaunchAuthContext, LaunchPlanRequest},
+    newer::NewerJava,
+    resources,
+};
+use crate::{
+    install::{artifacts::InstalledVersionReceipt, vanilla::NativeUse},
+    instances::model::{InstanceError, InstanceId},
+    tasks::CancellationToken,
+};
+use axial_minecraft::VersionBundleReadGuard;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Notify, broadcast::error::RecvError};
+
+/// The instances that a player returns to.
+const RECENT: usize = 8;
+const MAX_WANTED: usize = 16;
+const IDLE_POLL: Duration = Duration::from_secs(1);
+
+/// Work that was told to stop once has failed for that reason, even if the machine is idle again.
+fn latched(condition: impl Fn() -> bool + Send + Sync + 'static) -> Stop {
+    let stopped = AtomicBool::new(false);
+    Arc::new(move || {
+        let now = stopped.load(Ordering::Relaxed) || condition();
+        stopped.store(now, Ordering::Relaxed);
+        now
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Ahead {
+    wanted: Mutex<VecDeque<InstanceId>>,
+    changed: Notify,
+    /// Deliveries that failed in this run of the application.
+    failed: Mutex<BTreeSet<[u8; 32]>>,
+}
+
+impl Ahead {
+    fn wanted(&self) -> std::sync::MutexGuard<'_, VecDeque<InstanceId>> {
+        self.wanted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn failed(&self) -> std::sync::MutexGuard<'_, BTreeSet<[u8; 32]>> {
+        self.failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn want(&self, id: InstanceId, first: bool) {
+        let mut wanted = self.wanted();
+        if first {
+            wanted.retain(|other| *other != id);
+            wanted.push_front(id);
+            wanted.truncate(MAX_WANTED);
+        } else if !wanted.contains(&id) && wanted.len() < MAX_WANTED {
+            wanted.push_back(id);
+        }
+        self.changed.notify_one();
+    }
+}
+
+impl LaunchCoordinator {
+    /// This instance is likely to be played next.
+    pub(super) fn anticipate(&self, id: InstanceId) {
+        self.ahead.want(id, true);
+    }
+
+    fn anticipate_recent(&self) {
+        let Ok(mut records) = self.instances.registry().list() else {
+            return;
+        };
+        records.sort_by(|a, b| {
+            let time = |record: &crate::instances::model::InstanceRecord| {
+                let instance = &record.instance;
+                instance
+                    .last_played_at
+                    .clone()
+                    .max(instance.created_at.clone())
+            };
+            time(b).cmp(&time(a))
+        });
+        for record in records.into_iter().take(RECENT) {
+            self.ahead.want(record.instance.id, false);
+        }
+    }
+
+    /// The application can end before it has cleaned up after a deleted instance.
+    fn anticipate_deleted(&self) {
+        let (Some(storage), Ok(records)) =
+            (&self.intents.storage, self.instances.registry().list())
+        else {
+            return;
+        };
+        for id in linking::instances(storage) {
+            if records.iter().all(|record| record.instance.id != id) {
+                self.ahead.want(id, false);
+            }
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        let work = axial_resource::process_physical_work();
+        work.activity().count == 0
+            && self.installs.is_idle()
+            && !work.under_pressure()
+            && resources::preparation_headroom(&resources::capture_host()) != Some(false)
+    }
+
+    /// Starts the one owner of this work. It ends with the application.
+    pub fn prepare_ahead(&self) {
+        if !delivery::has_compiler() {
+            return;
+        }
+        let this = self.clone();
+        if self
+            .tasks
+            .try_observe(
+                (),
+                move |cancel| async move { this.look_ahead(cancel).await },
+            )
+            .is_err()
+        {
+            tracing::warn!("Launches will not be prepared ahead of Play");
+        }
+    }
+
+    async fn look_ahead(self, cancel: CancellationToken) {
+        let (state, mut installs) = self.installs.subscribe();
+        let mut revision = state.registry_revision;
+        let mut released = self.instances.exclusions().released();
+        self.anticipate_recent();
+        self.anticipate_deleted();
+        loop {
+            let ready = async {
+                loop {
+                    let wake = self.ahead.changed.notified();
+                    if self.ahead.wanted().is_empty() {
+                        wake.await;
+                    } else {
+                        // Related changes tend to follow each other closely.
+                        tokio::time::sleep(IDLE_POLL).await;
+                        if self.is_idle() {
+                            return;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                changed = installs.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = installs.borrow_and_update().registry_revision;
+                    if current != revision {
+                        revision = current;
+                        self.anticipate_recent();
+                    }
+                    continue;
+                }
+                changed = released.recv() => {
+                    // The instance was set up, changed or played.
+                    match changed {
+                        Ok(id) => {
+                            if let Ok(id) = id.parse() {
+                                self.anticipate(id);
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => self.anticipate_recent(),
+                        Err(RecvError::Closed) => return,
+                    }
+                    continue;
+                }
+                () = ready => {}
+            }
+            let Some(id) = self.ahead.wanted().pop_front() else {
+                continue;
+            };
+            // Whoever holds the instance now will release it.
+            let Ok(unchanged) = self.instances.exclusions().observe_target(id.as_str()) else {
+                continue;
+            };
+            let installs = self.installs.clone();
+            let ended = cancel.clone();
+            let stop = latched(move || {
+                ended.is_cancelled()
+                    || axial_resource::process_physical_work().activity().count != 0
+                    || !installs.is_idle()
+                    || !unchanged.current()
+            });
+            let prepared = self.rehearse(&id, &cancel, &stop).await;
+            // An install may have waited for the library.
+            self.installs.resume_queued();
+            tracing::debug!(instance = %id, prepared = prepared.is_some(), "Launch preparation settled");
+            if prepared.is_none() && stop() && !cancel.is_cancelled() {
+                self.ahead.want(id, false);
+            }
+        }
+    }
+
+    /// Plans the launch as Play would, without an account and in a copy of the
+    /// game folder, then prepares whatever that launch still lacks.
+    async fn rehearse(
+        &self,
+        id: &InstanceId,
+        cancel: &CancellationToken,
+        stop: &Stop,
+    ) -> Option<()> {
+        let storage = self.intents.storage.clone()?;
+        let admitted = match self.instances.admit_read(id) {
+            Ok(admitted) => admitted,
+            Err(InstanceError::NotFound) => {
+                let pin = self.instances.library().admit().ok()?;
+                let op = pin.managed_library().ok()?;
+                let id = id.clone();
+                let forgotten =
+                    tokio::task::spawn_blocking(move || linking::forget(&storage, &id, &op)).await;
+                return forgotten.ok()?.ok();
+            }
+            Err(_) => return None,
+        };
+        let instance = &admitted.record().instance;
+        let game = admitted.game_directory();
+        let pin = game.pin();
+        let _library = self
+            .instances
+            .exclusions()
+            .try_acquire_read_artifacts(
+                std::iter::empty::<String>(),
+                [crate::install::queue::library_artifact(
+                    &pin.library_id().to_string(),
+                )],
+            )
+            .ok()?;
+        let global = self.settings.current().ok()?;
+        let settings = instance.settings.effective(&global).ok()?;
+        let host = resources::capture_host();
+        let heap = resources::decide_heap(settings.heap, host.capacity_mb, 0);
+        let (maximum, minimum, _) = settings.heap_bounds(heap.max_mb);
+        let mut options = launch_options(&settings, maximum, minimum).ok()?;
+        if !super::coordinator::optimizes(&settings, &options) {
+            return Some(());
+        }
+        let operation = pin.managed_library().ok()?;
+        let library = pin.read_projection().ok()?;
+        let compiler = operation.clone();
+        tokio::task::spawn_blocking(move || delivery::publish_compiler(&compiler))
+            .await
+            .ok()?
+            .ok()?;
+        let mut installed = self
+            .installs
+            .ready_version(pin, &instance.version_id)
+            .await
+            .ok()?;
+        let version_guard = VersionBundleReadGuard::acquire(&operation).ok()?;
+        let required = installed.version().java_for(&instance.minecraft_version);
+        // The first launch needs this runtime as well.
+        let own = Box::pin(
+            self.runtime_discovery(&settings, &required)
+                .prepare_for_launch(&required, "", cancel),
+        )
+        .await
+        .ok()?;
+        let own_java = own.probe.executable().to_owned();
+        let tools = if required.major_version >= 17 {
+            own.managed.clone()?
+        } else if let Some(host) = self.runtimes.compiler_host(cancel).await {
+            host
+        } else {
+            let java = super::newer::version();
+            let provision = self.runtimes.prepare_for_launch(&java, "", cancel);
+            Box::pin(provision).await.ok()?.managed?
+        };
+        let host_java = tools.component().java_executable_path();
+
+        let mods = mods(instance, game).await;
+        let mut newer = self
+            .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
+            .await;
+        if let Some(java) = &mut newer
+            && let Err(error) = java.check(&host_java, &own_java, &library, stop).await
+        {
+            tracing::info!(kind = ?error.kind(), "The mods could not be checked for a newer Java");
+            if stop() {
+                return None;
+            }
+        }
+        let newer = newer.filter(NewerJava::runs);
+        let runtime = newer.as_ref().map_or(own, |newer| newer.runtime.clone());
+        let managed = runtime.managed.clone()?;
+        options.launcher_args = super::jvm::proven_launcher_args(
+            options.performance_mode,
+            &options.jvm_preset,
+            &runtime.probe,
+            true,
+            cancel.cancelled(),
+        )
+        .await
+        .ok()?;
+
+        let environment = super::plan::environment(options.resolution.is_some());
+        let lookup = async |mods: &Option<ModSet>, installed: &InstalledVersionReceipt| {
+            Offer::lookup(
+                Some(&storage),
+                instance,
+                mods.clone(),
+                installed,
+                &library,
+                &environment,
+                &operation,
+            )
+            .await
+            .unwrap_or_default()
+        };
+        let mut offer = lookup(&mods, &installed).await;
+        let key = offer.job_key();
+        if let Some(key) = key.filter(|key| !self.ahead.failed().contains(key)) {
+            let inventory = installed.retain_inventory().ok()?;
+            let job = offer.into_job()?;
+            let made = job.prepare(inventory, tools, cancel, stop.clone()).await;
+            if stop() {
+                return None;
+            }
+            if let Err(error) = made {
+                tracing::info!(kind = ?error.kind(), "A launch keeps its original classes");
+                self.ahead.failed().insert(key);
+            }
+            offer = lookup(&mods, &installed).await;
+        }
+        if mods.as_ref().is_some_and(|mods| !mods.valid()) {
+            // Someone changed them meanwhile.
+            self.ahead.want(id.clone(), false);
+            return None;
+        }
+        options.delivery = offer.ready;
+
+        let natives = installed
+            .prepare_natives(
+                &operation,
+                &library,
+                &environment,
+                Some(self.installs.natives()),
+                if options.delivery.is_some() {
+                    NativeUse::Optimized
+                } else {
+                    NativeUse::Launch
+                },
+            )
+            .await
+            .ok()?
+            .map(Arc::new);
+        let command = super::plan::build_admitted(
+            LaunchPlanRequest {
+                quick_play: None,
+                library_operation: operation,
+                game_dir: linking::folder(&library),
+                library_dir: library,
+                target_version_id: instance.minecraft_version.clone(),
+                auth: LaunchAuthContext::offline("Player"),
+                runtime: runtime.probe,
+                managed_launch: Some(managed),
+                newer,
+                installed,
+                version_guard,
+                prepared_natives: natives.clone(),
+                game_assets: None,
+                settings: options,
+            },
+            &axial_resource::process_physical_work(),
+            cancel,
+        )
+        .await;
+        let result = match command {
+            Ok(command) => {
+                let prepared = linking::Preparation {
+                    storage,
+                    instance: id.clone(),
+                    command,
+                    mods,
+                    game: game.clone(),
+                    host: host_java,
+                    memory_mb: (host.capacity_mb.unwrap_or(4096) / 3).clamp(1536, 6144),
+                    stop: stop.clone(),
+                }
+                .run()
+                .await;
+                if prepared.as_ref().is_err_and(linking::has_other_java) {
+                    self.ahead.want(id.clone(), false);
+                }
+                prepared
+            }
+            Err(_) => Err(std::io::Error::other("the launch could not be planned")),
+        };
+        super::prepare::settle_natives(natives).await;
+        result.ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_that_had_to_stop_does_not_resume() {
+        let busy = Arc::new(AtomicBool::new(false));
+        let state = busy.clone();
+        let stop = latched(move || state.load(Ordering::Relaxed));
+        assert!(!stop());
+        busy.store(true, Ordering::Relaxed);
+        assert!(stop());
+        busy.store(false, Ordering::Relaxed);
+        assert!(stop());
+    }
+
+    #[test]
+    fn a_requested_launch_comes_before_recent_ones() {
+        let ahead = Ahead::default();
+        let ids: Vec<_> = (0..=MAX_WANTED).map(|_| InstanceId::new()).collect();
+        for id in &ids {
+            ahead.want(id.clone(), false);
+        }
+        let wanted = || Vec::from(ahead.wanted().clone());
+        assert_eq!(wanted(), ids[..MAX_WANTED]);
+        ahead.want(ids[MAX_WANTED].clone(), true);
+        ahead.want(ids[3].clone(), true);
+        assert_eq!(wanted()[..2], [ids[3].clone(), ids[MAX_WANTED].clone()]);
+        assert_eq!(wanted().len(), MAX_WANTED);
+    }
+}

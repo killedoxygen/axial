@@ -35,23 +35,13 @@ fn main() -> io::Result<()> {
     if let Some(prepared) = &prepared {
         eprintln!("receipt={}", prepared.receipt());
     }
-    let candidate = prepared.as_ref().and_then(|prepared| {
-        prepared
-            .matches(
-                mode != "off",
-                &fixture.loader,
-                &base.id,
-                base.java_version.major_version as u32,
-            )
-            .then(|| prepared.admit(&op, &fixture.root, &stock))
-            .flatten()
-    });
+    let candidate = prepared
+        .as_ref()
+        .and_then(|prepared| prepared.admit(&op, &fixture.root, &stock));
     let delivery::Execution {
         backend: selected,
-        program,
         args,
     } = delivery::select(candidate.as_ref(), &stock);
-    assert!(program.is_none());
     eprintln!("delivery={selected}");
     if selected
         != if mode == "off" {

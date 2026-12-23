@@ -99,16 +99,10 @@ pub(super) fn with_published_delivery(
 #[test]
 fn reopens_only_pinned_outputs_and_preserves_original_command() {
     with_delivery(|root, op, prepared, stock| {
-        assert!(prepared.matches(true, "vanilla", "1.21.1", 21));
-        assert!(!prepared.matches(false, "vanilla", "1.21.1", 21));
-        assert!(!prepared.matches(true, "vanilla", "future", 21));
-        assert!(!prepared.matches(true, "fabric", "1.21.1", 21));
-        assert!(!prepared.matches(true, "vanilla", "1.21.1", 25));
         assert!(matches!(
             select(None, stock),
             Execution {
                 backend: "original",
-                program: None,
                 args: Cow::Borrowed(_)
             }
         ));
@@ -144,7 +138,6 @@ fn same_bytes_at_a_new_input_binding_discard_the_prepared_launch() {
             select(Some(&selection), stock),
             Execution {
                 backend: "original",
-                program: None,
                 args: Cow::Borrowed(stock)
             }
         );
@@ -298,17 +291,15 @@ fn manifest_is_bound_to_the_compiler_and_every_input() {
 fn validates_each_active_owner_and_its_prerequisites() {
     let dir = tempfile::tempdir().unwrap();
     let (build, _, _, mut manifest) = fixture(&dir.path().canonicalize().unwrap());
-    assert!(!emits(&manifest, "window_icon"));
     manifest["capabilities"].as_array_mut().unwrap().push(json!({
-        "id":"window_icon","requires":["state_construction"],"status":"resolved","ownedClasses":["test/Other"]
+        "id":"audio_init","requires":["state_construction"],"status":"resolved","ownedClasses":["test/Other"]
     }));
     assert!(build.verify_manifest(&manifest).is_err());
     manifest["emitted"]["test/Other"] =
-        json!({"owner":"window_icon","sha256":sha(b"class"),"length":5});
+        json!({"owner":"audio_init","sha256":sha(b"class"),"length":5});
     manifest["emitted"]["axial/runtime/Input"] =
         json!({"owner":"runtime","sha256":sha(b"input"),"length":5});
     build.verify_manifest(&manifest).unwrap();
-    assert!(emits(&manifest, "window_icon"));
     manifest["capabilities"][0]["status"] = json!("refused");
     manifest["emitted"]
         .as_object_mut()
@@ -317,7 +308,7 @@ fn validates_each_active_owner_and_its_prerequisites() {
     assert!(build.verify_manifest(&manifest).is_err());
     manifest["capabilities"][1]["requires"] = json!([]);
     build.verify_manifest(&manifest).unwrap();
-    manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("window_icon");
+    manifest["emitted"]["axial/runtime/Input"]["owner"] = json!("audio_init");
     assert!(build.verify_manifest(&manifest).is_err());
 }
 
@@ -348,7 +339,6 @@ fn replacing_a_mod_before_spawn_discards_the_whole_selection() {
             select(Some(&selection), stock),
             Execution {
                 backend: "original",
-                program: None,
                 args: Cow::Borrowed(stock)
             }
         );

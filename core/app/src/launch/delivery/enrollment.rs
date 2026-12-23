@@ -5,9 +5,8 @@ use crate::{
     files::{PortableName, ScopedDirectory},
     install::artifacts::{InstalledVersionReceipt, InventoryEvidence},
     instances::model::Instance,
-    runtime::discovery::{RuntimeDiscovery, SelectedRuntime},
     storage::{MetadataStore, Migration, StorageError, rusqlite::OptionalExtension},
-    tasks::{CancellationToken, TaskOwner},
+    tasks::CancellationToken,
 };
 use axial_minecraft::{ManagedRuntimeLaunchReceipt, VersionBundleReadGuard, rules::Environment};
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
@@ -15,6 +14,23 @@ use std::collections::BTreeSet;
 
 const COMPILER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compiler.jar"));
 const DIGEST: &str = include_str!("../../../../../runtime/compiler.sha256");
+
+pub(crate) fn compiler_digest() -> &'static str {
+    DIGEST.trim()
+}
+
+pub(crate) fn compiler_path(root: &Path) -> PathBuf {
+    output(root, compiler_digest().into(), "jar").path
+}
+
+/// Ordinary development builds carry none.
+pub(crate) fn has_compiler() -> bool {
+    !COMPILER.is_empty()
+}
+
+pub(crate) fn publish_compiler(op: &ManagedLibraryOperation) -> io::Result<()> {
+    op.publish_compiler_input(COMPILER).map(drop)
+}
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "runtime_receipts.v1",
@@ -24,6 +40,9 @@ pub(crate) const MIGRATION: Migration = Migration {
     ) STRICT;",
 };
 
+/// Whether work ahead of Play has to give way.
+pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct ModSet {
     game: ScopedDirectory,
@@ -31,30 +50,16 @@ pub(crate) struct ModSet {
 }
 
 impl ModSet {
-    pub(super) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
+    pub(crate) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
         let name = PortableName::new_exact("mods").map_err(|_| refused())?;
         let mut digest = Sha256::new();
         match game.open_directory(&name) {
-            Ok(dir) => {
-                let revision = dir.revision()?;
-                let listing = dir.entries(1024)?;
-                if listing.state() != axial_fs::DirectoryListingState::Complete {
-                    return Err(refused());
-                }
-                let mut entries = listing.into_entries();
-                entries.sort_unstable_by(|a, b| a.name().cmp(b.name()));
-                for entry in entries {
-                    if entry.kind() != axial_fs::EntryKind::File {
-                        return Err(refused());
-                    }
-                    let name = entry.utf8_name().ok_or_else(refused)?;
-                    let leaf = PortableName::new_exact(name).map_err(|_| refused())?;
-                    digest.update((name.len() as u64).to_le_bytes());
-                    digest.update(name.as_bytes());
-                    digest.update(dir.open_file(&leaf)?.revision()?.observation().witness()?);
-                }
-                dir.validate_revision(&revision)?;
-            }
+            Ok(dir) => dir.walk(4096, &mut |path, dir, name| {
+                digest.update((path.len() as u64).to_le_bytes());
+                digest.update(path.as_bytes());
+                digest.update(dir.open_file(name)?.revision()?.observation().witness()?);
+                Ok(())
+            })?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -62,6 +67,14 @@ impl ModSet {
             game: game.clone(),
             digest: digest.finalize().into(),
         })
+    }
+
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    pub(crate) fn directory(&self) -> io::Result<PathBuf> {
+        Ok(self.game.read_projection()?.join("mods"))
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -82,6 +95,78 @@ fn unique<'a>(mut files: impl Iterator<Item = &'a str>) -> io::Result<&'a str> {
         return Err(refused());
     }
     Ok(path)
+}
+
+/// The archives of a modular Forge or NeoForge, which finds most of them itself.
+#[derive(Debug, PartialEq)]
+struct Modules<'a> {
+    srg: Option<&'a str>,
+    client: &'a str,
+    patches: Option<&'a str>,
+    libraries: Vec<&'a str>,
+}
+
+impl<'a> Modules<'a> {
+    fn of(backend: Backend, installed: &BTreeSet<&'a str>) -> io::Result<Self> {
+        let find = |prefix: &str, suffix: &str| {
+            unique(
+                installed
+                    .iter()
+                    .copied()
+                    .filter(|p| p.starts_with(prefix) && p.ends_with(suffix)),
+            )
+        };
+        let has = |prefix: &str, suffix: &str| {
+            let mut paths = installed.iter();
+            paths.any(|p| p.starts_with(prefix) && p.ends_with(suffix))
+        };
+        let mut srg = None;
+        let loader = if backend == Backend::Forge {
+            let config = "libraries/de/oceanlabs/mcp/mcp_config/";
+            // Later loaders use the published names, some with a way back from the old ones.
+            if has(config, ".zip") && !has(config, "-srg2off.jar") {
+                srg = Some(find(config, ".zip")?);
+            }
+            "libraries/net/minecraftforge/forge/"
+        } else {
+            "libraries/net/neoforged/neoforge/"
+        };
+        let whole = "libraries/net/neoforged/minecraft-client-patched/";
+        let patched = if has(whole, ".jar") {
+            find(whole, ".jar")?
+        } else {
+            find(loader, "-client.jar")?
+        };
+        let mut libraries = vec![find(loader, "-universal.jar")?];
+        let game = "libraries/net/minecraft/client/";
+        let (client, patches) = if has(game, "-srg.jar") {
+            libraries.push(find(game, "-extra.jar")?);
+            (find(game, "-srg.jar")?, Some(patched))
+        } else {
+            // Later loaders keep the whole game in one archive.
+            (patched, None)
+        };
+        if backend == Backend::Forge {
+            for module in [
+                "fmlcore",
+                "javafmllanguage",
+                "lowcodelanguage",
+                "mclanguage",
+            ] {
+                let folder = format!("libraries/net/minecraftforge/{module}/");
+                // The first loader with modules does not have each of them.
+                if has(&folder, "") {
+                    libraries.push(find(&folder, ".jar")?);
+                }
+            }
+        }
+        Ok(Self {
+            srg,
+            client,
+            patches,
+            libraries,
+        })
+    }
 }
 
 impl Build {
@@ -106,8 +191,17 @@ impl Build {
             }
             ("fabric", "net.fabricmc.loader.impl.launch.knot.KnotClient") => Backend::Fabric,
             ("quilt", "org.quiltmc.loader.impl.launch.knot.KnotClient") => Backend::Quilt,
-            ("neoforge", "cpw.mods.bootstraplauncher.BootstrapLauncher") => Backend::Neoforge,
-            ("forge", "cpw.mods.bootstraplauncher.BootstrapLauncher") => Backend::Forge,
+            (
+                "neoforge",
+                "cpw.mods.bootstraplauncher.BootstrapLauncher" | "net.neoforged.fml.startup.Client",
+            ) => Backend::Neoforge,
+            (
+                "forge",
+                "cpw.mods.bootstraplauncher.BootstrapLauncher"
+                | "cpw.mods.modlauncher.Launcher"
+                | "net.minecraftforge.bootstrap.BootstrapLauncher"
+                | "net.minecraftforge.bootstrap.ForgeBootstrap",
+            ) => Backend::Forge,
             _ => return Err(refused()),
         };
         if version.kind != "release"
@@ -147,15 +241,6 @@ impl Build {
         if !(8..=25).contains(&request.java) {
             return Err(refused());
         }
-        let find = |prefix: &str, suffix: &str| {
-            let path = unique(
-                installed_paths
-                    .iter()
-                    .copied()
-                    .filter(|p| p.starts_with(prefix) && p.ends_with(suffix)),
-            )?;
-            Ok::<_, io::Error>(input(root.join(path)))
-        };
         match backend {
             Backend::Fabric | Backend::Quilt if version.downloads.client_mappings.is_some() => {
                 request.namespace = "intermediary".into();
@@ -178,35 +263,19 @@ impl Build {
                 }
             }
             Backend::Forge | Backend::Neoforge => {
-                // This backend requires the module-layer ModLauncher service.
-                if request.java < 17 {
+                // The adapters for these loaders need modules.
+                if request.java < 16 {
                     return Err(refused());
                 }
-                let prefix = if backend == Backend::Forge {
+                let modules = Modules::of(backend, &installed_paths)?;
+                let file = |path: &str| input(root.join(path));
+                if let Some(path) = modules.srg {
                     request.namespace = "srg".into();
-                    request.mappings =
-                        Some(find("libraries/de/oceanlabs/mcp/mcp_config/", ".zip")?);
-                    "libraries/net/minecraftforge/forge/"
-                } else {
-                    "libraries/net/neoforged/neoforge/"
-                };
-                request.client = find("libraries/net/minecraft/client/", "-srg.jar")?;
-                request.patches.push(find(prefix, "-client.jar")?);
-                loader_libraries.push(find(prefix, "-universal.jar")?);
-                loader_libraries.push(find("libraries/net/minecraft/client/", "-extra.jar")?);
-                if backend == Backend::Forge {
-                    for module in [
-                        "fmlcore",
-                        "javafmllanguage",
-                        "lowcodelanguage",
-                        "mclanguage",
-                    ] {
-                        loader_libraries.push(find(
-                            &format!("libraries/net/minecraftforge/{module}/"),
-                            ".jar",
-                        )?);
-                    }
+                    request.mappings = Some(file(path));
                 }
+                request.client = file(modules.client);
+                request.patches.extend(modules.patches.map(file));
+                loader_libraries.extend(modules.libraries.into_iter().map(file));
             }
             Backend::Vanilla if version.downloads.client_mappings.is_some() => {
                 request.namespace = "official".into()
@@ -225,7 +294,7 @@ impl Build {
             }
             request.official = Some(input(root.join("compiled").join(format!("{hash}.txt"))));
         }
-        let compiler = output(root, DIGEST.trim().into(), "jar");
+        let compiler = output(root, compiler_digest().into(), "jar");
         Ok(Self {
             backend,
             signed,
@@ -236,7 +305,8 @@ impl Build {
     }
 }
 
-struct Job {
+#[derive(Clone)]
+pub(crate) struct Job {
     build: Build,
     key: [u8; 32],
     base: VersionJson,
@@ -257,130 +327,132 @@ impl Offer {
     pub(crate) async fn lookup(
         storage: Option<&Arc<MetadataStore>>,
         instance: &Instance,
-        game: &ScopedDirectory,
+        mods: Option<ModSet>,
         installed: &InstalledVersionReceipt,
         root: &Path,
         env: &Environment,
         op: &ManagedLibraryOperation,
-        native: Option<SelectedRuntime>,
     ) -> Option<Self> {
-        if COMPILER.is_empty() {
+        if !has_compiler() {
             return None;
         }
         let storage = storage?.clone();
-        let mut build = Build::discover(instance, installed, root, env).ok()?;
+        let build = Build::discover(instance, installed, root, env).ok()?;
         let mut base = installed.version().clone();
         base.id.clone_from(&instance.minecraft_version);
         let id = instance.version_id.clone();
         let root = root.to_owned();
-        let game = game.clone();
         let op = op.clone();
         tokio::task::spawn_blocking(move || {
-            let platform = native.and_then(|runtime| {
-                Platform::bind(
-                    runtime,
-                    &base,
-                    &root,
-                    &op,
-                    &mut build.request.libraries,
-                    &build.signed,
-                )
-            });
-            let mods = if build.backend == Backend::Vanilla {
-                None
-            } else {
-                Some(ModSet::observe(&game).ok()?)
-            };
-            let mut digest = Sha256::new();
-            digest.update(
-                serde_json::to_vec(&(
-                    id,
-                    build.backend,
-                    &base.id,
-                    build.request.java,
-                    &base.downloads,
-                    mods.as_ref().map(|m| m.digest),
-                ))
-                .ok()?,
-            );
-            // Bind ordered classpath and loader supplements before assigning any
-            // digest from the receipt, whose evidence is sorted by path.
-            for file in build.inputs() {
-                let path = file.relative(&root).ok()?;
-                digest.update(path.as_str().as_bytes());
-                digest.update([0]);
+            if mods.is_none() && build.backend != Backend::Vanilla {
+                return None;
             }
-            let key: [u8; 32] = digest.finalize().into();
-            let job = Job {
+            Job {
                 build,
-                key,
+                key: [0; 32],
                 base,
                 root,
                 op,
                 mods,
                 storage,
-            };
-            job.resolve(platform)
+            }
+            .identified(&id)?
+            .resolve()
         })
         .await
         .ok()?
     }
 
-    pub(crate) fn schedule(
-        self,
-        tasks: &TaskOwner,
-        gate: &Arc<tokio::sync::Semaphore>,
-        installed: &mut InstalledVersionReceipt,
-        runtime: &ManagedRuntimeLaunchReceipt,
-        runtimes: &RuntimeDiscovery,
-    ) -> &'static str {
-        let Some(job) = self.job else {
-            return "incompatible";
-        };
-        let Ok(slot) = gate.clone().try_acquire_owned() else {
-            return "busy";
-        };
-        let Ok(inventory) = installed.retain_inventory() else {
-            return "unavailable";
-        };
-        let runtime = runtime.clone();
-        let runtimes = runtimes.clone();
-        if tasks
-            .try_spawn(slot, move |cancel| async move {
-                let result = job.prepare(inventory, runtime, runtimes, cancel).await;
-                tracing::debug!(prepared = result.is_ok(), "Runtime preparation settled");
-            })
-            .is_err()
-        {
-            return "unavailable";
+    /// Why a launch goes on without a delivery.
+    pub(crate) fn missing(&self) -> &'static str {
+        match &self.job {
+            None => "incompatible",
+            Some(_) if self.changed => "changed",
+            Some(_) => "preparing",
         }
-        if self.changed { "changed" } else { "preparing" }
+    }
+
+    pub(crate) fn job_key(&self) -> Option<[u8; 32]> {
+        self.job.as_ref().map(|job| job.key)
+    }
+
+    pub(crate) fn into_job(self) -> Option<Box<Job>> {
+        self.job
     }
 }
 
+/// The digest that is stored for these inputs, if any.
+pub(crate) fn receipt(storage: &MetadataStore, key: &[u8; 32]) -> Option<Option<[u8; 32]>> {
+    storage
+        .read::<_, StorageError>(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT receipt FROM runtime_receipts WHERE inputs=?1",
+                    [key.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .ok()
+}
+
+pub(crate) fn put_receipt(
+    storage: &MetadataStore,
+    key: &[u8; 32],
+    receipt: &[u8],
+) -> io::Result<()> {
+    storage
+        .transaction::<_, StorageError>(|tx| {
+            if tx.execute(
+                "INSERT OR REPLACE INTO runtime_receipts(inputs,receipt) VALUES (?1,?2)",
+                (key.as_slice(), receipt),
+            )? != 1
+            {
+                return Err(StorageError::Corrupt);
+            }
+            tx.execute(
+                "DELETE FROM runtime_receipts WHERE rowid NOT IN (
+                 SELECT rowid FROM runtime_receipts ORDER BY rowid DESC LIMIT 128
+            )",
+                [],
+            )?;
+            Ok(())
+        })
+        .map_err(|_| refused())
+}
+
 impl Job {
-    fn resolve(self, platform: Option<Platform>) -> Option<Offer> {
-        let pin = self
-            .storage
-            .read::<_, StorageError>(|db| {
-                Ok(db
-                    .query_row(
-                        "SELECT receipt FROM runtime_receipts WHERE inputs=?1",
-                        [self.key.as_slice()],
-                        |row| row.get::<_, [u8; 32]>(0),
-                    )
-                    .optional()?)
-            })
-            .ok()?;
+    fn identified(mut self, id: &str) -> Option<Self> {
+        let mut digest = Sha256::new();
+        digest.update(
+            serde_json::to_vec(&(
+                id,
+                self.build.backend,
+                &self.base.id,
+                self.build.request.java,
+                &self.base.downloads,
+                self.mods.as_ref().map(|m| m.digest),
+            ))
+            .ok()?,
+        );
+        // Bind ordered classpath and loader supplements before assigning any
+        // digest from the receipt, whose evidence is sorted by path.
+        for file in self.build.inputs() {
+            let path = file.relative(&self.root).ok()?;
+            digest.update(path.as_str().as_bytes());
+            digest.update([0]);
+        }
+        self.key = digest.finalize().into();
+        Some(self)
+    }
+
+    fn resolve(self) -> Option<Offer> {
+        let pin = receipt(&self.storage, &self.key)?;
         if let Some(pin) = pin
             && let Ok(mut prepared) =
                 self.build
                     .prepare(&self.op, &self.root, Path::new(""), &self.base, Some(pin))
         {
-            if platform.is_some() && !Platform::compatible(prepared.java, prepared.window_icon) {
-                return None;
-            }
-            prepared.platform = platform.map(Arc::new);
             prepared.mods = self.mods;
             return Some(Offer {
                 ready: Some(Arc::new(prepared)),
@@ -396,59 +468,27 @@ impl Job {
 
     fn publish(&self, prepared: &Prepared) -> io::Result<()> {
         let pin = hex::decode(prepared.receipt()).map_err(|_| refused())?;
-        self.storage
-            .transaction::<_, StorageError>(|tx| {
-                if tx.execute(
-                    "INSERT OR REPLACE INTO runtime_receipts(inputs,receipt) VALUES (?1,?2)",
-                    (self.key.as_slice(), pin),
-                )? != 1
-                {
-                    return Err(StorageError::Corrupt);
-                }
-                tx.execute(
-                    "DELETE FROM runtime_receipts WHERE rowid NOT IN (
-                     SELECT rowid FROM runtime_receipts ORDER BY rowid DESC LIMIT 128
-                )",
-                    [],
-                )?;
-                Ok(())
-            })
-            .map_err(|_| refused())
+        put_receipt(&self.storage, &self.key, &pin)
     }
 
-    async fn prepare(
+    /// Optional work ahead of Play. It ends early once `stop` holds.
+    pub(crate) async fn prepare(
         self: Box<Self>,
         inventory: Arc<InventoryEvidence>,
         runtime: ManagedRuntimeLaunchReceipt,
-        runtimes: RuntimeDiscovery,
-        cancel: CancellationToken,
+        cancel: &CancellationToken,
+        stop: Stop,
     ) -> io::Result<()> {
         let work = process_physical_work();
-        // Compilation is optional. Do not compete with the launch that found
-        // this miss, or keep a game or shutdown alive to finish it.
-        while work.activity().count != 0 {
-            tokio::select! {
-                () = cancel.cancelled() => return Err(refused()),
-                () = tokio::time::sleep(Duration::from_millis(500)) => {}
-            }
-        }
-        if cancel.is_cancelled() || work.under_pressure() {
+        publish_compiler(&self.op)?;
+        if stop() {
             return Err(refused());
         }
-        let runtime = if self.build.request.java >= 17 {
-            runtime
-        } else {
-            runtimes.compiler_host(&cancel).await.ok_or_else(refused)?
+        let request = PhysicalWorkRequest::background(PhysicalIoClass::Heavy, 192 << 20);
+        let admission = tokio::select! {
+            () = cancel.cancelled() => return Err(refused()),
+            admission = work.admit(request) => admission.map_err(|_| refused())?,
         };
-        if cancel.is_cancelled() || work.activity().count != 0 || work.under_pressure() {
-            return Err(refused());
-        }
-        let admission = work
-            .try_admit(PhysicalWorkRequest::background(
-                PhysicalIoClass::Heavy,
-                192 << 20,
-            ))
-            .map_err(|_| refused())?;
         let mapping = if let Some(file) = &self.build.request.official
             && self.op.observe_file(&file.relative(&self.root)?)?.is_none()
         {
@@ -463,9 +503,7 @@ impl Job {
         };
         admission
             .run_parallel(move |physical, workers| {
-                let cancelled = || {
-                    cancel.is_cancelled() || physical.is_cancelled() || work.activity().count != 0
-                };
+                let cancelled = || physical.is_cancelled() || stop();
                 if cancelled() {
                     return Err(refused());
                 }
@@ -474,7 +512,6 @@ impl Job {
                 if let Some(bytes) = mapping {
                     self.op.publish_client_mappings(&bytes)?;
                 }
-                self.op.publish_compiler_input(COMPILER)?;
                 let java = runtime.component().java_executable_path();
                 runtime.validate_program(&java)?;
                 let prepared = self
@@ -497,6 +534,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_generation_of_modules_names_one_client() {
+        let of = |backend, paths: &[&'static str]| {
+            Modules::of(backend, &paths.iter().copied().collect())
+        };
+        const CONFIG: &str = "libraries/de/oceanlabs/mcp/mcp_config/1/mcp_config-1.zip";
+        const OFFICIAL: &str = "libraries/de/oceanlabs/mcp/mcp_config/1/mcp_config-1-srg2off.jar";
+        const SRG: &str = "libraries/net/minecraft/client/1/client-1-srg.jar";
+        const EXTRA: &str = "libraries/net/minecraft/client/1/client-1-extra.jar";
+        const FORGE: &str = "libraries/net/minecraftforge/forge/1/forge-1-client.jar";
+        const FORGE_OWN: &str = "libraries/net/minecraftforge/forge/1/forge-1-universal.jar";
+        const CORE: &str = "libraries/net/minecraftforge/fmlcore/1/fmlcore-1.jar";
+        const NEO: &str = "libraries/net/neoforged/neoforge/1/neoforge-1-client.jar";
+        const NEO_OWN: &str = "libraries/net/neoforged/neoforge/1/neoforge-1-universal.jar";
+        const WHOLE: &str =
+            "libraries/net/neoforged/minecraft-client-patched/1/minecraft-client-patched-1.jar";
+        let forge = [CONFIG, SRG, EXTRA, FORGE, FORGE_OWN, CORE];
+        assert_eq!(
+            of(Backend::Forge, &forge).unwrap(),
+            Modules {
+                srg: Some(CONFIG),
+                client: SRG,
+                patches: Some(FORGE),
+                libraries: vec![FORGE_OWN, EXTRA, CORE],
+            }
+        );
+        let named = |client, libraries| Modules {
+            srg: None,
+            client,
+            patches: None,
+            libraries,
+        };
+        assert_eq!(
+            of(Backend::Forge, &[CONFIG, OFFICIAL, FORGE, FORGE_OWN, CORE]).unwrap(),
+            named(FORGE, vec![FORGE_OWN, CORE])
+        );
+        assert_eq!(
+            of(Backend::Neoforge, &[NEO, NEO_OWN, SRG, EXTRA]).unwrap(),
+            Modules {
+                patches: Some(NEO),
+                ..named(SRG, vec![NEO_OWN, EXTRA])
+            }
+        );
+        assert_eq!(
+            of(Backend::Neoforge, &[WHOLE, NEO_OWN]).unwrap(),
+            named(WHOLE, vec![NEO_OWN])
+        );
+        let other = "libraries/net/minecraftforge/forge/2/forge-2-client.jar";
+        assert!(of(Backend::Forge, &[&forge[..], &[other]].concat()).is_err());
+        assert!(of(Backend::Forge, &forge[..4]).is_err());
+    }
+
+    #[test]
     fn only_a_published_match_avoids_background_preparation() {
         with_published_delivery(|root, op, prepared, stock, build, base| {
             let storage = Arc::new(MetadataStore::in_memory().unwrap());
@@ -511,7 +600,7 @@ mod tests {
                     mods: None,
                     storage: storage.clone(),
                 }
-                .resolve(None)
+                .resolve()
                 .unwrap()
             };
             let cold = lookup(1);

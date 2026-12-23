@@ -883,6 +883,7 @@ async fn start_profile_inner(
     } else {
         frontend::router(router)
     };
+    launch.prepare_ahead();
     axial_app::telemetry::install_panic_capture(&telemetry);
     telemetry.emit(TelemetryEvent::AppStarted {
         state_inspector: inspector_override,

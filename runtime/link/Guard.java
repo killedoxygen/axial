@@ -163,8 +163,16 @@ final class Guard {
         }
     }
 
-    synchronized void access(Path path, boolean widener) throws IOException {
-        try (InputStream in = Files.newInputStream(path)) {
+    /** Another transformer, by the classes that it wants. The class that an edit replaces is compared as it is by then. */
+    synchronized void transformer(java.util.function.Predicate<String> wants) {
+        for (Proof proof : proofs) for (String name : proof.types) if (proof.refusal == null && wants.test(name)) proof.refusal = "transformer:" + name;
+        for (Group group : owners.values()) for (String name : group.required.keySet())
+            if (!name.equals(group.owner) && wants.test(name)) group.reject("transformer:" + name);
+        releaseInputs();
+    }
+
+    synchronized void access(InputStream source, boolean widener) throws IOException {
+        try (InputStream in = source) {
             byte[] data = read(in, accessBudget + 1);
             if ((accessBudget -= data.length) < 0) throw new IOException();
             for (String line : new String(data, java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {

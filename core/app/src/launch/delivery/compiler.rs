@@ -2,6 +2,8 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+const MAX_REPORT: u64 = 64 << 10;
+
 #[path = "enrollment.rs"]
 pub(crate) mod enrollment;
 use axial_minecraft::VersionJson;
@@ -62,12 +64,6 @@ struct Receipt {
     revision: Option<String>,
 }
 
-fn emits(manifest: &Value, owner: &str) -> bool {
-    manifest["emitted"]
-        .as_object()
-        .is_some_and(|classes| classes.values().any(|entry| entry["owner"] == owner))
-}
-
 fn output(root: &Path, sha256: String, extension: &str) -> Input {
     Input {
         path: root.join("compiled").join(format!("{sha256}.{extension}")),
@@ -110,12 +106,7 @@ impl Build {
             return Err(refused());
         }
         let mut process = Command::new(java);
-        for key in [
-            "JAVA_TOOL_OPTIONS",
-            "_JAVA_OPTIONS",
-            "JDK_JAVA_OPTIONS",
-            "CLASSPATH",
-        ] {
+        for key in crate::launch::jvm::ENVIRONMENT {
             process.env_remove(key);
         }
         let mut child = process
@@ -124,10 +115,11 @@ impl Build {
             .args(["deliver", self.backend.key()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let mut input = child.stdin.take().expect("piped compiler input");
         let output = child.stdout.take().expect("piped compiler output");
+        let mut report = child.stderr.take().expect("piped compiler report");
         let limit = MAX_JAR + MAX_RECORD + 41;
         let deadline = Instant::now() + Duration::from_secs(90);
         std::thread::scope(|scope| {
@@ -141,6 +133,12 @@ impl Build {
                 }
                 Ok(frame)
             });
+            let reported = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut kept = Vec::new();
+                (&mut report).take(MAX_REPORT).read_to_end(&mut kept)?;
+                io::copy(&mut report, &mut io::sink())?;
+                Ok::<_, io::Error>(kept)
+            });
             while transfer.is_ok() && !cancelled() && Instant::now() < deadline {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => {
@@ -152,6 +150,10 @@ impl Build {
             }
             let _ = child.kill();
             child.wait()?;
+            if let Ok(Ok(Ok(report))) = reported.map(|thread| thread.join()) {
+                let reason = crate::launch::tool::reason(&String::from_utf8_lossy(&report));
+                tracing::debug!(backend = self.backend.key(), reason, "No delivery was made");
+            }
             Err(refused())
         })
     }
@@ -413,7 +415,7 @@ impl Build {
                 Ok::<_, io::Error>((pin, record, file))
             })
             .transpose()?;
-        let (pin, record_revision, artifact_revision, artifact, manifest, inputs) =
+        let (pin, record_revision, artifact_revision, artifact, inputs) =
             if let Some((pin, saved, record)) = saved {
                 let build = self.bind(&saved.inputs)?;
                 if build.signed.sha256 != saved.signed {
@@ -435,7 +437,7 @@ impl Build {
                 // Finish reuse with the same guarded opens as cold verification.
                 // Only a compiler run and publication need further input passes.
                 let (inputs, _) = build.verify_inputs(op, root, base, &saved.inputs)?;
-                (pin, record, revision, artifact, saved.manifest, inputs)
+                (pin, record, revision, artifact, inputs)
             } else {
                 let (inputs, proofs) = self.verify_inputs(op, root, base, &[])?;
                 let build = self.bind(&proofs)?;
@@ -456,13 +458,13 @@ impl Build {
                         signed: build.signed.sha256.clone(),
                         classpath_libraries: q.libraries.len(),
                         artifact: artifact.sha256.clone(),
-                        manifest: manifest.clone(),
+                        manifest,
                         inputs: proofs,
                         revision: witness(revision),
                     })?)
                 })?;
                 unchanged(op, &inputs)?;
-                (pin, record, revision, artifact, manifest, inputs)
+                (pin, record, revision, artifact, inputs)
             };
         let record = output(root, hex::encode(pin), "json");
         let classpath = q
@@ -472,14 +474,10 @@ impl Build {
             .map(|f| java_path_argument(&f.path).map_err(|_| refused()))
             .collect::<io::Result<_>>()?;
         Ok(Prepared {
-            platform: None,
             mods: None,
-            version: base.id.clone(),
             backend: self.backend,
-            java: q.java,
             classpath,
             inputs,
-            window_icon: emits(&manifest, "window_icon"),
             record,
             record_revision,
             artifact,

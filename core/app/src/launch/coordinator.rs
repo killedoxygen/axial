@@ -33,7 +33,9 @@ use ts_rs::TS;
 
 use super::session::SessionSnapshot;
 use super::{
+    delivery::{ModSet, enrollment::Offer},
     model::{LaunchAuthContext, LaunchOptions, LaunchPlanRequest},
+    newer::NewerJava,
     prepare::PreparedSession,
     session::{SessionError, SessionManager},
 };
@@ -64,18 +66,18 @@ use crate::{
 
 #[derive(Clone)]
 pub struct LaunchCoordinator {
-    instances: InstanceDirectories,
+    pub(super) instances: InstanceDirectories,
     accounts: Arc<AccountDirectory>,
-    settings: Arc<SettingsStore>,
-    installs: InstallQueue,
-    runtimes: RuntimeDiscovery,
+    pub(super) settings: Arc<SettingsStore>,
+    pub(super) installs: InstallQueue,
+    pub(super) runtimes: RuntimeDiscovery,
     compositions: CompositionService,
     auth: Arc<AuthService>,
     skins: Arc<crate::skins::ProfileMedia>,
     sessions: SessionManager,
-    tasks: TaskOwner,
-    intents: LaunchIntents,
-    compiler: Arc<tokio::sync::Semaphore>,
+    pub(super) tasks: TaskOwner,
+    pub(super) intents: LaunchIntents,
+    pub(super) ahead: Arc<super::ahead::Ahead>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
     #[cfg(test)]
     pub(crate) fresh_install_checks: Arc<std::sync::atomic::AtomicUsize>,
@@ -108,7 +110,7 @@ impl LaunchCoordinator {
             sessions,
             tasks,
             intents: LaunchIntents::new(4096),
-            compiler: Arc::new(tokio::sync::Semaphore::new(1)),
+            ahead: Arc::default(),
             telemetry: None,
             #[cfg(test)]
             fresh_install_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -290,7 +292,7 @@ impl LaunchCoordinator {
         }
     }
 
-    fn runtime_discovery(
+    pub(super) fn runtime_discovery(
         &self,
         settings: &EffectiveLaunchSettings,
         required: &axial_minecraft::JavaVersion,
@@ -524,52 +526,31 @@ impl LaunchCoordinator {
             let version = installed.version();
             let required = version.java_for(&instance.minecraft_version);
             let environment = super::plan::environment(options.resolution.is_some());
-            let offer = stages.time("runtime_selection", "Runtime selection", async {
-                let offer = if effective.auto_optimize
-                    && effective.java_path.is_empty()
-                    && options.extra_jvm_args.is_empty()
-                {
-                    let native = super::delivery::platform::installed(
-                        &self.runtimes,
-                        version,
-                        &instance.loader_key,
-                        &options,
-                        cancellation,
-                    )
-                    .await;
-                    super::delivery::enrollment::Offer::lookup(
-                        self.intents.storage.as_ref(),
-                        &instance,
-                        admitted.game_directory(),
-                        &installed,
-                        &library_dir,
-                        &environment,
-                        &library_operation,
-                        native,
-                    )
-                    .await
-                } else {
-                    None
+            let optimizes = optimizes(&effective, &options);
+            let java = async {
+                let mods = match optimizes {
+                    true => mods(&instance, admitted.game_directory()).await,
+                    false => None,
                 };
-                Ok::<_, LaunchError>(offer.unwrap_or_default())
-            });
-            let (composition, runtime, files, natives) = tokio::join!(
-                stages.time("composition", "Managed files", async {
-                    self.compositions
-                        .settled_for_launch(&admitted)
+                // The mods decide which Java runs them.
+                let newer = match optimizes {
+                    true => self
+                        .newer_java(&options, &instance, &installed, mods.as_ref(), cancellation)
                         .await
-                        .map_err(composition_error)
-                }),
-                stages.time("runtime", "Java runtime", async {
+                        .filter(NewerJava::runs),
+                    false => None,
+                };
+                let runtime = stages.time("runtime", "Java runtime", async {
                     // Provisioning holds the entire download pipeline across yields.
                     // Keep it off the nested launch and installation join frames.
                     let discovery = self.runtime_discovery(&effective, &required);
+                    let newer = newer.as_ref().map(|newer| newer.runtime.clone());
                     let runtime = stages
                         .time(
                             "java_discovery",
                             "Select and verify Java",
                             Box::pin(async {
-                                match adopt(early, &required) {
+                                match newer.or_else(|| adopt(early, &required)) {
                                     Some(_) if cancellation.is_cancelled() => {
                                         Err(JavaDiscoveryError::Cancelled)
                                     }
@@ -604,33 +585,25 @@ impl LaunchCoordinator {
                         LaunchError::PlanRejected
                     })?;
                     Ok::<_, LaunchError>((runtime, launcher_args))
-                }),
-                stages.time("game_files", "Game libraries and assets", async {
-                    let game_libraries = match game_libraries {
-                        Some(inputs) => Some(
-                            super::libraries::prepare(
-                                inputs,
+                });
+                let natives = async {
+                    let offer = stages
+                        .time("runtime_selection", "Runtime selection", async {
+                            if !optimizes {
+                                return Ok(Offer::default());
+                            }
+                            let offer = Offer::lookup(
+                                self.intents.storage.as_ref(),
+                                &instance,
+                                mods.clone(),
+                                &installed,
+                                &library_dir,
+                                &environment,
                                 &library_operation,
-                                library_retention.clone(),
-                                cancellation,
-                            )
-                            .await?,
-                        ),
-                        None => None,
-                    };
-                    let game_assets = super::assets::prepare(
-                        &installed,
-                        &library_operation,
-                        &library_dir,
-                        &game_dir,
-                        library_retention.clone(),
-                        cancellation,
-                    )
-                    .await?;
-                    Ok::<_, LaunchError>((game_libraries, game_assets))
-                }),
-                async {
-                    let offer = offer.await?;
+                            );
+                            Ok::<_, LaunchError>(offer.await.unwrap_or_default())
+                        })
+                        .await?;
                     let natives = stages
                         .time("natives", "Native libraries", async {
                             let natives = installed
@@ -657,12 +630,47 @@ impl LaunchCoordinator {
                         })
                         .await?;
                     Ok::<_, LaunchError>((natives, offer))
-                },
+                };
+                let (runtime, natives) = tokio::join!(runtime, natives);
+                let (runtime, (natives, offer)) = (runtime?, natives?);
+                Ok::<_, LaunchError>((runtime, natives, mods, newer, offer))
+            };
+            let (composition, files, java) = tokio::join!(
+                stages.time("composition", "Managed files", async {
+                    self.compositions
+                        .settled_for_launch(&admitted)
+                        .await
+                        .map_err(composition_error)
+                }),
+                stages.time("game_files", "Game libraries and assets", async {
+                    let game_libraries = match game_libraries {
+                        Some(inputs) => Some(
+                            super::libraries::prepare(
+                                inputs,
+                                &library_operation,
+                                library_retention.clone(),
+                                cancellation,
+                            )
+                            .await?,
+                        ),
+                        None => None,
+                    };
+                    let game_assets = super::assets::prepare(
+                        &installed,
+                        &library_operation,
+                        &library_dir,
+                        &game_dir,
+                        library_retention.clone(),
+                        cancellation,
+                    )
+                    .await?;
+                    Ok::<_, LaunchError>((game_libraries, game_assets))
+                }),
+                java,
             );
             let composition = composition?;
-            let runtime = runtime?;
+            let (runtime, natives, mods, newer, offer) = java?;
             let (game_libraries, game_assets) = files?;
-            let (natives, offer) = natives?;
             Ok::<_, LaunchError>((
                 composition,
                 installed,
@@ -671,18 +679,22 @@ impl LaunchCoordinator {
                 game_libraries,
                 game_assets,
                 natives,
+                mods,
+                newer,
                 offer,
             ))
         };
         let (account, installation) = tokio::join!(account, Box::pin(installation));
         let (
             composition,
-            mut installed,
+            installed,
             installed_versions,
             runtime,
             game_libraries,
             game_assets,
             prepared_natives,
+            mods,
+            newer,
             offer,
         ) = installation?;
         let (selection, auth, secrets, credential_expires_at) = account?;
@@ -691,27 +703,15 @@ impl LaunchCoordinator {
         options.defer_metadata_gc = instance.loader_key == "vanilla"
             && super::resources::has_startup_headroom(&host, work.activity().reserved_mib);
         let began = std::time::Instant::now();
+        let linkable = optimizes(&effective, &options) && runtime.managed.is_some();
         let fallback = if !effective.auto_optimize {
             "disabled"
-        } else if let Some(managed) = runtime.managed.as_ref() {
-            if let Some(ready) = &offer.ready
-                && ready.matches(
-                    true,
-                    &instance.loader_key,
-                    &instance.minecraft_version,
-                    runtime.probe.info().major,
-                )
-            {
+        } else if runtime.managed.is_some() {
+            if offer.ready.is_some() {
                 options.delivery = offer.ready;
                 "changed"
             } else {
-                offer.schedule(
-                    &self.tasks,
-                    &self.compiler,
-                    &mut installed,
-                    managed,
-                    &self.runtimes,
-                )
+                offer.missing()
             }
         } else {
             "custom_java"
@@ -722,7 +722,7 @@ impl LaunchCoordinator {
         }
         let disk = super::resources::sample_disk([library_dir.clone(), game_dir.clone()]);
         let plan = stages.time("plan", "Launch command", async {
-            super::plan::build_admitted(
+            let mut command = super::plan::build_admitted(
                 LaunchPlanRequest {
                     quick_play,
                     library_operation,
@@ -732,6 +732,7 @@ impl LaunchCoordinator {
                     auth,
                     runtime: runtime.probe,
                     managed_launch: runtime.managed,
+                    newer,
                     installed,
                     version_guard,
                     prepared_natives,
@@ -741,7 +742,18 @@ impl LaunchCoordinator {
                 &work,
                 cancellation,
             )
-            .await
+            .await?;
+            if let Some(storage) = self.intents.storage.as_ref().filter(|_| linkable) {
+                command.linked = super::linking::lookup(
+                    storage,
+                    &instance.id,
+                    &command,
+                    mods.as_ref(),
+                    admitted.game_directory(),
+                )
+                .await;
+            }
+            Ok::<_, LaunchError>(command)
         });
         let (command, disk_mb) = tokio::join!(plan, disk);
         let mut command = command?;
@@ -792,6 +804,27 @@ impl LaunchCoordinator {
         )?;
         prepared.record(super::reports::since("session", "Session checks", began));
         Ok(prepared)
+    }
+
+    pub(super) async fn newer_java(
+        &self,
+        options: &LaunchOptions,
+        instance: &crate::instances::model::Instance,
+        installed: &crate::install::artifacts::InstalledVersionReceipt,
+        mods: Option<&ModSet>,
+        cancellation: &CancellationToken,
+    ) -> Option<NewerJava> {
+        let storage = self.intents.storage.as_ref()?;
+        let find = NewerJava::find(
+            &self.runtimes,
+            storage,
+            installed,
+            instance,
+            options,
+            mods,
+            cancellation,
+        );
+        Box::pin(find).await
     }
 
     async fn prepare_auth(
@@ -855,6 +888,25 @@ impl LaunchCoordinator {
     }
 }
 
+/// Optional products cover the settings that Axial chooses itself.
+pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
+    effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
+}
+
+/// The mods that this launch loads, unless its game loads none.
+pub(super) async fn mods(
+    instance: &crate::instances::model::Instance,
+    game: &crate::files::ScopedDirectory,
+) -> Option<ModSet> {
+    if instance.loader_key == "vanilla" {
+        return None;
+    }
+    let game = game.clone();
+    tokio::task::spawn_blocking(move || ModSet::observe(&game).ok())
+        .await
+        .ok()?
+}
+
 /// A runtime found before the version was verified serves only the requirement that the version names.
 fn adopt<T>(
     found: Option<(axial_minecraft::JavaVersion, T)>,
@@ -888,7 +940,7 @@ fn capture_after_profile(
     Ok(current)
 }
 
-fn launch_options(
+pub(super) fn launch_options(
     effective: &EffectiveLaunchSettings,
     max_memory_mb: i32,
     min_memory_mb: i32,

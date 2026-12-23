@@ -9,6 +9,7 @@
 
 use super::{
     logs::{LogStream, MAX_OUTPUT_CHUNK_BYTES},
+    outcome::{FailureClass, SessionExitReason, SessionOutcome},
     prepare::PreparedSession,
     session::{STARTUP_OBSERVATION_TIMEOUT, SessionEntry, SessionPhase, SettledProcess, now_ms},
 };
@@ -105,6 +106,7 @@ pub(super) async fn run(
     // The exact proof, command and spawn run with no await between them; the
     // admission is released as soon as the process exists.
     let mut selected = "original";
+    let mut linked = false;
     let start = admission.run_inline(|workers| {
         if *stop.borrow() || cancellation.is_cancelled() {
             return Start::Stopped;
@@ -113,24 +115,24 @@ pub(super) async fn run(
             return Start::Refused(error);
         }
         let validated = prepared.validated_command();
-        let super::delivery::Execution {
-            backend,
-            program,
-            args,
-        } = super::delivery::select(validated.delivery.as_ref(), validated.args());
+        let super::delivery::Execution { backend, args } =
+            super::delivery::select(validated.delivery.as_ref(), validated.args());
+        let args = match &validated.linked {
+            Some(candidate) => {
+                let (applied, args) = candidate.apply(args);
+                linked = applied;
+                args
+            }
+            None => args,
+        };
         selected = backend;
-        tracing::info!(runtime = backend, "Selected launch runtime");
-        let mut command = Command::new(program.unwrap_or_else(|| validated.program()));
+        tracing::info!(runtime = backend, linked, "Selected launch runtime");
+        let mut command = Command::new(validated.program());
         command
             .args(args.iter())
             .envs(validated.env())
             .current_dir(validated.cwd());
-        for key in [
-            "JAVA_TOOL_OPTIONS",
-            "_JAVA_OPTIONS",
-            "JDK_JAVA_OPTIONS",
-            "CLASSPATH",
-        ] {
+        for key in super::jvm::ENVIRONMENT {
             command.env_remove(key);
         }
         Start::Spawned(OwnedProcess::spawn(command))
@@ -172,9 +174,9 @@ pub(super) async fn run(
             (process, output, true)
         }
     };
-    entry.runtime_selected(selected);
+    entry.runtime_selected(selected, linked);
     prepared.mark_running();
-    supervise(
+    let failed = supervise(
         process,
         output,
         spawn_failed,
@@ -186,6 +188,26 @@ pub(super) async fn run(
     )
     .await;
     sentinel.settled = true;
+    let newer = prepared.validated_command().newer.clone();
+    if failed && (linked || newer.is_some()) {
+        let refused = async {
+            if let Some(newer) = newer {
+                newer.refuse().await?;
+            }
+            tokio::task::spawn_blocking(move || {
+                let linked = prepared
+                    .validated_command()
+                    .linked
+                    .as_ref()
+                    .filter(|_| linked);
+                linked.map_or(Ok(()), |candidate| candidate.refuse())
+            })
+            .await?
+        };
+        if refused.await.is_err() {
+            tracing::warn!("A failed launch could not be recorded");
+        }
+    }
 }
 
 async fn refuse_input(
@@ -285,8 +307,19 @@ fn record(
 struct Ending {
     stop_requested: bool,
     startup_stalled: bool,
+    ran: Duration,
 }
 
+/// A crash this soon keeps the player out of the game each time.
+const STARTS: Duration = Duration::from_secs(300);
+
+/// Whether a game that did start would crash the same way after every Play.
+fn returns(outcome: &SessionOutcome, ran: Duration) -> bool {
+    outcome.reason == SessionExitReason::CrashedAfterBoot
+        && (ran < STARTS || outcome.failure_class == Some(FailureClass::ClasspathModuleConflict))
+}
+
+/// Returns whether the game failed on its own in a way that comes back.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn supervise(
     mut process: OwnedProcess,
@@ -297,7 +330,7 @@ pub(super) async fn supervise(
     mut stop: watch::Receiver<bool>,
     natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
     instance: Option<RegisteredInstance>,
-) {
+) -> bool {
     if spawn_failed {
         entry
             .telemetry
@@ -374,6 +407,7 @@ pub(super) async fn supervise(
             }
         }
     }
+    ending.ran = started.elapsed();
     settle(
         process,
         output,
@@ -384,7 +418,7 @@ pub(super) async fn supervise(
         startup_observed,
         ending,
     )
-    .await;
+    .await
 }
 
 async fn record_recency(instance: &Option<RegisteredInstance>, launched_at: &str) {
@@ -413,7 +447,7 @@ async fn settle(
     mut status: Option<ExitStatus>,
     mut startup_observed: bool,
     ending: Ending,
-) {
+) -> bool {
     let settling_since = tokio::time::Instant::now();
     let mut retry = SETTLE_RETRY_FIRST;
     let mut settlement_failed = false;
@@ -468,13 +502,14 @@ async fn settle(
             };
             match outcome {
                 Some(outcome) => {
+                    let failed = !startup_observed || returns(&outcome, ending.ran);
                     entry.lock().logs.clear_secrets();
                     entry.publish(|snapshot| {
                         snapshot.phase = SessionPhase::Exited;
                         snapshot.stop_allowed = false;
                         snapshot.outcome = Some(outcome);
                     });
-                    return;
+                    return failed && !spawn_failed && !ending.stop_requested;
                 }
                 None => {
                     settlement_failed = true;

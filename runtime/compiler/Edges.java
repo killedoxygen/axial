@@ -67,11 +67,6 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         }
     });
 
-    /** A window on macOS has no icon of its own. Libraries that report this as an error would end the game. */
-    static final Pass WINDOW_ICON = movable("window_icon", EACH,
-        p -> grouped(p.facts().calls("org/lwjgl/glfw/GLFW", "glfwSetWindowIcon", "(JLorg/lwjgl/glfw/GLFWImage$Buffer;)V")),
-        (site, e) -> site.points().forEach(point -> e.wrap(point, "Window", "icon")));
-
     /** An edit that depends on nothing but the instructions at its points and their operands. */
     static Pass movable(String id, Cardinality expects, Function<Program, List<Site>> matcher, BiConsumer<Site, Edit> rewriter) {
         return new Edges(id, expects, matcher, (site, e) -> {

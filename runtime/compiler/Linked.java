@@ -1,0 +1,258 @@
+package axial;
+
+import java.io.*;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.zip.*;
+import org.objectweb.asm.*;
+import org.objectweb.asm.commons.*;
+
+import static java.nio.file.StandardOpenOption.*;
+import static org.objectweb.asm.Opcodes.ASM9;
+
+/** Turns what a loader returned into the table that serves it, and into the inputs of a class image. */
+final class Linked {
+    private static final int MAGIC = 0x41584c54, HEADER = 24;
+
+    private final TreeMap<String, byte[]> classes = new TreeMap<>();
+    private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
+    private byte[] decisions, proofs, answers;
+
+    private Linked(Path record) throws IOException {
+        var generated = new HashMap<String, String>();
+        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(record), 1 << 20))) {
+            for (int length; (length = in.readUnsignedShort()) != 0;) {
+                String name = new String(in.readNBytes(length), StandardCharsets.ISO_8859_1).replace('.', '/');
+                int kind = in.readByte();
+                if ((kind & 1) != 0) plain.add(name);
+                if ((kind & 2) != 0) signed.add(name);
+                if ((kind & 4) != 0) generated.put(name, name + "$axial$linked");
+                byte[] bytes = in.readNBytes(in.readInt());
+                // Some archives keep a class under another name. No loader can define it.
+                if (new ClassReader(bytes).getClassName().equals(name) && classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
+            }
+            for (int i = in.readInt(); i > 0; i--) classes.remove(in.readUTF().replace('.', '/'));
+            decisions = in.readNBytes(in.readInt());
+            proofs = in.readUTF().getBytes(StandardCharsets.US_ASCII);
+            answers = in.readNBytes(in.readInt());
+            if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
+        }
+        if (!generated.isEmpty()) separate(generated);
+    }
+
+    /** A class that still meets Mixin during Play can bring generated classes with the same names and other contents. */
+    private void separate(Map<String, String> generated) {
+        var names = new SimpleRemapper(ASM9, generated);
+        for (String name : List.copyOf(classes.keySet())) {
+            var reader = new ClassReader(classes.get(name));
+            if (Collections.disjoint(named(reader), generated.keySet())) continue;
+            var writer = new ClassWriter(0);
+            reader.accept(new ClassRemapper(writer, names), 0);
+            classes.remove(name);
+            classes.put(generated.getOrDefault(name, name), writer.toByteArray());
+        }
+    }
+
+    static void table(Path record, Path output) throws IOException {
+        var linked = new Linked(record);
+        int java = Integer.getInteger("axial.java");
+        if (java > 8) {
+            var open = new TreeMap<>(linked.classes);
+            // The loader gives a generated class no signers, so it cannot join a signed package.
+            open.keySet().removeAll(linked.signed);
+            var lambdas = new Lambdas(new Inputs(java, open));
+            for (var entry : lambdas.classes.entrySet()) {
+                String name = entry.getKey();
+                int generated = name.indexOf("$axial$");
+                if (generated >= 0 && linked.plain.contains(name.substring(0, generated))) linked.plain.add(name);
+                linked.classes.put(name, entry.getValue());
+            }
+        }
+        linked.write(output);
+        System.out.println(linked.classes.size());
+    }
+
+    private void write(Path output) throws IOException {
+        int capacity = Integer.highestOneBit(classes.size() * 2) * 2;
+        var slots = ByteBuffer.allocate(capacity * 8);
+        long offset = HEADER + (long) capacity * 8;
+        for (var entry : classes.entrySet()) {
+            String name = entry.getKey().replace('/', '.');
+            int hash = name.hashCode(), slot = (hash ^ hash >>> 16) & capacity - 1;
+            while (slots.getInt(slot * 8) != 0) slot = slot + 1 & capacity - 1;
+            slots.putInt(slot * 8, (int) offset).putInt(slot * 8 + 4, hash);
+            offset += 7 + name.length() + entry.getValue().length;
+            if (offset > Integer.MAX_VALUE - (1 << 20)) throw new IOException("TABLE_LIMIT");
+        }
+        try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(output, CREATE_NEW), 1 << 20))) {
+            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length}) out.writeInt(value);
+            out.write(slots.array());
+            for (var entry : classes.entrySet()) {
+                out.writeShort(entry.getKey().length());
+                out.write(entry.getKey().replace('/', '.').getBytes(StandardCharsets.ISO_8859_1));
+                out.writeByte(plain.contains(entry.getKey()) ? 1 : 0);
+                out.writeInt(entry.getValue().length);
+                out.write(entry.getValue());
+            }
+            out.write(decisions);
+            out.write(proofs);
+            out.write(answers);
+        }
+    }
+
+    /** The classes of a table, by internal name. */
+    static Map<String, byte[]> read(Path table) throws IOException {
+        var found = new TreeMap<String, byte[]>();
+        try (var source = FileChannel.open(table, READ)) {
+            var data = source.map(FileChannel.MapMode.READ_ONLY, 0, source.size());
+            if (data.getInt(0) != MAGIC) throw new IOException("INVALID_TABLE");
+            data.position(HEADER + data.getInt(4) * 8);
+            while (data.position() < data.getInt(8)) {
+                byte[] name = new byte[data.getChar()];
+                data.get(name).get();
+                byte[] bytes = new byte[data.getInt()];
+                data.get(bytes);
+                found.put(new String(name, StandardCharsets.ISO_8859_1).replace('.', '/'), bytes);
+            }
+        }
+        return found;
+    }
+
+    /**
+     * What the platform needs to parse these classes ahead of time: their archive and their names, supertypes first.
+     * Names come from class files alone, so nothing has to run.
+     */
+    static void image(Path table, Path folder, String[] path) throws IOException {
+        var classes = Files.isRegularFile(table) ? read(table) : Map.<String, byte[]>of();
+        Path archive = folder.resolve("linked.jar"), list = folder.resolve("classes.lst");
+        try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive, CREATE_NEW), 1 << 20))) {
+            for (var entry : classes.entrySet()) Delivery.write(zip, entry.getKey() + ".class", entry.getValue(), true);
+        }
+        try (var out = new PrintWriter(Files.newBufferedWriter(list, CREATE_NEW));
+             var platform = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", System.getProperty("axial.home")))) {
+            var names = new Names(classes, archive, platform, out);
+            var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
+            names.path.addAll(used(path));
+            names.all();
+            directives.forEach(out::println);
+        }
+    }
+
+    private static final String GAME = "net/minecraft/client/main/Main";
+    private static final int LARGE = 5000;
+
+    /**
+     * The classes of a class path. A game uses few of the thousands in its largest library, and Java 17 writes no
+     * image at all for a list that gets too long. That library only adds what others reach.
+     */
+    static Set<String> used(String[] path) throws IOException {
+        var used = new TreeSet<String>();
+        var large = new HashMap<String, byte[]>();
+        var pending = new ArrayDeque<byte[]>();
+        for (String file : path) try (var zip = new ZipFile(file)) {
+            var own = Collections.list(zip.entries()).stream().filter(entry -> isClass(entry.getName())).toList();
+            boolean whole = own.size() < LARGE || zip.getEntry(GAME + ".class") != null;
+            for (var entry : own) {
+                byte[] bytes = zip.getInputStream(entry).readAllBytes();
+                String name = entry.getName().substring(0, entry.getName().length() - 6);
+                if (!whole) large.putIfAbsent(name, bytes);
+                else if (used.add(name)) pending.add(bytes);
+            }
+        }
+        if (large.isEmpty()) return used;
+        for (byte[] bytes; (bytes = pending.poll()) != null;) for (String name : named(new ClassReader(bytes)))
+            if (large.containsKey(name) && used.add(name)) pending.add(large.get(name));
+        return used;
+    }
+
+    static boolean isClass(String entry) { return entry.endsWith(".class") && !entry.startsWith("META-INF/") && !entry.endsWith("-info.class"); }
+
+    private static List<String> named(ClassReader reader) {
+        var names = new ArrayList<String>();
+        char[] buffer = new char[reader.getMaxStringLength()];
+        for (int i = 1; i < reader.getItemCount(); i++) {
+            int item = reader.getItem(i);
+            if (item > 0 && reader.readByte(item - 1) == 7) names.add(reader.readUTF8(item, buffer));
+        }
+        return names;
+    }
+
+    private static final class Names {
+        private final Map<String, byte[]> linked;
+        private final Path archive;
+        private final FileSystem platform;
+        private final PrintWriter out;
+        private final Map<String, Integer> ids = new HashMap<>();
+        private final Set<String> refused = new HashSet<>(), path = new TreeSet<>(), system = new TreeSet<>();
+
+        Names(Map<String, byte[]> linked, Path archive, FileSystem platform, PrintWriter out) throws IOException {
+            this.linked = linked;
+            this.archive = archive;
+            this.platform = platform;
+            this.out = out;
+            for (String module : List.of("java.base", "java.xml", "java.management", "jdk.management", "java.logging", "java.naming",
+                    "java.net.http", "jdk.zipfs", "jdk.crypto.ec", "jdk.unsupported", "java.desktop", "java.sql", "java.security.jgss", "java.security.sasl")) {
+                Path root = platform.getPath("/modules/" + module);
+                if (Files.isDirectory(root)) try (var files = Files.walk(root)) {
+                    for (var file : (Iterable<Path>) files::iterator) {
+                        String name = root.relativize(file).toString();
+                        if (name.endsWith(".class") && !name.endsWith("-info.class")) system.add(name.substring(0, name.length() - 6));
+                    }
+                }
+            }
+        }
+
+        /** The platform's own list, whose directives must follow every class. */
+        List<String> defaults(Path list) throws IOException {
+            var directives = new ArrayList<String>();
+            for (String line : Files.readAllLines(list)) {
+                if (line.startsWith("@")) directives.add(line);
+                else if (!line.isBlank() && !line.startsWith("#")) add(line.split(" ")[0]);
+            }
+            return directives;
+        }
+
+        void all() {
+            for (String name : path) if (!linked.containsKey(name)) add(name);
+            for (String name : linked.keySet()) add(name);
+            for (String name : system) if (name.startsWith("java/") || name.startsWith("sun/") || name.startsWith("com/sun/")
+                || name.startsWith("jdk/internal/") || name.startsWith("jdk/nio/")) add(name);
+        }
+
+        private boolean add(String name) {
+            if (ids.containsKey(name)) return true;
+            if (!refused.add(name)) return false;
+            byte[] bytes = linked.get(name);
+            String line = name + " id: ";
+            if (bytes != null) {
+                var reader = new ClassReader(bytes);
+                // The platform parses older classes only when they load.
+                if (reader.readUnsignedShort(6) < 50 || !add(reader.getSuperName())) return false;
+                for (String api : reader.getInterfaces()) if (!add(api)) return false;
+                line += ids.size() + " super: " + ids.get(reader.getSuperName());
+                if (reader.getInterfaces().length > 0) line += " interfaces:";
+                for (String api : reader.getInterfaces()) line += " " + ids.get(api);
+                line += " source: " + archive;
+            } else if (path.contains(name) || system.contains(name) || platform(name)) line += ids.size();
+            else return false;
+            refused.remove(name);
+            ids.put(name, ids.size());
+            out.println(line);
+            return true;
+        }
+
+        private boolean platform(String name) {
+            int split = name.lastIndexOf('/');
+            if (split < 0) return false;
+            try (var modules = Files.list(platform.getPath("/packages/" + name.substring(0, split).replace('/', '.')))) {
+                return modules.anyMatch(module -> Files.exists(platform.getPath("/modules/" + module.getFileName() + "/" + name + ".class")));
+            } catch (IOException absent) {
+                return false;
+            }
+        }
+    }
+}

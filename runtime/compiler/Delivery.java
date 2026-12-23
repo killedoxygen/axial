@@ -47,7 +47,7 @@ final class Delivery {
         out.flush();
     }
 
-    private static void write(ZipOutputStream zip, String name, byte[] bytes, boolean stored) throws IOException {
+    static void write(ZipOutputStream zip, String name, byte[] bytes, boolean stored) throws IOException {
         var entry = new ZipEntry(name);
         entry.setTimeLocal(LocalDateTime.of(2000, 1, 1, 0, 0));
         if (stored) {
@@ -150,13 +150,17 @@ final class Delivery {
     private static byte[] companion(String backend, Inputs inputs, Compiler.Result result,
                                     byte[] manifest) throws Exception {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
-        if (!knot && result.manifest().javaTarget() < 17) throw new IOException("JAVA_TARGET");
+        if (!knot && result.manifest().javaTarget() < 16) throw new IOException("JAVA_TARGET");
         var plans = result.manifest().capabilities().stream()
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
+        String service = "net/neoforged/neoforgespi/transformation/ClassProcessor", adapter = knot ? "Knot" : "Processor";
+        if (!knot && inputs.definition(service) == null) {
+            service = "cpw/mods/modlauncher/serviceapi/ILaunchPluginService";
+            adapter = "LaunchPlugin";
+        }
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", "Guard$Proof", "Guard$Input", "Conflicts",
-                "Members", "Members$1", knot ? "Knot" : "LaunchPlugin")) {
+        for (String type : List.of("Guard", "Guard$Group", "Guard$Proof", "Guard$Input", "Conflicts", "Members", "Members$1", adapter)) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());
@@ -254,9 +258,18 @@ final class Delivery {
             content.put("axial/boundary/Bindings.class", writer.toByteArray());
         } else {
             content.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nAutomatic-Module-Name: axial.runtime\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-            content.put("META-INF/services/cpw.mods.modlauncher.serviceapi.ILaunchPluginService",
-                        "axial.link.LaunchPlugin\n".getBytes(StandardCharsets.US_ASCII));
+            content.put("META-INF/services/" + service.replace('/', '.'), ("axial.link." + adapter + "\n").getBytes(StandardCharsets.US_ASCII));
         }
+        return zipped(content);
+    }
+
+    private static byte[] archive(Map<String, byte[]> classes) throws IOException {
+        var content = new TreeMap<String, byte[]>();
+        classes.forEach((name, bytes) -> content.put(name + ".class", bytes));
+        return zipped(content);
+    }
+
+    private static byte[] zipped(Map<String, byte[]> content) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes)) {
             for (var entry : content.entrySet()) write(zip, entry.getKey(), entry.getValue(), false);

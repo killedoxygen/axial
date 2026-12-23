@@ -66,7 +66,10 @@ pub(crate) fn build(
         .validate_read_projection(&request.library_dir)
         .map_err(|_| LaunchPlanError::LibraryChanged)?;
     let version = request.installed.version();
-    let java = version.java_for(&request.target_version_id);
+    let java = match &request.newer {
+        Some(_) => super::newer::version(),
+        None => version.java_for(&request.target_version_id),
+    };
     JavaRequirement::for_game(&java)
         .and_then(|requirement| {
             requirement.validate(request.runtime.info(), request.runtime.architecture())
@@ -176,6 +179,9 @@ pub(crate) fn build(
     {
         args.push("-Dfml.core.libraries.mirror=https://web.archive.org/web/20200830040255if_/http://files.minecraftforge.net/fmllibs/%s".into());
     }
+    if request.newer.is_some() && version.main_class != "net.minecraft.client.main.Main" {
+        args.extend(super::newer::opened());
+    }
     args.extend(settings.extra_jvm_args.iter().cloned());
     let delivery = settings
         .delivery
@@ -223,6 +229,7 @@ pub(crate) fn build(
     }
     let command = ValidatedLaunchCommand {
         delivery,
+        linked: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
@@ -236,6 +243,7 @@ pub(crate) fn build(
         game_libraries: None,
         runtime: request.runtime,
         managed_launch: request.managed_launch,
+        newer: request.newer,
     };
     command.revalidate(workers)?;
     Ok(command)

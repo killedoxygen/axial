@@ -201,6 +201,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         auth: super::super::model::LaunchAuthContext::offline("Player"),
         runtime,
         managed_launch: None,
+        newer: None,
         settings: LaunchOptions {
             min_memory_mb: Some(256),
             max_memory_mb: Some(512),

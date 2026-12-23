@@ -2,6 +2,7 @@ package axial;
 
 import java.security.*;
 import java.util.*;
+import java.util.function.Function;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.tree.analysis.AnalyzerException;
@@ -27,17 +28,31 @@ final class Lambdas {
     final List<String> order = new ArrayList<>();
     private final Program program;
     private final Map<String, Map<String, Integer>> members = new HashMap<>();
+    private final Map<String, String> hosts = new HashMap<>();
     private int calls, generated, size;
 
     Lambdas(Inputs inputs, Map<String, byte[]> edited) {
         program = new Program(inputs);
         if (!edited.containsKey(Startup.MAIN)) return;
+        write(ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY), name -> edited.getOrDefault(name, inputs.definition(name).bytes()), LIMIT);
+    }
+
+    /** Every lambda of a linked game. The final definitions already include every edit. */
+    Lambdas(Inputs linked) {
+        program = new Program(linked);
+        write(linked.types(), name -> linked.definition(name).bytes(), Integer.MAX_VALUE);
+    }
+
+    private void write(Collection<String> names, Function<String, byte[]> source, int limit) {
         var nests = new TreeMap<String, List<String>>();
-        for (String name : ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY)) {
+        for (String name : names) {
             order.add(name);
-            if (!program.game(name) || size > LIMIT) continue;
+            if (!program.game(name) || size > limit) continue;
+            byte[] bytes = source.apply(name);
+            if (!uses(bytes)) continue;
             var type = new ClassNode();
-            new ClassReader(edited.getOrDefault(name, inputs.definition(name).bytes())).accept(type, 0);
+            new ClassReader(bytes).accept(type, 0);
+            if (type.nestHostClass != null && !program.game(type.nestHostClass)) continue;
             var groups = groups(type);
             for (var group : groups) {
                 classes.put(group.type.name, group.bytes);
@@ -50,12 +65,22 @@ final class Lambdas {
             classes.put(name, writer.toByteArray());
         }
         nests.forEach((host, added) -> {
-            var reader = new ClassReader(classes.getOrDefault(host, edited.getOrDefault(host, inputs.definition(host).bytes())));
+            var reader = new ClassReader(classes.getOrDefault(host, source.apply(host)));
             var writer = new ClassWriter(reader, 0);
             reader.accept(writer, 0);
             added.forEach(writer::visitNestMember);
             classes.put(host, writer.toByteArray());
         });
+    }
+
+    private static boolean uses(byte[] bytes) {
+        var reader = new ClassReader(bytes);
+        var buffer = new char[reader.getMaxStringLength()];
+        for (int i = 1; i < reader.getItemCount(); i++) {
+            int offset = reader.getItem(i);
+            if (offset != 0 && reader.readByte(offset - 1) == 7 && FACTORY.equals(reader.readUTF8(offset, buffer))) return true;
+        }
+        return false;
     }
 
     Summary summary() {
@@ -150,8 +175,13 @@ final class Lambdas {
 
     private boolean nestmate(String type, String host) {
         if (!program.game(type)) return false;
-        String own = program.code(type).nestHostClass;
-        return host.equals(own != null ? own : type);
+        return host.equals(hosts.computeIfAbsent(type, name -> {
+            var own = new String[]{name};
+            new ClassReader(program.bytes(name)).accept(new ClassVisitor(ASM9) {
+                @Override public void visitNestHost(String declared) { own[0] = declared; }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            return own[0];
+        }));
     }
 
     private static boolean beside(String a, String b) {

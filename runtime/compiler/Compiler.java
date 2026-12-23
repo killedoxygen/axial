@@ -144,6 +144,33 @@ public final class Compiler {
             Delivery.send(args[1], spec, inputs, result);
             return;
         }
+        if (args.length == 3 && args[0].equals("loader")) {
+            byte[] source = Files.readAllBytes(Path.of(args[1]));
+            if (!Inputs.digest(source).equals(args[2])) throw new IOException("DIGEST_MISMATCH");
+            byte[] jar = Loaders.patch(source);
+            var out = new DataOutputStream(System.out);
+            out.writeInt(jar.length);
+            out.write(HexFormat.of().parseHex(Inputs.digest(jar)));
+            out.write(jar);
+            out.flush();
+            return;
+        }
+        if (args.length == 3 && args[0].equals("watch")) {
+            Watch.write(Path.of(args[1]), Path.of(args[2]));
+            return;
+        }
+        if (args.length == 4 && args[0].equals("newer")) {
+            Newer.check(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
+            return;
+        }
+        if (args.length >= 3 && args[0].equals("table")) {
+            Linked.table(Path.of(args[1]), Path.of(args[2]));
+            return;
+        }
+        if (args.length >= 4 && args[0].equals("image")) {
+            Linked.image(Path.of(args[1]), Path.of(args[2]), args[3].split(File.pathSeparator));
+            return;
+        }
         if (args.length < 2 || !Set.of("inspect", "compile", "verify").contains(args[0]))
             throw new IllegalArgumentException("USAGE");
         boolean inspect = args[0].equals("inspect"), verify = args[0].equals("verify");
