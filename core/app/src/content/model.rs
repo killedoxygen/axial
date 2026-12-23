@@ -301,11 +301,12 @@ pub struct CanonicalContent {
 }
 
 /// Provider-authored identity used by trusted workflows that only need a
-/// project's stable type and display name.
+/// project's stable type and how it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMetadata {
     pub kind: ContentKind,
     pub title: String,
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

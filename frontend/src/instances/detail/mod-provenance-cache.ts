@@ -13,6 +13,8 @@ export interface ModProvenance {
   /** Available updates for every managed kind, by canonical id. */
   updates: Map<string, AvailableUpdate>;
   updateError?: string;
+  /** The provider's picture of each managed project, by canonical id; null where it has none. */
+  art: Map<string, string | null>;
 }
 
 // A signal, so the instance header's pack chips follow whichever pane last read provenance.

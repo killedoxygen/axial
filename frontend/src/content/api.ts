@@ -6,6 +6,7 @@ import type { CompatibilityResponse } from '../generated/CompatibilityResponse';
 import type { ContentDetail } from '../generated/ContentDetail';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
+import type { ArtResponse } from '../generated/ArtResponse';
 import type { UpdatesResponse } from '../generated/UpdatesResponse';
 import type { InstalledContent } from '../generated/InstalledContent';
 import type { InstanceSetupPlanResponse } from '../generated/InstanceSetupPlanResponse';
@@ -152,6 +153,10 @@ export function installModpack(
 
 export function listInstanceContent(instanceId: string): Promise<InstalledContent> {
   return request('GET', `/instances/${encodeURIComponent(instanceId)}/content`);
+}
+
+export function getInstanceContentArt(instanceId: string): Promise<ArtResponse> {
+  return request('GET', `/instances/${encodeURIComponent(instanceId)}/content/art`);
 }
 
 export function checkContentUpdates(instanceId: string): Promise<UpdatesResponse> {

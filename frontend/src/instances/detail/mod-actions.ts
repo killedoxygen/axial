@@ -1,5 +1,6 @@
 import {
   checkContentUpdates,
+  getInstanceContentArt,
   installContent,
   listInstanceContent,
   requiredRefusal,
@@ -29,55 +30,52 @@ const CONTENT_INSTALL_BATCH_LIMIT = 40;
 
 export { cachedModProvenance, type ModProvenance } from './mod-provenance-cache';
 
-/** Provenance and update state for an instance's mods, keyed by filename and
- * canonical id. Names land as soon as the listing does; the update check is
- * best-effort and streams in as a second snapshot so it never delays them.
- * Snapshots are cached per instance so revisiting the tab paints instantly;
- * the updates last found stay until the next check answers. */
+/** Provenance, pictures and update state for an instance's content, keyed by filename and
+ * canonical id. Names land as soon as the listing does; pictures and updates are best-effort
+ * and stream in as later snapshots so they never delay it. Snapshots are cached per instance so
+ * revisiting the tab paints instantly; what was last found stays until the next check answers. */
 export async function fetchModProvenance(
   instanceId: string,
   onData: (provenance: ModProvenance) => void,
 ): Promise<void> {
   const generation = beginModProvenanceRefresh(instanceId);
-  const cached = cachedModProvenance(instanceId);
-  if (cached) {
-    const refreshing: ModProvenance = { ...cached, updateError: undefined };
-    cacheModProvenance(instanceId, refreshing);
-    onData(refreshing);
-  }
-  const content = await listInstanceContent(instanceId);
-  if (!isCurrentModProvenanceRefresh(instanceId, generation)) return;
-  const entries = new Map(
-    content.entries.filter((entry) => entry.kind === 'mod').map((entry) => [entry.filename, entry]),
-  );
-  const listed: ModProvenance = {
-    entries,
-    managed: content.entries,
-    packs: content.packs ?? [],
-    updates: cached?.updates ?? new Map(),
+  const publish = (provenance: ModProvenance | null): void => {
+    if (!provenance || !isCurrentModProvenanceRefresh(instanceId, generation)) return;
+    cacheModProvenance(instanceId, provenance);
+    onData(provenance);
   };
-  cacheModProvenance(instanceId, listed);
-  onData(listed);
-  try {
-    const res = await checkContentUpdates(instanceId);
-    if (!isCurrentModProvenanceRefresh(instanceId, generation)) return;
-    const updates = new Map<string, AvailableUpdate>();
-    for (const update of res.updates) {
-      updates.set(update.canonical_id, update);
+  const change = (part: Partial<ModProvenance>): void => {
+    const last = cachedModProvenance(instanceId);
+    publish(last && { ...last, ...part });
+  };
+  change({ updateError: undefined });
+  const content = await listInstanceContent(instanceId);
+  const managed = content.entries;
+  const known = cachedModProvenance(instanceId);
+  const art = known?.art ?? new Map<string, string | null>();
+  publish({
+    entries: new Map(managed.filter((entry) => entry.kind === 'mod').map((entry) => [entry.filename, entry])),
+    managed,
+    packs: content.packs ?? [],
+    updates: known?.updates ?? new Map(),
+    art,
+  });
+
+  const findArt = async (): Promise<void> => {
+    if (managed.every((entry) => art.has(entry.canonical_id))) return;
+    const found = new Map((await getInstanceContentArt(instanceId)).art.map((item) => [item.canonical_id, item.url]));
+    change({ art: new Map(managed.map(({ canonical_id: id }) => [id, found.get(id) ?? null])) });
+  };
+  const findUpdates = async (): Promise<void> => {
+    try {
+      const { updates } = await checkContentUpdates(instanceId);
+      change({ updates: new Map(updates.map((update) => [update.canonical_id, update])) });
+    } catch (err) {
+      change({ updates: new Map(), updateError: `Could not check mod updates: ${errMessage(err)}` });
     }
-    const checked: ModProvenance = { ...listed, updates };
-    cacheModProvenance(instanceId, checked);
-    onData(checked);
-  } catch (err) {
-    if (!isCurrentModProvenanceRefresh(instanceId, generation)) return;
-    const failed: ModProvenance = {
-      ...listed,
-      updates: new Map(),
-      updateError: `Could not check mod updates: ${errMessage(err)}`,
-    };
-    cacheModProvenance(instanceId, failed);
-    onData(failed);
-  }
+  };
+  // Without an answer about pictures, rows keep the glyph of their kind.
+  await Promise.all([findArt().catch(() => undefined), findUpdates()]);
 }
 
 /** The update for a managed file, unless it was found for a version the file has since left. */
@@ -87,6 +85,15 @@ export function updateFor(
 ): AvailableUpdate | undefined {
   const update = entry && provenance?.updates.get(entry.canonical_id);
   return update && update.current_version_id === entry.version_id ? update : undefined;
+}
+
+/** Where a row's picture comes from: the file itself, or else the page of the project it belongs to. */
+export function artFor(
+  provenance: ModProvenance | null,
+  entry: InstalledEntry | undefined,
+  own: string | undefined,
+): string | undefined {
+  return own ?? (entry && provenance?.art.get(entry.canonical_id)) ?? undefined;
 }
 
 /** "Update to 0.7.3", in the words a row uses for that version. */

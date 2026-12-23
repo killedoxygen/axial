@@ -11,7 +11,8 @@ use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2/";
-const MAX_BULK_IDS: usize = 100;
+/// Projects, versions or hashes one provider request may name.
+pub(super) const MAX_BULK_IDS: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentError {
@@ -264,6 +265,7 @@ impl ContentService {
                     ProjectMetadata {
                         kind,
                         title: project.title,
+                        icon_url: project.icon_url.filter(|url| !url.is_empty()),
                     },
                 );
             }

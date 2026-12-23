@@ -10,8 +10,8 @@ use axial_app::{
         packs::ModpackFilesPlan,
         provenance::RequiredRefusal,
         view::{
-            CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem, TargetRef,
-            UpdatesResponse,
+            ArtResponse, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem,
+            TargetRef, UpdatesResponse,
         },
     },
     install::model::{InstallQueueRequest, InstallQueueStateResponse},
@@ -112,7 +112,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         ModImportResponse, ResourceCommand,
         // Content
         Page<SearchItem>, ContentDetail, ResolutionPlan, TargetRef, CompatibilityResponse,
-        InstalledContent, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
+        InstalledContent, ArtResponse, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
         // Installation
         InstallQueueStateResponse, InstallQueueRequest,
         // Launch

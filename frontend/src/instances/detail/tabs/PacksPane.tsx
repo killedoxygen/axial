@@ -10,7 +10,7 @@ import { openInstanceFolder } from '../instance-actions';
 import { EntryPane, compareEntries, fileDisplayName, type EntryView } from '../components/entries';
 import { packMembership } from '../components/pack-origin';
 import { resourceMutationState } from '../bulk-actions';
-import { applyModUpdates, updateFor } from '../mod-actions';
+import { applyModUpdates, artFor, updateFor } from '../mod-actions';
 import { PACK_NOUN, packMenuItems, removePacks, type PackRow } from '../pack-actions';
 import { updateLabel } from '../version-label';
 
@@ -54,10 +54,13 @@ export function PacksPane({ inst, folder }: { inst: EnrichedInstance; folder: Pa
         title: entry?.title ?? fileDisplayName(pack.name),
         fileName: pack.name,
         byline: pack.metadata.description,
-        artUrl:
+        artUrl: artFor(
+          provenance,
+          entry,
           folder === 'resourcepacks' && pack.metadata.icon
             ? fileArtUrl(inst.id, folder, pack.name, pack.modified_at)
             : undefined,
+        ),
         icon: folder === 'resourcepacks' ? 'image' : 'palette',
         pack: membership.get(`${folder}/${base}`),
         disabled: !pack.enabled,

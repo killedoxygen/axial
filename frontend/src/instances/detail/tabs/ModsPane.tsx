@@ -11,6 +11,7 @@ import type { InstanceModInfo } from '../../../generated/InstanceModInfo';
 import {
   modBaseName,
   applyModUpdates,
+  artFor,
   bulkModUpdates,
   deleteMods,
   modMenuItems,
@@ -89,7 +90,11 @@ export function ModsPane({
         fileName: mod.name,
         byline: details?.authors.join(', ') || undefined,
         num,
-        artUrl: details?.icon ? fileArtUrl(inst.id, 'mods', mod.name, mod.modified_at) : undefined,
+        artUrl: artFor(
+          provenance,
+          entry,
+          details?.icon ? fileArtUrl(inst.id, 'mods', mod.name, mod.modified_at) : undefined,
+        ),
         icon: 'puzzle',
         pack: membership.get(`mods/${base}`),
         disabled: !mod.enabled,

@@ -33,6 +33,7 @@ import type { ContentDetail } from '../generated/ContentDetail';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ContentPage } from '../content/api';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
+import type { ArtResponse } from '../generated/ArtResponse';
 import type { UpdatesResponse } from '../generated/UpdatesResponse';
 import type { InstalledEntry } from '../generated/InstalledEntry';
 import type { InstalledPack } from '../generated/InstalledPack';
@@ -997,6 +998,15 @@ function mockModpackFiles(_instanceId: string, canonicalId: string): ModpackFile
   };
 }
 
+function mockContentArt(instanceId: string): ArtResponse {
+  return {
+    art: (mockInstanceContent[instanceId] ?? []).flatMap(({ canonical_id }) => {
+      const url = mockArtUrl(MOCK_ART[canonical_id]?.[0]);
+      return url ? [{ canonical_id, url }] : [];
+    }),
+  };
+}
+
 function mockContentUpdates(instanceId: string): UpdatesResponse {
   const installed = mockInstanceContent[instanceId] ?? [];
   const updates = installed.flatMap((entry) => {
@@ -1326,6 +1336,7 @@ const handlers: Record<string, Handler> = {
   'POST /instances/{id}/mods/import': (body, path, request) =>
     mockImportMod(instanceIdFromSubPath(path), request?.searchParams.get('name') ?? '', body),
   'GET /instances/{id}/content': (_body, path) => mockInstanceContentList(instanceIdFromContentPath(path)),
+  'GET /instances/{id}/content/art': (_body, path) => mockContentArt(instanceIdFromSubPath(path)),
   'GET /instances/{id}/content/updates': (_body, path) => mockContentUpdates(instanceIdFromSubPath(path)),
   'GET /instances/{id}/resources': (_body, path) => mockInstanceResources(instanceIdFromSubPath(path)),
   'GET /instances/{id}/mods/metadata': (_body, path) => mockModMetadataList(instanceIdFromSubPath(path)),
@@ -1545,6 +1556,7 @@ function handlerKey(method: string, path: string): string {
   if (/^\/accounts\/[^/]+\/select$/.test(path)) return `${method} /accounts/{id}/select`;
   if (/^\/instances\/[^/]+\/content$/.test(path)) return `${method} /instances/{id}/content`;
   if (/^\/instances\/[^/]+\/content\/uninstall$/.test(path)) return `${method} /instances/{id}/content/uninstall`;
+  if (/^\/instances\/[^/]+\/content\/art$/.test(path)) return `${method} /instances/{id}/content/art`;
   if (/^\/instances\/[^/]+\/content\/updates$/.test(path)) return `${method} /instances/{id}/content/updates`;
   if (/^\/instances\/[^/]+\/resources$/.test(path)) return `${method} /instances/{id}/resources`;
   if (/^\/instances\/[^/]+\/mods\/metadata$/.test(path)) return `${method} /instances/{id}/mods/metadata`;

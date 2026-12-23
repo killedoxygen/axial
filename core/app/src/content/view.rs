@@ -1,7 +1,7 @@
 //! Retained content preview shapes shared by discovery and instance setup.
 
 use super::{
-    catalog::{ContentResult, ContentService},
+    catalog::{ContentResult, ContentService, MAX_BULK_IDS},
     install::ContentMutations,
     model::{
         CanonicalContent, CanonicalId, ContentDependency, ContentKind, ContentQuery, Page,
@@ -354,6 +354,44 @@ pub fn installed(manifest: &ContentManifest, live: &LiveManagedContent) -> Insta
         })
         .collect();
     InstalledContent { entries, packs }
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct ProjectArt {
+    pub canonical_id: CanonicalId,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct ArtResponse {
+    pub art: Vec<ProjectArt>,
+}
+
+/// The pictures installed projects have at their provider. Many files carry none of their own.
+pub async fn installed_art(
+    service: &ContentService,
+    manifest: &ContentManifest,
+    live: &LiveManagedContent,
+) -> ContentResult<ArtResponse> {
+    let ids = manifest
+        .entries()
+        .iter()
+        .filter(|entry| live.contains(entry))
+        .map(|entry| entry.canonical_id().clone())
+        .collect::<Vec<_>>();
+    let mut art = Vec::new();
+    for ids in ids.chunks(MAX_BULK_IDS) {
+        art.extend(service.metadata(ids).await?.into_iter().filter_map(
+            |(canonical_id, project)| {
+                Some(ProjectArt {
+                    canonical_id,
+                    url: project.icon_url?,
+                })
+            },
+        ));
+    }
+    art.sort_by(|left, right| left.canonical_id.as_str().cmp(right.canonical_id.as_str()));
+    Ok(ArtResponse { art })
 }
 
 #[derive(Clone, Debug, Serialize, TS)]

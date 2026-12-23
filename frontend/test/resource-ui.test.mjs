@@ -20,6 +20,7 @@ import { enrichedInstance } from './wire';
  * @property {typeof import('../src/ui/Dialog').prompt} prompt
  * @property {() => Promise<unknown>} list
  * @property {() => Promise<unknown>} updates
+ * @property {() => Promise<unknown>} art
  * @property {(...args: Parameters<typeof import('../src/content/api').installContent>) => Promise<unknown>} install
  * @property {(...args: Parameters<typeof import('../src/content/api').uninstallContents>) => Promise<unknown>} uninstall
  * @property {typeof import('../src/launch/controller').quickPlay} launch
@@ -37,7 +38,7 @@ const boundaries = {
   'platform/transport': `export const request = (...args) => io.api(...args); export const send = (...args) => io.api(...args); export const apiResourceUrl = path => 'https://local.invalid/api/v1' + path; export const isApiError = error => error instanceof Error && error.name === 'ApiError';`,
   'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'err']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
   'ui/Dialog': `export const prompt = (...args) => io.prompt(...args); export const showChoice = (...args) => io.choice(...args); export const showConfirm = (...args) => io.confirm(...args);`,
-  'content/api': `export const listInstanceContent = (...args) => io.list(...args); export const checkContentUpdates = (...args) => io.updates(...args); export const installContent = (...args) => io.install(...args); export const uninstallContents = (...args) => io.uninstall(...args); export const requiredRefusal = error => error && error.status === 409 && error.payload && 'required_by' in error.payload ? error.payload : null;`,
+  'content/api': `export const listInstanceContent = (...args) => io.list(...args); export const getInstanceContentArt = (...args) => io.art(...args); export const checkContentUpdates = (...args) => io.updates(...args); export const installContent = (...args) => io.install(...args); export const uninstallContents = (...args) => io.uninstall(...args); export const requiredRefusal = error => error && error.status === 409 && error.payload && 'required_by' in error.payload ? error.payload : null;`,
   'install/queue': `export const applyInstallQueueResponse = (...args) => io.queue(...args);`,
   'app/route': `export const route = {value:{name:'home'}}; export const navigate = (...args) => io.navigation.push(args);`,
   'instances/detail/instance-actions': `export const openInstanceFolder = (...args) => io.folders.push(args);`,
@@ -101,6 +102,7 @@ function setup(overrides = {}) {
     prompt: async () => null,
     list: async () => ({ entries: [] }),
     updates: async () => ({ updates: [] }),
+    art: async () => ({ art: [] }),
     install: async () => ({ accepted: true }),
     uninstall: async () => ({ accepted: true }),
     launch: async () => undefined,
@@ -558,6 +560,31 @@ test('failed update check retains listed mod details and an explicit failure', a
   assert.equal(latest.updates.size, 0);
   assert.ok(latest.updateError);
   assert.match(latest.updateError, /Could not check mod updates: Offline/);
+});
+
+test('a project is asked for its picture once, and an unanswered request is asked again', async () => {
+  const pages = ['modrinth:a', 'modrinth:b'];
+  let asked = 0;
+  const { actions } = setup({
+    list: async () => ({
+      entries: pages.map((id) => ({ kind: 'mod', filename: `${id.slice(-1)}.jar`, canonical_id: id })),
+    }),
+    art: async () => {
+      if (++asked === 1) throw new Error('Offline');
+      return { art: [{ canonical_id: 'modrinth:a', url: 'https://cdn.example/a.png' }] };
+    },
+  });
+  const pictures = () => {
+    const provenance = actions.cachedModProvenance(instance.id);
+    assert.ok(provenance);
+    return ['a.jar', 'b.jar'].map((file) => actions.artFor(provenance, provenance.entries.get(file), undefined));
+  };
+  await actions.fetchModProvenance(instance.id, () => {});
+  assert.deepEqual(pictures(), [undefined, undefined]);
+  await actions.fetchModProvenance(instance.id, () => {});
+  await actions.fetchModProvenance(instance.id, () => {});
+  assert.deepEqual(pictures(), ['https://cdn.example/a.png', undefined]);
+  assert.equal(asked, 2);
 });
 
 test('late provenance update failure cannot replace newer instance details', async () => {

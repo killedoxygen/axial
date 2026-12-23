@@ -3437,6 +3437,7 @@ mod tests {
             ProjectMetadata {
                 kind: ContentKind::Mod,
                 title: "Project".to_string(),
+                icon_url: None,
             },
         )]);
         let forged = selection("modrinth:project", ContentKind::ResourcePack);

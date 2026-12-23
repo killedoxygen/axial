@@ -10,8 +10,8 @@ use axial_app::{
         packs::{ModpackFilesPlan, PackError, PackVersion},
         resolve::{self, ResolutionSelection},
         view::{
-            self, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem, TargetRef,
-            UpdatesResponse,
+            self, ArtResponse, CompatibilityResponse, InstalledContent, ResolutionPlan, SearchItem,
+            TargetRef, UpdatesResponse,
         },
     },
     install::{model::InstallQueueStateResponse, queue::InstallQueue},
@@ -48,6 +48,7 @@ pub fn router(state: Arc<ContentRoutes>) -> Router {
         .route("/api/v1/content/modpack/files", get(modpack_files))
         .route("/api/v1/content/modpack/install", post(modpack_install))
         .route("/api/v1/instances/{id}/content", get(installed))
+        .route("/api/v1/instances/{id}/content/art", get(art))
         .route("/api/v1/instances/{id}/content/updates", get(updates))
         .route("/api/v1/instances/{id}/content/uninstall", post(uninstall))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -362,6 +363,14 @@ async fn installed(State(state): Content, Path(raw): Path<String>) -> ApiResult<
     Ok(Json(view::installed(&manifest, &live)))
 }
 
+async fn art(State(state): Content, Path(raw): Path<String>) -> ApiResult<ArtResponse> {
+    let (_, manifest, live) = state.mutations.instance_context(&id(&raw)?)?;
+    view::installed_art(&state.service, &manifest, &live)
+        .await
+        .map(Json)
+        .map_err(|_| unavailable())
+}
+
 async fn updates(State(state): Content, Path(raw): Path<String>) -> ApiResult<UpdatesResponse> {
     let (target, manifest, live) = state.mutations.instance_context(&id(&raw)?)?;
     let updates = resolve::available_updates(&state.service, &target, &manifest, &live)
@@ -456,6 +465,17 @@ mod tests {
                             .into_response(),
                             "/v2/project/owned/version" | "/v2/versions" => {
                                 Json(json!([])).into_response()
+                            }
+                            "/v2/projects"
+                                if uri.query().is_some_and(|query| query.contains("owned")) =>
+                            {
+                                Json(json!([
+                                    {"id":"owned", "title":"Owned", "project_type":"resourcepack",
+                                        "icon_url":"https://cdn.modrinth.com/owned.webp"},
+                                    {"id":"plain", "title":"Plain", "project_type":"resourcepack",
+                                        "icon_url":""}
+                                ]))
+                                .into_response()
                             }
                             "/v2/project/updateable/version" => {
                                 Json(release("updateable", "updateable-v2.zip", json!([])))
@@ -768,6 +788,23 @@ mod tests {
         );
         assert!(!fixture.game.join("mods/missing.jar").exists());
         drop(launch);
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn installed_projects_are_shown_with_the_picture_of_their_provider_page() {
+        let fixture = Fixture::new().await;
+        fixture.write_managed_resource_packs(&["owned", "plain"]);
+        assert_eq!(
+            fixture
+                .get(&format!("/api/v1/instances/{}/content/art", fixture.id))
+                .await,
+            (
+                StatusCode::OK,
+                json!({"art":[{"canonical_id":"modrinth:owned",
+                    "url":"https://cdn.modrinth.com/owned.webp"}]})
+            )
+        );
         fixture.close().await;
     }
 
