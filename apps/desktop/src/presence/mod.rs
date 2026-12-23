@@ -119,7 +119,7 @@ fn project(
     sessions: &SessionManager,
 ) -> Snapshot {
     let active = sessions
-        .sessions()
+        .snapshots()
         .into_iter()
         .filter(|session| session.phase == SessionPhase::Starting || session.process_alive)
         .map(|session| {

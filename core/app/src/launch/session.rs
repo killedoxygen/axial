@@ -907,10 +907,6 @@ impl SessionManager {
             .collect()
     }
 
-    pub fn sessions(&self) -> Vec<SessionSnapshot> {
-        self.snapshots()
-    }
-
     pub(super) fn resource_use(&self) -> (usize, u64) {
         let registry = self.registry();
         registry

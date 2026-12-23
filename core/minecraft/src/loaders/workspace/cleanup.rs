@@ -57,34 +57,24 @@ impl ProcessorWorkspaceOwner {
                     "processor temporary root identity changed".to_string(),
                 )
             })?;
+        let limits = ManagedTreeLimits::processor_stage();
         let usage = self
             .workspace
             .stage
-            .validate_tree_usage_no_links(ManagedTreeLimits::processor_stage())
+            .validate_tree_usage_no_links(limits)
             .map_err(|error| {
                 trace_runtime_workspace_error("stage_usage", &error);
                 crate::runtime::JavaRuntimeLookupError::Install(
                     "processor temporary root exceeds its admitted bound".to_string(),
                 )
             })?;
-        let remaining_entries = 4096_usize
-            .checked_sub(usage.entries().saturating_add(1))
-            .ok_or_else(|| {
-                tracing::warn!(
-                    stage = "entry_budget",
-                    "Processor runtime workspace validation failed"
-                );
-                crate::runtime::JavaRuntimeLookupError::Install(
-                    "processor temporary root exceeds its entry bound".to_string(),
-                )
-            })?;
-        let remaining_bytes = (512_u64 << 20).checked_sub(usage.bytes()).ok_or_else(|| {
+        let (remaining_entries, remaining_bytes) = limits.beside(&usage, 1).ok_or_else(|| {
             tracing::warn!(
-                stage = "byte_budget",
+                stage = "budget",
                 "Processor runtime workspace validation failed"
             );
             crate::runtime::JavaRuntimeLookupError::Install(
-                "processor temporary root exceeds its byte bound".to_string(),
+                "processor temporary root leaves no room for its runtime".to_string(),
             )
         })?;
         let runtime_directory =
@@ -386,13 +376,10 @@ impl ProcessorWorkspace {
             .inspect_err(|error| report("runtime_open", error))?
             .validate_tree_usage_allow_links(limits)
             .inspect_err(|error| report("runtime_usage", error))?;
-        if stage
-            .entries()
-            .saturating_add(runtime.entries())
-            .saturating_add(2)
-            > 4096
-            || stage.bytes().saturating_add(runtime.bytes()) > (512_u64 << 20)
-        {
+        let whole = limits.beside(&stage, 2).is_some_and(|(entries, bytes)| {
+            runtime.entries() <= entries && runtime.bytes() <= bytes
+        });
+        if !whole {
             tracing::debug!(
                 stage = "aggregate_bound",
                 entries = stage

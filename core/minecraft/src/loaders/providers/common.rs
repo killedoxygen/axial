@@ -171,56 +171,6 @@ pub fn provider_installed_version_id(
     })
 }
 
-#[cfg(test)]
-mod identity_tests {
-    use super::{profile_source_url, provider_installed_version_id};
-    use crate::loaders::types::{LoaderComponentId, LoaderError, LoaderProviderFailureKind};
-
-    #[test]
-    fn invalid_provider_coordinate_is_a_schema_failure() {
-        let error = provider_installed_version_id(LoaderComponentId::Fabric, "1.21.1", " invalid")
-            .expect_err("invalid provider coordinate");
-
-        assert!(matches!(
-            error,
-            LoaderError::ProviderDataInvalid {
-                kind: LoaderProviderFailureKind::SchemaInvalid,
-                status: None,
-            }
-        ));
-    }
-
-    #[test]
-    fn profile_source_coordinates_cannot_escape_structured_path_segments() {
-        let url = profile_source_url(
-            LoaderComponentId::Fabric,
-            "1.21/../../alternate?query",
-            "loader#fragment/escape",
-        )
-        .expect("structured profile URL");
-        let parsed = reqwest::Url::parse(&url).expect("profile URL");
-        let segments = parsed
-            .path_segments()
-            .expect("hierarchical URL")
-            .collect::<Vec<_>>();
-
-        assert_eq!(parsed.host_str(), Some("meta.fabricmc.net"));
-        assert_eq!(parsed.query(), None);
-        assert_eq!(parsed.fragment(), None);
-        assert_eq!(
-            &segments[segments.len() - 5..],
-            [
-                "loader",
-                "1.21%2F..%2F..%2Falternate%3Fquery",
-                "loader%23fragment%2Fescape",
-                "profile",
-                "json",
-            ]
-            .as_slice()
-        );
-    }
-}
-
 pub fn parse_maven_versions(xml: &str) -> Vec<String> {
     let open = "<version>";
     let close = "</version>";
@@ -712,11 +662,12 @@ mod tests {
     use super::{
         apply_forge_promotion_selection, extract_forge_loader_version,
         extract_forge_minecraft_version, infer_loader_build_metadata, is_prerelease_loader_version,
-        neoforge_to_minecraft_version, parse_maven_versions,
+        neoforge_to_minecraft_version, parse_maven_versions, profile_source_url,
+        provider_installed_version_id,
     };
     use crate::loaders::types::{
-        LoaderSelectionReason, LoaderSelectionSource, LoaderTerm, LoaderTermEvidence,
-        LoaderTermSource,
+        LoaderComponentId, LoaderError, LoaderProviderFailureKind, LoaderSelectionReason,
+        LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
     };
 
     #[test]
@@ -877,6 +828,50 @@ mod tests {
         assert_eq!(
             metadata.selection.source,
             LoaderSelectionSource::ExplicitVersionLabel
+        );
+    }
+
+    #[test]
+    fn invalid_provider_coordinate_is_a_schema_failure() {
+        let error = provider_installed_version_id(LoaderComponentId::Fabric, "1.21.1", " invalid")
+            .expect_err("invalid provider coordinate");
+
+        assert!(matches!(
+            error,
+            LoaderError::ProviderDataInvalid {
+                kind: LoaderProviderFailureKind::SchemaInvalid,
+                status: None,
+            }
+        ));
+    }
+
+    #[test]
+    fn profile_source_coordinates_cannot_escape_structured_path_segments() {
+        let url = profile_source_url(
+            LoaderComponentId::Fabric,
+            "1.21/../../alternate?query",
+            "loader#fragment/escape",
+        )
+        .expect("structured profile URL");
+        let parsed = reqwest::Url::parse(&url).expect("profile URL");
+        let segments = parsed
+            .path_segments()
+            .expect("hierarchical URL")
+            .collect::<Vec<_>>();
+
+        assert_eq!(parsed.host_str(), Some("meta.fabricmc.net"));
+        assert_eq!(parsed.query(), None);
+        assert_eq!(parsed.fragment(), None);
+        assert_eq!(
+            &segments[segments.len() - 5..],
+            [
+                "loader",
+                "1.21%2F..%2F..%2Falternate%3Fquery",
+                "loader%23fragment%2Fescape",
+                "profile",
+                "json",
+            ]
+            .as_slice()
         );
     }
 }

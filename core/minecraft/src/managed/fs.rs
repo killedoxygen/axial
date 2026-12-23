@@ -6940,6 +6940,15 @@ impl ManagedTreeLimits {
             max_total_bytes: MAX_MANAGED_TREE_TOTAL_BYTES,
         }
     }
+
+    /// What is left beside this usage and `entries` more.
+    pub(crate) fn beside(&self, usage: &ManagedTreeUsage, entries: usize) -> Option<(usize, u64)> {
+        Some((
+            self.max_entries
+                .checked_sub(usage.entries.checked_add(entries)?)?,
+            self.max_total_bytes.checked_sub(usage.bytes)?,
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

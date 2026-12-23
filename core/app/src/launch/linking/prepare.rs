@@ -120,8 +120,12 @@ impl Dump {
 }
 
 /// The loader did not start on a newer Java. The next preparation uses the one of its release.
+#[derive(Debug, thiserror::Error)]
+#[error("the launch keeps the Java of its release")]
+struct OtherJava;
+
 pub(in crate::launch) fn has_other_java(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Unsupported
+    error.get_ref().is_some_and(|error| error.is::<OtherJava>())
 }
 
 /// The game folder of a rehearsal, inside the library.
@@ -309,7 +313,7 @@ impl Preparation {
             && let Some(newer) = &self.command.newer
         {
             newer.refuse().await?;
-            return Ok(io::ErrorKind::Unsupported.into());
+            return Ok(io::Error::other(OtherJava));
         }
         Ok(error)
     }
