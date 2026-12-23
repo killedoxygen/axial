@@ -96,6 +96,7 @@ A loader makes the same classes at every Play. [Linking](../docs/RUNTIME.md#m9-l
 | [load](load) | game VM | [Link](load/Link.java) records what the loader's transformers return. [Table](load/Table.java) serves it. One entry class exists per loader design: [Knot](load/Knot.java), [Wrapper](load/Wrapper.java), [Jars](load/Jars.java) and [Layers](load/Layers.java) |
 | [watch](watch) | game VM, linking only | Changed platform classes that report every path before anything looks at it, and whether the code asks for its presence, its contents or the names in it. Random identifiers follow a fixed sequence there, so two links return the same bytes |
 | [Linked](compiler/Linked.java) | compiler | Writes the table, the lambda classes and the class list of an image |
+| [Origins](compiler/Origins.java) | game VM, image of an older Java only | Gives the archives of the class path addresses that Java 17 recognizes in a folder with a space |
 | [Sound](compiler/Sound.java) | compiler | Lets a second sound system of an old release share the device that the first one is still opening |
 | [Newer](compiler/Newer.java) | compiler | Tells whether the mods of an old release also run on [Java 17](../docs/RUNTIME.md#native-java) |
 

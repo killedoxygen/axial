@@ -154,7 +154,7 @@ fn an_image_is_made_with_the_module_options_of_its_launch() {
         Dump::of(&launch(temp.path(), &args), None, temp.path()).unwrap()
     };
     let own = dump(&options, &[]);
-    assert_eq!(own.modules, options);
+    assert_eq!(own.options, options);
     assert_eq!(own.inputs, dump(&options, &["--add-reads", "a=b"]).inputs);
     assert_ne!(own.inputs, dump(&options[2..], &[]).inputs);
 }
@@ -181,10 +181,10 @@ fn an_image_leaves_out_modules_that_its_java_cannot_find() {
         let dump = Dump::of(&launch, None, temp.path()).unwrap();
         assert_eq!(
             dump.archives.contains("module.jar"),
-            !dump.modules.is_empty()
+            !dump.options.is_empty()
         );
         assert!(dump.archives.starts_with(&loader));
-        !dump.modules.is_empty()
+        !dump.options.is_empty()
     };
     for (folder, by_java_17, by_java_21) in [
         ("a+b/forge-47.4.0", true, true),
@@ -196,6 +196,30 @@ fn an_image_leaves_out_modules_that_its_java_cannot_find() {
         assert_eq!(kept(21, folder), by_java_21, "{folder}");
         assert!(kept(25, folder), "{folder}");
     }
+}
+
+#[test]
+fn an_image_of_java_17_takes_the_class_path_from_a_folder_with_a_space() {
+    let temp = temporary();
+    let has_origins = |java: u32, folder: &str| {
+        let library = temp.path().join(folder);
+        let launch = Launch {
+            java,
+            ..launch(temp.path(), &["-cp", "game.jar", "Main"])
+        };
+        let dump = Dump::of(&launch, None, &library).unwrap();
+        let mut class_path = vec!["game.jar".to_owned()];
+        if !dump.options.is_empty() {
+            class_path.push(compiler::path(&library).unwrap());
+        }
+        assert_eq!(dump.class_path, class_path.join(PATH_SEPARATOR));
+        assert_eq!(dump.archives, "game.jar");
+        !dump.options.is_empty()
+    };
+    assert!(has_origins(17, "Application Support"));
+    assert_eq!(has_origins(17, "Größe"), !cfg!(windows));
+    assert!(!has_origins(17, "plain"));
+    assert!(!has_origins(21, "Application Support"));
 }
 
 #[test]

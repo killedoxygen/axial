@@ -48,6 +48,11 @@ const MODULE_OPTIONS: [&str; 5] = [
     "--add-reads",
     "--enable-native-access",
 ];
+/// What a VM needs for [Origins](../../../../../runtime/compiler/Origins.java), whose archive ends the class path.
+const PLAIN_ORIGINS: [&str; 2] = [
+    "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED",
+    "-Djava.system.class.loader=axial.Origins",
+];
 /// Room for one large pack and for everything else on the disk.
 const HEADROOM: u64 = 3 << 30;
 
@@ -65,11 +70,10 @@ pub(in crate::launch) struct Preparation {
     pub(in crate::launch) stop: Stop,
 }
 
-/// Whether the VM can take a module from this archive into an image. Up to Java 21
-/// it looks for the file under the address of the module: Java 17 as it is, with
-/// `%20` for a space, and Java 21 as UTF-8, which Windows does not expect. A file
-/// that is not there ends the dump, while an image without modules works.
-fn finds_module(java: u32, archive: &str) -> bool {
+/// Whether the VM finds this archive for an image. Up to Java 21 it looks for the
+/// file under the address that a module or a class came from: Java 17 as it is,
+/// with `%20` for a space, and Java 21 as UTF-8, which Windows does not expect.
+fn finds_archive(java: u32, archive: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || r"/\:;@&=+$,_-!.~'()*".contains(c);
     match java {
         ..21 => archive.chars().all(is_plain),
@@ -81,8 +85,8 @@ fn finds_module(java: u32, archive: &str) -> bool {
 /// What decides the contents of a class image and whether the VM accepts it.
 pub(super) struct Dump {
     pub(super) inputs: String,
-    class_path: String,
-    pub(super) modules: Vec<String>,
+    pub(super) class_path: String,
+    pub(super) options: Vec<String>,
     /// Every archive that the image can take a class from.
     pub(super) archives: String,
 }
@@ -107,40 +111,27 @@ impl Dump {
                 args[class_path] = own_classes(&args[class_path], &patched);
             }
         }
+        // A module that is not found ends the dump, while an image without modules works.
         let has_modules = module_paths(&args)
             .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
-            .all(|archive| finds_module(launch.java, archive));
-        let mut modules = Vec::new();
+            .all(|archive| finds_archive(launch.java, archive));
+        let mut options = Vec::new();
         for (i, flag) in module_paths(&args).filter(|_| has_modules) {
             if flag == 0 {
-                modules.push(args[i - 1].clone());
+                options.push(args[i - 1].clone());
             }
-            modules.push(args[i].clone());
+            options.push(args[i].clone());
         }
         for (i, arg) in args.iter().enumerate().filter(|_| has_modules) {
             match arg.split_once('=') {
-                Some((name, _)) if MODULE_OPTIONS.contains(&name) => modules.push(arg.clone()),
+                Some((name, _)) if MODULE_OPTIONS.contains(&name) => options.push(arg.clone()),
                 None if MODULE_OPTIONS.contains(&arg.as_str()) => {
-                    modules.extend(args[i..].iter().take(2).cloned());
+                    options.extend(args[i..].iter().take(2).cloned());
                 }
                 _ => {}
             }
         }
-        let class_path = args[class_path].clone();
-        let mut inputs = Sha256::new();
-        for part in [
-            launch.program.as_os_str().as_encoded_bytes(),
-            class_path.as_bytes(),
-        ]
-        .into_iter()
-        .chain(modules.iter().map(String::as_bytes))
-        .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
-        .chain(launch.layout.iter().map(String::as_bytes))
-        .chain(BASE.map(str::as_bytes))
-        {
-            inputs.update(part);
-            inputs.update([0]);
-        }
+        let mut class_path = args[class_path].clone();
         let archives = if has_modules {
             archives(&args)
         } else {
@@ -149,6 +140,29 @@ impl Dump {
                 .map(str::to_owned)
                 .collect()
         };
+        // The class path is in the same library as the compiler. Under plain addresses
+        // an older Java finds what Java 21 finds.
+        let compiler = compiler::path(library)?;
+        if !finds_archive(launch.java, &compiler) && finds_archive(21, &compiler) {
+            options.extend(PLAIN_ORIGINS.map(str::to_owned));
+            class_path = [&class_path, &compiler]
+                .map(String::as_str)
+                .join(PATH_SEPARATOR);
+        }
+        let mut inputs = Sha256::new();
+        for part in [
+            launch.program.as_os_str().as_encoded_bytes(),
+            class_path.as_bytes(),
+        ]
+        .into_iter()
+        .chain(options.iter().map(String::as_bytes))
+        .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
+        .chain(launch.layout.iter().map(String::as_bytes))
+        .chain(BASE.map(str::as_bytes))
+        {
+            inputs.update(part);
+            inputs.update([0]);
+        }
         // The VM compares these itself, and without a match it shares no class at all.
         let stamp = |file: &Path| {
             let file = fs::metadata(file).ok()?;
@@ -166,7 +180,7 @@ impl Dump {
             inputs: hex::encode(inputs.finalize()),
             archives: archives.join(PATH_SEPARATOR),
             class_path,
-            modules,
+            options,
         })
     }
 }
@@ -549,7 +563,7 @@ impl Preparation {
             .arg(format!("-Xmx{}m", own.memory_mb))
             .args(BASE)
             .args(&launch.layout)
-            .args(dump.modules)
+            .args(dump.options)
             .arg(format!(
                 "-XX:SharedClassListFile={}",
                 java_path(&folder.join("classes.lst"))?

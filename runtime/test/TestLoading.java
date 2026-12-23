@@ -35,6 +35,7 @@ final class TestLoading {
         test.sound();
         test.library();
         test.image();
+        test.origins();
         test.wrapper();
         test.newer();
     }
@@ -351,6 +352,27 @@ final class TestLoading {
         String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
         assert process.waitFor() == 0 && Files.size(image.resolve("image")) > 0 : log;
         assert log.matches("(?s).*unregistered +(classes +)?= +2\\b.*") : log;
+    }
+
+    /** Java 17 finds the class path of an image in a folder with a space only under plain addresses. */
+    private void origins() throws Exception {
+        if (Runtime.version().feature() > 21) return;
+        Path own = Files.createDirectory(folder.getParent().resolveSibling("Application Support")),
+            library = own.resolve("library.jar"), compiler = own.resolve("compiler.jar"), image = own.resolve("image");
+        Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
+        Files.write(compiler, archive(Origins.class));
+        System.setProperty("axial.home", System.getProperty("java.home"));
+        Linked.image(own.resolve("no-table"), own, new String[] {library.toString()}, false);
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        for (var command : List.of(
+                List.of(java, "-Xshare:dump", "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED", "-Djava.system.class.loader=axial.Origins",
+                    "-XX:SharedClassListFile=" + own.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image, "-cp", library + File.pathSeparator + compiler),
+                List.of(java, "-XX:SharedArchiveFile=" + image, "-Xlog:class+load", "-cp", library.toString(), "library.Type"))) {
+            var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            status = process.waitFor();
+        }
+        assert log.contains("library.Type source: shared objects file") : log;
     }
 
     /** Runs one class of this test with a changed loader before the original one, and returns what it printed. */
