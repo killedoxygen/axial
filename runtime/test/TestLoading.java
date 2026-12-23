@@ -423,8 +423,8 @@ final class TestLoading {
         changed.add(later);
         // One that comes late sees what the linked ones returned.
         assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 4") : log;
-        Files.write(table, new byte[64]);
-        assert java(serve, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
+        var damaged = List.of("-Daxial.table=" + Files.write(folder.resolve("damaged-table"), new byte[64]));
+        assert java(damaged, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
     }
 
     private Path home(String name, String... members) throws IOException {
