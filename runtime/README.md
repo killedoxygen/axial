@@ -96,11 +96,12 @@ A loader makes the same classes at every Play. [Linking](../docs/RUNTIME.md#m9-l
 | [load](load) | game VM | [Link](load/Link.java) records what the loader's transformers return. [Table](load/Table.java) serves it. One entry class exists per loader design: [Knot](load/Knot.java), [Wrapper](load/Wrapper.java), [Jars](load/Jars.java) and [Layers](load/Layers.java) |
 | [watch](watch) | game VM, linking only | Changed platform classes that report every path before anything looks at it, and whether the code asks for its presence, its contents or the names in it. Random identifiers follow a fixed sequence there, so two links return the same bytes |
 | [Linked](compiler/Linked.java) | compiler | Writes the table, the lambda classes and the class list of an image |
+| [Sound](compiler/Sound.java) | compiler | Lets a second sound system of an old release share the device that the first one is still opening |
 | [Newer](compiler/Newer.java) | compiler | Tells whether the mods of an old release also run on [Java 17](../docs/RUNTIME.md#native-java) |
 
 The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `table` or `image` for these steps. Every step runs offline, and all of them write into a private folder that the [launcher](../core/app/src/launch/linking.rs) owns.
 
-- **Order.** The loader's own transformers do all the work, in their own order. The edits of the compiler run among them, through the same [guard](link/Guard.java) as at Play. [Processor](link/Processor.java) is the adapter for NeoForge without ModLauncher.
+- **Order.** The loader's own transformers do all the work, in their own order. Only [Sound](compiler/Sound.java) changes one library class afterwards. The edits of the compiler run among them, through the same [guard](link/Guard.java) as at Play. [Processor](link/Processor.java) is the adapter for NeoForge without ModLauncher.
 - **Decisions.** [Decisions](load/Decisions.java) stores what every Mixin config plugin answered. Equal answers at Play let the table serve before Mixin prepares anything. The first class that has no entry wakes the rest of Mixin.
 - **Names.** Classes that Mixin generates carry new numbers in each process. The table keeps its copies under a name that no loader uses.
 - **Lambdas.** A linked game never runs Mixin on a class again, so [Lambdas](compiler/Lambdas.java) also writes the lambda classes of the game under every loader.

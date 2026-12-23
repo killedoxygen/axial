@@ -59,6 +59,7 @@ final class Linked {
 
     static void table(Path record, Path output) throws IOException {
         var linked = new Linked(record);
+        linked.classes.computeIfPresent(Sound.LIBRARY, (name, bytes) -> Sound.share(bytes));
         int java = Integer.getInteger("axial.java");
         if (java > 8) {
             var open = new TreeMap<>(linked.classes);

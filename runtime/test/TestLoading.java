@@ -8,11 +8,13 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.*;
 import java.util.jar.*;
 import java.util.zip.*;
 import net.minecraft.launchwrapper.*;
 import org.objectweb.asm.*;
+import org.objectweb.asm.commons.*;
 import org.objectweb.asm.tree.*;
 import org.objectweb.asm.tree.analysis.*;
 
@@ -30,6 +32,7 @@ final class TestLoading {
         test.archives();
         test.records();
         test.generated();
+        test.sound();
         test.library();
         test.image();
         test.wrapper();
@@ -262,6 +265,59 @@ final class TestLoading {
         new ClassReader(classes.get("game/User")).accept(user, 0);
         assert user.methods.get(0).desc.equals("()L" + kept + ";") && ((TypeInsnNode) user.methods.get(0).instructions.getFirst()).desc.equals(kept);
         assert new ClassReader(classes.get(kept)).getClassName().equals(kept);
+    }
+
+    /** The device of the game's old sound library, which opens once. */
+    public static final class Device {
+        public static int opened;
+        private static boolean created;
+
+        public static boolean isCreated() { return created; }
+
+        public static void create() throws InterruptedException {
+            if (created) throw new IllegalStateException();
+            created = true;
+            opened++;
+            Thread.sleep(50);
+        }
+    }
+
+    /** A second sound system that starts while the first one opens the device shares it. */
+    private void sound() throws Exception {
+        String device = "org/lwjgl/openal/AL";
+        IntFunction<byte[]> library = version -> type(version, Sound.LIBRARY, node -> {
+            var code = node.visitMethod(ACC_PUBLIC | ACC_STATIC, "init", "()V", null, null);
+            code.visitMethodInsn(INVOKESTATIC, device, "create", "()V", false);
+            code.visitInsn(RETURN);
+        });
+        byte[] original = library.apply(V1_5), other = type(V1_5, Sound.LIBRARY, node -> {
+            var code = node.visitMethod(ACC_STATIC, "init", "()V", null, null);
+            for (int i = 0; i < 2; i++) code.visitMethodInsn(INVOKESTATIC, device, "create", "()V", false);
+            code.visitInsn(RETURN);
+        });
+        assert Sound.share(other) == other;
+        Path table = folder.resolve("sound-table");
+        table(record("sound", List.of(0), original), table);
+        for (byte[] bytes : List.of(original, Linked.read(table).get(Sound.LIBRARY), Sound.share(library.apply(V1_8)))) {
+            var game = new ClassLoader(null) {
+                Class<?> define(byte[] type) { return defineClass(null, type, 0, type.length); }
+            };
+            byte[] own;
+            try (var in = TestLoading.class.getResourceAsStream("TestLoading$Device.class")) { own = in.readAllBytes(); }
+            var writer = new ClassWriter(0);
+            new ClassReader(own).accept(new ClassRemapper(writer, new SimpleRemapper(ASM9, "axial/TestLoading$Device", device)), 0);
+            var opened = game.define(writer.toByteArray()).getField("opened");
+            var init = game.define(bytes).getMethod("init");
+            var failed = new AtomicInteger();
+            Runnable load = () -> {
+                try { init.invoke(null); }
+                catch (ReflectiveOperationException failure) { failed.incrementAndGet(); }
+            };
+            var systems = List.of(new Thread(load), new Thread(load));
+            systems.forEach(Thread::start);
+            for (var system : systems) system.join();
+            assert opened.getInt(null) == 1 && failed.get() == (bytes == original ? 1 : 0) : failed;
+        }
     }
 
     /** A library as large as fastutil adds only what the game reaches. A small one stays whole. */
