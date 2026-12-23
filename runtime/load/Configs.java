@@ -43,7 +43,7 @@ final class Configs {
         return false;
     }
 
-    /** From here on, any other config is a late one. */
+    /** From here on, any other config is a late one. Only for a caller that keeps other threads out of Mixin. */
     static void follow(Object processor) throws ReflectiveOperationException {
         List<?> configs = (List<?>) Decisions.field(processor, "configs");
         known.addAll(configs);

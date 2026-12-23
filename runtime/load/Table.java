@@ -14,7 +14,7 @@ public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
     public static final int MAGIC = 0x41584c54, HEADER = 24;
-    private static final int WAITING = 0, OPENING = 1, SERVING = 2, CLOSED = 3;
+    private static final int WAITING = 0, OPENING = 1, SETTLING = 2, SERVING = 3, CLOSED = 4;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
     private static final int mask = data == null ? 0 : data.getInt(4) - 1;
@@ -55,15 +55,18 @@ public final class Table {
     public static boolean changes(boolean eligible, byte[] bytes) { return eligible && (bytes != null || state != SERVING || Decisions.prepared()); }
 
     private static boolean open(String name) {
+        boolean mine;
         synchronized (Table.class) {
-            if (state != WAITING) return state == SERVING;
-            first = name;
-            state = OPENING;
+            mine = state == WAITING;
+            if (mine) {
+                first = name;
+                state = OPENING;
+            }
         }
-        // Other threads take the loader's own path meanwhile.
         try {
-            if (linking()) Decisions.listen();
-            else if (Decisions.repeat(part(2))) serve();
+            if (!mine) Decisions.await();
+            else if (linking()) Decisions.listen();
+            else Decisions.repeat(part(2));
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }
         return state == SERVING;
     }
@@ -74,8 +77,12 @@ public final class Table {
         return bytes;
     }
 
-    private static synchronized void settle(byte[] bytes, String name) {
-        if (state != OPENING || !name.equals(first)) return;
+    private static void settle(byte[] bytes, String name) {
+        synchronized (Table.class) {
+            if (state != OPENING || !name.equals(first)) return;
+            state = SETTLING;
+        }
+        // A thread that holds the locks of Mixin can come here for its next class, so nothing asks Mixin while holding this one.
         try {
             byte[] seen = Decisions.digest();
             // This class started no transformer. The next one takes the same path.
@@ -95,8 +102,7 @@ public final class Table {
         }
     }
 
-    private static synchronized void serve() throws ReflectiveOperationException {
-        Decisions.follow();
+    static void serve() {
         System.setProperty("axial.proofs", new String(part(1), java.nio.charset.StandardCharsets.US_ASCII));
         state = SERVING;
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");

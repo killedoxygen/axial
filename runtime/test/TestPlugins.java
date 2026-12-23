@@ -17,7 +17,10 @@ public final class TestPlugins {
         public Lock pop() { held--; return this; }
     }
 
-    private static final class Environment {}
+    private static final class Environment {
+        final Object transformer = new Object();
+        public Object getActiveTransformer() { return transformer; }
+    }
 
     private static class Config {
         final String name, mixinPackage;
@@ -49,6 +52,8 @@ public final class TestPlugins {
 
         private void selectConfigs(Environment environment) {
             assert lock.held == 1;
+            // The class of a plugin comes through Mixin as well.
+            synchronized (environment.transformer) {}
             pendingConfigs.addAll(waiting);
             waiting.clear();
         }
@@ -131,6 +136,31 @@ public final class TestPlugins {
         assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
     }
 
+    /** A plugin can start threads. One that loads a class holds the first lock of Mixin and waits for the second. */
+    private static void order(Processor processor) throws Exception {
+        var environment = new Environment();
+        var listener = new Thread(() -> {
+            try {
+                new Plugins().listen(environment, processor);
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        var loader = new Thread(() -> {
+            synchronized (environment.transformer) {
+                listener.start();
+                while (listener.getState() != Thread.State.BLOCKED) Thread.onSpinWait();
+                synchronized (processor) {}
+            }
+        });
+        listener.setDaemon(true);
+        loader.setDaemon(true);
+        loader.start();
+        loader.join(10_000);
+        assert !loader.isAlive() : "a class waits for the plugins, and they wait for the class";
+        listener.join();
+    }
+
     /** Archives inside an archive have its folder, and a loader can name each of them in several ways. */
     private static void sources(Path folder) throws Exception {
         Path mods = Files.createDirectory(folder.resolve("sources")).toRealPath(), mod = mods.resolve("a #1 100%25+ ü.jar"), foreign = folder.resolve("foreign.jar");
@@ -166,7 +196,10 @@ public final class TestPlugins {
     public static void verify(Path folder) throws Exception {
         sources(folder);
         spares();
+        // Nothing here has the launcher of any loader.
+        Decisions.mixins = ClassLoader.getPlatformClassLoader();
         Consumer<Plugin> same = plugin -> {};
+        order(processor(same, same));
         byte[] answers = record(processor(same, same));
         assert answers.length > 0;
         var again = processor(same, same);
@@ -192,7 +225,7 @@ public final class TestPlugins {
         for (int i : new int[]{1, 3}) assert record(processor(changes.get(i), same)).length == 0;
         assert !Plugins.repeat(new Environment(), new Processor(new Config("first", new Plugin())), answers);
         var prepared = processor(same, same);
-        prepared.currentEnvironment = new Object();
+        prepared.currentEnvironment = new Environment();
         assert !Plugins.repeat(new Environment(), prepared, answers) && record(prepared).length == 0;
         assert Decisions.prepared();
         Decisions.waiting = again;
