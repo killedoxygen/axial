@@ -9,7 +9,7 @@ use crate::launch::{Argument, Library, VersionJson, library_merge_key};
 use crate::loaders::providers::ProfileInstallProof;
 use crate::loaders::{
     AuthenticatedEmbeddedMavenArtifact, AuthenticatedInstallerLibraryInputs,
-    AuthenticatedInstallerLibraryParts, BoundProcessorOutputExpectation, VerifiedProcessorOutputs,
+    BoundProcessorOutputExpectation, VerifiedProcessorOutputs,
 };
 use crate::loaders::{LoaderProfileFragment, types::LoaderComponentId};
 use crate::portable_path::PortableRelativePath;
@@ -251,11 +251,11 @@ pub(crate) fn bind_installer_library_declarations(
     inputs: AuthenticatedInstallerLibraryInputs,
     environment: Environment,
 ) -> Result<BoundInstallerLibraryDeclarations, SealedLibraryDeclarationError> {
-    let AuthenticatedInstallerLibraryParts {
+    let AuthenticatedInstallerLibraryInputs {
         libraries,
         embedded_artifacts,
         terminal_outputs,
-    } = inputs.into_parts();
+    } = inputs;
     let terminal_contracts = terminal_outputs
         .into_iter()
         .map(

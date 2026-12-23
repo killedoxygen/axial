@@ -732,14 +732,11 @@ async fn run_step(
         .inspect_err(|error| {
             tracing::warn!(stage = "step_stage_before", %error, "Forge processor execution failed");
         })?;
-    if !matches!(
-        &step.action,
-        BoundProcessorAction::Java | BoundProcessorAction::SplitJar
-    ) {
+    if !matches!(&step.action, BoundProcessorAction::Java) {
         reauthenticate_step_dependencies(step, plan, workspace, authority, &base_version.id)?;
     }
     match &step.action {
-        BoundProcessorAction::Java | BoundProcessorAction::SplitJar => {
+        BoundProcessorAction::Java => {
             for output in &step.outputs {
                 workspace
                     .ensure_temp_parent(&output.artifact.relative_path)
@@ -2916,11 +2913,7 @@ esac
                 BoundProcessorOutputExpectation::ProviderSha1(sha1)
             };
             let step = BoundProcessorStep {
-                action: if mode.starts_with("generic") {
-                    BoundProcessorAction::Java
-                } else {
-                    BoundProcessorAction::SplitJar
-                },
+                action: BoundProcessorAction::Java,
                 jar,
                 classpath: Vec::new(),
                 args: vec![

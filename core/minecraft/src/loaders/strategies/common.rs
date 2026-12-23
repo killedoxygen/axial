@@ -30,7 +30,7 @@ use crate::loaders::forge_installer::{
     AuthenticatedForgeInstallerPlan, AuthenticatedInstallerReconstructionInput,
     BoundForgeInstallExecution, ForgeInstallerError, PendingForgeInstallExecution,
     PendingForgeNetworkInstall, VerifiedInstallerClientBytes, bind_authenticated_installer_plan,
-    plan_authenticated_installer,
+    is_signed_metadata, plan_authenticated_installer,
 };
 use crate::loaders::game_libraries::{self, Requirements};
 use crate::loaders::http::fetch_bytes;
@@ -377,13 +377,7 @@ async fn derive_legacy_archive_inputs(
     version.id = record.version_id.clone();
     version.inherits_from = record.minecraft_version.clone();
     version.materialized = true;
-    let client = version.downloads.client.as_mut().ok_or_else(|| {
-        LoaderError::Verify("authenticated base version has no client download".to_string())
-    })?;
-    client.sha1 = hex::encode(Sha1::digest(&child_client_bytes));
-    client.size = i64::try_from(child_client_bytes.len())
-        .map_err(|_| LoaderError::Verify("legacy client is too large".to_string()))?;
-    client.url.clear();
+    set_client(&mut version, &child_client_bytes)?;
     let version_bytes = serde_json::to_vec_pretty(&version)?;
     Ok((version, version_bytes, child_client_bytes))
 }
@@ -498,13 +492,7 @@ async fn reconstruct_installer_authority_with_downloader(
     let child_client = input
         .derive_child_client_bytes(base_client_source.bytes())
         .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    let client = version.downloads.client.as_mut().ok_or_else(|| {
-        LoaderError::Verify("authenticated base version has no client download".to_string())
-    })?;
-    client.sha1 = hex::encode(Sha1::digest(child_client.bytes()));
-    client.size = i64::try_from(child_client.bytes().len())
-        .map_err(|_| LoaderError::Verify("loader client is too large".to_string()))?;
-    client.url.clear();
+    set_client(&mut version, child_client.bytes())?;
     let version_bytes = serde_json::to_vec_pretty(&version)?;
     seal_reconstructed_installer_source(AuthenticatedInstallerReconstructionAuthority {
         base,
@@ -845,13 +833,7 @@ where
     let child_client = receipt_input
         .derive_child_client_bytes(&base_client_bytes)
         .map_err(|error| installer_extract_error(&plan.record.component_name, error))?;
-    let client = version.downloads.client.as_mut().ok_or_else(|| {
-        LoaderError::Verify("authenticated base version has no client download".to_string())
-    })?;
-    client.sha1 = hex::encode(Sha1::digest(child_client.bytes()));
-    client.size = i64::try_from(child_client.bytes().len())
-        .map_err(|_| LoaderError::Verify("loader client is too large".to_string()))?;
-    client.url.clear();
+    set_client(&mut version, child_client.bytes())?;
     let version_bytes = serde_json::to_vec_pretty(&version)?;
     let log_config_bytes = read_inherited_log_config(library_root, &base_derivation, &version)?;
     let pending_receipt = base_derivation
@@ -1555,7 +1537,7 @@ fn legacy_overlay_entry_names<R: std::io::Read + std::io::Seek>(
         if name_bytes > MAX_LEGACY_OVERLAY_NAME_BYTES {
             return Err(legacy_overlay_limit_error());
         }
-        if legacy_archive_entry_is_skipped(&name) {
+        if is_signed_metadata(&name) {
             continue;
         }
         names.insert(name.into_owned());
@@ -1625,9 +1607,7 @@ fn copy_legacy_overlay_entries<
             .name()
             .map_err(|error| legacy_archive_error("legacy Forge", error))?
             .into_owned();
-        if legacy_archive_entry_is_skipped(&name)
-            || replaced_names.is_some_and(|names| names.contains(&name))
-        {
+        if is_signed_metadata(&name) || replaced_names.is_some_and(|names| names.contains(&name)) {
             continue;
         }
         budget.reserve(&name, entry.size())?;
@@ -1661,12 +1641,16 @@ fn legacy_overlay_limit_error() -> LoaderError {
     LoaderError::InvalidProfile("legacy Forge overlay exceeds bounded output limits".to_string())
 }
 
-fn legacy_archive_entry_is_skipped(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper == "META-INF/MANIFEST.MF"
-        || upper.ends_with(".SF")
-        || upper.ends_with(".RSA")
-        || upper.ends_with(".DSA")
+/// A loader's version starts a client that only this installation has.
+fn set_client(version: &mut crate::launch::VersionJson, bytes: &[u8]) -> Result<(), LoaderError> {
+    let client = version.downloads.client.as_mut().ok_or_else(|| {
+        LoaderError::Verify("authenticated base version has no client download".to_string())
+    })?;
+    client.sha1 = hex::encode(Sha1::digest(bytes));
+    client.size = i64::try_from(bytes.len())
+        .map_err(|_| LoaderError::Verify("loader client is too large".to_string()))?;
+    client.url.clear();
+    Ok(())
 }
 
 fn installer_extract_error(component_name: &str, error: ForgeInstallerError) -> LoaderError {
@@ -2673,7 +2657,7 @@ printf '%s' 'processor-terminal' > "$last"
             TestProcessorMappingsTransport, verify_managed_install_reconstruction_checkpoint,
         };
         use crate::loaders::forge_installer::{
-            BoundProcessorDisposition, BoundProcessorOutputExpectation, BoundProcessorOutputRole,
+            BoundProcessorOutputExpectation, BoundProcessorOutputRole,
         };
 
         let fixture_root = temp_dir("derived-neoforge-reconstruction");
@@ -2718,10 +2702,9 @@ printf '%s' 'processor-terminal' > "$last"
         )
         .await;
         let bound = bind_test_installer(source, &record);
-        let BoundProcessorDisposition::TypedRunnable(processors) = bound.processor_disposition()
-        else {
-            panic!("recognized six-step NeoForge recipe");
-        };
+        let processors = bound
+            .processors()
+            .expect("recognized six-step NeoForge recipe");
         assert_eq!(processors.steps.len(), 6);
         assert!(
             processors

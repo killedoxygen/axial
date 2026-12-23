@@ -23,9 +23,9 @@ pub use compose::{LoaderProfileFragment, compose_loader_version};
 pub(crate) use forge_installer::ProcessorDerivation;
 pub(crate) use forge_installer::{
     AuthenticatedEmbeddedMavenArtifact, AuthenticatedInstallerLibraryInputs,
-    AuthenticatedInstallerLibraryParts, AuthenticatedInstallerReceiptInput,
-    BoundForgeInstallExecution, BoundProcessorOutputExpectation, PendingForgeInstallExecution,
-    PendingForgeNetworkInstall, PendingForgeReconstructionSources, VerifiedInstallerClientBytes,
+    AuthenticatedInstallerReceiptInput, BoundForgeInstallExecution,
+    BoundProcessorOutputExpectation, PendingForgeInstallExecution, PendingForgeNetworkInstall,
+    PendingForgeReconstructionSources, VerifiedInstallerClientBytes,
     VerifiedInstallerReceiptSource,
 };
 pub use index::{
