@@ -49,7 +49,7 @@ final class Linked {
         var names = new SimpleRemapper(ASM9, generated);
         for (String name : List.copyOf(classes.keySet())) {
             var reader = new ClassReader(classes.get(name));
-            if (Collections.disjoint(named(reader), generated.keySet())) continue;
+            if (Collections.disjoint(Facts.named(reader), generated.keySet())) continue;
             var writer = new ClassWriter(0);
             reader.accept(new ClassRemapper(writer, names), 0);
             classes.remove(name);
@@ -164,22 +164,12 @@ final class Linked {
             }
         }
         if (large.isEmpty()) return used;
-        for (byte[] bytes; (bytes = pending.poll()) != null;) for (String name : named(new ClassReader(bytes)))
+        for (byte[] bytes; (bytes = pending.poll()) != null;) for (String name : Facts.named(new ClassReader(bytes)))
             if (large.containsKey(name) && used.add(name)) pending.add(large.get(name));
         return used;
     }
 
     static boolean isClass(String entry) { return entry.endsWith(".class") && !entry.startsWith("META-INF/") && !entry.endsWith("-info.class"); }
-
-    private static List<String> named(ClassReader reader) {
-        var names = new ArrayList<String>();
-        char[] buffer = new char[reader.getMaxStringLength()];
-        for (int i = 1; i < reader.getItemCount(); i++) {
-            int item = reader.getItem(i);
-            if (item > 0 && reader.readByte(item - 1) == 7) names.add(reader.readUTF8(item, buffer));
-        }
-        return names;
-    }
 
     private static final class Names {
         private final Map<String, byte[]> linked;

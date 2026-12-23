@@ -134,7 +134,7 @@ final class Overlap {
      * behind it then has nothing to meet either.
      */
     boolean apart(String type, Method other) {
-        String home = type.substring(0, type.lastIndexOf('/') + 1);
+        String home = Program.packageOf(type);
         var region = region(Failures.ALL, new Method(type, START.key));
         return region.owners().allMatch(owner -> owner.startsWith(home))
             && Stream.concat(region.writes.stream(), region.reads.stream().filter(this::changes)).allMatch(field -> field.owner.startsWith(home))

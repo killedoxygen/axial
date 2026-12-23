@@ -94,8 +94,8 @@ public final class TestCompiler {
         checks++;
     }
 
-    private void refused(Inputs inputs, Map<String, String> changed, Reason reason) {
-        var plans = Compiler.resolve(inputs, RULES, changed).plans();
+    private void refused(Inputs inputs, Reason reason) {
+        var plans = Compiler.resolve(inputs, RULES).plans();
         check(plans.get("read").refusalReason().code() == reason);
         check(plans.get("other").refusalReason() == null);
         check(plans.get("next").refusalReason().code() == Reason.MISSING_PREREQUISITE);
@@ -158,36 +158,26 @@ public final class TestCompiler {
         var base = jar("", MAIN, "a/Owner", "a/Next");
         var helper = List.of(jar("", "a/Helper"));
         var inputs = index(21, base, List.of(), helper);
-        var plans = Compiler.resolve(inputs, RULES, Map.of()).plans();
+        var plans = Compiler.resolve(inputs, RULES).plans();
         check(plans.values().stream().allMatch(p -> p.status().equals("resolved")));
         check(plans.get("read").dependencyClasses().equals(Set.of("a/Helper")));
-        var original = inputs.definition("a/Owner").sha256();
-        check(Compiler.resolve(inputs, RULES, Map.of("a/Owner", original)).plans().equals(plans));
-        refused(inputs, Map.of("a/Owner", "0".repeat(64)), Reason.OWNERSHIP_CONFLICT);
-        refused(inputs, Map.of("a/Helper", "1".repeat(64)), Reason.HELPER_CONFLICT);
-        refused(inputs, Collections.singletonMap("a/Helper", null), Reason.HELPER_CONFLICT);
-        refused(index(21, base, List.of(), List.of()), Map.of(), Reason.MISSING_CLASS);
+        refused(index(21, base, List.of(), List.of()), Reason.MISSING_CLASS);
         var changed = jar("behavior", "a/Owner");
-        refused(index(21, base, List.of(), List.of(changed)), Map.of(), Reason.AMBIGUOUS_CLASS);
+        refused(index(21, base, List.of(), List.of(changed)), Reason.AMBIGUOUS_CLASS);
         for (var entry : Map.of("ambiguous", Reason.AMBIGUOUS, "behavior", Reason.MISSING).entrySet()) {
             var patch = jar(entry.getKey(), "a/Owner");
             var patched = index(21, base, List.of(patch), helper);
             check(patched.definition("a/Owner").archive().equals(patch.sha256()));
-            refused(patched, Map.of(), entry.getValue());
+            refused(patched, entry.getValue());
         }
-        var linked = Compiler.run(inputs, RULES, true, Map.of());
+        var linked = Compiler.run(inputs, RULES);
         check(linked.manifest().emitted().keySet().equals(Set.of("a/Owner", "a/Next", MAIN)));
-        check(linked.manifest().packageMembers().get("a/").equals(List.of("a/Helper", "a/Next", "a/Owner")));
-        check(Compiler.run(inputs, RULES, false, Map.of()).classes().isEmpty());
-        check(Compiler.run(inputs, RULES, true, Map.of(MAIN, "modified")).classes().keySet().equals(Set.of("a/Owner", "a/Next")));
-        var conflict = Compiler.run(inputs, RULES, true, Map.of("a/Helper", "modified"));
-        check(conflict.classes().keySet().equals(Set.of(MAIN)));
         // An edit that fails verification refuses itself and its dependents only.
         for (var bad : List.of(new InsnNode(FCONST_0), new FieldInsnNode(GETSTATIC, "a/Absent", "value", "La/Absent;"),
                 Edit.helper("Startup", "begin", "(I)I"))) {
             var broken = family("read", "a/Owner", List.of(), e -> e.type.methods.get(0).instructions.insertBefore(
                 e.type.methods.get(0).instructions.getLast(), bad));
-            var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER), true, Map.of());
+            var result = Compiler.run(inputs, List.of(broken, NEXT, OTHER));
             check(result.classes().keySet().equals(Set.of(MAIN)));
             check(result.manifest().capabilities().get(0).refusalReason().code() == Reason.UNVERIFIED);
             check(result.manifest().capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
@@ -204,24 +194,24 @@ public final class TestCompiler {
                 if (branch) e.enter(site.points().get(0), new InsnNode(ICONST_0), new JumpInsnNode(IFEQ, rest), begin, rest);
                 else e.enter(site.points().get(0), begin);
             })));
-            var plan = Compiler.resolve(inputs, List.of(entry), Map.of()).plans().get("entry");
+            var plan = Compiler.resolve(inputs, List.of(entry)).plans().get("entry");
             check(plan.refusalReason() == null && plan.movable().get("a/Owner").isEmpty() == branch);
         }
 
         var competing = family("second", "a/Owner", List.of(), e -> {});
-        check(Compiler.resolve(inputs, List.of(ROOT, competing), Map.of()).plans().get("second").refusalReason().code()
+        check(Compiler.resolve(inputs, List.of(ROOT, competing)).plans().get("second").refusalReason().code()
              == Reason.OUTPUT_CONFLICT);
-        invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT), Map.of()));
-        invalid("DUPLICATE_CAPABILITY", () -> Compiler.resolve(inputs, List.of(ROOT, ROOT), Map.of()));
+        invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT)));
+        invalid("DUPLICATE_CAPABILITY", () -> Compiler.resolve(inputs, List.of(ROOT, ROOT)));
         invalid("JAVA_TARGET", () -> index(17, base, List.of(), helper));
         invalid("JAVA_TARGET", () -> index(26, base, List.of(), helper));
         for (int target : List.of(8, 16, 17)) {
             int major = target + 44;
             var old = jarAt(major, "", MAIN, "a/Owner", "a/Next");
             var classic = index(target, old, List.of(), List.of(jarAt(major, "", "a/Helper")));
-            check(Compiler.resolve(classic, RULES, Map.of()).plans().get("read").refusalReason() == null);
-            refused(index(target, old, List.of(), helper), Map.of(), Reason.JAVA_TARGET);
-            check(new ClassReader(Compiler.run(classic, RULES, true, Map.of()).classes().get("a/Owner")).readInt(4) == major);
+            check(Compiler.resolve(classic, RULES).plans().get("read").refusalReason() == null);
+            refused(index(target, old, List.of(), helper), Reason.JAVA_TARGET);
+            check(new ClassReader(Compiler.run(classic, RULES).classes().get("a/Owner")).readInt(4) == major);
             invalid("JAVA_TARGET", () -> index(target - 1, old, List.of(), List.of()));
         }
         invalid("DIGEST_MISMATCH", () -> index(21, new Inputs.FileSpec(base.path(), "bad"), List.of(), helper));

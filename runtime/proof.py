@@ -13,25 +13,23 @@ from build import LAB, ROOT, tool
 
 def prepare(request, output):
     output.mkdir()
-    cp = str(LAB / "compiler.jar")
+    jar = LAB / "compiler.jar"
     probe = output / "probe"
     subprocess.run(
         [
-            tool("javac"), "-proc:none", "--release", "17", "-cp", cp, "-d", probe,
+            tool("javac"), "-proc:none", "--release", "17", "-cp", jar, "-d", probe,
             *sorted((ROOT / "proof").glob("*.java")),
         ],
         check=True,
     )
 
-    def compiler(*args):
-        subprocess.run(
-            [tool("java"), "-Xmx1536m", "-cp", cp, "axial.Compiler", *args], check=True
-        )
+    def java(*args, **options):
+        cp = os.pathsep.join(map(str, [probe, jar]))
+        subprocess.run([tool("java"), "-Xmx1536m", "-cp", cp, *args], check=True, **options)
 
     first, second = output / "first", output / "second"
     for dest in (first, second):
-        compiler("compile", request, dest)
-    compiler("verify", request, first)
+        java("axial.Emit", request, dest)
     a, b = (path / "manifest.json" for path in (first, second))
     if a.read_bytes() != b.read_bytes():
         raise ValueError("Non-deterministic manifest")
@@ -49,18 +47,7 @@ def prepare(request, output):
         if int.from_bytes(data[6:8], "big") > 44 + manifest["javaTarget"] or b"schema/" in data:
             raise ValueError("Bad class version or unresolved symbol")
     with (output / "names.properties").open("xb") as file:
-        subprocess.run(
-            [
-                tool("java"),
-                "-Xmx1536m",
-                "-cp",
-                os.pathsep.join([str(probe), cp]),
-                "axial.Symbols",
-                request,
-            ],
-            stdout=file,
-            check=True,
-        )
+        java("axial.Symbols", request, stdout=file)
 
 
 def fixture(source, target, classes):

@@ -53,6 +53,17 @@ final class Facts {
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG);
     }
 
+    /** Every class that a constant pool names. */
+    static List<String> named(ClassReader reader) {
+        var names = new ArrayList<String>();
+        var buffer = new char[reader.getMaxStringLength()];
+        for (int i = 1; i < reader.getItemCount(); i++) {
+            int at = reader.getItem(i);
+            if (at != 0 && reader.readByte(at - 1) == 7) names.add(reader.readUTF8(at, buffer));
+        }
+        return names;
+    }
+
     private static String key(String owner, String name, String desc) { return owner + "." + name + desc; }
 
     private static <K, V> void add(Map<K, List<V>> index, K key, V value) {

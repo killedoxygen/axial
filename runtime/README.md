@@ -27,13 +27,7 @@ Both the bundle task and [Rust build](../core/app/build.rs) check [the pinned di
 
 The [candidate workflow](../.github/workflows/release.yml) builds one bundle with JDK 21 on Linux. Each native packaging job embeds that same file and checks the final executable for the exact bytes before signing the handoff. Local builds omit the compiler by default.
 
-## Compile local inputs
-
-```sh
-python3 -B runtime/build.py inspect request.json
-python3 -B runtime/build.py compile request.json output
-python3 -B runtime/build.py verify request.json output
-```
+## Request
 
 The request describes an already trusted installation. Each input must have a path relative to the request or an absolute path, and a lowercase SHA-256 digest from the caller. The compiler checks the bytes against those digests. The caller owns provenance. A minimal request has this shape.
 
@@ -61,11 +55,9 @@ Every client resolves the same [capability list](compiler/Families.java) without
 
 The [mipmap adapter](support/Gamma.java) reuses the 256 exact byte-channel powers computed on the game's VM. Minecraft still blends the pixels, handles transparency and converts back to the output color space. Unrecognized inputs use the original calculation.
 
-`inspect` writes JSON to stdout without emitting classes. `compile` creates a new directory, writes `classes/<internal-name>.class` for each output, then writes `manifest.json` last. `verify` independently regenerates the entire result and checks file membership and bytes. Use the same compiler binary and dependencies for both steps. Invalid inputs and failed verification exit nonzero. A valid compilation can contain refusals and zero classes.
+Equal inputs and an equal compiler give equal bytes. Invalid inputs exit nonzero. A valid compilation can contain refusals and zero classes.
 
-The format 2 manifest binds target Java, namespace, ordered input digests and compiler identity. Each capability records its prerequisites, adapter, owned and supporting classes, exact class digests, matched members, the edits that a loader may repeat elsewhere and any typed refusal. A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. Only `emitted` identifies generated classes. Its `runtime` owner identifies support classes under `axial/runtime`. `packageMembers` lists the other classes to account for when planning complete packages. Never mix signed and unsigned classes in one package.
-
-The three commands above accept an optional final JSON file of observed differences from the verified base. Keys are physical internal class names and values are new digests or null for missing classes. A changed owner or helper refuses the affected capability and its dependents. This is a compiler test input.
+The format 2 manifest binds target Java, namespace, ordered input digests and compiler identity. Each capability records its prerequisites, adapter, owned and supporting classes, exact class digests, matched members, the edits that a loader may repeat elsewhere and any typed refusal. A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. Only `emitted` identifies generated classes. Its `runtime` owner identifies support classes under `axial/runtime`. Never mix signed and unsigned classes in one package.
 
 ## Delivery
 
@@ -172,7 +164,7 @@ python3 -B runtime/proof.py request.json .run-logs/vanilla-proof --java /path/to
 python3 -B acceptance/bench/game/states.py fabric fabric.json .run-logs/fabric-proof
 ```
 
-Each proof compares two independent compiles, regenerates the result with `verify`, and runs stock and linked code with `-Xverify:all` on the target JVM. The test fixture uses a private archive copy. Loader trials run offline with empty mod folders, wait for the title screen, inspect registries on the game thread, and request a normal stop. No installed archive is changed.
+Each proof compares two independent [compiles](proof/Emit.java) and runs stock and linked code with `-Xverify:all` on the target JVM. The test fixture uses a private archive copy. Loader trials run offline with empty mod folders, wait for the title screen, inspect registries on the game thread, and request a normal stop. No installed archive is changed.
 
 The [probe](proof/Registry.java) checks that the intended constructor ran. It compares a length-delimited transcript covering registry IDs and keys, every state and property in order, cycle and all forward and reverse transitions, missing-property errors and fallback, and cached collision boxes using raw coordinate bits. A second digest covers wall outlines, face support flags and the large and full collision shape flags. It replaces only the exact JVM identity suffix of an owner in exception text with a stable class reference. Results are comparable within a target. Different namespaces can legitimately produce different exception text.
 

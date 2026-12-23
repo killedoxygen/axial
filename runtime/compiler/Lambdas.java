@@ -49,7 +49,7 @@ final class Lambdas {
             order.add(name);
             if (!program.game(name) || size > limit) continue;
             byte[] bytes = source.apply(name);
-            if (!uses(bytes)) continue;
+            if (!Facts.named(new ClassReader(bytes)).contains(FACTORY)) continue;
             var type = new ClassNode();
             new ClassReader(bytes).accept(type, 0);
             if (type.nestHostClass != null && !program.game(type.nestHostClass)) continue;
@@ -71,16 +71,6 @@ final class Lambdas {
             added.forEach(writer::visitNestMember);
             classes.put(host, writer.toByteArray());
         });
-    }
-
-    private static boolean uses(byte[] bytes) {
-        var reader = new ClassReader(bytes);
-        var buffer = new char[reader.getMaxStringLength()];
-        for (int i = 1; i < reader.getItemCount(); i++) {
-            int offset = reader.getItem(i);
-            if (offset != 0 && reader.readByte(offset - 1) == 7 && FACTORY.equals(reader.readUTF8(offset, buffer))) return true;
-        }
-        return false;
     }
 
     Summary summary() {
@@ -185,7 +175,7 @@ final class Lambdas {
     }
 
     private static boolean beside(String a, String b) {
-        return a.substring(0, a.lastIndexOf('/') + 1).equals(b.substring(0, b.lastIndexOf('/') + 1));
+        return Program.packageOf(a).equals(Program.packageOf(b));
     }
 
     private static Group open(ClassNode caller, String host, int number, InvokeDynamicInsnNode site) {

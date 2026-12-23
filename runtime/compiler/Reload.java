@@ -29,7 +29,6 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
 
     static Reload find(Program p) { return p.role(Reload.class, Reload::match); }
 
-    String game() { return start.owner(); }
     String instance() { return done.owner(); }
 
     static boolean asynchronous(Program p) { return !p.facts().declared("(" + EXECUTOR.repeat(2) + FUTURE).isEmpty(); }

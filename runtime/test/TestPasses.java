@@ -264,7 +264,7 @@ final class TestPasses {
             // The fixture takes the place of the archive whose native code was read.
             var families = Families.ALL.stream().map(family -> new Families.Family(family.id(), family.requires(), family.passes().stream()
                 .map(pass -> pass == Startup.BRIDGE ? Startup.bridge(libraries.sha256()) : pass).toList())).toList();
-            var result = Compiler.run(inputs, families, true, Map.of());
+            var result = Compiler.run(inputs, families);
             for (var plan : result.manifest().capabilities()) plans.put(plan.id(), plan);
             classes.putAll(library);
             classes.putAll(game);

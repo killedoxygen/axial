@@ -106,7 +106,7 @@ final class Program {
         throw new Refused(Reason.ACCESS, type + "." + name);
     }
 
-    private static String packageOf(String type) { return type.substring(0, type.lastIndexOf('/') + 1); }
+    static String packageOf(String type) { return type.substring(0, type.lastIndexOf('/') + 1); }
 
     boolean contains(String name) { return inputs.definition(name) != null; }
 

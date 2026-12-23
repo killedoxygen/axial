@@ -194,42 +194,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["bundle", "build", "test", "inspect", "compile", "verify"],
+        choices=["bundle", "build", "test"],
         default="test",
     )
-    parser.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    jar = LAB / "compiler.jar"
-    if args.command in ("build", "test", "bundle"):
-        build(list(dependencies()), args.command != "build")
-        if args.command == "bundle":
-            expected = (ROOT / "compiler.sha256").read_text().strip()
-            if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
-                raise ValueError("Compiler bundle differs from the release pin")
-            print(jar)
-    else:
-        sources = [
-            ROOT / "build.py",
-            *ROOT.glob("compiler/*.java"),
-            *ROOT.glob("template/*.java"),
-            *ROOT.glob("link/*.java"),
-            *ROOT.glob("load/*.java"),
-            *ROOT.glob("support/*.java"),
-            *ROOT.glob("watch/*.java"),
-        ]
-        if not jar.exists() or any(
-            p.stat().st_mtime_ns > jar.stat().st_mtime_ns for p in sources
-        ):
-            build(list(dependencies()), False)
-        result = subprocess.run(
-            [
-                tool("java"),
-                "-Xmx1536m",
-                "-jar",
-                str(jar),
-                args.command,
-                *args.options,
-            ],
-            check=False,
-        )
-        raise SystemExit(result.returncode)
+    build(list(dependencies()), args.command != "build")
+    if args.command == "bundle":
+        jar = LAB / "compiler.jar"
+        expected = (ROOT / "compiler.sha256").read_text().strip()
+        if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+            raise ValueError("Compiler bundle differs from the release pin")
+        print(jar)

@@ -83,7 +83,7 @@ final class TestDelivery {
         var file = new Inputs.FileSpec(path.toString(), Inputs.digest(Files.readAllBytes(path)));
         var request = new Inputs.Request(8, "named", file, List.of(), List.of(), null, null);
         var inputs = new Inputs(path.getParent(), request);
-        var result = Compiler.run(inputs, Families.ALL, true, Map.of());
+        var result = Compiler.run(inputs, Families.ALL);
         // Each archive owner is independent. One capability still owns them all.
         assert result.manifest().emitted().entrySet().stream().filter(e -> e.getValue().owner().equals("archive_index"))
             .map(Map.Entry::getKey).toList().equals(duplicate ? List.of("game/Other", "game/Resources") : List.of("game/Resources"));

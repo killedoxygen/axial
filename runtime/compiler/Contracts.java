@@ -6,7 +6,7 @@ import org.objectweb.asm.tree.*;
 /** Everything that one capability matched. A loader must find these members unchanged. */
 final class Contracts {
     enum Reason { MISSING, AMBIGUOUS, UNVERIFIED, MISSING_CLASS, AMBIGUOUS_CLASS, MISSING_MEMBER, DESCRIPTOR, ACCESS,
-                  BEHAVIOR, JAVA_TARGET, OWNERSHIP_CONFLICT, HELPER_CONFLICT, MISSING_PREREQUISITE, OUTPUT_CONFLICT }
+                  BEHAVIOR, JAVA_TARGET, OWNERSHIP_CONFLICT, MISSING_PREREQUISITE, OUTPUT_CONFLICT }
     record Refusal(Reason code, String symbol) {}
     static final class Refused extends RuntimeException {
         final Refusal reason;

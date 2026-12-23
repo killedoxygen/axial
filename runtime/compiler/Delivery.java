@@ -34,7 +34,7 @@ final class Delivery {
             }
             case "fabric", "quilt", "forge", "neoforge" -> {
                 manifest = result.manifest().json(null).getBytes(StandardCharsets.UTF_8);
-                jar = companion(backend, inputs, result, manifest);
+                jar = companion(backend, inputs, result);
             }
             default -> throw new IOException("UNKNOWN_LOADER");
         }
@@ -147,8 +147,7 @@ final class Delivery {
         return jar;
     }
 
-    private static byte[] companion(String backend, Inputs inputs, Compiler.Result result,
-                                    byte[] manifest) throws Exception {
+    private static byte[] companion(String backend, Inputs inputs, Compiler.Result result) throws Exception {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
         if (!knot && result.manifest().javaTarget() < 16) throw new IOException("JAVA_TARGET");
         var plans = result.manifest().capabilities().stream()
@@ -166,7 +165,6 @@ final class Delivery {
                 content.put(name, stream.readAllBytes());
             }
         }
-        content.put("axial/link/manifest.json", manifest);
         for (var entry : result.classes().entrySet()) {
             String name = entry.getKey();
             content.put(name.startsWith("axial/runtime/") ? name + ".class" : "axial/link/" + name + ".bin",
@@ -260,12 +258,6 @@ final class Delivery {
             content.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nAutomatic-Module-Name: axial.runtime\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             content.put("META-INF/services/" + service.replace('/', '.'), ("axial.link." + adapter + "\n").getBytes(StandardCharsets.US_ASCII));
         }
-        return zipped(content);
-    }
-
-    private static byte[] archive(Map<String, byte[]> classes) throws IOException {
-        var content = new TreeMap<String, byte[]>();
-        classes.forEach((name, bytes) -> content.put(name + ".class", bytes));
         return zipped(content);
     }
 
