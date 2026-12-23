@@ -786,6 +786,8 @@ Release builds on an M4, optimization off compared with on. Times run from the r
 | Vanilla 1.20.1 | 1.9 s | 1.9 s | 3.6 s |
 | Vanilla 1.21.11 | 2.0 s | 1.9 s | 4.1 s |
 | Vanilla 26.4.1 | 2.3 s | 2.0 s | 4.6 s |
+| Fabric 1.14 | 2.1 s | 1.9 s | 5.5 s |
+| Fabric 1.14.3 | 2.1 s | 1.6 s | 4.5 s |
 | Fabric 1.16.5, mods | 2.8 s | 2.4 s | 7.4 s |
 | Fabric 1.21.1, mods | 2.5 s | 2.5 s | 5.0 s |
 | Fabric 26.4.1 | 2.7 s | 2.5 s | 4.6 s |
@@ -802,7 +804,7 @@ Release builds on an M4, optimization off compared with on. Times run from the r
 | Forge 1.12.2, larger pack | 7.5 s | 7.1 s | 8.8 s |
 | NeoForge 1.21.1, 268 mods | 21.7 s | 21.1 s | 26.4–27.2 s |
 
-The first Play of ten more NeoForge versions from 1.20.2 to 26.3 took 2.9–3.6 s, and that of 19 more Forge versions from 1.17.1 to 26.3 took 3.2–5.7 s. In all, 62 Forge, 15 NeoForge, 9 Fabric and 4 Quilt versions of Minecraft were linked and started at least once, from Forge 1.1 to 26.4.1.
+The first Play of ten more NeoForge versions from 1.20.2 to 26.3 took 2.9–3.6 s, and that of 19 more Forge versions from 1.17.1 to 26.3 took 3.2–5.7 s. In all, 62 Forge, 15 NeoForge, 11 Fabric and 4 Quilt versions of Minecraft were linked and started at least once, from Forge 1.1 to 26.4.1.
 
 Existing worlds opened on linked profiles and ran for a minute with the same log messages as without Axial. From the request until the player joined: vanilla 26.4.1 3.3 s instead of 7.9 s, Fabric 1.21.1 with mods 6.7 s instead of 10.1 s, NeoForge 1.21.1 with mods 7.7 s instead of 10.8 s, Forge 1.20.1 with mods 13.0 s instead of 15.5 s.
 

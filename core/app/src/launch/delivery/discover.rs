@@ -174,21 +174,18 @@ impl Build {
             mods,
             slot: Slot::new(storage, key.finalize().into()),
         };
-        let renames = version.downloads.client_mappings.is_some();
         match backend {
             Backend::Vanilla => {}
-            Backend::Fabric | Backend::Quilt if renames => {
+            Backend::Fabric | Backend::Quilt => {
                 let names = maven_to_path(&format!("net.fabricmc:intermediary:{game}"));
                 let names = root.join("libraries").join(names);
-                if !build.libraries.contains(&names) {
-                    return Err(refused());
-                }
-                build.mappings = Some(names);
-            }
-            Backend::Fabric | Backend::Quilt => {
-                if installed_paths
-                    .iter()
-                    .any(|path| path.starts_with("libraries/net/fabricmc/intermediary/"))
+                // The game has its own names since 26.1.
+                if build.libraries.contains(&names) {
+                    build.mappings = Some(names);
+                } else if version.downloads.client_mappings.is_some()
+                    || installed_paths
+                        .iter()
+                        .any(|path| path.starts_with("libraries/net/fabricmc/intermediary/"))
                 {
                     return Err(refused());
                 }
