@@ -28,7 +28,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// The same launch failed this often, so it stays as it is.
@@ -57,9 +57,9 @@ pub(in crate::launch) struct Preparation {
     pub(in crate::launch) stop: Stop,
 }
 
-/// What decides the contents of a class image.
-struct Dump {
-    inputs: String,
+/// What decides the contents of a class image and whether the VM accepts it.
+pub(super) struct Dump {
+    pub(super) inputs: String,
     class_path: String,
     modules: Vec<String>,
     /// Every archive that can hold the classes of this launch.
@@ -67,7 +67,11 @@ struct Dump {
 }
 
 impl Dump {
-    fn of(launch: &Launch, classes: Option<&Classes>, library: &Path) -> io::Result<Self> {
+    pub(super) fn of(
+        launch: &Launch,
+        classes: Option<&Classes>,
+        library: &Path,
+    ) -> io::Result<Self> {
         let mut args = launch.args.clone();
         args.truncate(
             args.iter()
@@ -105,14 +109,29 @@ impl Dump {
         .into_iter()
         .chain(modules.iter().map(String::as_bytes))
         .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
+        .chain(launch.layout.iter().map(String::as_bytes))
         .chain(BASE.map(str::as_bytes))
         {
             inputs.update(part);
             inputs.update([0]);
         }
+        let archives = archives(&args);
+        // The VM compares these itself, and without a match it shares no class at all.
+        let stamp = |file: &Path| {
+            let file = fs::metadata(file).ok()?;
+            let time = file.modified().ok()?;
+            let time = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            Some([file.len(), time.as_secs()])
+        };
+        let java = Path::new(&java_home(&launch.program)?).join("lib/modules");
+        for file in archives.iter().map(Path::new).chain([java.as_path()]) {
+            for part in stamp(file).unwrap_or_default() {
+                inputs.update(part.to_le_bytes());
+            }
+        }
         Ok(Self {
             inputs: hex::encode(inputs.finalize()),
-            archives: archives(&args).join(PATH_SEPARATOR),
+            archives: archives.join(PATH_SEPARATOR),
             class_path,
             modules,
         })
@@ -143,7 +162,7 @@ impl Preparation {
         };
         let this = Arc::new((self, launch));
         let known = this.clone();
-        let (failures, record) = blocking(move || {
+        let (failures, record, complete) = blocking(move || {
             let (this, launch) = &*known;
             let store = this.store();
             let (failures, record) = store.get(&launch.inputs).unwrap_or_default();
@@ -151,12 +170,14 @@ impl Preparation {
             if record.is_some() {
                 store.touch(&launch.inputs)?;
             }
-            Ok((failures, record))
+            let complete = record.as_ref().is_some_and(|record| match record.image {
+                Image::Pending => false,
+                Image::Absent => true,
+                Image::Ready { .. } => record.image(launch, &this.command.library_dir).is_some(),
+            });
+            Ok((failures, record, complete))
         })
         .await?;
-        let complete = record
-            .as_ref()
-            .is_some_and(|record| !matches!(record.image, Image::Pending));
         if complete || failures >= PATIENCE {
             return Ok(());
         }
@@ -482,6 +503,7 @@ impl Preparation {
             .arg("-Xshare:dump")
             .arg(format!("-Xmx{}m", own.memory_mb))
             .args(BASE)
+            .args(&launch.layout)
             .args(dump.modules)
             .arg(format!(
                 "-XX:SharedClassListFile={}",

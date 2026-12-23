@@ -20,10 +20,10 @@ use crate::{
     instances::model::InstanceId,
     storage::{MetadataStore, Migration, StorageError},
 };
-use arguments::{SHARED_LIBRARIES, archives, arguments, loader, replace};
+use arguments::{SHARED_LIBRARIES, archives, arguments, layout, loader, replace};
 use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse};
 pub(super) use prepare::{Preparation, folder, has_other_java};
-use records::{Image, REFUSED, Store};
+use records::{REFUSED, Store};
 use sha2::Digest;
 use std::{borrow::Cow, io, path::PathBuf, sync::Arc};
 
@@ -54,6 +54,7 @@ struct Launch {
     folders: Vec<String>,
     loader: Option<String>,
     shares_libraries: bool,
+    layout: Vec<String>,
     arguments: [u8; 32],
     inputs: [u8; 32],
 }
@@ -90,6 +91,11 @@ impl Launch {
         inputs.update(program.as_os_str().as_encoded_bytes());
         inputs.update([0]);
         inputs.update(arguments);
+        let layout = layout(&args[..jvm]);
+        for option in &layout {
+            inputs.update(option);
+            inputs.update([0]);
+        }
         Some(Self {
             program,
             java,
@@ -98,6 +104,7 @@ impl Launch {
             folders,
             loader,
             shares_libraries,
+            layout,
             arguments,
             inputs: inputs.finalize().into(),
         })
@@ -138,6 +145,7 @@ pub(super) async fn lookup(
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
         let files = record.open(&op, &game).ok()?;
+        let image = record.image(&launch, &library);
         let mut properties = Vec::new();
         let mut loader = None;
         if let Some(classes) = &record.classes {
@@ -145,8 +153,8 @@ pub(super) async fn lookup(
             properties.push(format!("-Daxial.table={table}"));
             loader = Some((launch.loader?, classes.loader.path(&library, "jar").ok()?));
         }
-        if let Image::Ready { output, .. } = &record.image {
-            let image = output.path(&library, "jsa").ok()?;
+        if let Some(image) = image {
+            let image = image.path(&library, "jsa").ok()?;
             properties.push(format!("-XX:SharedArchiveFile={image}"));
             // Otherwise the VM moves the image to a random address, which copies
             // nearly all of it into the memory of the game.

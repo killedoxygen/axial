@@ -1,6 +1,6 @@
 use super::{
-    prepare::PATIENCE,
-    records::{BUDGET, Record},
+    prepare::{Dump, PATIENCE},
+    records::{BUDGET, Image, Record},
     *,
 };
 use crate::launch::compiler::Output;
@@ -122,6 +122,37 @@ fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
     assert_eq!(instances(&store.db), ids[1..]);
     clean(&store.db, &op, &never()).unwrap();
     assert!(!compiled.join("own.jsa").exists() && compiled.join("other.jsa").exists());
+}
+
+#[test]
+fn an_image_serves_only_the_archives_that_it_was_made_with() {
+    let temp = temporary();
+    let jar = temp.path().join("game.jar");
+    fs::write(&jar, b"game").unwrap();
+    let launch = Launch {
+        program: temp.path().join("bin/java"),
+        java: 21,
+        main: "Main".into(),
+        args: strings(&["-cp", &java_path(&jar).unwrap(), "Main"]),
+        folders: Vec::new(),
+        loader: None,
+        shares_libraries: false,
+        layout: Vec::new(),
+        arguments: [0; 32],
+        inputs: [0; 32],
+    };
+    let mut record = image("game", 1);
+    record.image = Image::Ready {
+        inputs: Dump::of(&launch, None, temp.path()).unwrap().inputs,
+        output: output("game", 1),
+    };
+    assert!(record.image(&launch, temp.path()).is_some());
+
+    // The VM also refuses an equal archive that was written at another time.
+    let file = fs::File::options().write(true).open(&jar).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert!(record.image(&launch, temp.path()).is_none());
 }
 
 #[test]

@@ -38,6 +38,38 @@ pub(super) fn arguments(args: &[String], main: &str, folders: &[String]) -> [u8;
     digest.finalize().into()
 }
 
+/// The arguments that decide how the VM lays out its objects. It ignores every
+/// class image, even its own, that was made with another layout.
+pub(super) fn layout(args: &[String]) -> Vec<String> {
+    const OPTIONS: [&str; 5] = [
+        "UseZGC",
+        "UseCompressedOops",
+        "UseCompressedClassPointers",
+        "UseCompactObjectHeaders",
+        "ObjectAlignmentInBytes",
+    ];
+    /// Short addresses do not reach further.
+    const COMPRESSED_MB: u64 = 32 << 10;
+    let heap = args
+        .iter()
+        .rev()
+        .find_map(|arg| arg.strip_prefix("-Xmx")?.strip_suffix('M')?.parse().ok());
+    let wide = heap.is_some_and(|heap: u64| heap >= COMPRESSED_MB);
+    wide.then(|| "-XX:-UseCompressedOops".to_owned())
+        .into_iter()
+        .chain(
+            args.iter()
+                .filter(|arg| {
+                    arg.strip_prefix("-XX:").is_some_and(|option| {
+                        let name = option.trim_start_matches(['+', '-']);
+                        OPTIONS.contains(&name.split('=').next().unwrap_or(name))
+                    })
+                })
+                .cloned(),
+        )
+        .collect()
+}
+
 pub(super) fn class_path(args: &[String]) -> Option<usize> {
     args.iter()
         .position(|arg| matches!(arg.as_str(), "-cp" | "-classpath" | "--class-path"))
@@ -199,6 +231,17 @@ mod tests {
         assert_eq!(of(&[old, old]).unwrap().unwrap().0, SHARED_LIBRARIES);
         assert!(of(&[old, "cpw/mods/modlauncher/9.1.3/modlauncher-9.1.3.jar"]).is_err());
         assert!(of(&["org/ow2/asm/asm/9/asm-9.jar"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_image_follows_the_object_layout_of_its_launch() {
+        let short = strings(&["-XX:+UseG1GC", "-Xmx32767M", "-XX:MetaspaceSize=64M"]);
+        assert!(layout(&short).is_empty());
+        let wide = ["-XX:-UseCompressedOops"];
+        assert_eq!(layout(&strings(&["-Xmx32768M"])), wide);
+        let chosen = ["-XX:+UseZGC", "-XX:ObjectAlignmentInBytes=16"];
+        let args = strings(&["-Xmx4096M", chosen[0], "-XX:+ZGenerational", chosen[1]]);
+        assert_eq!(layout(&args), chosen);
     }
 
     #[test]

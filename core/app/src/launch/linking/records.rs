@@ -1,6 +1,6 @@
 //! The launches that are linked, and the files that belong to them.
 
-use super::{refused, settings::Settings};
+use super::{Launch, prepare::Dump, refused, settings::Settings};
 use crate::{
     files::ScopedDirectory,
     launch::{
@@ -15,7 +15,7 @@ use crate::{
 };
 use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io, sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::SystemTime};
 
 pub(super) const REFUSED: i64 = i64::MAX;
 /// All tables and images together. The launches played last keep theirs.
@@ -61,6 +61,15 @@ impl Record {
             .iter()
             .flat_map(|classes| [(&classes.loader, "jar"), (&classes.table, "tab")])
             .chain(image)
+    }
+
+    /// The image, unless one of its archives was replaced since.
+    pub(super) fn image(&self, launch: &Launch, library: &Path) -> Option<&Output> {
+        let Image::Ready { inputs, output } = &self.image else {
+            return None;
+        };
+        let dump = Dump::of(launch, self.classes.as_ref(), library).ok()?;
+        (dump.inputs == *inputs).then_some(output)
     }
 
     pub(super) fn open(
