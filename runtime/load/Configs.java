@@ -77,7 +77,9 @@ final class Configs {
         Object[] configs = all.toArray();
         for (Object config : configs) if (known.add(config)) {
             for (Object target : ((Map<?, ?>) Decisions.field(config, "mixinMapping")).keySet()) targets.add((String) target);
-            packages.add((String) Decisions.field(config, "mixinPackage"));
+            String owned = (String) Decisions.field(config, "mixinPackage");
+            // A config can have no classes at all.
+            if (owned != null && !owned.isEmpty()) packages.add(owned);
         }
         seen = configs.length;
     }

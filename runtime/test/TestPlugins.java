@@ -28,7 +28,7 @@ public final class TestPlugins {
         final String name, mixinPackage;
         final Map<String, List<?>> mixinMapping = new HashMap<>();
         Object plugin;
-        Config(String name, IMixinConfigPlugin plugin) { this.name = name; this.plugin = plugin; mixinPackage = name + "."; }
+        Config(String name, IMixinConfigPlugin plugin) { this.name = name; this.plugin = plugin; mixinPackage = name == null ? null : name + "."; }
         IMixinConfigPlugin plugin() { return (IMixinConfigPlugin) plugin; }
         @Override public String toString() { return name; }
     }
@@ -135,6 +135,7 @@ public final class TestPlugins {
         var config = new Config("late", null);
         config.mixinMapping.put("mod.Type", List.of());
         processor.configs.add(0, config);
+        processor.configs.add(new Config(null, null));
         assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
     }
 
