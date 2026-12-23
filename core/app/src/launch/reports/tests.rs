@@ -443,6 +443,23 @@ fn session_report_retry_rejects_misindexed_or_noncanonical_storage() {
 }
 
 #[test]
+fn unreadable_older_reports_do_not_refuse_a_new_one() {
+    let metadata = Arc::new(MetadataStore::in_memory().unwrap());
+    let store = LaunchReportStore::new(metadata.clone()).unwrap();
+    let redactor = Redactor::new(vec![]);
+    store.record(session_report(), &redactor).unwrap();
+    metadata
+        .transaction(|tx| -> Result<(), ReportError> {
+            tx.execute("UPDATE launch_reports SET payload=?1", [b"{}"])?;
+            Ok(())
+        })
+        .unwrap();
+    let report = session_report();
+    store.record(report.clone(), &redactor).unwrap();
+    assert!(store.get(&report.session_id).unwrap().is_some());
+}
+
+#[test]
 fn spawn_timings_keep_invalid_clicks_out_of_the_monotonic_measurement() {
     for click in [None, Some(i64::MAX), Some(-1), Some(1)] {
         let mut stages = Vec::new();

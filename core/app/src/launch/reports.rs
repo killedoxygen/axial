@@ -388,7 +388,8 @@ impl LaunchReportStore {
             let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
             let mut candidates = Vec::new();
             for row in rows {
-                let mut candidate = decode_report(&row?)?;
+                // An unreadable older report costs a comparison, not this session's proof.
+                let Ok(mut candidate) = decode_report(&row?) else { continue };
                 candidate.logs.clear();
                 candidates.push(candidate);
             }
