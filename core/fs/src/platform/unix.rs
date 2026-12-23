@@ -1788,6 +1788,7 @@ pub(crate) fn link_transient_file(
     transient: &mut TransientFile,
     parent: &DirectoryHandle,
     destination_name: &OsStr,
+    _: crate::SyncMode<'_>,
 ) -> io::Result<()> {
     let (_, links) = retained_file_identity_preallocated(&transient.file)?;
     if links != 0 {
@@ -2537,6 +2538,7 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
+    ordered: bool,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2551,6 +2553,7 @@ pub(crate) fn settle_publication(
         destination_parent,
         destination_name,
         false,
+        ordered,
     )
 }
 
@@ -2575,6 +2578,7 @@ pub(crate) fn settle_recovery_publication(
         parent,
         destination_name,
         true,
+        false,
     )
 }
 
@@ -2600,6 +2604,7 @@ pub(crate) fn settle_parked_publication(
         destination_parent,
         destination_name,
         false,
+        false,
     )
 }
 
@@ -2614,6 +2619,7 @@ fn settle_publication_observation(
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
     retry_poisoned: bool,
+    ordered: bool,
 ) -> io::Result<()> {
     PublicationReceipt::validate_content_observation(receipt.binding(), staged_size, staged_stamp)?;
     PublicationReceipt::validate_binding(
@@ -2638,12 +2644,12 @@ fn settle_publication_observation(
         ));
     }
     if !matches!(receipt.state, PublicationReceiptState::Committed) {
-        if let Err(error) = sync_publication_directory(destination_parent) {
+        if let Err(error) = sync_directory_inner(destination_parent, ordered) {
             receipt.mark_poisoned();
             return Err(error);
         }
         if directory_identity(source_parent)? != directory_identity(destination_parent)?
-            && let Err(error) = sync_publication_directory(source_parent)
+            && let Err(error) = sync_directory_inner(source_parent, ordered)
         {
             receipt.mark_poisoned();
             return Err(error);

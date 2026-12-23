@@ -5,7 +5,7 @@ use super::libraries::{self, Retention};
 use crate::files::ScopedDirectory;
 use crate::install::artifacts::{InstalledVersionReceipt, LegacyAssetInputs};
 use crate::tasks::CancellationToken;
-use axial_fs::LeafName;
+use axial_fs::{LeafName, SyncMode};
 use axial_minecraft::LegacyAssetLayout;
 use axial_minecraft::download::{DownloadError, transfer_cancellation_channel};
 use axial_minecraft::managed_path::ManagedLibraryOperation;
@@ -97,7 +97,9 @@ async fn prepare_resources(
                 &retention.game,
                 &LeafName::new(RESOURCES).expect("fixed resources directory"),
             )?;
-            let mut directories = vec![("", root)];
+            let mut directories = vec![("", root.clone())];
+            // A flush for each of several hundred files would hold up the first Play.
+            let mut copied = false;
             let mut sources = inputs.source_batch();
             let mut files: Vec<_> = inputs.assets.files.iter().collect();
             fn split(path: &str) -> (&str, &str) {
@@ -116,6 +118,7 @@ async fn prepare_resources(
                         }
                         proofs.push(libraries::prepare_file(
                             || {
+                                copied = true;
                                 inputs
                                     .source(file, &mut sources)
                                     .map_err(super::coordinator::install_read_error)
@@ -127,11 +130,17 @@ async fn prepare_resources(
                             file.sha1,
                             &retention,
                             cancelled.clone(),
+                            SyncMode::Before(root.capability()),
                         )?);
                     }
                     libraries::check_files(&directory, &proofs)
                         .map_err(|_| LaunchError::PreparationFailed)?;
                 }
+            }
+            if copied {
+                root.capability()
+                    .sync()
+                    .map_err(|_| LaunchError::PreparationFailed)?;
             }
             Ok(())
         })

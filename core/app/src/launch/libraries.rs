@@ -5,7 +5,7 @@ use crate::{files::ScopedDirectory, install::artifacts::GameLibraries, tasks::Ca
 use axial_fs::{
     DirectoryCreateObligation, DirectoryCreateOutcome, DirectoryCreatePreservation,
     DirectoryCreateResolution, DirectoryListingState, EntryKind, FileCapability, FileRevision,
-    LeafName, leaf_names_equivalent,
+    LeafName, SyncMode, leaf_names_equivalent,
 };
 use axial_minecraft::{
     download::{
@@ -208,6 +208,7 @@ pub(super) async fn prepare(
                     digest,
                     &retention,
                     cancelled.clone(),
+                    SyncMode::Full,
                 )?);
             }
             let prepared = Prepared {
@@ -395,6 +396,7 @@ pub(super) fn check_files(directory: &ScopedDirectory, files: &[FileProof]) -> i
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_file<S: Borrow<ManagedLibraryFile>>(
     source: impl FnOnce() -> Result<S, LaunchError>,
     directory: &ScopedDirectory,
@@ -403,6 +405,7 @@ pub(super) fn prepare_file<S: Borrow<ManagedLibraryFile>>(
     digest: [u8; 20],
     retention: &Retention,
     cancellation: TransferCancellation,
+    sync: SyncMode<'_>,
 ) -> Result<FileProof, LaunchError> {
     if cancellation.is_cancelled() {
         return Err(LaunchError::Cancelled);
@@ -437,7 +440,7 @@ pub(super) fn prepare_file<S: Borrow<ManagedLibraryFile>>(
                 }
                 return Err(LaunchError::Cancelled);
             }
-            let outcome = match verified.publish_create_new() {
+            let outcome = match verified.publish_create_new_with_sync(sync) {
                 TransferPublicationOutcome::Pending(effect) => effect.reconcile(),
                 outcome => outcome,
             };
@@ -567,6 +570,7 @@ pub(super) mod tests {
             DIGEST,
             &retention,
             cancellation,
+            SyncMode::Full,
         )
         .unwrap();
         check_files(&directory, std::slice::from_ref(&file)).unwrap();
@@ -641,6 +645,7 @@ pub(super) mod tests {
             DIGEST,
             &fixture.retention,
             cancellation,
+            SyncMode::Full,
         )?;
         check_files(directory, std::slice::from_ref(&file))
             .map_err(|_| LaunchError::PreparationFailed)?;
@@ -898,6 +903,7 @@ pub(super) mod tests {
                 DIGEST,
                 &fixture.retention,
                 cancellation,
+                SyncMode::Full,
             );
             if cancel {
                 assert!(matches!(result, Err(LaunchError::Cancelled)));

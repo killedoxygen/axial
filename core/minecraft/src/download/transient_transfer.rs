@@ -2,7 +2,7 @@ pub use crate::cancellation::Cancellation as TransferCancellation;
 use crate::cancellation::{self, Canceller, ThreadCancellation};
 use crate::managed::fs::ManagedTransferEffectSettlement;
 use axial_fs::{
-    FileCapability, TransientCreationObligation, TransientDestination,
+    FileCapability, SyncMode, TransientCreationObligation, TransientDestination,
     TransientDestinationCancelObligation, TransientDestinationCancelOutcome,
     TransientDiscardObligation, TransientDiscardOutcome, TransientPublicationBatch,
     TransientPublicationBatchObligation, TransientPublicationBatchOutcome,
@@ -1485,6 +1485,10 @@ impl VerifiedCreateOnly {
     /// Grouped content, performance, and runtime publication must use the
     /// later batch authority; this outcome cannot prove group atomicity.
     pub fn publish_create_new(self) -> TransferPublicationOutcome {
+        self.publish_create_new_with_sync(SyncMode::Full)
+    }
+
+    pub fn publish_create_new_with_sync(self, sync: SyncMode<'_>) -> TransferPublicationOutcome {
         let Self {
             sealed,
             report,
@@ -1504,7 +1508,7 @@ impl VerifiedCreateOnly {
                 };
             }
         };
-        map_singleton_publication(batch.publish_create_new(), report, authority)
+        map_singleton_publication(batch.publish_create_new_with_sync(sync), report, authority)
     }
 
     pub fn discard(self) -> VerifiedTransferDiscardOutcome {

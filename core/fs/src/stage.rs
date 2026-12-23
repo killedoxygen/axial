@@ -227,6 +227,7 @@ impl FilePromotionObligation {
                     self.retained.file.name.as_os_str(),
                     self.destination.inner.handle(),
                     self.destination_name.as_os_str(),
+                    false,
                 );
                 self.retained
                     .token
@@ -743,7 +744,28 @@ impl SealedStagedFile {
         destination_parent: &Directory,
         destination_name: &LeafName,
     ) -> FilePromotionOutcome {
-        self.promote_no_replace_internal(source_parent, destination_parent, destination_name, None)
+        self.promote_no_replace_with_sync(
+            source_parent,
+            destination_parent,
+            destination_name,
+            SyncMode::Full,
+        )
+    }
+
+    pub fn promote_no_replace_with_sync(
+        self,
+        source_parent: &Directory,
+        destination_parent: &Directory,
+        destination_name: &LeafName,
+        sync: SyncMode<'_>,
+    ) -> FilePromotionOutcome {
+        self.promote_no_replace_internal(
+            source_parent,
+            destination_parent,
+            destination_name,
+            None,
+            sync,
+        )
     }
 
     pub(crate) fn promote_no_replace_internal(
@@ -752,6 +774,7 @@ impl SealedStagedFile {
         destination_parent: &Directory,
         destination_name: &LeafName,
         displaced: Option<&ParkedFile>,
+        sync: SyncMode<'_>,
     ) -> FilePromotionOutcome {
         let authority = match source_parent.authority() {
             Ok(authority) => authority,
@@ -769,7 +792,7 @@ impl SealedStagedFile {
             return FilePromotionOutcome::NoEffect { error, item: self };
         }
         if self.published.is_none() {
-            match admit_publication_bytes(&self.file, SyncMode::Full) {
+            match admit_publication_bytes(&self.file, sync) {
                 Ok(handle) => self.published = Some(handle),
                 Err(error) => {
                     return FilePromotionOutcome::NoEffect { error, item: self };
@@ -883,6 +906,9 @@ impl SealedStagedFile {
                         },
                     ));
                 }
+                let ordered = [source_parent, destination_parent]
+                    .iter()
+                    .all(|parent| sync.can_batch(parent.inner.identity.physical));
                 let settlement = platform::settle_publication(
                     &mut receipt,
                     attempt_id,
@@ -891,6 +917,7 @@ impl SealedStagedFile {
                     self.file.name.as_os_str(),
                     destination_parent.inner.handle(),
                     destination_name.as_os_str(),
+                    ordered,
                 );
                 self.token.record_publication(attempt_id, receipt.clone());
                 if let Err(error) = settlement {
@@ -1033,7 +1060,13 @@ pub(crate) fn continue_file_replace(
     receipt: Option<ExpectedContentReceipt>,
 ) -> FileReplaceOutcome {
     let source = staged.file.parent.clone();
-    match staged.promote_no_replace_internal(&source, parent, name, displaced.as_ref()) {
+    match staged.promote_no_replace_internal(
+        &source,
+        parent,
+        name,
+        displaced.as_ref(),
+        SyncMode::Full,
+    ) {
         FilePromotionOutcome::Applied(current) => {
             FileReplaceOutcome::Replaced { current, displaced }
         }

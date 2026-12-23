@@ -1,7 +1,7 @@
 use crate::{
     AUTHORITY_DRAINING, AUTHORITY_LIVE, CapabilityAuthority, CapabilityOperation, Directory,
     EntryKind, FileCapability, LeafName, LeafNameEquivalenceKey, MAX_DIRECTORY_LIST_ENTRIES,
-    MAX_OUTSTANDING_EFFECTS, leaf_name_equivalence_keys, leaf_names_equivalent, platform,
+    MAX_OUTSTANDING_EFFECTS, SyncMode, leaf_name_equivalence_keys, leaf_names_equivalent, platform,
     stale_capability,
 };
 #[cfg(target_os = "linux")]
@@ -2077,7 +2077,14 @@ impl TransientPublicationBatch {
         self.stages
     }
 
-    pub fn publish_create_new(mut self) -> TransientPublicationBatchOutcome {
+    pub fn publish_create_new(self) -> TransientPublicationBatchOutcome {
+        self.publish_create_new_with_sync(SyncMode::Full)
+    }
+
+    pub fn publish_create_new_with_sync(
+        mut self,
+        sync: SyncMode<'_>,
+    ) -> TransientPublicationBatchOutcome {
         let authority = match self.directory.authority() {
             Ok(authority) => authority,
             Err(error) => {
@@ -2117,6 +2124,7 @@ impl TransientPublicationBatch {
                 file,
                 destination.directory.inner.handle(),
                 destination.name.as_os_str(),
+                sync,
             );
             let state = transient_publication_state_for_publication(
                 file,
@@ -3223,6 +3231,7 @@ mod tests {
             sealed.stage.file.as_mut().unwrap(),
             root.inner.handle(),
             OsStr::new(name),
+            SyncMode::Full,
         )
     }
 
@@ -3568,6 +3577,7 @@ mod tests {
             sealed.stage.file.as_mut().unwrap(),
             admission.inner.directory.inner.handle(),
             OsStr::new("saved.png"),
+            SyncMode::Full,
         )
         .unwrap();
         std::fs::rename(parent.join("saved.png"), parent.join("original.png")).unwrap();

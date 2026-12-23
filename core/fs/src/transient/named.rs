@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     FileCreateObligation, FileCreateOutcome, FileCreateResolution, FilePromotionObligation,
     FilePromotionOutcome, FilePromotionResolution, FileRevision, SealedStagedFile,
-    StageDiscardObligation, StageDiscardOutcome, StageDiscardResolution, StagedFile,
+    StageDiscardObligation, StageDiscardOutcome, StageDiscardResolution, StagedFile, SyncMode,
 };
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -307,6 +307,7 @@ pub(super) fn link_transient_file(
     file: &mut TransientFile,
     parent: &platform::DirectoryHandle,
     name: &OsStr,
+    sync: SyncMode<'_>,
 ) -> io::Result<()> {
     if platform::directory_identity(parent)? != file.directory.inner.identity.physical
         || name != file.destination.as_os_str()
@@ -318,7 +319,12 @@ pub(super) fn link_transient_file(
     let Some(State::Sealed(stage)) = storage.state.take() else {
         unreachable!()
     };
-    match stage.promote_no_replace(&file.directory, &file.directory, &file.destination) {
+    match stage.promote_no_replace_with_sync(
+        &file.directory,
+        &file.directory,
+        &file.destination,
+        sync,
+    ) {
         FilePromotionOutcome::Applied(published) => {
             storage.state = Some(State::Published {
                 file: published,
@@ -696,6 +702,7 @@ mod tests {
             first.stage.file.as_mut().unwrap(),
             root.inner.handle(),
             OsStr::new("first.bin"),
+            SyncMode::Full,
         )
         .unwrap();
         std::fs::write(temp.path().join("second.bin"), b"external").unwrap();
@@ -799,13 +806,14 @@ mod tests {
             }
             let outcome = TransientPublicationBatch::new(stages)
                 .unwrap()
-                .publish_create_new();
+                .publish_create_new_with_sync(SyncMode::Before(&root));
             assert!(matches!(
                 outcome,
                 TransientPublicationBatchOutcome::Published(_)
             ));
             drop(outcome);
         }
+        root.sync().unwrap();
         assert_eq!(
             std::fs::read(temp.path().join("member-512.bin")).unwrap(),
             b"payload"

@@ -11,12 +11,12 @@ pub enum SyncMode<'a> {
 
 impl SyncMode<'_> {
     #[cfg(target_os = "macos")]
-    fn can_batch(self, identity: platform::Identity) -> bool {
+    pub(crate) fn can_batch(self, identity: platform::Identity) -> bool {
         matches!(self, Self::Before(end) if end.inner.identity.physical.device == identity.device)
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn can_batch(self, _: platform::Identity) -> bool {
+    pub(crate) fn can_batch(self, _: platform::Identity) -> bool {
         false
     }
 

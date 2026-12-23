@@ -2304,6 +2304,7 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
+    _ordered: bool,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2336,6 +2337,7 @@ pub(crate) fn settle_recovery_publication(
         source_name,
         parent,
         destination_name,
+        false,
     )
 }
 
