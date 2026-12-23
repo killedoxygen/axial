@@ -951,7 +951,7 @@ function bootstrapHarness({
           reconnects.push([id, name]);
         },
       },
-      'music/music': { Music: { setTrackCount() {}, applyConfig() {}, enabled: false } },
+      'music/music': { Music: { setFileCount() {}, applyConfig() {}, enabled: false } },
       'platform/native': { hasNativeDesktopRuntime: () => false },
       'app/preferences/persistence': {},
       'app/sound': {},

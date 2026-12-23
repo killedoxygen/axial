@@ -545,7 +545,7 @@ test('bootstrap retains its visible retry state until native hydration succeeds 
       'launch/api': apiModule('launch/api.ts', call),
       'install/queue': { refreshInstallQueue: async () => {} },
       'launch/controller': {},
-      'music/music': { Music: { setTrackCount() {}, applyConfig() {}, enabled: false } },
+      'music/music': { Music: { setFileCount() {}, applyConfig() {}, enabled: false } },
       'platform/native': h.native,
       'app/preferences/persistence': h.owner,
       'app/local-state': h.state,

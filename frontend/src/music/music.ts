@@ -1,15 +1,18 @@
 import { signal } from '@preact/signals';
 import { trackUrl } from './api';
+import { piece, type Player } from './score';
 import { canAutoSave, registerAutoSaveDraft, saveConfigPatch } from '../settings/autosave';
 import { config } from '../settings/state';
 import { toast } from '../app/toast';
 
-const DEFAULT_TRACK_COUNT = 2;
-let trackCount = DEFAULT_TRACK_COUNT;
+/** Track 0 is the launcher's own piece, written as notes and always at hand. The rest are files. */
+const DEFAULT_FILE_COUNT = 2;
+let trackCount = 1 + DEFAULT_FILE_COUNT;
 
-let audio: HTMLAudioElement | null = null;
+let audio: Player | null = null;
+let file: HTMLAudioElement | null = null;
 type Fade = {
-  player: HTMLAudioElement;
+  player: Player;
   start: number;
   from: number;
   target: number;
@@ -42,8 +45,19 @@ function notifyMusicState(): void {
   musicStateVersion.value += 1;
 }
 
+function playerFor(track: number): Player {
+  if (track === 0) return piece;
+  if (!file) {
+    file = new Audio();
+    file.loop = true;
+    file.preload = 'none';
+    file.addEventListener('error', playbackFailed);
+  }
+  file.src = trackUrl(track - 1);
+  return file;
+}
+
 function clampTrack(track: number): number {
-  if (trackCount <= 0) return 0;
   if (!Number.isFinite(track)) return 0;
   if (track < 0) return 0;
   if (track >= trackCount) return trackCount - 1;
@@ -113,12 +127,8 @@ export const Music = {
     this.syncUI();
   },
 
-  setTrackCount(count?: number): void {
-    if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
-      trackCount = Math.max(1, Math.trunc(count));
-    } else {
-      trackCount = DEFAULT_TRACK_COUNT;
-    }
+  setFileCount(count = DEFAULT_FILE_COUNT): void {
+    trackCount = 1 + count;
     this.track = clampTrack(this.track);
     notifyMusicState();
   },
@@ -207,15 +217,11 @@ export const Music = {
   },
 
   async play(): Promise<void> {
-    if (__AXIAL_MOCK_API__ || !this.enabled || suppressed) return;
-    if (!audio) {
-      audio = new Audio();
-      audio.loop = true;
-      audio.preload = 'none';
-      audio.addEventListener('error', playbackFailed);
-    }
-    if (!this.ready) {
-      audio.src = trackUrl(this.track);
+    if (!this.enabled || suppressed || (__AXIAL_MOCK_API__ && this.track > 0)) return;
+    if (!audio || !this.ready) {
+      const next = playerFor(this.track);
+      if (audio !== next) audio?.pause();
+      audio = next;
       this.ready = true;
     }
     if (pendingPlay) {
@@ -271,12 +277,9 @@ export const Music = {
     this.track = (this.track + 1) % trackCount;
     this.ready = false;
     const player = audio;
-    const track = this.track;
     if (player && !player.paused) {
       startFade(0, () => {
         player.pause();
-        player.src = trackUrl(track);
-        this.ready = true;
         void this.play();
       });
     }

@@ -103,7 +103,7 @@ async function runApplicationBootstrap(): Promise<void> {
   }
   systemInfo.value = systemRes;
   devMode.value = statusRes.dev_mode;
-  Music.setTrackCount(musicStatusRes?.count);
+  Music.setFileCount(musicStatusRes?.count);
 
   if (statusRes.setup_required) await initializeSetup();
 

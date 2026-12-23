@@ -290,6 +290,7 @@ function harness() {
     'music/music.ts',
     {
       'music/api': { trackUrl: (track: number) => `/music/track?t=${track}` },
+      'music/score': { piece: {} },
       'settings/autosave': autosave,
       'settings/state': settingsState,
       'app/toast': toast,
@@ -1589,10 +1590,13 @@ function musicPlayback() {
       this.paused = true;
     }
   }
+  const piece = new Player();
+  players.length = 0;
   const { Music } = source<typeof import('../src/music/music')>(
     'music/music.ts',
     {
       'music/api': { trackUrl: (track: number) => `/music/track?t=${track}` },
+      'music/score': { piece },
       'settings/autosave': {
         canAutoSave: () => true,
         registerAutoSaveDraft() {},
@@ -1626,12 +1630,13 @@ function musicPlayback() {
     music: Music,
     timers,
     frames,
+    piece,
     player: () => players[0],
     async play() {
       Music.applyConfig({
         music_enabled: true,
         music_volume: 5,
-        music_track: 0,
+        music_track: 1,
       });
       await Music.play();
       this.frame(800);
@@ -1750,9 +1755,13 @@ test('superseded Next callbacks cannot publish an old track or play twice', asyn
   assert.equal(h.frames.size, 1);
   h.advance(800);
   await tick();
+  // Past the last file comes the launcher's own piece.
   assert.equal(h.player().src, '/music/track?t=0');
-  assert.equal(h.player().plays, 2);
-  assert.equal(h.player().pauses, 1);
+  assert.equal(h.player().paused, true);
+  assert.equal(h.player().plays, 1);
+  assert.equal(h.piece.plays, 1);
+  h.advance(800);
+  assert.equal(h.piece.volume, 0.05);
 });
 
 test('volume retargeting restarts the current fade deadline', async () => {
