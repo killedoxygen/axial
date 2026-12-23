@@ -28,7 +28,7 @@ public final class Jars {
             // Mods can bring Mixin themselves where the loader does not.
             Decisions.mixins = ((Optional<?>) environment.getClass().getMethod("findLaunchPlugin", String.class).invoke(environment, "mixin"))
                 .map(plugin -> plugin.getClass().getClassLoader()).orElse(null);
-            if (Table.linking()) link(field(launcher, "classLoader"));
+            if (Table.linking()) link(Decisions.field(launcher, "classLoader"));
         } catch (ReflectiveOperationException unknown) {
             if (Table.linking()) Link.end(unknown);
             Table.close();
@@ -50,7 +50,7 @@ public final class Jars {
             Link.bind();
             // This loader checks what the archive holds, not what its transformers return.
             Set<String> names = new LinkedHashSet<>(), signed = new HashSet<>();
-            for (URL jar : (URL[]) field(loader, "specialJars")) {
+            for (URL jar : (URL[]) Decisions.field(loader, "specialJars")) {
                 File file = new File(jar.toURI());
                 Link.requireBound(file.toPath());
                 Link.archive(file, names);
@@ -72,7 +72,7 @@ public final class Jars {
                 field.setAccessible(true);
                 finder = (Function<String, ?>) field.get(loader);
             }
-            Object transformer = field(loader, "classTransformer");
+            Object transformer = Decisions.field(loader, "classTransformer");
             Method transform = null;
             for (Method method : transformer.getClass().getDeclaredMethods()) if (method.getName().equals("transform")) transform = method;
             transform.setAccessible(true);
@@ -103,11 +103,5 @@ public final class Jars {
                 return method;
             }
         throw new NoSuchMethodException(name);
-    }
-
-    private static Object field(Object owner, String name) throws ReflectiveOperationException {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
     }
 }

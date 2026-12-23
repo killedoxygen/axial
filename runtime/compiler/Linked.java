@@ -1,5 +1,6 @@
 package axial;
 
+import axial.load.Link;
 import java.io.*;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -11,13 +12,12 @@ import java.util.zip.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.commons.*;
 
+import static axial.load.Table.*;
 import static java.nio.file.StandardOpenOption.*;
 import static org.objectweb.asm.Opcodes.ASM9;
 
 /** Turns what a loader returned into the table that serves it, and into the inputs of a class image. */
 final class Linked {
-    private static final int MAGIC = 0x41584c54, HEADER = 24;
-
     private final TreeMap<String, byte[]> classes = new TreeMap<>();
     private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
     private byte[] decisions, proofs, answers;
@@ -154,7 +154,7 @@ final class Linked {
         var large = new HashMap<String, byte[]>();
         var pending = new ArrayDeque<byte[]>();
         for (String file : path) try (var zip = new ZipFile(file)) {
-            var own = Collections.list(zip.entries()).stream().filter(entry -> isClass(entry.getName())).toList();
+            var own = Collections.list(zip.entries()).stream().filter(entry -> Link.code(entry.getName())).toList();
             boolean whole = own.size() < LARGE || zip.getEntry(GAME + ".class") != null;
             for (var entry : own) {
                 byte[] bytes = zip.getInputStream(entry).readAllBytes();
@@ -168,8 +168,6 @@ final class Linked {
             if (large.containsKey(name) && used.add(name)) pending.add(large.get(name));
         return used;
     }
-
-    static boolean isClass(String entry) { return entry.endsWith(".class") && !entry.startsWith("META-INF/") && !entry.endsWith("-info.class"); }
 
     private static final class Names {
         private final Map<String, byte[]> linked;

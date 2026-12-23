@@ -86,7 +86,7 @@ final class Loaders {
             type.accept(writer);
             entries.put(name, writer.toByteArray());
         }
-        entries.keySet().removeIf(name -> name.matches("(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)"));
+        entries.keySet().removeIf(name -> name.matches(Delivery.SIGNATURE));
         entries.computeIfPresent(JarFile.MANIFEST_NAME, (name, data) -> unsigned(data));
         // Forge looks for mods in this archive as well, and versions of that time read no class newer than Java 7.
         var helpers = new ArrayDeque<String>();

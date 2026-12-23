@@ -13,7 +13,7 @@ import java.util.Arrays;
 public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
-    static final int MAGIC = 0x41584c54, HEADER = 24;
+    public static final int MAGIC = 0x41584c54, HEADER = 24;
     private static final int WAITING = 0, OPENING = 1, SERVING = 2, CLOSED = 3;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));

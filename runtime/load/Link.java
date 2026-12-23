@@ -11,7 +11,7 @@ import java.util.function.BiPredicate;
 import java.util.zip.*;
 
 /** Gives every class to the loader's own transformers and records what they return. It defines no game class. */
-final class Link {
+public final class Link {
     interface Transform { byte[] apply(String name) throws Throwable; }
 
     /** Whether the loader gives a class with these final bytes any signers. */
@@ -49,7 +49,7 @@ final class Link {
         if (source.getScheme().equals("file")) requireBound(Paths.get(source));
     }
 
-    static boolean code(String entry) {
+    public static boolean code(String entry) {
         return entry.endsWith(".class") && !entry.startsWith("META-INF/") && !entry.endsWith("-info.class");
     }
 

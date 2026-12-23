@@ -17,6 +17,7 @@ final class Delivery {
     /** The launcher accepts no larger archive. */
     private static final int LIMIT = 96 << 20;
     private static final int PROOF_LIMIT = 4096;
+    static final String SIGNATURE = "(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)";
 
     static void send(String backend, Inputs.Request request, Inputs inputs, Compiler.Result result) throws Exception {
         if (result.classes().isEmpty()) throw new IOException("UNAVAILABLE");
@@ -95,7 +96,7 @@ final class Delivery {
             for (JarEntry e; (e = input.getNextJarEntry()) != null;) {
                 String name = e.getName();
                 byte[] data = input.readAllBytes();
-                if (name.matches("(?i)META-INF/[^/]+\\.(SF|RSA|DSA|EC)")) {
+                if (name.matches(SIGNATURE)) {
                     int dot = name.lastIndexOf('.');
                     String id = name.substring(0, dot).toUpperCase(Locale.ROOT);
                     if (name.substring(dot).equalsIgnoreCase(".SF")) {
