@@ -7,8 +7,8 @@ export type Player = Pick<HTMLAudioElement, 'volume' | 'paused' | 'play' | 'paus
 /** Notes are handed to the audio clock this early, so a slowed timer in a hidden window can't open a gap. */
 const AHEAD = 1.5;
 
-/** Plays a part bar after bar on the audio clock until it is stopped. */
-export function perform(part: () => readonly Note[], level = 1) {
+/** Plays a part bar after bar on the audio clock until it is stopped, from `after` seconds on. */
+export function perform(part: () => readonly Note[], level = 1, after = 0) {
   Sound.activate();
   const context = Sound.ctx;
   if (!context) throw new Error('Audio is unavailable.');
@@ -17,7 +17,7 @@ export function perform(part: () => readonly Note[], level = 1) {
   out.connect(context.destination);
   const into = room(context, out);
   const wave = instrument(context);
-  let next = 0;
+  let next = context.currentTime + after;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // A webview may hold audio until the first gesture. Don't queue bars against a stopped clock.
   const write = (): void => {

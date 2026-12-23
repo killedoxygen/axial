@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { startApplicationBootstrap } from '../bootstrap';
-import { bootstrapError, bootstrapFailure, bootstrapState } from '../store';
+import { bootCleared, bootstrapError, bootstrapFailure, bootstrapState } from '../store';
 import { Logo } from '../../ui/Logo';
 import { WindowStrip } from './WindowControls';
 
@@ -37,7 +37,7 @@ function bootLogoStyle(progress: number): BootLogoStyle {
 export function BootSplash(): JSX.Element | null {
   const state = bootstrapState.value;
   const [progress, setProgress] = useState(4);
-  const [leaving, setLeaving] = useState(false);
+  const leaving = bootCleared.value;
   const [gone, setGone] = useState(false);
   const mountedAt = useRef(Date.now());
 
@@ -45,7 +45,7 @@ export function BootSplash(): JSX.Element | null {
     if (state !== 'loading') return;
     mountedAt.current = Date.now();
     setProgress(4);
-    setLeaving(false);
+    bootCleared.value = false;
     const tick = setInterval(() => {
       setProgress((p) => Math.min(90, p + Math.max(0.4, (90 - p) * 0.045)));
     }, 90);
@@ -56,7 +56,7 @@ export function BootSplash(): JSX.Element | null {
     if (state !== 'ready') return;
     setProgress(100);
     const elapsed = Date.now() - mountedAt.current;
-    const leaveTimer = setTimeout(() => setLeaving(true), Math.max(FILL_SETTLE_MS, MIN_DISPLAY_MS - elapsed));
+    const leaveTimer = setTimeout(() => (bootCleared.value = true), Math.max(FILL_SETTLE_MS, MIN_DISPLAY_MS - elapsed));
     return () => clearTimeout(leaveTimer);
   }, [state]);
 

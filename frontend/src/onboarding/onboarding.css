@@ -66,12 +66,22 @@
   justify-items: center;
 }
 
-/* The welcome arrives on the opening's beats: the mark sets off, has all but landed a beat later, then each part. */
+/* The welcome arrives on the opening's beats: the mark sets off, lands a beat later, then each part. */
 .cp-ob-welcome .cp-mark {
-  animation: cp-ob-mark calc(var(--beat) * 2) var(--ease-glide) var(--t-press) backwards;
+  animation: cp-ob-mark calc(var(--beat) * 1.2) cubic-bezier(0.5, 0, 0.3, 1) var(--rest) backwards;
+}
+.cp-ob-welcome :is(.cp-mark-left, .cp-mark-right) {
+  transform-box: fill-box;
+  transform-origin: 100% 60%;
+  animation: cp-ob-land 460ms var(--ease-out) calc(var(--rest) + var(--beat));
+  --turn: 13deg;
+}
+.cp-ob-welcome .cp-mark-right {
+  --turn: -13deg;
+  transform-origin: 0 60%;
 }
 .cp-ob-welcome > :not(.cp-mark) {
-  animation: cp-enter var(--t-move) var(--ease-out) calc(var(--t-press) + var(--beat) * var(--on)) backwards;
+  animation: cp-enter var(--t-move) var(--ease-out) calc(var(--rest) + var(--beat) * var(--on)) backwards;
 }
 .cp-ob-welcome > h1 {
   --on: 2;
@@ -88,8 +98,17 @@
     transform: var(--from-boot, none);
   }
 }
+/* The gills take the landing: thrown up as the mascot stops, then settling. */
+@keyframes cp-ob-land {
+  22% {
+    transform: rotate(var(--turn));
+  }
+  62% {
+    transform: rotate(calc(var(--turn) * -0.3));
+  }
+}
 
-.cp-ob:has(~ .cp-boot:not([data-leaving])) .cp-ob-welcome > *,
+.cp-ob-welcome[data-begun='false'] :is(.cp-mark, .cp-mark *, .cp-mark ~ *),
 .cp-ob-layout:has(.cp-ob-welcome[data-leaving]) .cp-ob-pane > :not(.cp-ob-slot) {
   animation-play-state: paused;
 }

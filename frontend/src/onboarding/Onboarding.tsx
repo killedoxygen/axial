@@ -23,7 +23,7 @@ import { useScore } from './score';
 
 type Step = 'welcome' | 'identity' | 'game';
 
-function Welcome({ onSetOff }: { onSetOff: () => void }): JSX.Element {
+function Welcome({ hold }: { hold: number | null }): JSX.Element {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const boot = document.querySelector('.cp-boot-logo')?.getBoundingClientRect();
@@ -38,10 +38,8 @@ function Welcome({ onSetOff }: { onSetOff: () => void }): JSX.Element {
     <div
       class="cp-ob-welcome"
       ref={panel}
-      style={{ '--beat': `${BEAT}s` }}
-      onAnimationStart={(event) => {
-        if (event.animationName === 'cp-ob-mark') onSetOff();
-      }}
+      data-begun={hold !== null}
+      style={{ '--beat': `${BEAT}s`, '--rest': `${hold ?? 0}s` }}
     >
       <Logo size={88} />
       <h1>Welcome to Axial</h1>
@@ -76,7 +74,7 @@ export function Onboarding(): JSX.Element {
   };
   const identity = useIdentity(step === 'identity', () => chooseGame({ kind: 'microsoft' }));
   const file = useModpackFileImport(overlay, false, (pack) => void finish(() => openCreateModpack(pack)));
-  const setOff = useScore(preferences.music, step !== 'welcome');
+  const hold = useScore(preferences.music, step !== 'welcome');
 
   useLayoutEffect(() => {
     if (firstView.current) {
@@ -152,7 +150,7 @@ export function Onboarding(): JSX.Element {
       >
         <div class="cp-ob-layout">
           {step === 'welcome' ? (
-            <Welcome onSetOff={setOff} />
+            <Welcome hold={hold} />
           ) : step === 'identity' ? (
             <Identity identity={identity} onBack={() => setStep('welcome')}>
               <Privacy preferences={preferences} onChange={setPreferences} disabled={identity.view === 'waiting'} />

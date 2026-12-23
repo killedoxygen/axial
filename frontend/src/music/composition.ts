@@ -38,13 +38,13 @@ const pluck = (key: number, at: number, peak: number, pan = 0): Note => ({
   pan,
 });
 
-/** One note a beat, one for each thing the welcome screen brings in: the mascot sets off, lands, title, colors, Continue. */
+/** The welcome in five beats: the first note swells while the mascot travels, then it lands, title, colors, Continue. */
 export const opening: readonly Note[] = [
-  { key: 38, at: 0, peak: 0.034, attack: 0.42, hold: 3.6, end: 7 },
-  { key: 45, at: BEAT, peak: 0.024, attack: 0.065, hold: 2.4, end: 7 },
-  { key: 54, at: 2 * BEAT, peak: 0.021, attack: 0.065, hold: 1.6, end: 7, pan: -0.15 },
-  { key: 57, at: 3 * BEAT, peak: 0.016, attack: 0.065, hold: 1.4, end: 7, pan: 0.15 },
-  { key: 64, at: 4 * BEAT, peak: 0.013, attack: 0.065, hold: 1.4, end: 7 },
+  { key: 38, at: 0, peak: 0.034, attack: BEAT, hold: 3.6, end: 7 },
+  { key: 45, at: BEAT, peak: 0.028, attack: 0.045, hold: 2.4, end: 7 },
+  { key: 54, at: 2 * BEAT, peak: 0.021, attack: 0.045, hold: 1.6, end: 7, pan: -0.15 },
+  { key: 57, at: 3 * BEAT, peak: 0.017, attack: 0.045, hold: 1.4, end: 7, pan: 0.15 },
+  { key: 64, at: 4 * BEAT, peak: 0.014, attack: 0.045, hold: 1.4, end: 7 },
 ];
 
 // Open fifths under a four-note phrase. The upper voice enters after the welcome.
@@ -66,10 +66,13 @@ export function setupBar(bar: number, melody: boolean): Note[] {
   return notes;
 }
 
-/** The D major the bars keep circling, opened across the whole range as Home appears. */
+/** Seconds between the chord's notes, and between the parts of Home they bring in. */
+export const STRUM = 0.09;
+
+/** The D major the bars keep circling, opened across the whole range as Home appears, a part of it to a note. */
 export const cadence: readonly Note[] = [38, 50, 57, 62, 66, 74].map((key, i) => ({
   key,
-  at: 0.05 + i * 0.09,
+  at: i * STRUM,
   peak: [0.04, 0.026, 0.022, 0.02, 0.018, 0.012][i],
   attack: 0.05,
   // Leave the middle D and A ringing as the first bass note of Home comes in.

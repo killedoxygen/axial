@@ -1,5 +1,5 @@
 import { showOnboardingOverlay } from '../app/route';
-import { BAR } from '../music/composition';
+import { BAR, cadence, STRUM } from '../music/composition';
 import { Music } from '../music/music';
 import { glideTiming } from '../ui/motion';
 import { playCue } from './feedback';
@@ -18,9 +18,9 @@ function arrive(frame: HTMLElement | null): void {
 
 export function enterHome(overlay: HTMLElement | null): void {
   playCue('home');
-  playCadence();
   const frame = document.querySelector<HTMLElement>('.cp-frame');
   if (!overlay?.isConnected || !frame?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    playCadence(0);
     arrive(frame);
     return;
   }
@@ -28,15 +28,18 @@ export function enterHome(overlay: HTMLElement | null): void {
   const exit = overlay.querySelector('.cp-ob-slot');
   const style = exit && getComputedStyle(exit);
   const duration = style ? (parseFloat(style.animationDelay) + parseFloat(style.animationDuration)) * 1000 : 0;
+  // The timer's end, and the frame that first shows it.
+  playCadence(duration / 1000 + 1 / 60);
   window.setTimeout(() => {
     try {
-      const size = glideTiming('--t-size');
-      const timing = { ...size, duration: size.duration * 1.5, fill: 'backwards' as const };
+      const timing = { ...glideTiming('--t-move'), fill: 'backwards' as const };
+      const enter = (part: Element | null, note: number, transform: string) =>
+        part?.animate([{ transform, opacity: 0 }, {}], { ...timing, delay: note * STRUM * 1000 });
       frame.animate([{ backgroundColor: getComputedStyle(frame).getPropertyValue('--bg') }, {}], timing);
-      frame.querySelector('.cp-rail')?.animate([{ transform: 'translateX(-16px)', opacity: 0 }, {}], timing);
-      for (const part of frame.querySelectorAll('.cp-topbar > :not(.cp-winctrls)')) {
-        part.animate([{ transform: 'translateY(-12px)', opacity: 0 }, {}], { ...timing, delay: 55 });
-      }
+      enter(frame.querySelector('.cp-rail'), 0, 'translateX(-16px)');
+      for (const part of frame.querySelectorAll('.cp-topbar > :not(.cp-winctrls)')) enter(part, 1, 'translateY(-12px)');
+      const sections = frame.querySelectorAll('.cp-view-page > *');
+      sections.forEach((part, i) => enter(part, Math.min(i + 2, cadence.length - 1), 'translateY(12px)'));
     } finally {
       arrive(frame);
     }
