@@ -25,6 +25,8 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 The launcher starts the installed Minecraft client or its configured loader. The [launch coordinator](../core/app/src/launch/coordinator.rs) owns admission, prepares verified native libraries and revalidates the launch receipt immediately before spawn. Preflight can warm the same native files under the background work budget. A running session retains its receipts through process and output settlement.
 
+The [guard](../core/app/src/guard/mod.rs) looks at every mod file once before any Java reads it, for Play, for launches that are prepared ahead and for test starts. It never runs the file. A file that does what stealers do and that nobody published on Modrinth waits until the player allows or disables it.
+
 [Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Existing confirmed destinations remain readable. Ordinary launches supply no in-game timing or world-entry signal.
 
 The [delivery owner](../core/app/src/launch/delivery.rs) keeps the original launch plan intact. Admission checks the optimization preference, loader, version, JVM, exact classpath and managed input revisions. The process owner validates the ordinary launch and rechecks the optional artifact immediately before spawn. If the optional proof fails, it selects the original command. If the ordinary proof fails, it refuses the launch. Selection is logged separately from the preference. A spawned game is never retried.

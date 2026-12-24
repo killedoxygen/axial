@@ -20,6 +20,7 @@ use axial_app::{
     composition::CompositionService,
     content::{catalog::ContentService, install::ContentMutations},
     faults::finder::Finder,
+    guard::Guard,
     install::queue::InstallQueue,
     instances::{
         create::InstanceService,
@@ -759,6 +760,7 @@ async fn start_profile_inner(
                         tasks.clone(),
                     )
                     .with_intents(intents)
+                    .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
                     .with_telemetry(telemetry.clone()),
                 );
                 let finder = Finder::new(

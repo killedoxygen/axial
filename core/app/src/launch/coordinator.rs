@@ -21,7 +21,7 @@ pub use intents::{
 };
 pub use preflight::*;
 
-use crate::instances::model::InstanceId;
+use crate::instances::model::{Instance, InstanceId};
 use crate::storage::{
     MetadataStore, Migration, StorageError,
     rusqlite::{OptionalExtension, params},
@@ -50,6 +50,8 @@ use crate::{
         session::AuthService,
     },
     composition::{CompositionError, CompositionService},
+    files::ScopedDirectory,
+    guard::Guard,
     install::{
         artifacts::{Inspection, InventoryBudget, InventoryEvidence, VersionInspection},
         queue::{InstallError, InstallQueue},
@@ -81,6 +83,7 @@ pub struct LaunchCoordinator {
     pub(super) tasks: TaskOwner,
     pub(super) intents: LaunchIntents,
     pub(super) ahead: Arc<super::ahead::Ahead>,
+    pub(crate) guard: Option<Guard>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
     #[cfg(test)]
     pub(crate) fresh_install_checks: Arc<std::sync::atomic::AtomicUsize>,
@@ -114,12 +117,34 @@ impl LaunchCoordinator {
             tasks,
             intents: LaunchIntents::new(4096),
             ahead: Arc::default(),
+            guard: None,
             telemetry: None,
             #[cfg(test)]
             fresh_install_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             installed_scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// Without one, every mod may run.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    /// The mods of this game, if Java may read them.
+    pub(super) async fn admitted_mods(
+        &self,
+        instance: &Instance,
+        game: &ScopedDirectory,
+    ) -> Result<Option<ModSet>, LaunchError> {
+        let mods = ModSet::of(instance, game).await;
+        if let (Some(guard), Some(mods)) = (&self.guard, &mods)
+            && !Box::pin(guard.admits(&instance.id, mods)).await
+        {
+            return Err(LaunchError::DangerousMods);
+        }
+        Ok(mods)
     }
 
     pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {

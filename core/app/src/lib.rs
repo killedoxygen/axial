@@ -7,6 +7,7 @@ pub mod content;
 pub mod developer;
 pub mod faults;
 pub(crate) mod files;
+pub mod guard;
 pub mod install;
 pub mod instances;
 pub mod launch;

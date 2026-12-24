@@ -1,16 +1,16 @@
-//! The mods of one game folder as one digest.
+//! The mods of one game folder, each named by what tells its file from any other.
 
 use crate::{
     files::{PortableName, ScopedDirectory},
     instances::model::Instance,
 };
 use sha2::{Digest, Sha256};
-use std::{io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf};
 
 #[derive(Clone)]
 pub(crate) struct ModSet {
     game: ScopedDirectory,
-    digest: [u8; 32],
+    files: BTreeMap<String, String>,
 }
 
 impl ModSet {
@@ -28,12 +28,11 @@ impl ModSet {
     pub(crate) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
         let name = PortableName::new_exact("mods")
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut digest = Sha256::new();
+        let mut files = BTreeMap::new();
         match game.open_directory(&name) {
             Ok(dir) => dir.walk(4096, &mut |path, dir, name| {
-                digest.update((path.len() as u64).to_le_bytes());
-                digest.update(path.as_bytes());
-                digest.update(dir.open_file(name)?.revision()?.observation().witness()?);
+                let revision = dir.open_file(name)?.revision()?;
+                files.insert(path.into(), hex::encode(revision.observation().witness()?));
                 Ok(())
             })?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -41,19 +40,30 @@ impl ModSet {
         }
         Ok(Self {
             game: game.clone(),
-            digest: digest.finalize().into(),
+            files,
         })
     }
 
     pub(super) fn digest(&self) -> [u8; 32] {
-        self.digest
+        let mut digest = Sha256::new();
+        for (path, revision) in &self.files {
+            for part in [path, revision] {
+                digest.update((part.len() as u64).to_le_bytes());
+                digest.update(part);
+            }
+        }
+        digest.finalize().into()
     }
 
-    pub(super) fn directory(&self) -> io::Result<PathBuf> {
+    pub(crate) fn files(&self) -> &BTreeMap<String, String> {
+        &self.files
+    }
+
+    pub(crate) fn directory(&self) -> io::Result<PathBuf> {
         Ok(self.game.read_projection()?.join("mods"))
     }
 
     pub(crate) fn valid(&self) -> bool {
-        Self::observe(&self.game).is_ok_and(|set| set.digest == self.digest)
+        Self::observe(&self.game).is_ok_and(|set| set.files == self.files)
     }
 }

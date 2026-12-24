@@ -34,6 +34,7 @@ pub fn router(finder: Finder, resources: Arc<ResourceService>) -> Router {
             "/api/v1/instances/{id}/fault/fresh-settings",
             post(fresh_settings),
         )
+        .route("/api/v1/instances/{id}/fault/trust", post(trust))
         .with_state(Faults { finder, resources })
 }
 
@@ -65,6 +66,13 @@ async fn search(State(state): State<Faults>, Path(raw): Path<String>) -> Reply {
 
 async fn stop(State(state): State<Faults>, Path(raw): Path<String>) -> Reply {
     state.finder.stop(&id(&raw)?);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn trust(State(state): State<Faults>, Path(raw): Path<String>) -> Reply {
+    let id = id(&raw)?;
+    let trusted = tokio::task::spawn_blocking(move || state.finder.trust(&id)).await;
+    trusted.map_err(|_| FaultError::Closing)??;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -173,10 +173,10 @@ impl LaunchCoordinator {
         let instance = &admitted.record().instance;
         let required = installed.version().java_for(&instance.minecraft_version);
         let optimizes = optimizes(settings, options);
-        let mods = match optimizes {
-            true => ModSet::of(instance, admitted.game_directory()).await,
-            false => None,
-        };
+        let mods = self
+            .admitted_mods(instance, admitted.game_directory())
+            .await?
+            .filter(|_| optimizes);
         // The mods decide which Java runs them.
         let newer = match optimizes {
             true => self
