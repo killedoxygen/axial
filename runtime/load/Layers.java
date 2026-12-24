@@ -5,6 +5,7 @@ import java.lang.reflect.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.jar.Manifest;
 
 /** ModLauncher, where one loader serves each layer of modules and only the last one transforms. */
@@ -15,7 +16,7 @@ public final class Layers {
         "net.minecraftforge.securemodules.SecureModuleClassLoader", List.of("packageToParentLoader", "ourModules"),
         "net.neoforged.fml.classloading.ModuleClassLoader", List.of("parentLoaders", "moduleInfoCache"));
     private static final String SECURE_JAR = "cpw.mods.jarhandling.SecureJar";
-    private static boolean linking = Table.linking();
+    private static final AtomicBoolean linking = new AtomicBoolean(Table.linking());
 
     private Layers() {}
 
@@ -23,13 +24,8 @@ public final class Layers {
 
     public static byte[] get(ClassLoader loader, String name) {
         if (plain(loader)) return Table.plain(name);
-        synchronized (Layers.class) {
-            Decisions.mixins = loader;
-            if (linking) {
-                linking = false;
-                link(loader);
-            }
-        }
+        Decisions.mixins = loader;
+        if (linking.get() && Decisions.ready() && linking.getAndSet(false)) link(loader);
         return Table.get(name);
     }
 

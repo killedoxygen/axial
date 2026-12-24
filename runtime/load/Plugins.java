@@ -39,7 +39,9 @@ final class Plugins {
 
     /** Chooses the configs of this launch, under the same locks as Mixin itself, and leaves them unread. */
     private static List<?> select(Object environment, Object processor) throws ReflectiveOperationException {
-        if (Decisions.field(processor, "currentEnvironment") != null) return null;
+        Object phase = Decisions.field(processor, "currentEnvironment");
+        // Configs that Mixin has read already chose without a record, in this phase or in an earlier one.
+        if (phase != null && Decisions.last(phase) || !((List<?>) Decisions.field(processor, "configs")).isEmpty()) return null;
         Method select = processor.getClass().getDeclaredMethod("selectConfigs", environment.getClass());
         select.setAccessible(true);
         try {
@@ -53,19 +55,17 @@ final class Plugins {
     @SuppressWarnings("unchecked")
     private static <T extends Throwable> T unchecked(Throwable failure) throws T { throw (T) failure; }
 
-    private interface Task { boolean run() throws ReflectiveOperationException; }
-
     /** A plugin can load classes. Mixin leaves those alone while it holds this lock. */
-    private static boolean locked(Object processor, Task task) throws ReflectiveOperationException {
+    private static boolean locked(Object environment, Object processor, Decisions.Task<Boolean> task) throws ReflectiveOperationException {
         Object lock = Decisions.field(processor, "lock");
-        synchronized (processor) {
+        return Decisions.locked(environment, processor, () -> {
             lock.getClass().getMethod("push").invoke(lock);
             try {
                 return task.run();
             } finally {
                 lock.getClass().getMethod("pop").invoke(lock);
             }
-        }
+        });
     }
 
     /** The field that holds the plugin: in the config itself, or since Mixin 0.8.3 in a handle. */
@@ -78,7 +78,7 @@ final class Plugins {
     private static boolean own(Object plugin) { return plugin.getClass().getName().startsWith("axial.link."); }
 
     void listen(Object environment, Object processor) throws ReflectiveOperationException {
-        locked(processor, () -> {
+        locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
             if (selected == null) return unrepeatable = true;
             configs = selected;
@@ -177,7 +177,7 @@ final class Plugins {
 
     /** Whether every plugin still answers as it did. Mixin then stays ready to read its classes, should a class need one. */
     static boolean repeat(Object environment, Object processor, byte[] answers) throws ReflectiveOperationException {
-        return answers.length > 0 && locked(processor, () -> {
+        return answers.length > 0 && locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
             if (selected == null) return false;
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(answers))) {

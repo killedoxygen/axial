@@ -18,7 +18,8 @@ final class Configs {
     /** Mixin prepares all configs of a phase at once. Its forks for old versions prepare one with the next class after its phase began. */
     static boolean prepared(Object processor) throws ReflectiveOperationException {
         try {
-            return Decisions.field(processor, "currentEnvironment") != null;
+            Object environment = Decisions.field(processor, "currentEnvironment");
+            return environment != null && Decisions.last(environment);
         } catch (NoSuchFieldException fork) {
             return !ready(waiting());
         }
@@ -43,7 +44,7 @@ final class Configs {
         return false;
     }
 
-    /** From here on, any other config is a late one. */
+    /** From here on, any other config is a late one. Only for a caller that keeps other threads out of Mixin. */
     static void follow(Object processor) throws ReflectiveOperationException {
         List<?> configs = (List<?>) Decisions.field(processor, "configs");
         known.addAll(configs);
@@ -76,7 +77,9 @@ final class Configs {
         Object[] configs = all.toArray();
         for (Object config : configs) if (known.add(config)) {
             for (Object target : ((Map<?, ?>) Decisions.field(config, "mixinMapping")).keySet()) targets.add((String) target);
-            packages.add((String) Decisions.field(config, "mixinPackage"));
+            String owned = (String) Decisions.field(config, "mixinPackage");
+            // A config can have no classes at all.
+            if (owned != null && !owned.isEmpty()) packages.add(owned);
         }
         seen = configs.length;
     }
