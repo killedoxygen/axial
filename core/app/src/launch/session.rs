@@ -265,13 +265,6 @@ pub enum SessionError {
     AtCapacity,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionCommandInspection {
-    pub session_id: String,
-    pub command_arg_count: usize,
-    pub java_path_present: bool,
-}
-
 /// Subscribe before reading this retained history. Broadcast lag requires a
 /// fresh subscription; callers never recover a lost event by repeating launch.
 pub struct SessionLogSubscription {
@@ -297,7 +290,6 @@ pub(super) struct SessionEntry {
     log_events: broadcast::Sender<LogEntry>,
     pub(super) stop: watch::Sender<bool>,
     changes: watch::Sender<u64>,
-    command_inspection: SessionCommandInspection,
     reports: Option<LaunchReportStore>,
     version_id: String,
     scenario: LaunchProofScenario,
@@ -775,15 +767,6 @@ impl SessionManager {
             telemetry: prepared.telemetry(),
             acceptance: Some(acceptance),
             preparation: Arc::downgrade(&prepared),
-            command_inspection: SessionCommandInspection {
-                session_id: snapshot.session_id.clone(),
-                command_arg_count: prepared.validated_command().args().len() + 1,
-                java_path_present: !prepared
-                    .validated_command()
-                    .program()
-                    .as_os_str()
-                    .is_empty(),
-            },
         });
         let mut registry = self.registry();
         if registry.closing {
@@ -937,11 +920,6 @@ impl SessionManager {
         })
     }
 
-    pub fn command_inspection(&self, session_id: &str) -> Option<SessionCommandInspection> {
-        self.entry_by_session_id(session_id)
-            .map(|entry| entry.command_inspection.clone())
-    }
-
     pub fn stop(&self, instance_id: &InstanceId) -> Result<SessionSnapshot, SessionError> {
         self.entry(instance_id)
             .map(|entry| entry.stop())
@@ -1069,11 +1047,6 @@ fn entry_for_instance(
         log_events: broadcast::channel(16).0,
         stop: watch::channel(false).0,
         changes: watch::channel(0).0,
-        command_inspection: SessionCommandInspection {
-            session_id: snapshot.session_id,
-            command_arg_count: 0,
-            java_path_present: true,
-        },
         reports: Some(reports),
         version_id: "1.21.1".into(),
         scenario: LaunchProofScenario {
@@ -1103,7 +1076,6 @@ pub(super) async fn finish_unstarted_for_test(
     entry
         .snapshot
         .send_replace(entry.state.get_mut().unwrap().snapshot.clone());
-    entry.command_inspection.session_id = session_id;
     entry.version_id = version_id;
     entry.scenario.version_id = Some(entry.version_id.clone());
     entry.acceptance = Some(acceptance);
@@ -1532,7 +1504,6 @@ pub(super) mod tests {
         owned
             .snapshot
             .send_replace(owned.state.get_mut().unwrap().snapshot.clone());
-        owned.command_inspection.session_id = session_id;
         owned.scenario.version_id = Some(owned.version_id.clone());
         owned.acceptance = Some(acceptance);
         entry

@@ -3,7 +3,6 @@
 pub mod accounts;
 pub mod catalog;
 pub mod content;
-pub mod developer;
 pub(crate) mod files;
 pub mod install;
 pub mod instances;
