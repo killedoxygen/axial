@@ -932,8 +932,8 @@ impl SetupService {
     }
 
     /// The selection that installs exactly this game and loader version, or
-    /// `None` when no provider offers it. Without a current catalog this is an
-    /// error, not an absence.
+    /// `None` when no provider offers it. An empty loader version stands for the
+    /// newest one. Without a current catalog this is an error, not an absence.
     pub(crate) async fn exact_selection(
         &self,
         minecraft: &str,
@@ -960,25 +960,19 @@ impl SetupService {
             .await
             .map_err(loader_catalog_error)?;
         // Old Forge builds carry a branch that other launchers leave out.
-        let matches = |build: &LoaderBuildRecord| {
-            build.loader_version == version
-                || component == LoaderComponentId::Forge
-                    && build
-                        .loader_version
-                        .strip_prefix(version)
-                        .is_some_and(|branch| branch.starts_with('-'))
+        let branch = |build: &LoaderBuildRecord| {
+            let rest = build.loader_version.strip_prefix(version);
+            component == LoaderComponentId::Forge && rest.is_some_and(|rest| rest.starts_with('-'))
         };
-        match builds.iter().find(|build| matches(build)) {
-            Some(build)
-                if !incompatible_quilt_build(component, minecraft, &build.loader_version) =>
-            {
-                Ok(Some(format!(
-                    "loader_build|{}|{}",
-                    component.as_str(),
-                    build.build_id
-                )))
-            }
-            Some(_) => Ok(None),
+        let builds = builds
+            .into_iter()
+            .filter(|build| version.is_empty() || build.loader_version == version || branch(build));
+        match preferred_build(builds.collect()) {
+            Some(build) => Ok(Some(format!(
+                "loader_build|{}|{}",
+                component.as_str(),
+                build.build_id
+            ))),
             None if state.availability.fresh && !state.availability.stale => Ok(None),
             None => Err(InstanceError::VersionUnavailable),
         }

@@ -1,16 +1,11 @@
 //! The Modrinth App. Game folders lie in `profiles`; which version and loader
 //! they use is only in the app's database.
 
-use super::{
-    Found, Launcher, Note, Problem, Version, component, moment,
-    outside::Outside,
-    settings::{java_arguments, joined, memory, window},
-};
+use super::{Found, Launcher, Note, moment, notes::Notes, outside::Outside, settings::window};
 use crate::storage::rusqlite::{
     Connection, OpenFlags, Row,
     hooks::{AuthAction, AuthContext, Authorization},
 };
-use serde::Deserialize;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -22,55 +17,28 @@ const MAX_PROFILES: usize = 4096;
 
 /// The same database holds the app's sign-ins, so SQLite itself refuses every
 /// table and column that is not listed here.
-const READABLE: [(&str, &[&str]); 5] = [
-    ("settings", &["custom_dir"]),
+const READABLE: [(&str, &str); 5] = [
+    ("settings", "custom_dir"),
     (
         "profiles",
-        &[
-            "path",
-            "name",
-            "icon_path",
-            "game_version",
-            "mod_loader",
-            "mod_loader_version",
-            "last_played",
-            "override_extra_launch_args",
-            "override_custom_env_vars",
-            "override_mc_memory_max",
-            "override_mc_game_resolution_x",
-            "override_mc_game_resolution_y",
-            "override_hook_pre_launch",
-            "override_hook_wrapper",
-            "override_hook_post_exit",
-        ],
+        "path name icon_path game_version mod_loader mod_loader_version last_played
+        override_extra_launch_args override_custom_env_vars override_mc_memory_max
+        override_mc_game_resolution_x override_mc_game_resolution_y
+        override_hook_pre_launch override_hook_wrapper override_hook_post_exit",
     ),
     (
         "instances",
-        &[
-            "id",
-            "path",
-            "name",
-            "icon_path",
-            "last_played",
-            "applied_content_set_id",
-        ],
+        "id path name icon_path last_played applied_content_set_id",
     ),
     (
         "instance_content_sets",
-        &["id", "game_version", "loader", "loader_version"],
+        "id game_version loader loader_version",
     ),
-    ("instance_launch_overrides", &["instance_id", "overrides"]),
+    ("instance_launch_overrides", "instance_id overrides"),
 ];
 
-pub(super) fn is_root(folder: &Outside) -> bool {
-    folder.has_file(DATABASE)
-}
-
-struct Library {
-    /// Where the player told the app to keep its files instead.
-    moved_to: Option<PathBuf>,
-    rows: Vec<ProfileRow>,
-}
+/// Where the player told the app to keep its files instead, and its instances.
+type Library = (Option<String>, Vec<ProfileRow>);
 
 struct ProfileRow {
     path: String,
@@ -80,13 +48,19 @@ struct ProfileRow {
     loader: String,
     loader_version: Option<String>,
     last_played: Option<i64>,
-    overrides: Overrides,
+    /// What the player set for this instance alone.
+    overrides: Notes,
 }
 
-pub(super) fn instances(root: &Outside) -> io::Result<Vec<Found>> {
-    let Library { moved_to, rows } = read(root)?;
-    let home = match &moved_to {
-        Some(path) => root.elsewhere(path)?,
+/// All instances, when this is the app's folder.
+pub(super) fn instances(root: &Outside) -> Option<io::Result<Vec<Found>>> {
+    root.has_file(DATABASE).then(|| read_all(root))
+}
+
+fn read_all(root: &Outside) -> io::Result<Vec<Found>> {
+    let (moved_to, rows) = read(root)?;
+    let home = match moved_to {
+        Some(path) => root.elsewhere(Path::new(&path))?,
         None => root.clone(),
     };
     let profiles = match home.folder("profiles") {
@@ -107,16 +81,25 @@ pub(super) fn instances(root: &Outside) -> io::Result<Vec<Found>> {
     Ok(rows
         .into_iter()
         .map(|row| {
-            let folder = profiles.folder(&row.path);
-            let place = folder.as_ref().unwrap_or(&profiles).path();
-            let mut found = Found::new(Launcher::Modrinth, &row.name, place);
+            let mut found = Found::new(Launcher::Modrinth, Some(row.name), &profiles);
             found.picture = row.icon.as_deref().and_then(icon);
             found.last_played = row.last_played.and_then(moment);
-            found.version = folder
-                .map_err(|_| Problem::NoGameFolder)
-                .and_then(|_| version(row.minecraft, &row.loader, row.loader_version));
-            row.overrides.apply(&mut found);
-            found
+            let loader = (row.loader, row.loader_version.unwrap_or_default());
+            found.uses(Some(row.minecraft), Some(loader));
+            found.java(&row.overrides, "extra_launch_args");
+            found.memory(&row.overrides.below("memory"), "maximum", "");
+            let size: Option<(Option<i64>, Option<i64>)> = row.overrides.get("game_resolution");
+            let (width, height) = size.unwrap_or_default();
+            window(&mut found.settings, width, height);
+            found.commands(
+                &row.overrides.below("hooks"),
+                "pre_launch wrapper post_exit",
+            );
+            let variables: Option<Vec<(String, String)>> = row.overrides.get("custom_env_vars");
+            if variables.is_some_and(|all| !all.is_empty()) {
+                found.notes.push(Note::StartCommands);
+            }
+            found.plays_in(&profiles, &[&row.path])
         })
         .collect())
 }
@@ -145,10 +128,7 @@ fn read(root: &Outside) -> io::Result<Library> {
     }
     let error = last.expect("at least one way to open the database");
     tracing::debug!(code = ?error.sqlite_error_code(), "the Modrinth App's database is not readable");
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "the launcher's database is not readable",
-    ))
+    Err(io::ErrorKind::InvalidData.into())
 }
 
 fn open(path: &Path, options: &str) -> crate::storage::rusqlite::Result<Connection> {
@@ -176,27 +156,23 @@ fn open(path: &Path, options: &str) -> crate::storage::rusqlite::Result<Connecti
 }
 
 fn allow_instance_tables(context: AuthContext<'_>) -> Authorization {
-    match context.action {
+    let allowed = match context.action {
         // A view could lead from a permitted name to another table.
-        _ if context.accessor.is_some() => Authorization::Deny,
-        AuthAction::Select | AuthAction::Function { .. } => Authorization::Allow,
+        _ if context.accessor.is_some() => false,
+        AuthAction::Select | AuthAction::Function { .. } => true,
         AuthAction::Read {
-            table_name,
-            column_name,
-        } => {
-            let known = READABLE
-                .iter()
-                .find(|(table, _)| *table == table_name)
-                .is_some_and(|(_, columns)| {
-                    column_name.is_empty() || columns.contains(&column_name)
-                });
-            if known {
-                Authorization::Allow
-            } else {
-                Authorization::Deny
-            }
-        }
-        _ => Authorization::Deny,
+            table_name: from,
+            column_name: column,
+        } => READABLE.iter().any(|(table, columns)| {
+            *table == from
+                && (column.is_empty() || columns.split_whitespace().any(|name| name == column))
+        }),
+        _ => false,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
     }
 }
 
@@ -207,14 +183,13 @@ fn library(database: &Connection) -> crate::storage::rusqlite::Result<Library> {
         })
         .ok()
         .flatten()
-        .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from);
+        .filter(|folder| !folder.is_empty());
     // Installations from before June 2026 only have the older table.
     let rows = match rows(database, CURRENT) {
         Ok(rows) if !rows.is_empty() => rows,
         newer => rows(database, OLDER).or(newer)?,
     };
-    Ok(Library { moved_to, rows })
+    Ok((moved_to, rows))
 }
 
 fn rows(database: &Connection, query: &str) -> crate::storage::rusqlite::Result<Vec<ProfileRow>> {
@@ -262,73 +237,14 @@ const OLDER: &str = "SELECT path, name, icon_path,
                 'post_exit', override_hook_post_exit))
     FROM profiles ORDER BY path LIMIT ?1";
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Overrides {
-    extra_launch_args: Option<Vec<String>>,
-    custom_env_vars: Option<Vec<(String, String)>>,
-    memory: Option<Memory>,
-    game_resolution: Option<(Option<i64>, Option<i64>)>,
-    hooks: Hooks,
-}
-
-#[derive(Deserialize)]
-struct Memory {
-    maximum: Option<i64>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Hooks {
-    pre_launch: Option<String>,
-    wrapper: Option<String>,
-    post_exit: Option<String>,
-}
-
-impl Overrides {
-    fn apply(self, found: &mut Found) {
-        let settings = &mut found.settings;
-        java_arguments(
-            settings,
-            &joined(&self.extra_launch_args.unwrap_or_default()),
-        );
-        memory(
-            settings,
-            self.memory.and_then(|memory| memory.maximum),
-            None,
-        );
-        let (width, height) = self.game_resolution.unwrap_or_default();
-        window(settings, width, height);
-        let hooks = [
-            self.hooks.pre_launch,
-            self.hooks.wrapper,
-            self.hooks.post_exit,
-        ];
-        if self.custom_env_vars.is_some_and(|all| !all.is_empty())
-            || hooks.iter().flatten().any(|command| !command.is_empty())
-        {
-            found.notes.push(Note::StartCommands);
-        }
-    }
-}
-
-fn version(
-    minecraft: String,
-    loader: &str,
-    loader_version: Option<String>,
-) -> Result<Version, Problem> {
-    if loader == "vanilla" {
-        return Version::new(minecraft, None);
-    }
-    let version = loader_version.ok_or(Problem::Damaged)?;
-    Version::new(minecraft, Some((component(loader)?, &version)))
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::{library::ApplicationRootPin, testing::Fixture};
-    use axial_minecraft::LoaderComponentId;
+    use crate::{
+        import::{Problem, Version},
+        library::ApplicationRootPin,
+        testing::Fixture,
+    };
 
     const SIGN_INS: &str =
         "CREATE TABLE minecraft_users (uuid TEXT, access_token TEXT, refresh_token TEXT);
@@ -387,13 +303,15 @@ pub(super) mod tests {
     #[test]
     fn both_generations_of_the_database_are_read_while_the_app_runs() {
         for newer in [false, true] {
-            let (_fixture, home, app, root) = sample(newer);
+            let (_fixture, home, database, root) = sample(newer);
             for app_runs in [true, false] {
                 if !app_runs {
-                    app.pragma_update(None, "wal_checkpoint", "TRUNCATE")
+                    database
+                        .pragma_update(None, "wal_checkpoint", "TRUNCATE")
                         .unwrap();
                 }
-                let found = instances(&Outside::open(&root, home.path()).unwrap()).unwrap();
+                let app = Outside::open(&root, home.path()).unwrap();
+                let found = instances(&app).unwrap().unwrap();
                 let cozy = &found[0];
                 if newer {
                     assert_eq!(found.len(), 1);
@@ -402,7 +320,7 @@ pub(super) mod tests {
                     assert_eq!(cozy.settings.max_memory_mb, 4096);
                     assert_eq!(cozy.notes, [Note::StartCommands]);
                 } else {
-                    let loader = Some((LoaderComponentId::Fabric, "0.16.9"));
+                    let loader = Some(("fabric".into(), "0.16.9".into()));
                     assert_eq!(cozy.version, Version::new("1.21.1".into(), loader));
                     assert_eq!(cozy.path, home.path().join("profiles/Cozy"));
                     let icon = home.path().join("caches/icons/cozy.png");

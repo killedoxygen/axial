@@ -772,13 +772,7 @@ async fn start_profile_inner(
                     )
                     .with_content(content.clone(), content_mutations.clone()),
                 );
-                let import = ImportService::new(
-                    instances.clone(),
-                    setup.clone(),
-                    content,
-                    library.clone(),
-                    tasks.clone(),
-                );
+                let import = ImportService::new(instances.clone(), setup.clone(), content);
                 Ok::<_, String>((
                     instances,
                     installs,

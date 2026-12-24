@@ -6,7 +6,7 @@ use super::{
     Found, Launcher, Note, Problem, Version,
     outside::Outside,
     payload::Payload,
-    places::{Place, System, UserFolders, chosen, known, search},
+    places::{Place, SYSTEM, UserFolders, chosen, known, search},
     settings::drop_refused,
 };
 use crate::{
@@ -18,8 +18,8 @@ use crate::{
         model::{InstanceError, InstanceId, InstanceResult},
         setup::SetupService,
     },
-    library::{ApplicationRootPin, GenerationPin, LibraryLifecycle},
-    tasks::{CancellationToken, SpawnError, TaskHandle, TaskOwner},
+    library::{ApplicationRootPin, GenerationPin},
+    tasks::{CancellationToken, SpawnError, TaskHandle},
 };
 use axial_minecraft::download::has_install_space;
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,6 @@ pub struct ImportInstance {
     /// Absent until the instance is measured; the counts are zero until then.
     pub bytes: Option<u64>,
     pub mods: usize,
-    pub mods_off: usize,
     pub worlds: usize,
     pub last_played: Option<String>,
     /// Why it cannot come along.
@@ -143,8 +142,6 @@ struct Inner {
     instances: Arc<InstanceService>,
     setup: Arc<SetupService>,
     content: Arc<ContentService>,
-    library: LibraryLifecycle,
-    tasks: TaskOwner,
     places: Vec<Place>,
     state: Mutex<State>,
 }
@@ -176,29 +173,22 @@ impl ImportService {
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
         content: Arc<ContentService>,
-        library: LibraryLifecycle,
-        tasks: TaskOwner,
     ) -> Self {
-        let places = UserFolders::current()
-            .map(|user| known(System::current(), &user))
-            .unwrap_or_default();
-        Self::with_places(instances, setup, content, library, tasks, places)
+        let user = UserFolders::current();
+        let places = user.map(|user| known(SYSTEM, &user)).unwrap_or_default();
+        Self::with_places(instances, setup, content, places)
     }
 
     pub(super) fn with_places(
         instances: Arc<InstanceService>,
         setup: Arc<SetupService>,
         content: Arc<ContentService>,
-        library: LibraryLifecycle,
-        tasks: TaskOwner,
         places: Vec<Place>,
     ) -> Self {
         Self(Arc::new(Inner {
             instances,
             setup,
             content,
-            library,
-            tasks,
             places,
             state: Mutex::default(),
         }))
@@ -262,19 +252,23 @@ impl ImportService {
         }
         let inner = self.0.clone();
         // A search has no effects, so it may end with the application.
-        let task = self.0.tasks.try_observe((), move |cancel| async move {
-            let _working = Working(inner.clone());
-            let search = {
-                let (inner, root, cancel) = (inner.clone(), root.clone(), cancel.clone());
-                move || inner.find(folder, &root, &cancel)
-            };
-            blocking(search).await;
-            let measure = {
-                let (inner, pin, cancel) = (inner.clone(), pin.clone(), cancel.clone());
-                move || inner.measure(&root, &pin, &cancel)
-            };
-            tokio::join!(inner.check_versions(&pin, &cancel), blocking(measure));
-        });
+        let task = self
+            .0
+            .instances
+            .tasks
+            .try_observe((), move |cancel| async move {
+                let _working = Working(inner.clone());
+                let search = {
+                    let (inner, root, cancel) = (inner.clone(), root.clone(), cancel.clone());
+                    move || inner.find(folder, &root, &cancel)
+                };
+                blocking(search).await;
+                let measure = {
+                    let (inner, pin, cancel) = (inner.clone(), pin.clone(), cancel.clone());
+                    move || inner.measure(&root, &pin, &cancel)
+                };
+                tokio::join!(inner.check_versions(&pin, &cancel), blocking(measure));
+            });
         state.work = Some(Work {
             copying: false,
             task: task.map_err(closed)?,
@@ -312,6 +306,7 @@ impl ImportService {
         let inner = self.0.clone();
         let task = self
             .0
+            .instances
             .tasks
             .try_spawn(pin.clone(), move |cancel| async move {
                 let _working = Working(inner.clone());
@@ -376,8 +371,9 @@ impl Inner {
     }
 
     fn admit(&self) -> Result<(ApplicationRootPin, GenerationPin), ImportError> {
-        let root = self.library.admit_application_root();
-        root.and_then(|root| Ok((root, self.library.admit()?)))
+        let library = self.instances.directories.library();
+        let root = library.admit_application_root();
+        root.and_then(|root| Ok((root, library.admit()?)))
             .map_err(|_| ImportError::LibraryUnavailable)
     }
 
@@ -452,7 +448,6 @@ impl Inner {
                 Ok(survey) => self.update(id, |Candidate { view, .. }| {
                     view.bytes = Some(survey.bytes);
                     view.mods = survey.mods;
-                    view.mods_off = survey.mods_off;
                     view.worlds = survey.worlds;
                 }),
                 Err(InstanceError::Cancelled) => return,
@@ -587,7 +582,6 @@ fn view(id: u32, found: &Found) -> ImportInstance {
         java_arguments: !found.settings.extra_jvm_args.is_empty(),
         bytes: None,
         mods: 0,
-        mods_off: 0,
         worlds: 0,
         last_played: found.last_played.clone(),
         problem: version.err().map(|problem| problem.text(found.launcher)),
@@ -597,7 +591,7 @@ fn view(id: u32, found: &Found) -> ImportInstance {
 }
 
 fn texts(notes: &[Note]) -> Vec<String> {
-    notes.iter().map(Note::to_string).collect()
+    notes.iter().map(Note::text).collect()
 }
 
 fn launchers(
@@ -653,18 +647,14 @@ fn problem(
 }
 
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    let starts = |magic: &[u8]| bytes.starts_with(magic);
-    if starts(b"\x89PNG") {
-        Some("image/png")
-    } else if starts(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if starts(b"GIF8") {
-        Some("image/gif")
-    } else if starts(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
-    }
+    let starts: [(&[u8], _); 4] = [
+        (b"\x89PNG", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF8", "image/gif"),
+        (b"RIFF", "image/webp"),
+    ];
+    let known = starts.iter().find(|(start, _)| bytes.starts_with(start));
+    known.map(|(_, image)| *image)
 }
 
 fn closed(error: SpawnError) -> ImportError {

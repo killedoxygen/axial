@@ -5,9 +5,10 @@
 //! Nothing here can write to another launcher's folder, and files that hold
 //! sign-ins are never opened. What is read there is untrusted.
 
-mod curseforge;
+mod described;
+mod minecraft;
 mod modrinth;
-mod official;
+mod notes;
 mod outside;
 pub(crate) mod payload;
 mod places;
@@ -16,6 +17,7 @@ mod service;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod version_file;
 mod world;
 
 pub use service::{
@@ -25,33 +27,70 @@ pub use service::{
 
 use crate::settings::InstanceSettings;
 use axial_minecraft::LoaderComponentId;
+use outside::Outside;
 use payload::Listed;
 use serde::Serialize;
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 use time::UtcDateTime;
 use ts_rs::TS;
+use version_file::VersionFile;
 
+/// In the order in which the player sees them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Launcher {
     Prism,
-    MultiMc,
     Modrinth,
-    CurseForge,
+    Curseforge,
     Minecraft,
+    Multimc,
+    Atlauncher,
+    Gdlauncher,
+    Ftb,
+    Technic,
+    Tlauncher,
+    Legacy,
+    Sklauncher,
+    Hmcl,
+    Pcl,
+    Xmcl,
+    Polymc,
+    Ultimmc,
+    Elyprism,
+    Freesm,
+    Fjord,
+    Quantum,
+    Pandora,
+    /// A game folder whose launcher is not known.
+    Folder,
 }
 
 impl Launcher {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Prism => "Prism Launcher",
-            Self::MultiMc => "MultiMC",
             Self::Modrinth => "Modrinth App",
-            Self::CurseForge => "CurseForge",
+            Self::Curseforge => "CurseForge",
             Self::Minecraft => "Minecraft Launcher",
+            Self::Multimc => "MultiMC",
+            Self::Atlauncher => "ATLauncher",
+            Self::Gdlauncher => "GDLauncher",
+            Self::Ftb => "FTB App",
+            Self::Technic => "Technic Launcher",
+            Self::Tlauncher => "TLauncher",
+            Self::Legacy => "Legacy Launcher",
+            Self::Sklauncher => "SKlauncher",
+            Self::Hmcl => "HMCL",
+            Self::Pcl => "PCL",
+            Self::Xmcl => "X Minecraft Launcher",
+            Self::Polymc => "PolyMC",
+            Self::Ultimmc => "UltimMC",
+            Self::Elyprism => "ElyPrismLauncher",
+            Self::Freesm => "Freesm Launcher",
+            Self::Fjord => "Fjord Launcher",
+            Self::Quantum => "QuantumLauncher",
+            Self::Pandora => "Pandora Launcher",
+            Self::Folder => "Minecraft folder",
         }
     }
 }
@@ -72,20 +111,22 @@ struct Found {
 }
 
 impl Found {
-    /// Names come from foreign files, and Axial accepts 128 characters.
-    fn new(launcher: Launcher, name: &str, path: &Path) -> Self {
+    /// Without a name of its own, an instance has the name of its folder.
+    fn new(launcher: Launcher, name: Option<String>, folder: &Outside) -> Self {
+        // Names come from foreign files, and Axial accepts 128 characters.
         let name = name
+            .unwrap_or_else(|| folder.folder_name())
             .chars()
             .filter(|character| !character.is_control())
             .take(120)
             .collect::<String>();
         Self {
             launcher,
-            name: match name.trim() {
+            name: match name.trim().trim_start_matches('.') {
                 "" => "Instance".to_owned(),
                 name => name.to_owned(),
             },
-            path: path.to_owned(),
+            path: folder.path().to_owned(),
             picture: None,
             version: Err(Problem::Damaged),
             last_played: None,
@@ -96,6 +137,39 @@ impl Found {
             shared: None,
             notes: Vec::new(),
         }
+    }
+
+    /// Takes over the game version and the loader in the launcher's words.
+    fn uses(&mut self, minecraft: Option<String>, loader: Option<Loader>) {
+        let is = |name: &str| {
+            let loader = loader.as_ref();
+            loader.is_some_and(|(loader, _)| loader.eq_ignore_ascii_case(name))
+        };
+        if is("optifine") {
+            self.notes.push(Note::OptiFine);
+        }
+        let plain = is("optifine") || is("vanilla");
+        let loader = loader.filter(|_| !plain);
+        self.version = minecraft
+            .ok_or(Problem::Damaged)
+            .and_then(|minecraft| Version::new(minecraft, loader));
+    }
+
+    fn starts(&mut self, file: &VersionFile) {
+        let (minecraft, loader) = file.uses();
+        self.uses(minecraft, loader);
+        if file.optifine() {
+            self.notes.push(Note::OptiFine);
+        }
+    }
+
+    /// The game folder lies in the instance's folder.
+    fn plays_in(mut self, folder: &Outside, names: &[&str]) -> Self {
+        match names.iter().find_map(|name| folder.folder(name).ok()) {
+            Some(game) => self.path = game.path().to_owned(),
+            None => self.version = Err(Problem::NoGameFolder),
+        }
+        self
     }
 }
 
@@ -110,21 +184,40 @@ struct Shared {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Version {
     minecraft: String,
+    /// An empty version stands for the newest one.
     loader: Option<(LoaderComponentId, String)>,
 }
 
+/// A loader's name and version as launchers write them. Without a version the
+/// newest one is meant.
+type Loader = (String, String);
+
+/// The names that launchers use, in one spelling or another.
+const LOADERS: [&str; 4] = ["neoforge", "fabric", "quilt", "forge"];
+
 impl Version {
-    fn new(minecraft: String, loader: Option<(LoaderComponentId, &str)>) -> Result<Self, Problem> {
+    fn new(minecraft: String, loader: Option<Loader>) -> Result<Self, Problem> {
         let loader = loader
-            .map(|(component, version)| (component, clean_loader_version(version, &minecraft)));
+            .map(|(name, version)| {
+                use LoaderComponentId::{Fabric, Forge, NeoForge, Quilt};
+                [Fabric, Forge, NeoForge, Quilt]
+                    .into_iter()
+                    .find(|component| component.short_key().eq_ignore_ascii_case(&name))
+                    .map(|component| (component, loader_version(&version, &minecraft)))
+                    .ok_or(Problem::Loader(name))
+            })
+            .transpose()?;
         let usable = |value: &str| {
-            (1..=64).contains(&value.len())
+            value.len() <= 64
                 && value
                     .bytes()
                     .all(|byte| byte.is_ascii_graphic() || byte == b' ')
                 && !value.contains('|')
         };
-        if usable(&minecraft) && loader.as_ref().is_none_or(|(_, version)| usable(version)) {
+        if !minecraft.is_empty()
+            && usable(&minecraft)
+            && loader.as_ref().is_none_or(|(_, version)| usable(version))
+        {
             Ok(Self { minecraft, loader })
         } else {
             Err(Problem::Damaged)
@@ -132,27 +225,26 @@ impl Version {
     }
 }
 
-/// The loader behind the short names that launchers use.
-fn component(name: &str) -> Result<LoaderComponentId, Problem> {
-    use LoaderComponentId::{Fabric, Forge, NeoForge, Quilt};
-    [Fabric, Forge, NeoForge, Quilt]
-        .into_iter()
-        .find(|component| component.short_key().eq_ignore_ascii_case(name))
-        .ok_or_else(|| Problem::Loader(name.to_owned()))
-}
-
 /// Launchers add the game version to a loader version in different places:
 /// `1.20.1-47.2.0`, `0.16.5-1.21.1` or `1.7.10-10.13.4.1614-1.7.10`.
-fn clean_loader_version(version: &str, minecraft: &str) -> String {
-    let version = version
-        .strip_prefix(minecraft)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .unwrap_or(version);
-    version
-        .strip_suffix(minecraft)
-        .and_then(|rest| rest.strip_suffix('-'))
-        .unwrap_or(version)
-        .to_owned()
+fn loader_version(version: &str, minecraft: &str) -> String {
+    let parts = version.split('-').filter(|part| *part != minecraft);
+    parts.collect::<Vec<_>>().join("-")
+}
+
+/// Takes a name like `forge-36.2.22`, `1.20.1-forge-47.2.0` or
+/// `fabric-loader-1.21.1-0.16.5` apart.
+fn named_loader(name: &str, minecraft: &str) -> Loader {
+    let loader = LOADERS.iter().find(|loader| name.contains(*loader));
+    let Some(loader) = loader else {
+        return (name.to_owned(), String::new());
+    };
+    let version = name
+        .split('-')
+        .map(|part| part.strip_prefix(loader).unwrap_or(part))
+        .filter(|part| !["", "loader", minecraft].contains(part));
+    let version = version.collect::<Vec<_>>().join("-");
+    ((*loader).to_owned(), version)
 }
 
 fn moment(seconds: i64) -> Option<String> {
@@ -163,8 +255,8 @@ fn moment(seconds: i64) -> Option<String> {
 }
 
 /// Launchers write the first year of their calendar for "never".
-fn played(date: Option<&str>) -> Option<String> {
-    let date = crate::timestamp::parse(date?)?;
+fn played(date: &str) -> Option<String> {
+    let date = crate::timestamp::parse(date)?;
     (date.year() > 1970).then(|| crate::timestamp::rfc3339(date))
 }
 
@@ -173,6 +265,7 @@ fn played(date: Option<&str>) -> Option<String> {
 enum Problem {
     NoGameFolder,
     Damaged,
+    Unknown,
     Loader(String),
     NotOffered(Version),
     Offline,
@@ -189,12 +282,13 @@ impl Problem {
         match self {
             Self::NoGameFolder => "Its game folder is missing.".into(),
             Self::Damaged => format!("{launcher}'s own notes about it are damaged."),
+            Self::Unknown => "Axial can't tell which version of the game it uses.".into(),
             Self::Loader(name) => format!("Axial can't install {name}."),
             Self::NotOffered(Version { minecraft, loader }) => match loader {
                 None => format!("Axial can't install Minecraft {minecraft}."),
                 Some((component, version)) => format!(
-                    "Axial can't install {} {version} for Minecraft {minecraft}.",
-                    component.display_name()
+                    "Axial can't install {} for Minecraft {minecraft}.",
+                    [component.display_name(), version].join(" ").trim_end()
                 ),
             },
             Self::Offline => {
@@ -224,6 +318,7 @@ impl Problem {
 enum Note {
     StartCommands,
     Patches,
+    OptiFine,
     JavaArguments,
     Links(Listed),
     UnusableNames(Listed),
@@ -235,75 +330,57 @@ enum Note {
     NotInstalled,
 }
 
-impl fmt::Display for Note {
-    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Note {
+    fn text(&self) -> String {
         match self {
             Self::StartCommands => {
-                text.write_str("Its own start commands and system variables stayed behind.")
+                "Its own start commands and system variables stayed behind.".into()
             }
-            Self::Patches => text.write_str(
-                "It changes the game's own files. Axial starts the unchanged game instead.",
-            ),
-            Self::JavaArguments => {
-                text.write_str("Java arguments that Axial sets itself stayed behind.")
+            Self::Patches => {
+                "It changes the game's own files. Axial starts the unchanged game instead.".into()
             }
-            Self::Links(listed) => write!(
-                text,
-                "{} that only point to another place stayed behind: {listed}.",
-                count(listed.count, "file")
-            ),
-            Self::UnusableNames(listed) => write!(
-                text,
-                "{} with a name that doesn't work on every system stayed behind: {listed}.",
-                count(listed.count, "file")
-            ),
-            Self::SignIns(listed) => write!(
-                text,
-                "{} with sign-ins stayed behind: {listed}.",
-                count(listed.count, "file")
-            ),
-            Self::SharedFolders(listed) => write!(
-                text,
-                "{} Axial doesn't know stayed behind: {listed}.",
-                count(listed.count, "folder")
-            ),
+            Self::OptiFine => "OptiFine isn't part of Axial, so it stayed behind.".into(),
+            Self::JavaArguments => "Java arguments that Axial sets itself stayed behind.".into(),
+            Self::Links(files) => files.stayed("file", "that only point to another place"),
+            Self::UnusableNames(files) => {
+                files.stayed("file", "with a name that doesn't work on every system")
+            }
+            Self::SignIns(files) => files.stayed("file", "with sign-ins"),
+            Self::SharedFolders(folders) => folders.stayed("folder", "Axial doesn't know"),
             Self::RepeatedMods(1) => {
-                text.write_str("A switched-off mod that is also switched on stayed behind.")
+                "A switched-off mod that is also switched on stayed behind.".into()
             }
-            Self::RepeatedMods(count) => write!(
-                text,
-                "{count} switched-off mods that are also switched on stayed behind."
-            ),
+            Self::RepeatedMods(count) => {
+                format!("{count} switched-off mods that are also switched on stayed behind.")
+            }
             Self::UnknownMods(1) => {
-                text.write_str("One mod isn't on Modrinth. It works, but Axial can't update it.")
+                "One mod isn't on Modrinth. It works, but Axial can't update it.".into()
             }
-            Self::UnknownMods(count) => write!(
-                text,
-                "{count} mods aren't on Modrinth. They work, but Axial can't update them."
-            ),
-            Self::ModsNotChecked => text.write_str(
-                "Axial couldn't reach Modrinth, so it can't update the mods of this instance.",
-            ),
+            Self::UnknownMods(count) => {
+                format!("{count} mods aren't on Modrinth. They work, but Axial can't update them.")
+            }
+            Self::ModsNotChecked => {
+                "Axial couldn't reach Modrinth, so it can't update the mods of this instance."
+                    .into()
+            }
             Self::NotInstalled => {
-                text.write_str("Its game version isn't installed yet. Use Install on the instance.")
+                "Its game version isn't installed yet. Use Install on the instance.".into()
             }
         }
     }
 }
 
-impl fmt::Display for Listed {
-    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
-        text.write_str(&self.first.join(", "))?;
-        match self.count - self.first.len() {
-            0 => Ok(()),
-            more => write!(text, " and {more} more"),
-        }
+impl Listed {
+    fn stayed(&self, kind: &str, what: &str) -> String {
+        let Self { count, first } = self;
+        let plural = if *count == 1 { "" } else { "s" };
+        let more = match count - first.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let names = first.join(", ");
+        format!("{count} {kind}{plural} {what} stayed behind: {names}{more}.")
     }
-}
-
-fn count(count: usize, what: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {what}{plural}")
 }
 
 fn size(bytes: u64) -> String {

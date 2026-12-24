@@ -94,13 +94,21 @@ runs. The loaders' names and logos remain their owners'.
 
 ## Launcher marks
 
-The import names other launchers with `launcher_prism.svg`,
-`launcher_multimc.svg`, `launcher_modrinth.svg` and `launcher_curseforge.svg`
-under `frontend/static/`, rendered as CSS masks like the loader marks; the
-official launcher has the vanilla mark. The Modrinth and CurseForge files are
-byte-exact from Simple Icons. Prism's hexagon around its cube and MultiMC's
-grass block with the infinity sign are Axial's own drawings on the same 24 by 24
-view box, because MultiMC's licence leaves its logo out. The names and logos
+The import names other launchers with `launcher_<name>.svg` under
+`frontend/static/`, rendered as CSS masks like the loader marks. The official
+launcher has the vanilla mark, and ElyPrismLauncher and Freesm Launcher have
+Prism's, because their logos have the same shape.
+
+- `modrinth` and `curseforge` are byte-exact from Simple Icons.
+- `prism` and `multimc` are Axial's own drawings on the same 24 by 24 view box:
+  a hexagon around its cube, and a grass block with the infinity sign.
+  MultiMC's licence leaves its logo out.
+- The others follow the logo that each launcher ships, reduced to one colour
+  and to what is still clear at 12 pixels. Where the launcher has a vector
+  file, the mark uses its outlines; `hmcl`, `legacy`, `pcl`, `quantum`,
+  `tlauncher` and `ultimmc` are drawn after pictures.
+
+A mark only says which launcher an instance comes from. The names and logos
 remain their owners'.
 
 ## Interface icons

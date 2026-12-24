@@ -1,6 +1,7 @@
 //! Folders that belong to another launcher. Axial only ever reads them: this
 //! type has no way to write, and it refuses files that hold sign-ins.
 
+use super::notes::Notes;
 use crate::library::ApplicationRootPin;
 use axial_fs::{Directory, DirectoryListingState, EntryKind, LeafName, SourceFile};
 use std::{
@@ -10,6 +11,8 @@ use std::{
 
 /// Most entries one foreign folder may list.
 const MAX_ENTRIES: usize = 20_000;
+/// CurseForge and ATLauncher describe every mod of a pack with all its versions.
+const TEXT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Outside {
@@ -62,6 +65,19 @@ impl Outside {
         })
     }
 
+    /// The folders in this one that can be opened.
+    pub(super) fn folders(&self) -> io::Result<Vec<Self>> {
+        let names = self.names(EntryKind::Directory)?;
+        Ok(names
+            .iter()
+            .filter_map(|name| self.folder(name).ok())
+            .collect())
+    }
+
+    pub(super) fn has_folder(&self, name: &str) -> bool {
+        self.folder(name).is_ok()
+    }
+
     pub(super) fn has_file(&self, name: &str) -> bool {
         self.file(name).is_ok()
     }
@@ -73,10 +89,7 @@ impl Outside {
 
     pub(super) fn file(&self, name: &str) -> io::Result<SourceFile> {
         if holds_sign_ins(name) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "files with sign-ins are never opened",
-            ));
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.directory.open_source(&leaf(name)?)
     }
@@ -85,18 +98,19 @@ impl Outside {
         self.file(name)?.read_bounded(limit)
     }
 
-    pub(super) fn json<T: serde::de::DeserializeOwned>(
-        &self,
-        name: &str,
-        limit: u64,
-    ) -> io::Result<T> {
-        let bytes = self.read(name, limit)?;
-        let text = bytes
-            .strip_prefix(b"\xef\xbb\xbf")
-            .unwrap_or(bytes.as_slice());
-        serde_json::from_slice(text).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "the launcher's file is damaged")
-        })
+    pub(super) fn text(&self, name: &str) -> io::Result<String> {
+        let bytes = self.read(name, TEXT_LIMIT)?;
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+    }
+
+    pub(super) fn json<T: serde::de::DeserializeOwned>(&self, name: &str) -> io::Result<T> {
+        serde_json::from_str(&self.text(name)?).map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Empty when the file is missing or damaged.
+    pub(super) fn notes(&self, name: &str) -> Notes {
+        self.json(name).unwrap_or_default()
     }
 
     /// Names in this folder, sorted. Names that are not text are left out:
@@ -104,10 +118,7 @@ impl Outside {
     pub(super) fn names(&self, kind: EntryKind) -> io::Result<Vec<String>> {
         let listing = self.directory.entries(MAX_ENTRIES)?;
         if listing.state() != DirectoryListingState::Complete {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "the folder holds too many entries",
-            ));
+            return Err(io::ErrorKind::FileTooLarge.into());
         }
         let mut names = listing
             .entries()
@@ -121,8 +132,7 @@ impl Outside {
 }
 
 fn leaf(name: &str) -> io::Result<LeafName> {
-    LeafName::new(name)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the name is not usable"))
+    LeafName::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 /// Launchers and some mods keep sign-in tokens in these files.
@@ -132,6 +142,8 @@ pub(super) fn holds_sign_ins(name: &str) -> bool {
     stem == "accounts"
         || stem == "ias"
         || stem == "sl_password"
+        || stem == "tlauncherprofiles"
+        || stem == "tlauncher_profiles"
         || stem.ends_with("_accounts")
         || stem.starts_with("launcher_accounts")
         || stem.starts_with("launcher_msa_credentials")
@@ -155,6 +167,8 @@ mod tests {
             "ias.json",
             ".ias",
             ".sl_password",
+            "TlauncherProfiles.json",
+            "tlauncher_profiles.json",
         ] {
             assert!(holds_sign_ins(name), "{name}");
         }

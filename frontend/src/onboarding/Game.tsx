@@ -108,7 +108,10 @@ export function GameStep({
   const about: Record<FirstGame['pick'], { text: string; words: ComponentChildren; go: Action }> = {
     before: {
       text: 'Your worlds and mods.',
-      words: game.before.map(({ launcher, name }) => <LauncherMark key={launcher} launcher={launcher} name={name} />),
+      // More would not fit beside the button.
+      words: game.before
+        .slice(0, 6)
+        .map(({ launcher, name }) => <LauncherMark key={launcher} launcher={launcher} name={name} />),
       go: { label: 'Bring over', icon: 'copy' },
     },
     plain: { text: 'Just as it comes.', words: release, go: install },

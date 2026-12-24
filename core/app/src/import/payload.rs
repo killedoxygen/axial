@@ -20,7 +20,7 @@ use crate::{
     },
     tasks::CancellationToken,
 };
-use axial_fs::{EntryKind, SyncMode};
+use axial_fs::{EntryKind, SourceFile, SyncMode};
 use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
 use std::{
     collections::HashSet,
@@ -33,74 +33,32 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 /// Made again by the game or by mods, or meaningless outside the launcher that
 /// wrote it.
-const TRANSIENT: [&str; 24] = [
-    "logs",
-    "crash-reports",
-    "debug",
-    "natives",
-    "server-resource-packs",
-    "downloads",
-    "webcache",
-    "webcache2",
-    ".cache",
-    ".curseclient",
-    ".fabric",
-    ".quilt",
-    ".mixin.out",
-    ".ds_store",
-    "thumbs.db",
-    "desktop.ini",
-    "instance.cfg",
-    "instance.json",
-    "manifest.json",
-    "minecraftinstance.json",
-    "modrinth.index.json",
-    "profileimage",
-    "usercache.json",
-    "usernamecache.json",
-];
+const LEFT_OVER: &str = "
+    logs crash-reports debug downloads natives bin webcache webcache2 .cache
+    server-resource-packs usercache.json usernamecache.json .mixin.out .fabric
+    .quilt .ds_store thumbs.db desktop.ini instance.cfg instance.json
+    instance.png manifest.json minecraftinstance.json profileimage .curseclient
+    modrinth.index.json version.json folder.jpg .ftbapp modpack.json modpack.cfg
+    hmclversion.cfg .hmcl pcl tlauncheradditional.json disabledmods";
 
-/// Parts of the official launcher's shared folder that belong to every
-/// installation.
-const SHARED_BY_ALL: [&str; 8] = [
-    "options.txt",
-    "optionsof.txt",
-    "optionsshaders.txt",
-    "servers.dat",
-    "hotbar.nbt",
-    "command_history.txt",
-    "resourcepacks",
-    "shaderpacks",
-];
+/// Parts of a shared game folder that belong to every installation, that only
+/// one with a loader uses, that come along once, and that are the launcher's.
+const SHARED_BY_ALL: &str = "
+    saves options.txt optionsof.txt optionsshaders.txt servers.dat hotbar.nbt
+    command_history.txt resourcepacks shaderpacks";
+const SHARED_WITH_MODS: &str = "mods config defaultconfigs kubejs";
+const SHARED_ONCE: &str = "
+    screenshots schematics datapacks journeymap xaero xaerowaypoints
+    xaeroworldmap distant_horizons_server_data .bobby replay_recordings
+    replay_videos emotes";
+const LAUNCHER_FOLDERS: &str = "versions assets libraries runtime home instances";
 
-/// Parts that only an installation with a loader uses.
-const SHARED_WITH_MODS: [&str; 4] = ["mods", "config", "defaultconfigs", "kubejs"];
+fn among(names: &str, name: &str) -> bool {
+    names.split_whitespace().any(|one| one == name)
+}
 
-/// Parts that come along once, with the installation that was played last.
-const SHARED_ONCE: [&str; 12] = [
-    "screenshots",
-    "schematics",
-    "datapacks",
-    "journeymap",
-    "xaero",
-    "xaerowaypoints",
-    "xaeroworldmap",
-    "distant_horizons_server_data",
-    ".bobby",
-    "replay_recordings",
-    "replay_videos",
-    "emotes",
-];
-
-/// What the official launcher itself keeps in the shared folder.
-const LAUNCHER_FOLDERS: [&str; 6] = [
-    "versions",
-    "assets",
-    "libraries",
-    "runtime",
-    "bin",
-    "instances",
-];
+/// ATLauncher moves everything that is switched off here.
+const SWITCHED_OFF: &str = "disabledmods";
 
 /// What comes along and what stays behind although the player may expect it.
 #[derive(Debug, Default)]
@@ -108,7 +66,6 @@ pub(super) struct Survey {
     pub bytes: u64,
     /// Includes the ones that are switched off.
     pub mods: usize,
-    pub mods_off: usize,
     pub worlds: usize,
     /// Mods and packs that may be published somewhere.
     content: Vec<(ContentKind, String)>,
@@ -186,9 +143,15 @@ impl Payload {
     ) -> InstanceResult<Survey> {
         let mut choice = self.choice();
         let source = self.source.directory();
-        let bytes = source
+        let mut bytes = source
             .observe_validated(|| copier(service, cancel, &mut choice).measure(source))
             .map_err(|_| InstanceError::Conflict)??;
+        for (_, name) in self.switched_off(&mut choice) {
+            let file = self
+                .kept_apart(name.as_str())
+                .and_then(|file| file.revision());
+            bytes += file.map_or(0, |revision| revision.size());
+        }
         Ok(Survey {
             bytes,
             ..choice.survey
@@ -202,6 +165,7 @@ impl Payload {
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
         let mut choice = self.choice();
+        let switched_off = self.switched_off(&mut choice);
         let mut copier = copier(service, cancel, &mut choice);
         copier.copied = Some(&self.copied);
         copier.room = self.room;
@@ -216,6 +180,14 @@ impl Payload {
                 Err(_) => return Err(InstanceError::DirectoryUnavailable),
             }
         }
+        for (folder, name) in switched_off {
+            let file = self.kept_apart(name.as_str());
+            let folder = stage.open_directory(&folder);
+            let (file, folder) = file
+                .and_then(|file| Ok((file, folder?)))
+                .map_err(|_| InstanceError::DirectoryUnavailable)?;
+            copier.write(&file, &folder, &name)?;
+        }
         if let Some(manifest) = &self.manifest {
             let name = PortableName::new_exact(MANIFEST_FILE).expect("fixed portable name");
             write_file(service, stage, &name, manifest)?;
@@ -225,6 +197,35 @@ impl Payload {
             .capability()
             .sync()
             .map_err(|_| InstanceError::DirectoryUnavailable)
+    }
+
+    /// What ATLauncher keeps apart, with the folder and the name it gets here:
+    /// `disabledmods/a.jar` becomes `mods/a.jar.disabled`.
+    fn switched_off(&self, choice: &mut Choice) -> Vec<(PortableName, PortableName)> {
+        let folder = self.source.folder(SWITCHED_OFF);
+        let names = folder.and_then(|folder| folder.names(EntryKind::File));
+        let names = names.unwrap_or_default();
+        let new = names.iter().filter_map(|name| {
+            let folder = if name.ends_with(".zip") {
+                "resourcepacks"
+            } else {
+                "mods"
+            };
+            let new = format!("{name}.disabled");
+            let portable = |name: &str| PortableName::new_exact(name).ok();
+            let Some(place) = portable(folder).zip(portable(&new)) else {
+                choice.unusable_name(&format!("{SWITCHED_OFF}/{name}"));
+                return None;
+            };
+            let skipped = choice.skip(&format!("{folder}/{new}"), EntryKind::File);
+            (!skipped).then_some(place)
+        });
+        new.collect()
+    }
+
+    fn kept_apart(&self, name: &str) -> std::io::Result<SourceFile> {
+        let folder = self.source.folder(SWITCHED_OFF)?;
+        folder.file(switched(name).0)
     }
 
     /// Mods and packs of this instance, hashed for `recognise`. One that cannot
@@ -239,11 +240,11 @@ impl Payload {
             check_cancel(cancel)?;
             let (folder, name) = path.split_once('/').expect("content lies in a folder");
             let (filename, enabled) = switched(name);
-            let read = self
-                .source
-                .folder(folder)
+            let folder = self.source.folder(folder);
+            let file = folder
                 .and_then(|folder| folder.file(name))
-                .map(|file| LocalFile::read(*kind, filename.to_owned(), enabled, &file));
+                .or_else(|_| self.kept_apart(filename));
+            let read = file.map(|file| LocalFile::read(*kind, filename.to_owned(), enabled, &file));
             files.extend(read.into_iter().flatten());
         }
         Ok(files)
@@ -272,6 +273,7 @@ impl Payload {
         let mods = self.source.folder("mods");
         let names = mods.and_then(|mods| mods.names(EntryKind::File));
         Choice {
+            folder: self.source.folder_name().to_ascii_lowercase(),
             shared: self.shared.clone(),
             with_mods: self.with_mods,
             switched_on: names
@@ -321,6 +323,7 @@ fn copier<'a>(
 }
 
 struct Choice {
+    folder: String,
     shared: Option<Shared>,
     with_mods: bool,
     switched_on: HashSet<PortablePathKey>,
@@ -356,35 +359,34 @@ impl LeaveOut for Choice {
 impl Choice {
     fn skips(&mut self, name: &str, kind: EntryKind) -> bool {
         let top = name.to_ascii_lowercase();
-        let top = top.as_str();
         let file = kind == EntryKind::File;
+        // A version that is its own game folder holds the game itself as well.
+        let game = [".json", ".jar"].map(|end| top.strip_suffix(end));
         if owned_by_axial(name)
-            || TRANSIENT.contains(&top)
+            || among(LEFT_OVER, &top)
+            || top.starts_with("natives-")
+            || top.ends_with("-natives")
             || file && (top.ends_with(".log") || top.starts_with("hs_err_"))
+            || file && game.contains(&Some(&self.folder))
         {
             return true;
         }
-        let sign_ins = file && holds_sign_ins(name);
-        let Some(shared) = &self.shared else {
-            if sign_ins {
+        if file && holds_sign_ins(name) {
+            if self.shared.is_none() {
                 self.survey.sign_ins.add(name);
             }
-            return sign_ins;
+            return true;
+        }
+        let Some(shared) = &self.shared else {
+            return false;
         };
-        // The official launcher's own files lie beside the shared game folder.
-        let belongs = SHARED_BY_ALL.contains(&top)
-            || top == "saves"
-            || self.with_mods && SHARED_WITH_MODS.contains(&top)
-            || shared.rest && SHARED_ONCE.contains(&top);
-        if !belongs && !file && shared.rest {
-            let known = [
-                &SHARED_WITH_MODS[..],
-                &SHARED_ONCE[..],
-                &LAUNCHER_FOLDERS[..],
-            ];
-            if !known.iter().any(|known| known.contains(&top)) {
-                self.survey.shared_folders.add(name);
-            }
+        // The launcher's own files lie beside the shared game folder.
+        let belongs = among(SHARED_BY_ALL, &top)
+            || self.with_mods && among(SHARED_WITH_MODS, &top)
+            || shared.rest && among(SHARED_ONCE, &top);
+        let mut known = [SHARED_WITH_MODS, LAUNCHER_FOLDERS].into_iter();
+        if !belongs && !file && shared.rest && !known.any(|names| among(names, &top)) {
+            self.survey.shared_folders.add(name);
         }
         !belongs
     }
@@ -421,7 +423,7 @@ impl Choice {
             self.survey.worlds += usize::from(level.is_some_and(|world| !world.contains('/')));
             return;
         };
-        let (filename, enabled) = switched(name);
+        let (filename, _) = switched(name);
         let is = |extension: &str| {
             let actual = filename.rsplit_once('.').map(|(_, actual)| actual);
             actual.is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
@@ -429,7 +431,6 @@ impl Choice {
         let kind = match folder {
             "mods" if is("jar") => {
                 self.survey.mods += 1;
-                self.survey.mods_off += usize::from(!enabled);
                 ContentKind::Mod
             }
             "resourcepacks" if is("zip") => ContentKind::ResourcePack,
@@ -451,6 +452,7 @@ mod tests {
 
     fn choice(shared: Option<Shared>, with_mods: bool) -> Choice {
         Choice {
+            folder: "1.20.1".into(),
             shared,
             with_mods,
             switched_on: HashSet::new(),
@@ -475,6 +477,8 @@ mod tests {
             ("logs", EntryKind::Directory),
             ("Crash-Reports", EntryKind::Directory),
             ("latest.log", EntryKind::File),
+            ("1.20.1.jar", EntryKind::File),
+            ("natives-windows", EntryKind::Directory),
             ("essential/microsoft_accounts.json", EntryKind::File),
             ("config/ias.json", EntryKind::File),
             ("axial.content.json", EntryKind::File),

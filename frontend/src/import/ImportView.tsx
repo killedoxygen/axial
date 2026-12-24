@@ -112,12 +112,8 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
   const tabs = launchers.filter((one) => from(one.launcher).length);
   const open = shown.filter((one) => !one.problem);
   const mark = (ones: ImportInstance[], on: boolean): void => {
-    const ids = new Set(picks.map((one) => one.id));
-    for (const { id } of ones) {
-      if (on) ids.add(id);
-      else ids.delete(id);
-    }
-    setMarked(ids);
+    const others = picks.filter((one) => !ones.includes(one));
+    setMarked(new Set([...others, ...(on ? ones : [])].map((one) => one.id)));
   };
 
   const start = async (): Promise<void> => {
@@ -167,7 +163,7 @@ function Choose({ state }: { state: ImportState }): JSX.Element {
             </>
           }
         >
-          Axial looked for Prism Launcher, MultiMC, the Modrinth App, CurseForge and the Minecraft Launcher.
+          Axial looked where Prism Launcher, CurseForge, the Modrinth App and many others keep their instances.
           {hasNativeDesktopRuntime() && ' If yours is somewhere else, choose its folder.'}
         </Empty>
       </Page>
@@ -353,18 +349,27 @@ function Brought({ state }: { state: ImportState }): JSX.Element {
   );
 }
 
+function status({ notes, problem, progress }: ImportInstance): string[] {
+  switch (progress.state) {
+    case 'waiting':
+      return ['Waiting'];
+    case 'copying': {
+      const { copied, total } = progress;
+      return [copied ? `Copying ${formatBytes(copied)} of ${formatBytes(total)}` : 'Preparing'];
+    }
+    case 'stopped':
+      return ['Stopped'];
+    case 'failed':
+      return problem ? [problem] : [];
+    default:
+      return notes;
+  }
+}
+
 function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean }): JSX.Element {
   const { progress } = one;
   const instance =
     progress.state === 'done' ? instances.value.find(({ id }) => id === progress.instance_id) : undefined;
-  let lines = one.notes;
-  if (progress.state === 'waiting') lines = ['Waiting'];
-  else if (progress.state === 'copying') {
-    lines = [
-      progress.copied ? `Copying ${formatBytes(progress.copied)} of ${formatBytes(progress.total)}` : 'Preparing',
-    ];
-  } else if (progress.state === 'stopped') lines = ['Stopped'];
-  else if (progress.state === 'failed') lines = [one.problem ?? 'It could not be brought over.'];
   const open = instance && ((): void => navigate({ name: 'instance', id: instance.id }));
   return (
     <div
@@ -386,7 +391,7 @@ function BroughtRow({ one, copying }: { one: ImportInstance; copying: boolean })
           <Chip>{loaderLabel(one)}</Chip>
           <Chip>{one.minecraft}</Chip>
         </span>
-        {lines.map((line) => (
+        {status(one).map((line) => (
           <span key={line} class="cp-im-line">
             {line}
           </span>

@@ -10,7 +10,7 @@ java_arguments: boolean,
 /**
  * Absent until the instance is measured; the counts are zero until then.
  */
-bytes: number | null, mods: number, mods_off: number, worlds: number, last_played: string | null, 
+bytes: number | null, mods: number, worlds: number, last_played: string | null, 
 /**
  * Why it cannot come along.
  */

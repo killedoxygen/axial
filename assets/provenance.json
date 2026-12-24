@@ -306,6 +306,146 @@
       ]
     },
     {
+      "id": "launcher-logos",
+      "source": {
+        "kind": "repository-owned",
+        "locator": "repository://frontend/static/launcher_*.svg",
+        "revision": "launcher-logos-v1"
+      },
+      "rights": {
+        "basis": "nominative-use",
+        "evidence": {
+          "locator": "docs/ICON-ASSETS.md",
+          "sha256": null
+        },
+        "current_policy": null,
+        "reviewed_at": "2026-12-24"
+      },
+      "refresh": "Follow the launcher's logo when it changes; keep one colour and the CSS mask rendering.",
+      "files": [
+        {
+          "path": "frontend/static/launcher_atlauncher.svg",
+          "mode": "100644",
+          "sha256": "34caf8ea1604943c481d74213645bbe25bde158860f887d43d4b3f912970c260",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_fjord.svg",
+          "mode": "100644",
+          "sha256": "7fa9930989a68520b93cfa95d7dbabb5ee18d97b2e44fb8d40911cfdb6c1f6d2",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_ftb.svg",
+          "mode": "100644",
+          "sha256": "527c7d09c94c89bf8edae77ffc6eb4efbc9afaeebd3c18d9da45d859acd24d79",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_gdlauncher.svg",
+          "mode": "100644",
+          "sha256": "a7539bb7de90265bd1a5a6bb7fd35da66159df777e6a520157978c9b0d1150fc",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_hmcl.svg",
+          "mode": "100644",
+          "sha256": "8ba4217223d7cdb3b1e21972d85d19476ab619482bf557c60c6f8fce356b6299",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_legacy.svg",
+          "mode": "100644",
+          "sha256": "91798041209847627d3318f0df85abd471d0528e68872fb2678ecfdf8f39f739",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_pandora.svg",
+          "mode": "100644",
+          "sha256": "26e7c5075c559f11fbff1b76f8cfca51c38959bfb7f2fe024f58f0c2014524e0",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_pcl.svg",
+          "mode": "100644",
+          "sha256": "00552800bbd7e000442b17e375df8ada5628038451c4001bb251eefcea196064",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_polymc.svg",
+          "mode": "100644",
+          "sha256": "70ec8f115c4d0b111eebe5eb886194c27f61a68abf41c1d0045719cb97fd50d5",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_quantum.svg",
+          "mode": "100644",
+          "sha256": "d25c0a52115dc7d93791b0b91a06bbc93303551b8144c0e093372ac390b8b412",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_sklauncher.svg",
+          "mode": "100644",
+          "sha256": "0de6b97b5a4a0aadb5f562c25d0d47677cad0a3f0880359bfb7b228806b6fc72",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_technic.svg",
+          "mode": "100644",
+          "sha256": "8a32b8dceb89191200da87774d5475e013e188a2fc8ce0b482c0e8f909418311",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_tlauncher.svg",
+          "mode": "100644",
+          "sha256": "eef4b8f797c5da612928261c93e5eae5488208b663b974da11cb06f5513b3def",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_ultimmc.svg",
+          "mode": "100644",
+          "sha256": "b0d7405873df251afa06bc76a3527d1cfcbe3d727204178ec3c86259ba19cbdd",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_xmcl.svg",
+          "mode": "100644",
+          "sha256": "44441f9bc691db58f70bc8fad11aab5923386e1864400ecbc50ff24598b1922c",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        }
+      ]
+    },
+    {
       "id": "simple-icons-launcher-marks",
       "source": {
         "kind": "upstream",
