@@ -39,7 +39,9 @@ use axial_minecraft::{
     ManagedInstallAcknowledgementOutcome, ManagedInstallActivationContractId,
     ManagedInstallDurableOutcome, ManagedRuntimeCache,
 };
-use axial_resource::PhysicalWorkOwner;
+use axial_resource::{
+    PhysicalIoClass, PhysicalWorkAdmission, PhysicalWorkOwner, PhysicalWorkRequest,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -53,6 +55,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 /// Failures retained for display until dismissed or superseded.
 const RETAINED_FAILURES: usize = 8;
+const INSPECTION: PhysicalWorkRequest = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
 
 pub const MIGRATION: Migration = Migration {
     id: "install.v1",
@@ -2393,6 +2396,26 @@ impl InstallQueue {
             artifacts::Inspection::Reverified,
             false,
             None,
+            None,
+        )
+        .await?
+        .into_ready()
+    }
+
+    /// Other checks can hold every worker for a moment, and Play must not fail for that.
+    pub(crate) async fn launch_version(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+    ) -> Result<InstalledVersionReceipt, InstallError> {
+        let worker = self.work.admit(INSPECTION).await;
+        self.inspect_version(
+            pin,
+            version_id,
+            artifacts::Inspection::Reverified,
+            false,
+            None,
+            Some(worker.map_err(|_| InstallError::AtCapacity)?),
         )
         .await?
         .into_ready()
@@ -2466,6 +2489,7 @@ impl InstallQueue {
                 artifacts::Inspection::Warm,
                 false,
                 Some(budget),
+                None,
             )
             .await
             .ok()?
@@ -2481,6 +2505,7 @@ impl InstallQueue {
         inspection: artifacts::Inspection,
         diagnostics: bool,
         budget: Option<Arc<Mutex<artifacts::InventoryBudget>>>,
+        worker: Option<PhysicalWorkAdmission>,
     ) -> Result<VersionInspection, InstallError> {
         let library_id = pin.library_id().to_string();
         let version_id = version_id.to_owned();
@@ -2511,11 +2536,10 @@ impl InstallQueue {
             })?;
             let (record, scratch) = record.ok_or(InstallError::NotReady)?;
             if record.len() > 128 << 20 { return Err(InstallError::NotReady); }
-            use axial_resource::{PhysicalIoClass, PhysicalWorkRequest};
-            let admission = if inspection == artifacts::Inspection::Warm {
-                work.try_admit_idle_read()
-            } else {
-                work.try_admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+            let admission = match worker {
+                Some(worker) => Ok(worker),
+                None if inspection == artifacts::Inspection::Warm => work.try_admit_idle_read(),
+                None => work.try_admit(INSPECTION),
             }.map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?;
             admission.run_inline(move |workers| {
                 let retained = retention.map(|cache| (cache, inventory_digest(&record)));
@@ -3218,8 +3242,8 @@ impl InstallQueue {
         let checkpoint = checkpoint.clone();
         let admission = self
             .work
-            .admit(axial_resource::PhysicalWorkRequest::foreground(
-                axial_resource::PhysicalIoClass::Read,
+            .admit(PhysicalWorkRequest::foreground(
+                PhysicalIoClass::Read,
                 0,
             ))
             .await
@@ -7723,6 +7747,7 @@ pub(crate) mod tests {
                 artifacts::Inspection::Reverified,
                 true,
                 Some(budget.clone()),
+                None,
             )
             .await
             .unwrap()

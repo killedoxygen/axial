@@ -350,7 +350,13 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                     let mut resolution = Box::pin(service.resolve(selection));
                     let observed = tokio::time::timeout(Duration::from_secs(2), &mut resolution).await;
                     let prompt = observed.is_ok();
+                    let mut play = Box::pin(service.installs.launch_version(&pin, version));
+                    if worker_pressure {
+                        let early = tokio::time::timeout(Duration::from_millis(50), &mut play).await;
+                        assert!(early.is_err(), "Play waits for a worker");
+                    }
                     drop((scratch, workers));
+                    assert!(play.await.is_ok());
                     let result = match observed {
                         Ok(result) => result,
                         Err(_) => resolution.await,
@@ -545,21 +551,17 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                 .await
                 .unwrap();
             let mut launch = Box::pin(service.launch.launch(request));
-            let observed = tokio::time::timeout(Duration::from_secs(2), &mut launch).await;
-            let prompt = observed.is_ok();
+            let early = tokio::time::timeout(Duration::from_millis(500), &mut launch).await;
             drop(workers);
-            let result = match observed {
-                Ok(result) => result,
-                Err(_) => launch.await,
-            };
+            let result = launch.await;
             let restored = service.launch.preflight(instance.id).await;
             assert!(matches!(
                 restored.error.map(|error| error.code),
                 Some(LaunchError::RuntimeFailure(_)) | Some(LaunchError::RuntimeUnavailable)
             ));
             assert!(
-                prompt && matches!(result, Err(LaunchError::AtCapacity)),
-                "Play must preserve verification capacity refusal: {result:?}"
+                early.is_err() && !matches!(result, Err(LaunchError::AtCapacity)),
+                "Play waits for a worker instead of failing: {result:?}"
             );
 
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

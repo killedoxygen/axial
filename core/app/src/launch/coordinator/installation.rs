@@ -83,7 +83,7 @@ impl LaunchCoordinator {
                 .time("installation", "Installed game files", async {
                     let (installed, installed_versions) = tokio::join!(
                         self.installs
-                            .ready_version(admitted.generation(), &instance.version_id),
+                            .launch_version(admitted.generation(), &instance.version_id),
                         crate::catalog::installed_snapshot(admitted.generation()),
                     );
                     let installed = installed.map_err(install_read_error)?;
