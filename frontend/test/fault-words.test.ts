@@ -91,7 +91,7 @@ test('what a search found is told with what was tried', () => {
   ]);
   assert.equal(
     found([groups[0]!], [], true)[1],
-    'Without it, the game reaches the title screen. Axial is checking the rest.',
+    'The game breaks because of it. Axial is checking whether the rest works.',
   );
 });
 

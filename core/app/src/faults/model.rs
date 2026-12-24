@@ -116,6 +116,8 @@ pub enum FaultReason {
 #[serde(rename_all = "snake_case")]
 pub enum SearchStep {
     Mods,
+    /// Only the suspect and what it needs.
+    Alone,
     Settings,
     Update,
 }

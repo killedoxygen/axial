@@ -351,7 +351,10 @@ impl Runner {
                     .map(|one| mods_of(&self.case.pack, [one]).remove(0)),
                 seconds: self.seconds(progress, next),
                 is_paused: false,
-                step: match next.trial {
+                step: match &next.trial {
+                    Trial::With(set) if next.suspect.is_some_and(|one| set.contains(&one)) => {
+                        SearchStep::Alone
+                    }
                     Trial::Fresh(_) | Trial::Bare => SearchStep::Settings,
                     Trial::Updated(_) => SearchStep::Update,
                     Trial::With(_) | Trial::Plain => SearchStep::Mods,

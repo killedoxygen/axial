@@ -16,6 +16,8 @@ const MAX_FAULTS: usize = 3;
 const MAX_GROUP: usize = 3;
 /// How often it splits the same rest in another way before it follows a new failure.
 const MAX_SPLITS: u64 = 4;
+/// A start with this many mods fewer takes about half the time.
+const MANY: usize = 50;
 /// Answers this unlikely are not worth a start before their question comes up.
 const MIN_CHANCE: f64 = 0.02;
 
@@ -48,6 +50,15 @@ pub(super) struct Failure {
     pub(super) rivals: Option<(usize, usize)>,
     /// Mods that lack another one without saying so.
     pub(super) undeclared: Vec<(Option<usize>, usize)>,
+}
+
+impl Failure {
+    fn rival(&self, one: usize) -> Option<usize> {
+        let (a, b) = self.rivals?;
+        [(a, b), (b, a)]
+            .into_iter()
+            .find_map(|(a, b)| (a == one).then_some(b))
+    }
 }
 
 /// What a start has shown so far. It can still run.
@@ -99,7 +110,7 @@ pub(super) struct Question {
     pub(super) trial: Trial,
     /// The mods that can still be at fault.
     pub(super) left: Set,
-    /// The one that the evidence names. This start does without it.
+    /// The likeliest one. This start does without it, or with little else.
     pub(super) suspect: Option<usize>,
     past: Stage,
     fault: Arc<Failure>,
@@ -301,7 +312,8 @@ impl Search<'_> {
         let mut fault = self.case.fault.clone();
         // With a lead, the first start is the one without the mod in question.
         if let Some(one) = self.case.newcomer()
-            && self.without_one(one, &base, &fault)?.is_none()
+            && (self.fails_alone(&Set::from([one]), Some(one), &base, &fault)?
+                || self.without_one(one, &base, &fault)?.is_none())
         {
             self.found(Set::from([one]));
         }
@@ -410,11 +422,17 @@ impl Search<'_> {
         let named = fault.named.iter().copied().filter(|i| Some(*i) != new);
         let leads = new.into_iter().chain(named).filter(|i| base.contains(i));
         for one in leads.take(2).collect::<Vec<_>>() {
+            let before = self.end.clone();
+            let suspects = fault.rival(one).into_iter().chain([one]).collect();
+            if self.fails_alone(&suspects, Some(one), base, fault)? {
+                self.found(suspects);
+            }
             loop {
                 let Some(failure) = self.without_one(one, base, fault)? else {
                     return Ok(Some(self.with_rival(one, base, fault)?));
                 };
                 if failure.signature == fault.signature {
+                    self.end = before;
                     break;
                 }
                 // Another failure can mean that somebody needed this mod silently.
@@ -427,6 +445,28 @@ impl Search<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether these mods and what they need show the same failure without the rest of a large
+    /// pack. Such a start is so much shorter that it comes first.
+    fn fails_alone(
+        &self,
+        some: &Set,
+        suspect: Option<usize>,
+        base: &Set,
+        fault: &Arc<Failure>,
+    ) -> Result<bool, Question> {
+        let few = self.close(some);
+        if few.len() + MANY > base.len() {
+            return Ok(false);
+        }
+        match self.start(&few, fault, base, 0.5) {
+            Ok(failure) => Ok(failure.is_some_and(|it| it.signature == fault.signature)),
+            Err(question) => Err(Question {
+                suspect,
+                ..question
+            }),
+        }
     }
 
     fn without_one(&self, one: usize, base: &Set, fault: &Arc<Failure>) -> Outcome {
@@ -445,10 +485,8 @@ impl Search<'_> {
         base: &Set,
         fault: &Arc<Failure>,
     ) -> Result<Set, Question> {
-        let other = match fault.rivals {
-            Some((a, b)) if a == one => b,
-            Some((a, b)) if b == one => a,
-            _ => return Ok(Set::from([one])),
+        let Some(other) = fault.rival(one) else {
+            return Ok(Set::from([one]));
         };
         let rest = self.without(base, Set::from([other]));
         let both = Set::from([one, other]);
@@ -461,6 +499,9 @@ impl Search<'_> {
     fn narrow(&self, base: &Set, fault: &Arc<Failure>) -> Result<(Set, Set), Question> {
         let changed: Set = self.case.changed.intersection(base).copied().collect();
         if !changed.is_empty() && changed != *base {
+            if self.fails_alone(&changed, None, base, fault)? {
+                return Ok((Set::new(), self.close(&changed)));
+            }
             let rest = self.without(base, changed);
             match self.start(&rest, fault, base, 0.8)? {
                 None => return Ok((rest, base.clone())),
@@ -757,25 +798,63 @@ mod tests {
     }
 
     #[test]
-    fn a_named_mod_needs_one_start() {
+    fn a_named_mod_needs_few_starts() {
         let game = |faults, was_faster| Game {
             names: true,
             was_faster,
             ..blind(faults)
         };
-        // Two more tell whether other settings or another version would help.
+        // One without it. Two more tell whether other settings or another version would help.
         assert_eq!(
-            game(vec![vec![63]], false).search(200, 1),
-            (found([&[63]]), 3, 3)
+            game(vec![vec![13]], false).search(40, 1),
+            (found([&[13]]), 3, 3)
         );
         assert_eq!(
-            game(vec![vec![63]], true).search(200, 1),
+            game(vec![vec![13]], true).search(40, 1),
+            (found([&[13]]), 4, 4)
+        );
+        assert_eq!(
+            game(vec![vec![13, 27]], false).search(40, 1),
+            (found([&[13, 27]]), 3, 3)
+        );
+        // In a large pack the first one has almost no other mods.
+        assert_eq!(
+            game(vec![vec![63]], false).search(200, 1),
             (found([&[63]]), 4, 4)
         );
         assert_eq!(
             game(vec![vec![13, 47]], false).search(200, 1),
-            (found([&[13, 47]]), 3, 3)
+            (found([&[13, 47]]), 4, 4)
         );
+    }
+
+    #[test]
+    fn a_large_pack_has_its_first_answer_from_a_small_start() {
+        let game = Game {
+            names: true,
+            ..blind(vec![vec![63]])
+        };
+        let pack = Arc::new(pack(200));
+        let case = Case {
+            fault: Arc::new(game.failure(&pack.all()).unwrap()),
+            pack,
+            goal: Stage::Title,
+            changed: Set::new(),
+            was_faster: false,
+        };
+        let mut known = Known::new();
+        let (end, first) = wishes(&case, &known, 1);
+        assert_eq!(first[0].trial, Trial::With(Set::from([60, 63])));
+        assert!(end.is_none());
+        let failure = Some(case.fault.clone());
+        let stage = Stage::Created;
+        known.insert(first[0].trial.clone(), Answer { stage, failure });
+        assert_eq!(wishes(&case, &known, 1).0, Some(found([&[63]])));
+        // The rest fails as well, so it was not only this mod.
+        let without = wishes(&case, &known, 1).1.remove(0).trial;
+        let failure = Some(case.fault.clone());
+        known.insert(without, Answer { stage, failure });
+        assert_eq!(wishes(&case, &known, 1).0, None);
     }
 
     #[test]
@@ -795,15 +874,17 @@ mod tests {
         };
         let (end, starts, _) = game.search(200, 1);
         assert_eq!(end, found([&[63]]));
-        assert!(starts <= 7, "{starts}");
-        // One start without the only new mod, and one that shows that it is needed for this.
+        // Most of them have almost no other mods.
+        assert!(starts <= 9, "{starts}");
+        // One start with little more than the only new mod, one without it, and one that shows
+        // that it is needed for this.
         let only = |faults| Game {
             changed: Set::from([63]),
             ..blind(faults)
         };
-        assert_eq!(only(vec![vec![63]]).search(200, 1), (found([&[63]]), 4, 4));
+        assert_eq!(only(vec![vec![63]]).search(200, 1), (found([&[63]]), 5, 5));
         assert_eq!(only(vec![vec![44]]).search(200, 1).0, found([&[44]]));
-        assert_eq!(only(vec![]).search(200, 1), (End::Fine, 2, 2));
+        assert_eq!(only(vec![]).search(200, 1), (End::Fine, 3, 3));
     }
 
     #[test]

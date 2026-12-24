@@ -197,6 +197,7 @@ function foundWords(
 ): FaultWords {
   const culprits = groups.flat();
   const isClash = groups.length === 1 && culprits.length > 1;
+  const it = culprits.length > 1 ? 'them' : 'it';
   const works = place.kind === 'world' ? 'the world stays open' : 'the game reaches the title screen';
   return {
     tone: 'ok',
@@ -206,7 +207,9 @@ function foundWords(
         ? `With ${fixWords(fix, versionOf)}, ${works}. Axial tried it.`
         : isClash
           ? EITHER
-          : `Without ${culprits.length > 1 ? 'them' : 'it'}, ${works}. ${is_checking ? 'Axial is checking the rest.' : 'Axial tried it.'}`,
+          : is_checking
+            ? `The game breaks because of ${it}. Axial is checking whether the rest works.`
+            : `Without ${it}, ${works}. Axial tried it.`,
     ],
   };
 }
@@ -222,7 +225,7 @@ function searchingWords(mods: number, { left, suspect, seconds, is_paused, step 
       : step === 'update'
         ? 'Now with a newer version.'
         : suspect
-          ? `Now without it. ${toGo(seconds)}`
+          ? `Now ${step === 'alone' ? 'with only what it needs' : 'without it'}. ${toGo(seconds)}`
           : toGo(seconds);
   return {
     tone: 'accent',
