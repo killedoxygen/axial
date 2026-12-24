@@ -1720,7 +1720,23 @@ pub(crate) fn create_directory(
 }
 
 pub(crate) fn open_file(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
-    let handle = nt_open_relative(
+    let handle = open_for_reading(parent, name)?;
+    require_file(&handle)?;
+    Ok(handle)
+}
+
+/// Admits a file with more than one name, which may only be read.
+pub(crate) fn open_source_file(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+) -> io::Result<(File, Identity)> {
+    let file = open_for_reading(parent, name)?;
+    let (identity, _) = source_file_state(&file)?;
+    Ok((file, identity))
+}
+
+fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
+    nt_open_relative(
         parent,
         name,
         FILE_READ_DATA_ACCESS | FILE_READ_ATTRIBUTES | SYNCHRONIZE_ACCESS,
@@ -1729,9 +1745,7 @@ pub(crate) fn open_file(parent: &DirectoryHandle, name: &OsStr) -> io::Result<Fi
             | ntapi::ntioapi::FILE_OPEN_REPARSE_POINT
             | ntapi::ntioapi::FILE_SYNCHRONOUS_IO_NONALERT,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-    )?;
-    require_file(&handle)?;
-    Ok(handle)
+    )
 }
 
 pub(crate) fn open_file_with_identity(
@@ -1813,6 +1827,16 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
     Ok(handle)
 }
 
+/// Creates `name` empty. Also says that it does not hold what `source` holds:
+/// only ReFS could share the blocks.
+pub(crate) fn create_clone(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    _source: &File,
+) -> Result<(File, bool), CreateFileError> {
+    create_file(parent, name).map(|file| (file, false))
+}
+
 pub(crate) fn clone_stage_cleanup(
     parent: &DirectoryHandle,
     name: &OsStr,
@@ -1842,6 +1866,29 @@ pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
 
 pub(crate) fn file_receipt_fields(file: &File) -> io::Result<(u64, FileStamp)> {
     let (basic, standard) = require_file(file)?;
+    receipt_from_info(&basic, &standard)
+}
+
+/// Like `file_identity` and `file_receipt_fields`, for a file with any number of names.
+pub(crate) fn source_file_state(file: &File) -> io::Result<(Identity, (u64, FileStamp))> {
+    let basic = query_basic(file)?;
+    let standard = query_standard(file)?;
+    if !is_file(&basic, &standard) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "copy source is not a regular file",
+        ));
+    }
+    Ok((
+        object_identity(file)?,
+        receipt_from_info(&basic, &standard)?,
+    ))
+}
+
+fn receipt_from_info(
+    basic: &FILE_BASIC_INFO,
+    standard: &FILE_STANDARD_INFO,
+) -> io::Result<(u64, FileStamp)> {
     let size = u64::try_from(standard.EndOfFile)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file size is negative"))?;
     Ok((
@@ -2148,7 +2195,7 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    _ordered: bool,
+    _: Flush,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2330,7 +2377,7 @@ pub(crate) fn park_file_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &FileCleanupHandle,
-    _ordered: bool,
+    _: Flush,
 ) -> Result<(), ParkFileError> {
     let admitted = file_identity(source)
         .and_then(|identity| {
@@ -2587,7 +2634,7 @@ pub(crate) fn park_directory_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &DirectoryCleanupHandle,
-    _ordered: bool,
+    _: Flush,
 ) -> Result<(), ParkDirectoryError> {
     let admitted = directory_identity(source)
         .and_then(|identity| {
@@ -3058,6 +3105,10 @@ fn rename_handle_no_replace(
 
 pub(crate) fn sync_directory(_directory: &DirectoryHandle) -> io::Result<()> {
     Ok(())
+}
+
+pub(crate) fn sync_directory_with(directory: &DirectoryHandle, _: Flush) -> io::Result<()> {
+    sync_directory(directory)
 }
 
 pub(crate) fn try_acquire_lease(root: &RootGuard, name: &OsStr) -> LeaseAcquisitionOutcome {
@@ -3623,9 +3674,12 @@ fn require_file(handle: &File) -> io::Result<(FILE_BASIC_INFO, FILE_STANDARD_INF
 }
 
 fn is_single_link_file(basic: &FILE_BASIC_INFO, standard: &FILE_STANDARD_INFO) -> bool {
+    is_file(basic, standard) && standard.NumberOfLinks == 1
+}
+
+fn is_file(basic: &FILE_BASIC_INFO, standard: &FILE_STANDARD_INFO) -> bool {
     basic.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0
         && !standard.Directory
-        && standard.NumberOfLinks == 1
 }
 
 fn retained_file_identity(handle: &File) -> io::Result<(Identity, u32)> {

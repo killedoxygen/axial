@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod content;
 pub(crate) mod error;
 pub mod faults;
+pub mod import;
 pub mod install;
 pub mod instances;
 pub mod java;

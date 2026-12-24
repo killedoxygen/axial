@@ -92,6 +92,25 @@ glyph or a generic drawing of the subject. They are Axial's drawings, not the
 projects' official artwork, and are used only to name the loader an instance
 runs. The loaders' names and logos remain their owners'.
 
+## Launcher marks
+
+The import names other launchers with `launcher_<name>.svg` under
+`frontend/static/`, rendered as CSS masks like the loader marks. The official
+launcher has the vanilla mark, and ElyPrismLauncher and Freesm Launcher have
+Prism's, because their logos have the same shape.
+
+- `modrinth` and `curseforge` are byte-exact from Simple Icons.
+- `prism` and `multimc` are Axial's own drawings on the same 24 by 24 view box:
+  a hexagon around its cube, and a grass block with the infinity sign.
+  MultiMC's licence leaves its logo out.
+- The others follow the logo that each launcher ships, reduced to one colour
+  and to what is still clear at 12 pixels. Where the launcher has a vector
+  file, the mark uses its outlines; `hmcl`, `legacy`, `pcl`, `quantum`,
+  `tlauncher` and `ultimmc` are drawn after pictures.
+
+A mark only says which launcher an instance comes from. The names and logos
+remain their owners'.
+
 ## Interface icons
 
 The interface icon registry in `frontend/src/ui/Icons.tsx` exposes 52 semantic
@@ -123,19 +142,21 @@ the Minecraft Usage Guidelines.
 
 ## First game photos
 
-`frontend/static/play/` holds the five pictures of the last setup step: `plain`,
-`shaders`, `mods`, `pack` and `old`. We photographed all five in the running game
-for Axial. None comes from the gallery of a modpack, because many of those
-reserve all rights. `plain` and `shaders` show the same village from the same
-spot, so take those two together. The artwork in the pictures stays Mojang's and
-the mod authors', under the Minecraft Usage Guidelines.
+`frontend/static/play/` holds the six pictures of the last setup step: `before`,
+`plain`, `shaders`, `mods`, `pack` and `old`. The step shows five of them:
+`before` takes the place of `old` when another launcher is found. We
+photographed all six in the running game for Axial. None comes from the gallery
+of a modpack, because many of those reserve all rights. `plain` and `shaders`
+show the same village from the same spot, so take those two together. The
+artwork in the pictures stays Mojang's and the mod authors', under the Minecraft
+Usage Guidelines.
 
 ## Third-party assets
 
 `assets/provenance.json` is the strict source, rights, revision, mode, refresh,
 generator, and exact-hash inventory for retained delivery assets. It covers the
 tracked desktop icons, frontend font files and notices, SND kit files, loader
-marks, Worlds empty-state masks, interface icon notice, favicon, default
+and launcher marks, Worlds empty-state masks, interface icon notice, favicon, default
 skins, first game photos, and Microsoft authentication symbol.
 
 The Microsoft symbol is the byte-exact asset published with Microsoft identity

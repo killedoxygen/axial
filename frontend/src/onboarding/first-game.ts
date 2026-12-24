@@ -7,17 +7,38 @@ import { createInstance, type CreateInstanceArgs } from '../create/create-instan
 import { defaultIconFor, defaultNameFor, loaderKeyFromWire, type LoaderKey } from '../create/defaults';
 import { sourceIdFromLoaderKey, versionRow, type VersionRowModel } from '../create/versions';
 import { kind } from '../discover/state';
+import { importLaunchers } from '../import/api';
+import type { ImportLauncher } from '../generated/ImportLauncher';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
 
 export const LOADERS = ['fabric', 'neoforge', 'forge', 'quilt'] as const;
 
 export interface FirstGame {
-  pick: 'plain' | 'shaders' | 'mods' | 'pack' | 'old';
+  pick: 'before' | 'plain' | 'shaders' | 'mods' | 'pack' | 'old';
+  /** The launchers with something to bring over. Settled before the pictures show, so none is added later. */
+  before: ImportLauncher[];
   loader: (typeof LOADERS)[number];
   /** The Minecraft version asked for under each picture. One that wasn't asked keeps its own default. */
   asked: Partial<Record<FirstGame['pick'], string>>;
 }
+
+let launchers: ImportLauncher[] = [];
+
+/** Looked for a step early. Finding none, or not being able to look, only leaves that picture out. */
+export function findLaunchers(): void {
+  void importLaunchers()
+    .then((found) => (launchers = found.filter(({ problem }) => !problem)))
+    .catch(() => undefined);
+}
+
+/** The choice that is open at first: what the player already has, or plain Minecraft. */
+export const firstGame = (): FirstGame => ({
+  pick: launchers.length ? 'before' : 'plain',
+  before: launchers,
+  loader: 'fabric',
+  asked: {},
+});
 
 /** Iris and Complementary Unbound. A new instance with both starts with the pack already on. */
 const SHADERS: ResolutionSelection[] = [
@@ -44,7 +65,7 @@ const loaderFor = ({ pick, loader }: FirstGame): LoaderKey =>
 
 /** The versions a choice can start on, newest first. A pack brings its own, and snapshots wait in the launcher. */
 export function versionsFor(game: FirstGame): VersionRowModel[] {
-  if (game.pick === 'pack') return [];
+  if (game.pick === 'pack' || game.pick === 'before') return [];
   const source = sourceIdFromLoaderKey(loaderFor(game));
   return (cachedView(source)?.versions ?? [])
     .filter((row) => row.source_id === source && row.create_enabled)
@@ -98,6 +119,7 @@ export async function installPack(pack: ModpackTarget): Promise<void> {
 
 /** Does what the open picture said, and leaves the window where that choice continues. */
 export async function startFirstGame(game: FirstGame): Promise<void> {
+  if (game.pick === 'before') return navigate({ name: 'import' });
   if (game.pick === 'pack') {
     kind.value = 'modpack';
     navigate({ name: 'discover' });

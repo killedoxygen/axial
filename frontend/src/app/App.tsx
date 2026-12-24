@@ -73,6 +73,8 @@ const AccountsRoute = createRouteLoader(async () => (await import('../accounts/A
 
 const SettingsRoute = createRouteLoader(async () => (await import('../settings/SettingsView')).SettingsView);
 
+const ImportRoute = createRouteLoader(async () => (await import('../import/ImportView')).ImportView);
+
 const DownloadsRoute = createPageRouteLoader(async () => (await import('../install/DownloadsView')).DownloadsView);
 
 const OnboardingOverlay = createRouteLoader(async () => (await import('../onboarding/Onboarding')).Onboarding);
@@ -181,6 +183,8 @@ function CurrentView(): JSX.Element {
       return <ContentDetailRoute />;
     case 'dev-lab':
       return <DevLabRoute />;
+    case 'import':
+      return <ImportRoute />;
     case 'downloads':
       return <DownloadsRoute />;
     case 'accounts':

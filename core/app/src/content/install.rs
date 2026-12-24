@@ -223,12 +223,40 @@ impl From<rusqlite::Error> for MutationError {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Proof {
-    size: u64,
-    sha512: String,
+pub(super) struct Proof {
+    pub(super) size: u64,
+    pub(super) sha512: String,
 }
 
 impl Proof {
+    /// Hashes one content file, refusing one that changes or is too large. `open` gets
+    /// the most bytes to read.
+    pub(super) fn read<'a>(
+        open: impl FnOnce(u64) -> io::Result<axial_fs::FileReader<'a>>,
+    ) -> Result<Self, MutationError> {
+        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(|_| MutationError::Files)?;
+        let mut digest = Sha512::new();
+        let mut size = 0_u64;
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read =
+                io::Read::read(&mut reader, &mut buffer).map_err(|_| MutationError::Files)?;
+            if read == 0 {
+                break;
+            }
+            size = size
+                .checked_add(read as u64)
+                .filter(|size| *size <= MAX_CONTENT_FILE_BYTES)
+                .ok_or(MutationError::Capacity)?;
+            digest.update(&buffer[..read]);
+        }
+        reader.finish().map_err(|_| MutationError::Changed)?;
+        Ok(Self {
+            size,
+            sha512: hex::encode(digest.finalize()),
+        })
+    }
+
     fn bytes(bytes: &[u8]) -> Self {
         Self {
             size: bytes.len() as u64,
@@ -2036,17 +2064,7 @@ async fn identify_pack_members(
         .map(|hash| (*hash).to_string())
         .collect::<Vec<_>>();
     hashes.sort();
-    let service = service.with_cancellation(cancel.clone());
-    let mut identities = HashMap::new();
-    for hashes in hashes.chunks(super::provider::MAX_PROVIDER_BATCH_ITEMS) {
-        identities.extend(service.identify(hashes).await.map_err(|_| {
-            if cancel.is_cancelled() {
-                MutationError::Cancelled
-            } else {
-                MutationError::Pack(super::packs::PackError::Provider)
-            }
-        })?);
-    }
+    let identities = super::recognise::identities(service, &hashes, cancel).await?;
     let mut ids = HashSet::new();
     for (hash, identity) in &identities {
         let id = CanonicalId::for_project(identity.provider, &identity.project_id);
@@ -2059,13 +2077,8 @@ async fn identify_pack_members(
             return Err(MutationError::Conflict);
         }
     }
-    let mut ids = ids.into_iter().collect::<Vec<_>>();
-    ids.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     // Display titles do not determine authenticated ownership or publication.
-    let mut titles = HashMap::new();
-    for ids in ids.chunks(super::provider::MAX_PROVIDER_BATCH_ITEMS) {
-        titles.extend(service.metadata(ids).await.unwrap_or_default());
-    }
+    let titles = super::recognise::projects(service, ids, cancel).await;
     if cancel.is_cancelled() {
         return Err(MutationError::Cancelled);
     }
@@ -2243,28 +2256,7 @@ fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, Mut
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(MutationError::Files),
     };
-    let mut reader = file
-        .reader(MAX_CONTENT_FILE_BYTES)
-        .map_err(|_| MutationError::Files)?;
-    let mut digest = Sha512::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = io::Read::read(&mut reader, &mut buffer).map_err(|_| MutationError::Files)?;
-        if read == 0 {
-            break;
-        }
-        size = size
-            .checked_add(read as u64)
-            .filter(|size| *size <= MAX_CONTENT_FILE_BYTES)
-            .ok_or(MutationError::Capacity)?;
-        digest.update(&buffer[..read]);
-    }
-    reader.finish().map_err(|_| MutationError::Changed)?;
-    Ok(Some(Proof {
-        size,
-        sha512: hex::encode(digest.finalize()),
-    }))
+    Proof::read(|limit| file.reader(limit)).map(Some)
 }
 
 fn validate_instance(

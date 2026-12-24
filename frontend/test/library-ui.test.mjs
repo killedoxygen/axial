@@ -22,7 +22,7 @@ import test from 'node:test';
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
  */
 /** @typedef {{ [K in keyof PartProps]: (props: PartProps[K]) => unknown }} Parts */
-/** @typedef {{ Lead: RowProps, PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, SessionChip: PartProps['Chip'] }} OwnComponents */
+/** @typedef {{ Lead: RowProps, PlayButton: PartProps['Button'], Destinations: { inst: LibraryInstance }, Shelf: RowProps, InstanceFacts: { inst: LibraryInstance }, ListRow: RowProps, InstanceAction: PartProps['Button'], SessionChip: PartProps['Chip'] }} OwnComponents */
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
@@ -301,7 +301,10 @@ function libraryHarness(initialInstances = [], recent = []) {
     loadSource('src/home/HomeView.tsx', imports)
   );
   const { InstancesView } = /** @type {typeof import('../src/instances/InstancesView')} */ (
-    loadSource('src/instances/InstancesView.tsx', imports)
+    loadSource('src/instances/InstancesView.tsx', {
+      ...imports,
+      'instances/InstanceAction': loadSource('src/instances/InstanceAction.tsx', imports),
+    })
   );
   return {
     store,
@@ -503,7 +506,7 @@ test('Home and List play the clicked instance while shelf buttons navigate with 
   ofType(h.library(), parts.Segmented)[0].props.onChange('list');
   ofType(h.library(), parts.Input)[0].props.onChange('shelf');
   const click = event();
-  ofType(ownComponent(h.library(), 'ListRow'), parts.Button)[0].props.onClick(click);
+  ownComponent(ownComponent(h.library(), 'ListRow'), 'InstanceAction').props.onClick(click);
   assert.equal(click.stopped, 1);
   assert.deepEqual(h.launches, { selected: 'shelf', count: 2 });
   assert.equal(h.calls.navigations.length, 2);
@@ -569,7 +572,7 @@ test('list rows preserve backend labels, keyboard access and independent selecti
   assert.match(textOf(row), /Backend loader Backend build/);
   assert.match(textOf(row), /Backend Minecraft/);
   assert.equal(nodes(row, (n) => n.props.class === 'cp-library-cell')[1].props.children, 3);
-  const action = ofType(row, parts.Button)[0];
+  const action = ownComponent(row, 'InstanceAction');
   assert.equal(textOf(action), 'Unavailable');
   assert.equal(action.props.title, 'Backend reason');
   for (const key of ['Enter', ' ']) {

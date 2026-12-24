@@ -643,6 +643,24 @@ impl ApplicationRootPin {
         })
     }
 
+    /// Read access to a folder of another program. The path must contain no
+    /// links, and Axial's own folder is refused.
+    pub(crate) fn admit_foreign_directory(&self, path: &Path) -> io::Result<Directory> {
+        let session = lock(&self.inner.application.session);
+        let session = session.as_ref().ok_or_else(closed_authority)?;
+        session.validate_reset_preflight()?;
+        match session.admit_absolute_directory_authority_outside_root(path) {
+            AbsoluteDirectoryOutsideRootAdmission::Admitted(_) => {
+                session.admit_absolute_directory(path)
+            }
+            AbsoluteDirectoryOutsideRootAdmission::InsideRoot => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder belongs to this application",
+            )),
+            AbsoluteDirectoryOutsideRootAdmission::Unavailable(error) => Err(error),
+        }
+    }
+
     /// The native shell captures OS Save authority synchronously, before the
     /// retained worker runs. The path never becomes an application wire value.
     pub fn admit_native_destination(&self, path: &Path) -> io::Result<NativeFileDestination> {

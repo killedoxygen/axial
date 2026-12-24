@@ -8,6 +8,7 @@ import type { PresetOption } from '../generated/PresetOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
+import { importHandlers } from './mock-import';
 import { modBaseName } from '../instances/detail/mod-actions';
 import type { ConfigView } from '../generated/ConfigView';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
@@ -1274,6 +1275,22 @@ const handlers: Record<string, Handler> = {
     mockContentInstall({ instance_id: created.id, selections, allow_incompatible: false });
     return created;
   },
+  ...importHandlers(({ name, loader_key, loader_version, minecraft, last_played, mods }) => {
+    const label = loader_key[0]!.toUpperCase() + loader_key.slice(1);
+    const created = instanceFixture({
+      id: uniqueInstanceId(name),
+      name,
+      version_id: minecraft ?? '',
+      created_at: new Date().toISOString(),
+      last_played_at: last_played ?? '',
+      art_seed: nextArtSeed(name),
+      version_display: versionDisplay(loader_key, label, minecraft ?? '', loader_version ?? '', label, mods > 0),
+      mods_count: mods,
+      counts_available: true,
+    });
+    instanceFixtures.push(created);
+    return created.id;
+  }),
   'POST /install/prepare': () => null,
   'GET /install/queue': (): InstallQueueStateResponse => mockEmptyInstallQueue(),
   'POST /launch/prepare/{id}': () => null,

@@ -33,3 +33,4 @@ import '../instances/instances.css';
 import '../vista/vista.css';
 import '../home/home.css';
 import '../install/downloads.css';
+import '../import/import.css';

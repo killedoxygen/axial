@@ -18,7 +18,7 @@ pub(super) struct LoaderCatalogFixture {
     pub state: loaders::LoaderCatalogState,
 }
 
-fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
+pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
     let root = tempfile::Builder::new()
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap();
@@ -35,6 +35,16 @@ fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirectory>) {
         .unwrap();
     seed_catalog(&service);
     (root, service, accounts)
+}
+
+/// Setup, instances and their task owner with "1.21.4" already installed, for
+/// features that build on setup.
+pub(crate) async fn ready_fixture() -> (tempfile::TempDir, Arc<SetupService>, Arc<InstanceService>)
+{
+    let (root, service, _) = fixture();
+    crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
+    let instances = service.instances.clone();
+    (root, Arc::new(service), instances)
 }
 
 fn open_fixture(
@@ -3769,7 +3779,7 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
         blocked.launch_action.primary_action,
         LaunchPrimaryAction::Blocked
     );
-    assert_eq!(blocked.launch_action.label, "Unavailable");
+    assert_eq!(blocked.launch_action.label, "Waiting");
     assert!(blocked.needs_install.is_empty());
     drop(publication);
     let runtime_block = service.enrich(instance.clone(), &versions).await;
@@ -3959,7 +3969,7 @@ async fn absent_or_unready_catalog_does_not_turn_launch_blocks_into_install_perm
             blocked.launch_action.primary_action,
             LaunchPrimaryAction::Blocked
         );
-        assert_eq!(blocked.launch_action.label, "Unavailable");
+        assert_eq!(blocked.launch_action.label, "Waiting");
         assert_eq!(blocked.status_detail, LaunchError::InstanceBusy.to_string());
         assert!(blocked.needs_install.is_empty());
     }

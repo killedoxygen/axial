@@ -55,6 +55,8 @@ function crumbsFor(): { label: string; onClick?: () => void }[] {
         { label: inst?.name || 'Instance' },
       ];
     }
+    case 'import':
+      return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, { label: 'Bring over' }];
     case 'dev-lab':
       return [{ label: 'Settings', onClick: () => navigate({ name: 'settings' }) }, { label: 'Dev lab' }];
     case 'downloads':

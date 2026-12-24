@@ -1516,7 +1516,7 @@ fn unix_observed_publication_runs_real_parent_barriers() {
         OsStr::new("observed-stage.bin"),
         destination.inner.handle(),
         OsStr::new("observed-publication.bin"),
-        false,
+        Flush::Full,
     )
     .expect("settle observed publication");
     assert!(!attempt.is_attempted());
@@ -1571,7 +1571,7 @@ fn unix_publication_destination_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 root.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err()
         );
@@ -1587,7 +1587,7 @@ fn unix_publication_destination_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 root.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err(),
             "a consumed destination barrier failure must never be retried into durability",
@@ -1650,7 +1650,7 @@ fn unix_publication_source_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 destination.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err()
         );
@@ -1667,7 +1667,7 @@ fn unix_publication_source_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 destination.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err(),
             "a consumed source barrier failure must never be retried into durability",
@@ -1728,7 +1728,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1741,7 +1741,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1754,7 +1754,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1767,7 +1767,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             other_parent.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1780,7 +1780,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("other-stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1793,7 +1793,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("other.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1806,7 +1806,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_ok()
     );
@@ -1847,7 +1847,7 @@ fn windows_publication_requires_reported_write_through_receipt() {
             staged.file.name.as_os_str(),
             root.inner.handle(),
             OsStr::new("unreported.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1924,7 +1924,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         source_name.as_os_str(),
         root.inner.handle(),
         destination_name.as_os_str(),
-        false,
+        Flush::Full,
     )
     .expect("commit publication");
     staged
@@ -1938,7 +1938,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         source_name.as_os_str(),
         root.inner.handle(),
         destination_name.as_os_str(),
-        false,
+        Flush::Full,
     )
     .expect("revalidate committed publication");
 
@@ -2019,7 +2019,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
                 candidate_source_name,
                 candidate_destination_parent,
                 candidate_destination_name,
-                false,
+                Flush::Full,
             )
             .is_err(),
             "committed receipt accepted a different {label}",
@@ -2406,7 +2406,7 @@ fn restored_file_park_obligation(
         request.file.identity,
         park_name.as_os_str(),
         &guard.record().cleanup,
-        false,
+        Flush::Full,
     ) {
         Ok(()) => {}
         Err(platform::ParkFileError::NoEffect(error)) => {
@@ -6130,4 +6130,85 @@ fn a_sample_leaves_out_what_is_removed_and_refuses_links() {
 
     drop(root);
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
+#[test]
+fn a_copy_keeps_the_date_and_lives_apart_from_its_original() {
+    use std::time::{Duration, SystemTime};
+
+    let day = Duration::from_secs(86_400);
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root");
+    for (name, date) in [
+        ("plain", SystemTime::UNIX_EPOCH + day * 18_000),
+        ("read-only", SystemTime::UNIX_EPOCH + day * 18_001),
+        ("locked", SystemTime::UNIX_EPOCH + day * 18_002),
+        ("ancient", SystemTime::UNIX_EPOCH - day),
+    ] {
+        let original = temporary.path().join(name);
+        std::fs::write(&original, vec![1; 100_000]).expect("original");
+        let handle = File::options().write(true).open(&original).expect("open");
+        handle.set_modified(date).expect("date");
+        let writable = handle.metadata().expect("metadata").permissions();
+        if name == "read-only" {
+            let mut permissions = writable.clone();
+            permissions.set_readonly(true);
+            handle.set_permissions(permissions).expect("read-only");
+        }
+        #[cfg(target_os = "macos")]
+        let lock = |flags: u32| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor stays open for the call.
+            assert_eq!(unsafe { libc::fchflags(handle.as_raw_fd(), flags) }, 0);
+        };
+        #[cfg(target_os = "macos")]
+        if name == "locked" {
+            lock(libc::UF_IMMUTABLE);
+        }
+
+        let source = root
+            .open_source(&LeafName::new(name).unwrap())
+            .expect("source");
+        let revision = source.revision().expect("revision");
+        let (created, cloned) = root.create_stage_from(&source);
+        let FileCreateOutcome::Created(mut stage) = created else {
+            panic!("a copy of {name} was not created");
+        };
+        if cfg!(target_os = "macos") {
+            assert_eq!(cloned, name != "locked", "{name}");
+        }
+        if !cloned {
+            let bytes = source.read_bounded(100_000).expect("read");
+            stage.write_all(&bytes).expect("write");
+        }
+        stage.keep_date(&revision).expect("keep the date");
+        source.validate_revision(&revision).expect("same original");
+        let copy_name = LeafName::new(format!("{name} copy")).unwrap();
+        let sealed = stage.seal().expect("seal");
+        let FilePromotionOutcome::Applied(_) = sealed.promote_no_replace(&root, &root, &copy_name)
+        else {
+            panic!("the copy of {name} was not published");
+        };
+
+        let copy = temporary.path().join(format!("{name} copy"));
+        assert_eq!(std::fs::read(&copy).expect("copy"), vec![1; 100_000]);
+        assert_eq!(
+            std::fs::metadata(&copy).unwrap().modified().unwrap(),
+            date.max(SystemTime::UNIX_EPOCH)
+        );
+        let change = |path: &Path, byte: u8| {
+            let mut file = File::options().write(true).open(path).expect("writable");
+            file.write_all(&[byte; 10]).expect("change");
+        };
+        change(&copy, 2);
+        assert_eq!(std::fs::read(&original).unwrap(), vec![1; 100_000]);
+        #[cfg(target_os = "macos")]
+        lock(0);
+        handle.set_permissions(writable).expect("writable again");
+        change(&original, 3);
+        let mut changed = vec![1; 100_000];
+        changed[..10].fill(2);
+        assert_eq!(std::fs::read(&copy).unwrap(), changed);
+    }
 }

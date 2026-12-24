@@ -95,8 +95,9 @@ pub(crate) fn execute_stage_create(
     authority: &Arc<CapabilityAuthority>,
     operation: &CapabilityOperation,
     mut reservation: StageCreateToken,
+    create: impl FnOnce(&platform::DirectoryHandle, &OsStr) -> Result<File, platform::CreateFileError>,
 ) -> FileCreateOutcome {
-    let handle = match platform::create_file(directory.inner.handle(), name.as_os_str()) {
+    let handle = match create(directory.inner.handle(), name.as_os_str()) {
         Ok(handle) => handle,
         Err(platform::CreateFileError::NoEffect(error)) => {
             match authority.take_stage_create(operation, &reservation) {
@@ -205,7 +206,7 @@ impl FilePromotionObligation {
                     self.retained.file.name.as_os_str(),
                     self.destination.inner.handle(),
                     self.destination_name.as_os_str(),
-                    false,
+                    Flush::Full,
                 );
                 self.retained
                     .token
@@ -443,6 +444,19 @@ impl StagedFile {
         let mut writer = self.writer()?;
         writer.write_all(bytes)?;
         writer.finish()
+    }
+
+    /// Gives the stage the date of the file it was copied from. A date before 1970
+    /// becomes 1970, because no revision can hold it.
+    pub fn keep_date(&mut self, source: &FileRevision) -> io::Result<()> {
+        let authority = self.file.parent.authority()?;
+        let operation = authority.enter()?;
+        self.file.validate(&operation)?;
+        self.token.validate_writing(&operation, &self.file)?;
+        let date = std::time::Duration::from_nanos(source.modified_at_ns().unwrap_or(0));
+        self.file.handle.set_times(
+            std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH + date),
+        )
     }
 
     /// Finish an unpublished slot without renaming it. The parent must be
@@ -850,9 +864,6 @@ impl SealedStagedFile {
                         },
                     ));
                 }
-                let ordered = [source_parent, destination_parent]
-                    .iter()
-                    .all(|parent| sync.can_batch(parent.inner.identity.physical));
                 let settlement = platform::settle_publication(
                     &mut receipt,
                     attempt_id,
@@ -861,7 +872,8 @@ impl SealedStagedFile {
                     self.file.name.as_os_str(),
                     destination_parent.inner.handle(),
                     destination_name.as_os_str(),
-                    ordered,
+                    // A rename never leaves the volume, so both parents get the same.
+                    sync.flush(destination_parent.inner.identity.physical),
                 );
                 self.token.record_publication(attempt_id, receipt.clone());
                 if let Err(error) = settlement {

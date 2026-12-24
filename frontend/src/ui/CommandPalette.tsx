@@ -106,6 +106,15 @@ function buildCommands(): Command[] {
         close();
       },
     },
+    {
+      id: 'jump:import',
+      group: 'jump',
+      icon: 'copy',
+      label: 'Bring instances over',
+      keywords:
+        'import migrate move launcher prism multimc modrinth curseforge atlauncher gdlauncher ftb technic tlauncher hmcl',
+      perform: go({ name: 'import' }),
+    },
     { id: 'jump:downloads', group: 'jump', icon: 'download', label: 'Downloads', perform: go({ name: 'downloads' }) },
     {
       id: 'jump:accounts',

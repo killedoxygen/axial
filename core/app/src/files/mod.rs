@@ -159,13 +159,32 @@ impl ScopedDirectory {
 
     /// Only for an unpublished tree whose creation journal owns crash recovery.
     pub(crate) fn stage_in_build(&self, name: &PortableName) -> StageCreateOutcome {
-        match self.directory.create_stage() {
+        self.stage(name, self.directory.create_stage(), false)
+    }
+
+    /// As `stage_in_build`, for a copy of `source`.
+    pub(crate) fn stage_copy_in_build(
+        &self,
+        name: &PortableName,
+        source: &axial_fs::SourceFile,
+    ) -> StageCreateOutcome {
+        let (created, cloned) = self.directory.create_stage_from(source);
+        self.stage(name, created, cloned)
+    }
+
+    fn stage(
+        &self,
+        name: &PortableName,
+        created: axial_fs::FileCreateOutcome,
+        written: bool,
+    ) -> StageCreateOutcome {
+        match created {
             axial_fs::FileCreateOutcome::Created(stage) => {
                 StageCreateOutcome::Created(StagedFile {
                     stage,
                     parent: self.clone(),
                     destination: name.clone(),
-                    started: false,
+                    started: written,
                 })
             }
             axial_fs::FileCreateOutcome::NoEffect(_) => StageCreateOutcome::NoEffect,
@@ -352,8 +371,17 @@ impl StagedFile {
         Ok(written)
     }
 
-    pub(crate) fn seal(self) -> Result<SealedFile, StageSealFailure> {
-        match self.stage.seal() {
+    /// Whether the stage already shares the content of the file it copies.
+    pub(crate) fn is_clone(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn keep_date(&mut self, source: &axial_fs::FileRevision) -> io::Result<()> {
+        self.stage.keep_date(source)
+    }
+
+    pub(crate) fn seal(self, sync: axial_fs::SyncMode<'_>) -> Result<SealedFile, StageSealFailure> {
+        match self.stage.seal_with_sync(sync) {
             Ok(stage) => Ok(SealedFile {
                 stage,
                 parent: self.parent,
@@ -401,12 +429,16 @@ pub(crate) struct SealedFile {
 }
 
 impl SealedFile {
-    pub(crate) fn publish(self) -> Retained<axial_fs::FilePromotionOutcome> {
+    pub(crate) fn publish(
+        self,
+        sync: axial_fs::SyncMode<'_>,
+    ) -> Retained<axial_fs::FilePromotionOutcome> {
         Retained::new(
-            self.stage.promote_no_replace(
+            self.stage.promote_no_replace_with_sync(
                 &self.parent.directory,
                 &self.parent.directory,
                 &leaf(&self.destination),
+                sync,
             ),
             self.parent.pin,
         )

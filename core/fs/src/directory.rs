@@ -3,37 +3,37 @@ use super::*;
 /// A batch may order writes individually and finish with one full device flush.
 /// With `Before`, the caller must sync the named directory before reporting
 /// success. Other volumes and platforms without ordered writes sync in full.
+/// `Never` is for a copy whose original stays: an interruption removes all of
+/// it, and the system writes the finished one out in its own time.
 #[derive(Clone, Copy)]
 pub enum SyncMode<'a> {
     Full,
     Before(&'a Directory),
+    Never,
 }
 
 impl SyncMode<'_> {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn can_batch(self, identity: platform::Identity) -> bool {
-        matches!(self, Self::Before(end) if end.inner.identity.physical.device == identity.device)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn can_batch(self, _: platform::Identity) -> bool {
-        false
+    pub(crate) fn flush(self, _on: platform::Identity) -> Flush {
+        match self {
+            Self::Never => Flush::Never,
+            #[cfg(target_os = "macos")]
+            Self::Before(end) if end.inner.identity.physical.device == _on.device => Flush::Ordered,
+            _ => Flush::Full,
+        }
     }
 
     pub(crate) fn sync_file(self, file: &FileCapability) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        if self.can_batch(file.identity) {
-            return platform::sync_before_flush(&file.handle);
+        match self.flush(file.identity) {
+            Flush::Full => platform::sync_publication_file(&file.handle),
+            #[cfg(target_os = "macos")]
+            Flush::Ordered => platform::sync_before_flush(&file.handle),
+            Flush::Never => Ok(()),
         }
-        platform::sync_publication_file(&file.handle)
     }
 
     pub(crate) fn sync_directory(self, directory: &Directory) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        if self.can_batch(directory.inner.identity.physical) {
-            return platform::sync_directory_inner(directory.inner.handle(), true);
-        }
-        platform::sync_directory(directory.inner.handle())
+        let flush = self.flush(directory.inner.identity.physical);
+        platform::sync_directory_with(directory.inner.handle(), flush)
     }
 }
 
@@ -730,7 +730,7 @@ impl Directory {
             self.inner.identity.physical,
             park_name.as_os_str(),
             &guard.record().cleanup,
-            sync.can_batch(parent.inner.identity.physical),
+            sync.flush(parent.inner.identity.physical),
         );
         match effect {
             Ok(()) => {
@@ -1526,6 +1526,17 @@ impl Directory {
     /// Reserve an exclusive slot in a private directory. The caller must own
     /// cleanup of the entire directory, including incomplete slots after a crash.
     pub fn create_stage_at(&self, name: &LeafName) -> FileCreateOutcome {
+        self.create_stage_with(name, platform::create_file)
+    }
+
+    fn create_stage_with(
+        &self,
+        name: &LeafName,
+        create: impl FnOnce(
+            &platform::DirectoryHandle,
+            &OsStr,
+        ) -> Result<std::fs::File, platform::CreateFileError>,
+    ) -> FileCreateOutcome {
         let operation = match self.admit_create(name) {
             Ok(operation) => operation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
@@ -1538,10 +1549,31 @@ impl Directory {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };
-        execute_stage_create(self, name, authority, &operation, reservation)
+        execute_stage_create(self, name, authority, &operation, reservation, create)
     }
 
     pub fn create_stage(&self) -> FileCreateOutcome {
+        self.create_random_stage(|name| self.create_stage_at(name))
+    }
+
+    /// A stage for a copy of `source`. It already holds the content, at no cost, when the
+    /// second value says so. The caller validates the revision of `source` around the copy.
+    pub fn create_stage_from(&self, source: &SourceFile) -> (FileCreateOutcome, bool) {
+        let mut cloned = false;
+        let outcome = self.create_random_stage(|name| {
+            self.create_stage_with(name, |parent, name| {
+                let (file, holds_source) = platform::create_clone(parent, name, &source.handle)?;
+                cloned = holds_source;
+                Ok(file)
+            })
+        });
+        (outcome, cloned)
+    }
+
+    fn create_random_stage(
+        &self,
+        mut create: impl FnMut(&LeafName) -> FileCreateOutcome,
+    ) -> FileCreateOutcome {
         use rand::RngCore;
 
         for _ in 0..MAX_STAGE_ATTEMPTS {
@@ -1549,7 +1581,7 @@ impl Directory {
             rand::rngs::OsRng.fill_bytes(&mut nonce);
             let name = format!(".axial-stage-{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
-            match self.create_stage_at(&name) {
+            match create(&name) {
                 FileCreateOutcome::NoEffect(error)
                     if error.kind() == io::ErrorKind::AlreadyExists => {}
                 outcome => return outcome,
@@ -1991,7 +2023,7 @@ impl Directory {
             request.file.identity,
             park_name.as_os_str(),
             &guard.record().cleanup,
-            sync.can_batch(self.inner.identity.physical),
+            sync.flush(self.inner.identity.physical),
         );
         match effect {
             Ok(()) => {

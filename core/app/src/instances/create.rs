@@ -26,7 +26,7 @@ use std::{
 };
 use ts_rs::TS;
 
-pub(super) const INITIAL_DIRECTORIES: [&str; 7] = [
+pub(crate) const INITIAL_DIRECTORIES: [&str; 7] = [
     "mods",
     "saves",
     "resourcepacks",
@@ -185,6 +185,21 @@ pub(crate) struct SetupIntent {
     /// A file-imported pack archive, stored in the instance before it becomes
     /// visible so an interrupted setup can resume from the same bytes.
     pub archive: Option<Arc<[u8]>>,
+}
+
+/// An instance another launcher made, ready to be created here.
+pub(crate) struct ImportedInstance {
+    pub name: String,
+    pub settings: InstanceSettings,
+    pub last_played_at: String,
+    pub payload: crate::import::payload::Payload,
+}
+
+/// What an unpublished instance is filled with.
+pub(crate) enum Contents {
+    New,
+    Duplicate(super::directory::RegisteredInstance),
+    Import(crate::import::payload::Payload),
 }
 
 #[derive(Clone)]
@@ -742,10 +757,61 @@ impl InstanceService {
                     let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
                         .map_err(|_| InstanceError::VersionUnavailable)?;
                     admission.validate()?;
-                    service.publish_instance(instance, pin, lease, None, None, cancel)
+                    service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
                 },
             )
             .map_err(|_| InstanceError::Closed)
+    }
+
+    /// The caller's accepted task owns this work. Copying can take minutes, so
+    /// it runs beside the async workers.
+    pub(crate) async fn create_imported(
+        &self,
+        import: ImportedInstance,
+        target: &CreateTarget,
+        pin: GenerationPin,
+        cancel: CancellationToken,
+    ) -> InstanceResult<Instance> {
+        let names = self
+            .registry()
+            .list()?
+            .into_iter()
+            .chain(self.registry().pending()?)
+            .map(|record| record.instance.name)
+            .collect::<Vec<_>>();
+        let mut instance = build_instance(
+            CreateInstanceRequest {
+                name: super::duplicate::free_name(&import.name, &names),
+                selection_id: target.selection_id.clone(),
+                ..Default::default()
+            },
+            target,
+        )?;
+        instance.settings = import.settings;
+        instance.last_played_at = import.last_played_at;
+        let lease = self
+            .directories
+            .exclusions()
+            .try_acquire([instance.id.as_str()], [])
+            .map_err(|_| InstanceError::Busy)?;
+        let service = self.for_operation(instance.id.clone());
+        tokio::task::spawn_blocking(move || {
+            service.publish_instance(
+                instance,
+                pin,
+                lease,
+                Contents::Import(import.payload),
+                None,
+                cancel,
+            )
+        })
+        .await
+        .unwrap_or_else(|error| {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            Err(InstanceError::Cancelled)
+        })
     }
 
     pub(crate) fn create_admitted(
@@ -777,7 +843,7 @@ impl InstanceService {
                         instance,
                         pin.clone(),
                         lease.clone(),
-                        None,
+                        Contents::New,
                         Some(setup),
                         cancel,
                     )?;
@@ -850,7 +916,7 @@ impl InstanceService {
         instance: Instance,
         pin: GenerationPin,
         lease: ExclusionLease,
-        source: Option<super::directory::RegisteredInstance>,
+        contents: Contents,
         setup: Option<SetupIntent>,
         cancel: CancellationToken,
     ) -> InstanceResult<Instance> {
@@ -860,9 +926,9 @@ impl InstanceService {
         let parent = self.ensure_parent(&pin)?;
         let stage_name = own_name("stage", &instance.id);
         let record = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let record = match &source {
-                Some(source) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
-                None => self.registry().reserve(tx, instance, &pin.library_id().to_string())?,
+            let record = match &contents {
+                Contents::Duplicate(source) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
+                Contents::New | Contents::Import(_) => self.registry().reserve(tx, instance, &pin.library_id().to_string())?,
             };
             let changed = tx.execute("INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')
                 ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,phase='building'
@@ -910,9 +976,11 @@ impl InstanceService {
         };
         let mut ready = false;
         let result = (|| -> InstanceResult<Instance> {
-            if let Some(source) = &source {
+            if let Contents::Duplicate(source) = &contents {
                 super::duplicate::copy_payload(self, source, &stage, &cancel)?;
                 source.validate_current()?;
+            } else if let Contents::Import(payload) = &contents {
+                payload.fill(self, &stage, &cancel)?;
             } else {
                 for name in INITIAL_DIRECTORIES {
                     self.fresh_directory(
@@ -1944,7 +2012,7 @@ pub(crate) mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
-            service.publish_instance(instance, pin, lease, None, None, cancel),
+            service.publish_instance(instance, pin, lease, Contents::New, None, cancel),
             Err(InstanceError::Cancelled)
         ));
         assert!(service.registry().list().unwrap().is_empty());

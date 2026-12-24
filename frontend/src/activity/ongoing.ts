@@ -2,6 +2,7 @@ import { navigate } from '../app/route';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { Fault } from '../generated/Fault';
 import type { InterfaceRoute } from '../generated/InterfaceRoute';
+import { brought, current, importing } from '../import/state';
 import { activeDownload, downloadFailures, downloadQueue } from '../install/queue';
 import { instanceInstallStatus } from '../install/status';
 import { instances } from '../instances/state';
@@ -124,6 +125,22 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
       isHere: inst === here,
       open: openInstance(inst.id),
       ...ofFault(fault, inst),
+    });
+  }
+  const moving = importing.value;
+  if (moving?.copying) {
+    const all = brought(moving);
+    const at = current(all);
+    busy.push({
+      key: 'import',
+      label: 'Bringing over',
+      title: 'Bringing instances over',
+      line: `${at} of ${all.length}`,
+      tone: 'accent',
+      mood: 'work',
+      progress: (at - 1) / all.length,
+      isHere: page.name === 'import',
+      open: () => navigate({ name: 'import' }),
     });
   }
   const install = activeDownload.value;

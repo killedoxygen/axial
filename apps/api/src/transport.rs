@@ -361,6 +361,7 @@ fn is_media_path(path: &str) -> bool {
                 | "/api/v1/skin/lookup/cape"
         )
         || matches!(parts.as_slice(), ["", "api", "v1", "skins", key, "file"] if media_segment(key))
+        || matches!(parts.as_slice(), ["", "api", "v1", "import", id, "picture"] if media_segment(id))
         || matches!(parts.as_slice(), ["", "api", "v1", "instances", id, "screenshots", name, "file"]
             if media_segment(id) && media_segment(name))
         || matches!(

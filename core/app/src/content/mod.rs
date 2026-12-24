@@ -8,6 +8,7 @@ pub mod packs;
 pub mod provenance;
 mod provider;
 mod queue;
+pub(crate) mod recognise;
 mod requirements;
 pub mod resolve;
 pub mod view;

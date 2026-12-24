@@ -578,6 +578,15 @@
   cursor: pointer;
   pointer-events: auto;
 }
+.cp-ob-words:has(> .cp-launcher) {
+  align-items: center;
+  gap: 10px;
+}
+.cp-ob-words > .cp-launcher {
+  width: clamp(16px, 1.6cqw, 22px);
+  height: clamp(16px, 1.6cqw, 22px);
+  pointer-events: auto;
+}
 .cp-ob-word svg {
   opacity: 0.7;
   transition:

@@ -31,6 +31,7 @@ mod platform;
 mod reset;
 mod root;
 mod sample;
+mod source;
 mod stage;
 mod transient;
 
@@ -41,11 +42,13 @@ pub use moves::*;
 pub use names::*;
 pub use owner::*;
 pub use park::*;
+use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
 pub use reset::PendingRootReset;
 pub use root::*;
 pub use sample::LiveDirectory;
+pub use source::SourceFile;
 pub use stage::*;
 
 #[cfg(test)]

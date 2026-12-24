@@ -1,4 +1,4 @@
-mod copy;
+pub(crate) mod copy;
 pub mod create;
 pub mod delete;
 pub mod directory;

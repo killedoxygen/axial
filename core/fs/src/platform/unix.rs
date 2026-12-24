@@ -1606,14 +1606,30 @@ pub(crate) fn open_file_with_identity(
     parent: &DirectoryHandle,
     name: &OsStr,
 ) -> io::Result<(File, Identity)> {
-    let handle = rfs::openat(
+    let file = open_for_reading(parent, name)?;
+    let identity = file_identity(&file)?;
+    Ok((file, identity))
+}
+
+/// Admits a file with more than one name, which may only be read.
+pub(crate) fn open_source_file(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+) -> io::Result<(File, Identity)> {
+    let file = open_for_reading(parent, name)?;
+    let (identity, _) = source_file_state(&file)?;
+    Ok((file, identity))
+}
+
+fn open_for_reading(parent: &DirectoryHandle, name: &OsStr) -> io::Result<File> {
+    rfs::openat(
         parent,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    )?;
-    let stat = require_regular_file(&handle)?;
-    Ok((File::from(handle), identity_from_stat(stat)))
+    )
+    .map(File::from)
+    .map_err(Into::into)
 }
 
 /// Whether an entry that was listed before is gone.
@@ -1666,6 +1682,60 @@ pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File
         });
     }
     Ok(File::from(handle))
+}
+
+/// Creates `name` as a clone of `source`, or empty where the file system cannot
+/// share the blocks. Also says which. A change to either file never reaches the other.
+pub(crate) fn create_clone(
+    parent: &DirectoryHandle,
+    name: &OsStr,
+    source: &File,
+) -> Result<(File, bool), CreateFileError> {
+    #[cfg(target_os = "macos")]
+    if let Ok(file) = clone_file(parent, name, source) {
+        return Ok((file, true));
+    }
+    let file = create_file(parent, name)?;
+    #[cfg(target_os = "linux")]
+    let cloned = rfs::ioctl_ficlone(&file, source).is_ok();
+    #[cfg(not(target_os = "linux"))]
+    let cloned = false;
+    Ok((file, cloned))
+}
+
+/// Leaves nothing behind when it fails.
+#[cfg(target_os = "macos")]
+fn clone_file(parent: &DirectoryHandle, name: &OsStr, source: &File) -> io::Result<File> {
+    /// The content is still in iCloud. Reading the file fetches it.
+    const SF_DATALESS: u32 = 0x4000_0000;
+    // A clone keeps these flags, and a locked file cannot be moved or removed.
+    const UNSUITED: u32 =
+        libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND | SF_DATALESS;
+    if rfs::fstat(source)?.st_flags & UNSUITED != 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    rfs::fclonefileat(source, parent, name, rfs::CloneFlags::empty())?;
+    let opened = (|| {
+        // It keeps the permissions too, and the original may be read-only.
+        rfs::chmodat(
+            parent,
+            name,
+            Mode::RUSR | Mode::WUSR,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        let file = rfs::openat(
+            parent,
+            name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        require_regular_file(&file)?;
+        Ok(File::from(file))
+    })();
+    if opened.is_err() {
+        rfs::unlinkat(parent, name, AtFlags::empty())?;
+    }
+    opened
 }
 
 #[cfg(target_os = "linux")]
@@ -1933,7 +2003,22 @@ pub(crate) fn file_is_executable(file: &File) -> io::Result<bool> {
 }
 
 pub(crate) fn file_receipt_fields(file: &File) -> io::Result<(u64, FileStamp)> {
-    let stat = require_regular_file(file)?;
+    receipt_from_stat(require_regular_file(file)?)
+}
+
+/// Like `file_identity` and `file_receipt_fields`, for a file with any number of names.
+pub(crate) fn source_file_state(file: &File) -> io::Result<(Identity, (u64, FileStamp))> {
+    let stat = rfs::fstat(file)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "copy source is not a regular file",
+        ));
+    }
+    Ok((identity_from_stat(stat), receipt_from_stat(stat)?))
+}
+
+fn receipt_from_stat(stat: rfs::Stat) -> io::Result<(u64, FileStamp)> {
     let size = u64::try_from(stat.st_size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file size is negative"))?;
     let modified_nanos = i64::try_from(stat.st_mtime_nsec)
@@ -2424,7 +2509,7 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    ordered: bool,
+    flush: Flush,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2438,7 +2523,7 @@ pub(crate) fn settle_publication(
         source_name,
         destination_parent,
         destination_name,
-        ordered,
+        flush,
     )
 }
 
@@ -2463,7 +2548,7 @@ pub(crate) fn settle_parked_publication(
         source_name,
         destination_parent,
         destination_name,
-        false,
+        Flush::Full,
     )
 }
 
@@ -2477,7 +2562,7 @@ fn settle_publication_observation(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    ordered: bool,
+    flush: Flush,
 ) -> io::Result<()> {
     PublicationReceipt::validate_content_observation(receipt.binding(), staged_size, staged_stamp)?;
     PublicationReceipt::validate_binding(
@@ -2502,12 +2587,12 @@ fn settle_publication_observation(
         ));
     }
     if !matches!(receipt.state, PublicationReceiptState::Committed) {
-        if let Err(error) = sync_directory_inner(destination_parent, ordered) {
+        if let Err(error) = sync_directory_with(destination_parent, flush) {
             receipt.mark_poisoned();
             return Err(error);
         }
         if directory_identity(source_parent)? != directory_identity(destination_parent)?
-            && let Err(error) = sync_directory_inner(source_parent, ordered)
+            && let Err(error) = sync_directory_with(source_parent, flush)
         {
             receipt.mark_poisoned();
             return Err(error);
@@ -2534,10 +2619,13 @@ fn settle_publication_observation(
 }
 
 pub(crate) fn sync_publication_directory(directory: &DirectoryHandle) -> io::Result<()> {
-    sync_directory_inner(directory, false)
+    sync_directory_with(directory, Flush::Full)
 }
 
-pub(crate) fn sync_directory_inner(directory: &DirectoryHandle, _ordered: bool) -> io::Result<()> {
+pub(crate) fn sync_directory_with(directory: &DirectoryHandle, flush: Flush) -> io::Result<()> {
+    if matches!(flush, Flush::Never) {
+        return Ok(());
+    }
     loop {
         #[cfg(test)]
         if let Some(outcome) = publication_directory_sync_test_outcome() {
@@ -2553,7 +2641,7 @@ pub(crate) fn sync_directory_inner(directory: &DirectoryHandle, _ordered: bool) 
             }
         }
         #[cfg(target_os = "macos")]
-        let result = if _ordered {
+        let result = if matches!(flush, Flush::Ordered) {
             sync_before_flush(directory)
         } else {
             full_fsync(directory)
@@ -2656,7 +2744,7 @@ pub(crate) fn park_file_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &FileCleanupHandle,
-    ordered: bool,
+    flush: Flush,
 ) -> Result<(), ParkFileError> {
     let admitted = file_identity(source)
         .and_then(|identity| {
@@ -2689,7 +2777,7 @@ pub(crate) fn park_file_no_replace(
         }
         return Err(ParkFileError::AppliedUnverified(error));
     }
-    let settled = sync_directory_inner(parent, ordered).and_then(|()| {
+    let settled = sync_directory_with(parent, flush).and_then(|()| {
         if file_binding_state(parent, source_name, expected)? == BindingState::Absent
             && file_binding_state(parent, park_name, expected)? == BindingState::Exact
         {
@@ -2837,7 +2925,7 @@ pub(crate) fn park_directory_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &DirectoryCleanupHandle,
-    ordered: bool,
+    flush: Flush,
 ) -> Result<(), ParkDirectoryError> {
     let admitted = directory_identity(source)
         .and_then(|identity| {
@@ -2870,7 +2958,7 @@ pub(crate) fn park_directory_no_replace(
         }
         return Err(ParkDirectoryError::AppliedUnverified(error));
     }
-    let settled = sync_directory_inner(parent, ordered).and_then(|()| {
+    let settled = sync_directory_with(parent, flush).and_then(|()| {
         if directory_binding_state(parent, source_name, expected)? == BindingState::Absent
             && directory_binding_state(parent, park_name, expected)? == BindingState::Exact
         {
