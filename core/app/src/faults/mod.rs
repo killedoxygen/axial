@@ -6,6 +6,6 @@ pub mod finder;
 mod fix;
 mod folder;
 pub mod model;
-mod pack;
+pub(crate) mod pack;
 mod runner;
 mod search;

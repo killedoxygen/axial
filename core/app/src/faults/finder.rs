@@ -3,38 +3,40 @@
 
 use super::{
     evidence::{self, How, Kind, Left, Point},
-    folder::{GAME_SETTINGS, jars, known_versions, place, read_pack, settings_of},
+    folder::{self, GAME_SETTINGS, jars, known_versions, place, read_pack, settings_of},
     model::{
         Activity, Fault, FaultMod, FaultPlace, FaultReason, FaultState, MissingNeed, ModChange,
         ModVersion,
     },
-    pack::{self, Pack, Set},
-    runner::{Runner, estimate},
+    pack::{self, Pack},
+    runner::{Runner, estimate, failure},
+    search::{Case, Failure},
 };
 use crate::{
     content::{catalog::ContentService, install::ContentMutations},
+    guard::{Guard, Threat},
     instances::{
         directory::{InstanceDirectories, ReadInstance},
         model::InstanceId,
     },
     launch::{
+        bench::{self, Stage},
         coordinator::LaunchCoordinator,
         mods::ModSet,
         outcome::SessionOutcomeKind,
         session::{SessionManager, SessionPhase, SessionSnapshot},
         tool::blocking,
-        trial,
     },
     network::ProviderClient,
     storage::{MetadataStore, Migration, StorageError},
     tasks::{CancellationToken, TaskId, TaskOwner},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime},
 };
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "good_mods.v1",
@@ -44,6 +46,8 @@ pub(crate) const MIGRATION: Migration = Migration {
     ) STRICT;",
 };
 
+/// Without its title screen after this time, a game that the player stopped was stuck.
+const STUCK: Duration = Duration::from_secs(45);
 /// How often it looks whether the mods of a failed game were changed.
 const LOOKS: Duration = Duration::from_secs(2);
 
@@ -61,10 +65,38 @@ pub(super) struct Record {
     /// The mods it failed with. Any change makes the record worthless.
     mods: Option<ModSet>,
     pack: Arc<Pack>,
+    fault: Arc<Failure>,
+    /// How long it was in its world.
+    stayed: Duration,
+    /// About how long a whole start takes here.
+    pace: Duration,
     /// It ran with something that Axial had prepared.
     was_faster: bool,
     /// Runs while there is a search.
     search: Option<TaskId>,
+}
+
+impl Record {
+    fn new(id: &InstanceId, state: FaultState) -> Self {
+        Self {
+            view: Fault {
+                instance_id: id.clone(),
+                place: FaultPlace::Start,
+                mods: 0,
+                state,
+                evidence: Vec::new(),
+                changes: Vec::new(),
+                search: None,
+            },
+            mods: None,
+            pack: Arc::default(),
+            fault: Arc::default(),
+            stayed: Duration::ZERO,
+            pace: Duration::ZERO,
+            was_faster: false,
+            search: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -111,11 +143,26 @@ impl Finder {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn publish(&self, id: &InstanceId, update: impl FnOnce(&mut Record)) {
-        if let Some(record) = self.records().get_mut(id) {
-            update(record);
-        }
+    fn put(&self, id: &InstanceId, record: Option<Record>) {
+        let mut records = self.records();
+        match record {
+            Some(record) => records.insert(id.clone(), record),
+            None => records.remove(id),
+        };
         self.changed.send_replace(());
+    }
+
+    /// Tells the player only what is new.
+    pub(super) fn publish(&self, id: &InstanceId, update: impl FnOnce(&mut FaultState)) {
+        let mut records = self.records();
+        let Some(record) = records.get_mut(id) else {
+            return;
+        };
+        let before = record.view.state.clone();
+        update(&mut record.view.state);
+        if record.view.state != before {
+            self.changed.send_replace(());
+        }
     }
 
     pub fn activity(&self) -> Activity {
@@ -144,6 +191,9 @@ impl Finder {
     async fn follow(self, cancel: CancellationToken) {
         let mut sessions = self.sessions.subscribe_changes();
         let mut preparing = self.launch.preparing();
+        let guard = self.launch.guard.as_ref();
+        let mut threats =
+            guard.map_or_else(|| broadcast::Sender::new(1).subscribe(), Guard::threats);
         let mut known = HashSet::new();
         let mut looks = tokio::time::interval(LOOKS);
         loop {
@@ -166,6 +216,10 @@ impl Finder {
                     }
                     self.changed.send_replace(());
                 }
+                Ok(threat) = threats.recv() => {
+                    let this = self.clone();
+                    let _ = blocking(move || Ok(this.warn(threat))).await;
+                }
                 _ = looks.tick() => self.forget_changed().await,
             }
         }
@@ -183,15 +237,11 @@ impl Finder {
         } else if known.insert(session.session_id.clone()) && !is_searched {
             let this = self.clone();
             let read = move |_| async move {
-                let id = session.instance_id.clone();
-                let finder = this.clone();
-                let read = blocking(move || Ok(finder.read(&session))).await;
-                if let Ok(Some(record)) = read {
-                    this.records().insert(id, record);
-                } else {
-                    this.records().remove(&id);
-                }
-                this.changed.send_replace(());
+                let read = move || {
+                    let record = this.read(&session);
+                    Ok(this.put(&session.instance_id, record))
+                };
+                let _ = blocking(read).await;
             };
             let _ = self.tasks.try_observe((), read);
         }
@@ -229,33 +279,16 @@ impl Finder {
         }
         let game = admitted.game_directory();
         let outcome = session.outcome.as_ref()?;
-        let has_failed = outcome.kind == SessionOutcomeKind::Failed;
-        let mut view = Fault {
-            instance_id: id.clone(),
-            session_id: session.session_id.clone(),
-            place: FaultPlace::Start,
-            mods: 0,
-            state: FaultState::Reading,
-            evidence: Vec::new(),
-            changes: Vec::new(),
-            search: None,
-        };
-        let record = |view: Fault, mods, pack| Record {
-            view,
-            mods,
-            pack,
-            was_faster: self.sessions.was_faster(&session.session_id),
-            search: None,
-        };
+        let mut has_failed = outcome.kind == SessionOutcomeKind::Failed;
         if has_failed {
-            let reading = record(view.clone(), None, Arc::default());
-            self.records().insert(id.clone(), reading);
-            self.changed.send_replace(());
+            self.put(id, Some(Record::new(id, FaultState::Reading)));
         }
-        let (log, report) = trial::left_in(game, since).ok()?;
-        let (is_ready, is_fatal) = trial::shown(&log);
-        if !has_failed && !is_fatal && report.is_empty() {
-            if is_ready {
+        let ran = SystemTime::now().duration_since(since).unwrap_or_default();
+        let (log, report) = bench::left_in(game, since).ok()?;
+        let stage = Stage::of(&log);
+        has_failed |= stage < Stage::Loaded && ran > STUCK;
+        if !has_failed && !bench::is_fatal(&log) && report.is_empty() {
+            if stage == Stage::Loaded {
                 self.remember(&admitted);
             }
             return None;
@@ -265,8 +298,14 @@ impl Finder {
         if pack.mods.is_empty() {
             return None;
         }
+        let mut record = Record::new(id, FaultState::Reading);
+        let view = &mut record.view;
         view.place = place(game, &log, since);
-        let left = Left { log, report };
+        let left = Left {
+            log,
+            report,
+            ..Left::default()
+        };
         let reading = evidence::read(&left, &pack);
         let named = reading.named();
         let is_certain = named.first().is_some_and(|point| point.how.is_firm());
@@ -296,8 +335,79 @@ impl Finder {
                 view.state,
                 FaultState::OutOfMemory | FaultState::OldJava { .. } | FaultState::Needs { .. }
             );
-        view.search = can_search.then(|| estimate(view.mods, &view.place));
-        Some(record(view, Some(mods), Arc::new(pack)))
+        let stayed = match view.place {
+            FaultPlace::World { .. } => folder::stayed(&left.log),
+            _ => Duration::ZERO,
+        };
+        let pace = folder::pace(view.mods, &left.log) + stayed;
+        view.search = can_search.then(|| estimate(view.mods, pace, !named.is_empty()));
+        let there: Vec<_> = (0..pack.mods.len()).collect();
+        let fault = Arc::new(failure(&reading, stage, &pack, &there));
+        Some(Record {
+            fault,
+            stayed,
+            pace,
+            mods: Some(mods),
+            pack: Arc::new(pack),
+            was_faster: self.sessions.was_faster(&session.session_id),
+            ..record
+        })
+    }
+
+    /// Mods that must not start before the player has decided.
+    fn warn(&self, threat: Threat) {
+        self.put(&threat.instance, self.danger(&threat));
+        // The player can have decided while this was read.
+        let guard = self.launch.guard.as_ref();
+        if guard.is_none_or(|guard| guard.trusts(&threat.mods)) {
+            self.put(&threat.instance, None);
+        }
+    }
+
+    fn danger(&self, threat: &Threat) -> Option<Record> {
+        let admitted = self.instances.admit_read(&threat.instance).ok()?;
+        let loader = &admitted.record().instance.loader_key;
+        let pack = read_pack(admitted.game_directory(), loader).ok()?;
+        let files = threat.files.keys();
+        let mods = files.map(|file| FaultMod {
+            file: file.clone(),
+            name: pack
+                .by_file(file)
+                .map_or(file.as_str(), |i| pack.mods[i].name())
+                .to_owned(),
+            needed_by: pack.by_file(file).map_or(0, |i| pack.needed_by(i)),
+        });
+        let signs = threat.files.values().flatten();
+        let state = FaultState::Dangerous {
+            mods: mods.collect(),
+            signs: signs
+                .clone()
+                .map(|(sign, _)| *sign)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        let mut record = Record::new(&threat.instance, state);
+        record.view.evidence = signs.map(|(_, shown)| shown.clone()).collect();
+        record.view.mods = pack.mods.len();
+        record.mods = Some(threat.mods.clone());
+        Some(record)
+    }
+
+    /// The player knows these mods.
+    pub fn trust(&self, id: &InstanceId) -> Result<(), FaultError> {
+        let found = self.records().get(id).and_then(|record| {
+            let FaultState::Dangerous { mods, .. } = &record.view.state else {
+                return None;
+            };
+            Some((mods.clone(), record.mods.clone()?))
+        });
+        let (mods, set) = found.ok_or(FaultError::NothingToFind)?;
+        let guard = self.launch.guard.as_ref();
+        let guard = guard.ok_or(FaultError::NothingToFind)?;
+        guard.trust(&set, mods.iter().map(|one| &one.file));
+        self.put(id, None);
+        Ok(())
     }
 
     /// These mods run well together.
@@ -403,36 +513,46 @@ impl Finder {
             return Err(FaultError::NothingToFind);
         };
         let (this, id, before) = (self.clone(), id.clone(), record.view.clone());
-        let (pack, was_faster) = (record.pack.clone(), record.was_faster);
+        let changed = before.changes.iter();
+        let changed = changed.filter_map(|change| record.pack.by_file(&change.file));
+        let world = match &before.place {
+            FaultPlace::World { name } => Some((name.clone(), record.stayed)),
+            _ => None,
+        };
+        let case = Case {
+            changed: changed.collect(),
+            pack: record.pack.clone(),
+            fault: record.fault.clone(),
+            goal: match world {
+                Some(_) => Stage::World,
+                None => Stage::Title,
+            },
+            was_faster: record.was_faster,
+        };
+        let pace = record.pace;
         let run = move |cancel: CancellationToken| async move {
-            let changed = before.changes.iter();
-            let changed = changed.filter_map(|change| pack.by_file(&change.file));
-            let changed: Set = changed.collect();
-            let mut runner = Runner {
+            let runner = Runner {
                 finder: this.clone(),
                 id: id.clone(),
-                world: match &before.place {
-                    FaultPlace::World { name } => Some(name.clone()),
-                    _ => None,
-                },
+                case,
                 mods,
-                pack,
+                world,
+                pace,
                 cancel: cancel.clone(),
-                took: Vec::new(),
-                misfits: Set::new(),
             };
             this.launch.set_testing(true);
-            let state = runner.search(changed, was_faster).await;
+            let state = runner.run().await;
             this.launch.set_testing(false);
             let unsettled = if cancel.is_cancelled() {
                 before.state
             } else {
                 FaultState::Stopped
             };
-            this.publish(&id, |record| {
+            if let Some(record) = this.records().get_mut(&id) {
                 record.search = None;
                 record.view.state = state.unwrap_or(unsettled);
-            });
+            }
+            this.changed.send_replace(());
         };
         // It ends with the application instead of keeping it open.
         let search = self.tasks.try_observe((), run);

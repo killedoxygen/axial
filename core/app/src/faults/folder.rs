@@ -7,10 +7,15 @@ use super::{
 use crate::{
     content::{install::recorded, model::ContentKind},
     files::{PortableName, ScopedDirectory, ScopedPath},
-    launch::trial::shown,
+    launch::bench::Stage,
 };
 use regex::Regex;
-use std::{collections::HashMap, io, sync::LazyLock, time::SystemTime};
+use std::{
+    collections::HashMap,
+    io,
+    sync::LazyLock,
+    time::{Duration, SystemTime},
+};
 
 const MAX_MOD: u64 = 512 << 20;
 const MAX_ENTRIES: usize = 4096;
@@ -76,10 +81,55 @@ pub(super) fn place(game: &ScopedDirectory, log: &str, since: SystemTime) -> Fau
     } else if remote > opened {
         return FaultPlace::Server;
     }
-    match shown(log).0 {
-        true => FaultPlace::Menu,
-        false => FaultPlace::Start,
+    match Stage::of(log) {
+        Stage::Loaded => FaultPlace::Menu,
+        _ => FaultPlace::Start,
     }
+}
+
+/// When this line was written, in seconds of its day.
+fn time(line: &str) -> Option<u64> {
+    static TIME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\[(?:\S+ )?(\d\d):(\d\d):(\d\d)").unwrap());
+    let found = TIME.captures(line)?;
+    let part = |i: usize| found[i].parse::<u64>().ok();
+    Some(part(1)? * 3600 + part(2)? * 60 + part(3)?)
+}
+
+/// How long a start has to stay in its world to say something. A failure comes back
+/// about as late as it came, or needs more than opening the world.
+pub(super) fn stayed(log: &str) -> Duration {
+    let mut lines = log
+        .lines()
+        .skip_while(|line| !line.contains(" joined the game"));
+    let joined = lines.next().and_then(time);
+    let ended = lines.filter_map(time).last();
+    let stayed = joined
+        .zip(ended)
+        .map_or(0, |(joined, ended)| ended.saturating_sub(joined));
+    Duration::from_secs((stayed * 3 / 2 + 5).min(25))
+}
+
+/// About how long a whole start takes on this computer, as far as this one tells.
+pub(super) fn pace(mods: usize, log: &str) -> Duration {
+    // A loader works before it can write, and Java before that.
+    const SILENT: f64 = 1.3;
+    let usual = 6.0 + 0.05 * mods as f64;
+    let stage = Stage::of(log);
+    let part = match stage {
+        Stage::Begun => 0.0,
+        Stage::Created => 0.6,
+        Stage::Loading => 0.7,
+        Stage::Loaded | Stage::Title | Stage::World => 1.0,
+    };
+    let began = log.lines().find_map(time);
+    let came = log.lines().find(|line| Stage::of(line) == stage);
+    let came = began.zip(came.and_then(time)).filter(|_| part > 0.0);
+    let here = came.map_or(usual, |(began, came)| {
+        let here = came.saturating_sub(began) as f64 * SILENT / part;
+        here.clamp(usual / 3.0, usual * 10.0)
+    });
+    Duration::from_secs_f64(here)
 }
 
 /// The folder of the world that was opened last.
@@ -155,5 +205,20 @@ mod tests {
         own.sort();
         assert_eq!(own, ["config/sodium", "config/sodium-options.json"]);
         assert_eq!(settings_of(&game, &pack, 1), ["config/sodium_extra.json"]);
+    }
+
+    #[test]
+    fn a_game_that_hangs_does_not_make_the_computer_look_slow() {
+        let line = |time: &str, text: &str| format!("[{time}] [main/INFO] {text}\n");
+        let start = line("10:00:00", "Loading 14 mods")
+            + &line("10:00:06", "Setting user: Player")
+            + &line("10:00:08", "Reloading ResourceManager: vanilla")
+            + &line("10:00:12", "Sound engine started");
+        let whole = pace(14, &start);
+        assert!((14..18).contains(&whole.as_secs()), "{whole:?}");
+        let waited = line("10:09:59", "Stopping!");
+        assert_eq!(pace(14, &(start + &waited)), whole);
+        let stuck = line("10:00:00", "Loading 14 mods") + &waited;
+        assert_eq!(pace(14, &stuck), Duration::from_secs_f64(6.7));
     }
 }

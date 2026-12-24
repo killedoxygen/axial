@@ -5,9 +5,9 @@ import type { InstanceId } from "./InstanceId";
 import type { ModChange } from "./ModChange";
 
 /**
- * A game with mods that failed, from its end to the player's decision.
+ * A game with mods that failed or must not start, until the player has decided.
  */
-export type Fault = { instance_id: InstanceId, session_id: string, place: FaultPlace, mods: number, state: FaultState, 
+export type Fault = { instance_id: InstanceId, place: FaultPlace, mods: number, state: FaultState, 
 /**
  * What the game wrote about it, for players who want to read it.
  */

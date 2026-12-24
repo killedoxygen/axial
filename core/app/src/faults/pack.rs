@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     io::{Cursor, Read, Seek},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 /// Some of the mods in a pack, by position.
@@ -29,9 +29,26 @@ pub(super) struct Mod {
     inner: BTreeSet<String>,
     configs: HashSet<String>,
     packages: HashSet<String>,
+    /// Each class that it brings or changes without a Mixin, one in a line.
+    pub(super) classes: Arc<str>,
+    /// It changes how the loader works, so no other start is like one without it.
+    pub(super) is_deep: bool,
 }
 
 impl Mod {
+    pub(super) fn read(loader: &str, file: String, bytes: &[u8]) -> Self {
+        let mut found = Self {
+            file,
+            ..Self::default()
+        };
+        let mut classes = BTreeSet::new();
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+            describe(&mut found, &mut classes, &mut archive, loader, 0);
+        }
+        found.classes = classes.into_iter().collect::<Vec<_>>().join("\n").into();
+        found
+    }
+
     pub(super) fn id(&self) -> &str {
         self.ids.first().unwrap_or(&self.file)
     }
@@ -43,6 +60,7 @@ impl Mod {
 
 #[derive(Debug, Default)]
 pub(super) struct Pack {
+    pub(super) loader: String,
     pub(super) mods: Vec<Mod>,
     ids: HashMap<String, usize>,
     /// What each mod needs directly.
@@ -51,20 +69,11 @@ pub(super) struct Pack {
 
 impl Pack {
     pub(super) fn read(loader: &str, archives: impl Iterator<Item = (String, Vec<u8>)>) -> Self {
-        let mods = archives.map(|(file, bytes)| {
-            let mut found = Mod {
-                file,
-                ..Mod::default()
-            };
-            if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes.as_slice())) {
-                describe(&mut found, &mut archive, loader, 0);
-            }
-            found
-        });
-        Self::of(mods.collect())
+        let mods = archives.map(|(file, bytes)| Mod::read(loader, file, &bytes));
+        Self::of(loader, mods.collect())
     }
 
-    pub(super) fn of(mods: Vec<Mod>) -> Self {
+    pub(super) fn of(loader: &str, mods: Vec<Mod>) -> Self {
         let mut ids = HashMap::new();
         for (i, found) in mods.iter().enumerate() {
             for id in &found.ids {
@@ -89,7 +98,12 @@ impl Pack {
                     .collect()
             })
             .collect();
-        Self { mods, ids, down }
+        Self {
+            loader: loader.to_owned(),
+            mods,
+            ids,
+            down,
+        }
     }
 
     pub(super) fn all(&self) -> Set {
@@ -186,8 +200,37 @@ fn read(archive: &mut zip::ZipArchive<impl Read + Seek>, name: &str, max: u64) -
     Some(bytes)
 }
 
+/// Names each class that a list of changes to the game touches.
+fn changed(name: &str, text: &str, classes: &mut BTreeSet<String>) {
+    static ENUM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""enum"\s*:\s*"([^"]+)""#).unwrap());
+    let words = |line: &str| -> Vec<String> {
+        let line = line.split('#').next().unwrap_or_default();
+        line.split_whitespace().map(str::to_owned).collect()
+    };
+    let is_widener = name.ends_with(".accesswidener") || name.ends_with(".classtweaker");
+    for line in text.lines() {
+        match &words(line)[..] {
+            [_, kind, class, ..]
+                if is_widener && ["class", "method", "field"].contains(&&**kind) =>
+            {
+                classes.insert(class.replace('/', "."));
+            }
+            [_, class, ..] if !is_widener && name.ends_with(".cfg") => {
+                classes.insert(class.clone());
+            }
+            _ => (),
+        }
+    }
+    let enums = ENUM
+        .captures_iter(text)
+        .map(|found| found[1].replace('/', "."));
+    classes.extend(enums.filter(|_| name.ends_with(".json")));
+}
+
 fn describe(
     found: &mut Mod,
+    classes: &mut BTreeSet<String>,
     archive: &mut zip::ZipArchive<impl Read + Seek>,
     loader: &str,
     depth: u8,
@@ -195,9 +238,27 @@ fn describe(
     let names = archive.file_names().filter_map(Result::ok);
     let names: Vec<String> = names.map(|name| name.into_owned()).collect();
     for name in &names {
-        if name.ends_with(".class") {
-            let package = name.rsplit_once('/').map_or("", |(package, _)| package);
+        let lower = name.to_lowercase();
+        if let Some(class) = name.strip_suffix(".class") {
+            let (package, own) = name.rsplit_once('/').unwrap_or(("", name));
             found.packages.insert(package.replace('/', "."));
+            // An inner class goes with the one around it.
+            let inner = own.find('$').filter(|at| *at > 0);
+            let end = inner.map_or(class.len(), |at| name.len() - own.len() + at);
+            if !name.starts_with("META-INF/") {
+                classes.insert(class[..end].replace('/', "."));
+            }
+        } else if name.starts_with("META-INF/services/") || name == "META-INF/coremods.json" {
+            const LOADER: [&str; 4] = ["coremod", "modlauncher", "forgespi", "fml.loading"];
+            found.is_deep |= LOADER.iter().any(|part| name.contains(part));
+        } else if lower.ends_with(".accesswidener")
+            || lower.ends_with(".classtweaker")
+            || lower.ends_with("accesstransformer.cfg")
+            || lower.ends_with("_at.cfg")
+            || lower.ends_with(".json") && lower.contains("enumextension")
+        {
+            let text = read(archive, name, MAX_METADATA).unwrap_or_default();
+            changed(&lower, &String::from_utf8_lossy(&text), classes);
         } else if !name.contains('/') && name.ends_with(".json") && name.contains("mixin") {
             found.configs.insert(name.clone());
         }
@@ -238,7 +299,7 @@ fn describe(
             if let Some(bytes) = read(archive, &name, MAX_NESTED)
                 && let Ok(mut inside) = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
             {
-                describe(found, &mut inside, loader, depth + 1);
+                describe(found, classes, &mut inside, loader, depth + 1);
             }
         }
     }
@@ -274,6 +335,7 @@ fn fabric(found: &mut Mod, nested: &mut Vec<String>, tree: &Value, depth: u8) {
         return;
     };
     found.is(id, tree["name"].as_str());
+    found.is_deep |= tree["entrypoints"]["mm:early_risers"].is_array();
     found.ids.extend(texts(&tree["provides"], "id"));
     if let Some(needs) = tree["depends"].as_object() {
         found.needs(depth).extend(needs.keys().cloned());
@@ -382,11 +444,11 @@ pub(super) fn wanted(range: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write as _;
 
-    pub(in crate::faults) fn jar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn jar(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, bytes) in entries {
             zip.start_file(*name, zip::write::SimpleFileOptions::default())
@@ -501,6 +563,53 @@ pub(super) mod tests {
             ],
         );
         assert_eq!(pack.close(&Set::from([0])), Set::from([0, 1]));
+    }
+
+    #[test]
+    fn a_mod_names_every_class_that_it_brings_or_changes() {
+        let inner = jar(&[("net/inner/Main.class", b"")]);
+        let own = Mod::read(
+            "neoforge",
+            "own.jar".into(),
+            &jar(&[
+                ("net/own/Main$Part$1.class", b""),
+                ("net/own/$Odd.class", b""),
+                ("META-INF/versions/21/net/own/Main.class", b""),
+                (
+                    "META-INF/accesstransformer.cfg",
+                    b"# all\npublic net.minecraft.Item id # x\n",
+                ),
+                (
+                    "META-INF/enumextensions.json",
+                    br#"{"entries":[{"enum":"net/minecraft/Rarity"}]}"#,
+                ),
+                (
+                    "own.accesswidener",
+                    b"accessWidener v2 named\naccessible method net/minecraft/Block a ()V\n",
+                ),
+                (
+                    "META-INF/jarjar/metadata.json",
+                    br#"{"jars":[{"path":"META-INF/jarjar/inner.jar"}]}"#,
+                ),
+                ("META-INF/jarjar/inner.jar", &inner),
+            ]),
+        );
+        let mut classes: Vec<_> = own.classes.lines().collect();
+        classes.sort_unstable();
+        assert_eq!(
+            classes,
+            [
+                "net.inner.Main",
+                "net.minecraft.Block",
+                "net.minecraft.Item",
+                "net.minecraft.Rarity",
+                "net.own.$Odd",
+                "net.own.Main",
+            ]
+        );
+        assert!(!own.is_deep);
+        let deep = jar(&[("META-INF/coremods.json", b"{}")]);
+        assert!(Mod::read("forge", "deep.jar".into(), &deep).is_deep);
     }
 
     #[test]

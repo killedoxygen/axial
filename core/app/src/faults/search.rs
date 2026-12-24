@@ -1,57 +1,163 @@
 //! Finds the mods that break a game by starting it with some of them at a time.
-//! It decides which set comes next and leaves the start itself to its caller.
+//! It is a pure function of what the starts so far have shown: an answer that is
+//! missing is the next question. With an assumed answer it tells which question
+//! would follow, so a fast computer can already look for that one as well.
 
 use super::pack::{Pack, Set};
-use std::collections::{HashMap, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use crate::launch::bench::Stage;
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 /// More separate faults than this are rare, and each one costs a whole search.
 const MAX_FAULTS: usize = 3;
 const MAX_GROUP: usize = 3;
 /// How often it splits the same rest in another way before it follows a new failure.
 const MAX_SPLITS: u64 = 4;
+/// Answers this unlikely are not worth a start before their question comes up.
+const MIN_CHANCE: f64 = 0.02;
 
-/// How one start ended.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Start {
-    pub(super) is_good: bool,
+/// Something that one start can try out.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) enum Trial {
+    With(Set),
+    /// All mods, and nothing that Axial prepared for them.
+    Plain,
+    /// All mods, but this one finds no settings.
+    Fresh(usize),
+    /// No mods and no settings at all.
+    Bare,
+    /// All mods, with newer versions of those at fault.
+    Updated(Vec<Set>),
+}
+
+/// How a game failed.
+#[derive(Debug, Default)]
+pub(super) struct Failure {
+    /// How far it came before.
+    pub(super) stage: Stage,
     /// Two starts with the same one failed in the same way.
     pub(super) signature: String,
     /// The mods that the evidence names, the likeliest first.
     pub(super) named: Vec<usize>,
+    /// Those of them that could not change the game, whatever their settings are.
+    pub(super) misfits: Set,
     /// Two mods that the evidence says cannot be together.
     pub(super) rivals: Option<(usize, usize)>,
     /// Mods that lack another one without saying so.
     pub(super) undeclared: Vec<(Option<usize>, usize)>,
 }
 
-pub(super) trait Starts {
-    /// Nothing when the search has to end. `left` are the mods that can still be at fault.
-    async fn start(&mut self, set: &Set, left: &Set) -> Option<Start>;
+/// What a start has shown so far. It can still run.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Answer {
+    pub(super) stage: Stage,
+    pub(super) failure: Option<Arc<Failure>>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+pub(super) type Known = HashMap<Trial, Answer>;
+
+pub(super) struct Case {
+    pub(super) pack: Arc<Pack>,
+    /// How the game failed for the player.
+    pub(super) fault: Arc<Failure>,
+    /// Where the game works: at its title screen or in the world.
+    pub(super) goal: Stage,
+    /// Mods that came or changed since the game last ran well.
+    pub(super) changed: Set,
+    /// It ran with something that Axial had prepared.
+    pub(super) was_faster: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum End {
     /// The same mods start now.
     Fine,
+    /// They start without what Axial prepares.
+    Ours,
     /// The game fails without any mod as well.
-    NotMods,
+    NotMods { helps_fresh_settings: bool },
     /// Each group fails on its own, and only together.
-    Found(Vec<Set>),
+    Found {
+        groups: Vec<Set>,
+        help: Option<Trial>,
+    },
 }
 
-pub(super) struct Search<'a, S> {
-    pub(super) pack: &'a Pack,
-    pub(super) starts: &'a mut S,
-    /// Mods that came or changed since the game last ran well.
-    pub(super) changed: Set,
-    /// Whether the game can be asked to do the same without its mods.
-    pub(super) has_bare: bool,
-    known: HashMap<Set, Start>,
-    good: Vec<Set>,
+#[derive(Clone, Debug)]
+pub(super) struct Question {
+    pub(super) trial: Trial,
+    /// The mods that can still be at fault.
+    pub(super) left: Set,
+    /// The one that the evidence names. This start does without it.
+    pub(super) suspect: Option<usize>,
+    past: Stage,
+    fault: Arc<Failure>,
+    /// How likely it is that this start is good.
+    hope: f64,
+}
+
+/// What is known by now, and the starts that would help most, the first one the most.
+pub(super) fn wishes(case: &Case, known: &Known, most: usize) -> (Option<End>, Vec<Question>) {
+    let (end, first) = decide(case, known);
+    let mut wishes: Vec<Question> = Vec::new();
+    let first = first.map(|next| (1.0, known.clone(), next));
+    let mut open: Vec<(f64, Known, Question)> = first.into_iter().collect();
+    while wishes.len() < most
+        && let Some(at) = (0..open.len()).max_by(|a, b| open[*a].0.total_cmp(&open[*b].0))
+    {
+        let (chance, known, question) = open.swap_remove(at);
+        for is_good in [true, false] {
+            let chance = chance
+                * if is_good {
+                    question.hope
+                } else {
+                    1.0 - question.hope
+                };
+            if chance < MIN_CHANCE || most == 1 {
+                continue;
+            }
+            let answer = Answer {
+                stage: if is_good { question.past } else { Stage::Begun },
+                failure: (!is_good).then(|| question.fault.clone()),
+            };
+            let mut known = known.clone();
+            known.insert(question.trial.clone(), answer);
+            if let Some(next) = decide(case, &known).1 {
+                open.push((chance, known, next));
+            }
+        }
+        if wishes.iter().all(|wish| wish.trial != question.trial) {
+            wishes.push(question);
+        }
+    }
+    (end, wishes)
+}
+
+/// The answer as far as it is known, and what has to be known to go on.
+fn decide(case: &Case, known: &Known) -> (Option<End>, Option<Question>) {
+    let mut search = Search {
+        case,
+        known,
+        learned: HashMap::new(),
+        end: None,
+    };
+    let next = search.run().err();
+    (search.end, next)
+}
+
+struct Search<'a> {
+    case: &'a Case,
+    known: &'a Known,
     /// Needs that only a failed start revealed.
     learned: HashMap<usize, Set>,
+    end: Option<End>,
 }
+
+/// How a start failed, or nothing if it was good. Without an answer the search ends here.
+type Outcome = Result<Option<Arc<Failure>>, Question>;
 
 enum Culprit {
     One(usize),
@@ -67,24 +173,13 @@ fn union(a: &Set, b: &Set) -> Set {
     a.union(b).copied().collect()
 }
 
-impl<'a, S: Starts> Search<'a, S> {
-    pub(super) fn new(pack: &'a Pack, starts: &'a mut S, changed: Set, has_bare: bool) -> Self {
-        Self {
-            pack,
-            starts,
-            changed,
-            has_bare,
-            known: HashMap::new(),
-            good: Vec::new(),
-            learned: HashMap::new(),
-        }
-    }
-
+impl Search<'_> {
     fn close(&self, some: &Set) -> Set {
-        let mut out = self.pack.close(some);
+        let mut out = self.case.pack.close(some);
         loop {
             let learned = out.iter().filter_map(|i| self.learned.get(i)).flatten();
             let more = self
+                .case
                 .pack
                 .close(&out.iter().chain(learned).copied().collect());
             if more == out {
@@ -95,7 +190,7 @@ impl<'a, S: Starts> Search<'a, S> {
     }
 
     fn dependents(&self, some: &Set) -> Set {
-        let mut out = self.pack.dependents(some);
+        let mut out = self.case.pack.dependents(some);
         loop {
             let askers = self.learned.iter();
             let askers = askers.filter(|(_, needs)| !needs.is_disjoint(&out));
@@ -104,7 +199,7 @@ impl<'a, S: Starts> Search<'a, S> {
                 .chain(askers.map(|(who, _)| who))
                 .copied()
                 .collect();
-            let more = self.pack.dependents(&more);
+            let more = self.case.pack.dependents(&more);
             if more == out {
                 return out;
             }
@@ -112,34 +207,76 @@ impl<'a, S: Starts> Search<'a, S> {
         }
     }
 
-    async fn start(&mut self, set: &Set, left: &Set) -> Option<Start> {
-        if let Some(start) = self.known.get(set) {
-            return Some(start.clone());
+    fn without(&self, base: &Set, some: Set) -> Set {
+        minus(base, &self.dependents(&some))
+    }
+
+    /// Whether the game comes past this point in another way than `fault` went.
+    fn ask(
+        &self,
+        trial: Trial,
+        past: Stage,
+        fault: &Arc<Failure>,
+        left: &Set,
+        hope: f64,
+    ) -> Outcome {
+        if let Some(answer) = self.known.get(&trial) {
+            match &answer.failure {
+                // The same failure can also come a little later.
+                Some(failure) if failure.signature == fault.signature => {
+                    return Ok(Some(failure.clone()));
+                }
+                _ if answer.stage >= past => return Ok(None),
+                Some(failure) => return Ok(Some(failure.clone())),
+                None => (),
+            }
         }
-        if self.good.iter().any(|good| set.is_subset(good)) {
-            return Some(Start {
-                is_good: true,
-                ..Start::default()
-            });
+        if let Trial::With(set) = &trial {
+            let has_these = |more: &Trial| matches!(more, Trial::With(more) if set.is_subset(more));
+            let is_good = |answer: &Answer| answer.stage >= past && answer.failure.is_none();
+            if self
+                .known
+                .iter()
+                .any(|(more, answer)| has_these(more) && is_good(answer))
+            {
+                return Ok(None);
+            }
         }
-        let start = self.starts.start(set, left).await?;
-        if start.is_good {
-            self.good.push(set.clone());
-        }
-        self.known.insert(set.clone(), start.clone());
-        Some(start)
+        Err(Question {
+            trial,
+            left: left.clone(),
+            suspect: None,
+            past,
+            fault: fault.clone(),
+            hope,
+        })
+    }
+
+    /// The start that the player saw. Whether it fails here as well settles what `fault` is.
+    fn again(&self, fault: &Arc<Failure>) -> Outcome {
+        let all = self.case.pack.all();
+        self.ask(Trial::With(all.clone()), self.case.goal, fault, &all, 0.15)
+    }
+
+    /// Whether the game fails like this with only these mods.
+    fn start(&self, set: &Set, fault: &Arc<Failure>, left: &Set, hope: f64) -> Outcome {
+        let past = match self.case.goal {
+            Stage::World => Stage::World,
+            _ => fault.stage.next(),
+        };
+        self.ask(Trial::With(set.clone()), past, fault, left, hope)
     }
 
     /// A mod asked for something that it never declared. From now on they stay together.
-    fn learn(&mut self, start: &Start, among: &Set) -> bool {
+    fn learn(&mut self, failure: &Failure, among: &Set) -> bool {
         let mut is_new = false;
-        for (who, what) in &start.undeclared {
+        for (who, what) in &failure.undeclared {
             if !among.contains(what) {
                 continue;
             }
             let askers: Vec<_> = match who {
                 Some(who) => vec![*who],
-                None => (0..self.pack.mods.len()).collect(),
+                None => (0..self.case.pack.mods.len()).collect(),
             };
             for who in askers.into_iter().filter(|who| who != what) {
                 is_new |= self.learned.entry(who).or_default().insert(*what);
@@ -148,112 +285,179 @@ impl<'a, S: Starts> Search<'a, S> {
         is_new
     }
 
-    /// The whole search. Nothing when the caller ended it.
-    pub(super) async fn run(mut self) -> Option<End> {
-        let mut base = self.pack.all();
-        let mut fault = self.start(&base.clone(), &base).await?;
-        if fault.is_good {
-            return Some(End::Fine);
+    fn run(&mut self) -> Result<(), Question> {
+        let goal = self.case.goal;
+        let mut base = self.case.pack.all();
+        let mut fault = self.case.fault.clone();
+        // With a lead, the first start is the one without the mod in question.
+        let has_ended = |answer: &Answer| answer.failure.is_some() || answer.stage >= goal;
+        let same = self.known.get(&Trial::With(base.clone()));
+        if fault.named.is_empty() || same.is_some_and(has_ended) {
+            match self.again(&fault)? {
+                Some(failure) => fault = failure,
+                None => {
+                    self.end = Some(End::Fine);
+                    return Ok(());
+                }
+            }
         }
-        let mut found: Vec<Set> = Vec::new();
-        let mut is_bare_good = !self.has_bare;
-        while found.len() < MAX_FAULTS {
-            let group = match self.accused(&base, &fault).await? {
+        let mut misfits = fault.misfits.clone();
+        let mut groups: Vec<Set> = Vec::new();
+        let mut is_bare_good = goal == Stage::World;
+        while groups.len() < MAX_FAULTS {
+            let group = match self.accused(&base, &fault)? {
                 Some(group) => group,
                 None => {
-                    let mut low = Set::new();
-                    let mut high = base.clone();
-                    self.narrow(&mut low, &mut high, &fault).await?;
+                    self.again(&fault)?;
+                    let (low, high) = self.narrow(&base, &fault)?;
                     if low.is_empty() && !is_bare_good {
-                        if !self.start(&low, &high).await?.is_good {
-                            return Some(End::NotMods);
+                        if self.start(&low, &fault, &high, 0.9)?.is_some() {
+                            return self.not_mods(&fault, false);
                         }
                         is_bare_good = true;
                     }
-                    self.group(low, high, &fault).await?
+                    self.group(low, high, &fault)?
                 }
             };
             let Some(first) = group.first().copied() else {
                 break;
             };
-            found.push(group);
-            base = minus(&base, &self.dependents(&Set::from([first])));
-            fault = self.start(&base.clone(), &Set::from([first])).await?;
-            if fault.is_good {
-                break;
+            groups.push(group);
+            self.end = Some(End::Found {
+                groups: groups.clone(),
+                help: None,
+            });
+            // The player has an answer. The rest of the pack can hold another fault.
+            base = self.without(&base, Set::from([first]));
+            let left = Set::from([first]);
+            match self.ask(Trial::With(base.clone()), goal, &fault, &left, 0.9)? {
+                Some(failure) => fault = failure,
+                None => break,
+            }
+            misfits.extend(&fault.misfits);
+        }
+        self.improve(groups, &misfits)
+    }
+
+    fn not_mods(
+        &mut self,
+        fault: &Arc<Failure>,
+        helps_fresh_settings: bool,
+    ) -> Result<(), Question> {
+        self.end = Some(End::NotMods {
+            helps_fresh_settings,
+        });
+        let goal = self.case.goal;
+        if !helps_fresh_settings
+            && self
+                .ask(Trial::Bare, goal, fault, &Set::new(), 0.4)?
+                .is_none()
+        {
+            return self.not_mods(fault, true);
+        }
+        Ok(())
+    }
+
+    /// The culprits are known. Some more starts can tell what helps besides leaving them out.
+    fn improve(&mut self, groups: Vec<Set>, misfits: &Set) -> Result<(), Question> {
+        let culprits: Set = groups.iter().flatten().copied().collect();
+        let fault = self.case.fault.clone();
+        let helps = |trial: &Trial, hope| {
+            let outcome = self.ask(trial.clone(), self.case.goal, &fault, &culprits, hope);
+            outcome.map(|failure| failure.is_none())
+        };
+        if self.case.was_faster && helps(&Trial::Plain, 0.1)? {
+            self.end = Some(End::Ours);
+            return Ok(());
+        }
+        let one = culprits.first().filter(|_| culprits.len() == 1);
+        let one = one.filter(|one| !misfits.contains(one));
+        let fresh = one.map(|one| (Trial::Fresh(*one), 0.2));
+        let updated = Trial::Updated(groups.clone());
+        for (trial, hope) in fresh.into_iter().chain([(updated, 0.5)]) {
+            if helps(&trial, hope)? {
+                self.end = Some(End::Found {
+                    groups,
+                    help: Some(trial),
+                });
+                return Ok(());
             }
         }
-        Some(End::Found(found))
+        Ok(())
     }
 
     /// The first mod that the evidence names and whose absence ends this failure.
-    async fn accused(&mut self, base: &Set, fault: &Start) -> Option<Option<Set>> {
+    fn accused(&mut self, base: &Set, fault: &Arc<Failure>) -> Result<Option<Set>, Question> {
         let named = fault.named.iter().copied().filter(|i| base.contains(i));
         for one in named.take(2).collect::<Vec<_>>() {
             loop {
-                let rest = minus(base, &self.dependents(&Set::from([one])));
-                let start = self.start(&rest, base).await?;
-                if start.is_good {
-                    return Some(Some(self.with_rival(one, base, fault).await?));
-                }
-                if start.signature == fault.signature {
+                let rest = self.without(base, Set::from([one]));
+                let outcome = self.start(&rest, fault, base, 0.85);
+                let outcome = outcome.map_err(|question| Question {
+                    suspect: Some(one),
+                    ..question
+                });
+                let Some(failure) = outcome? else {
+                    return Ok(Some(self.with_rival(one, base, fault)?));
+                };
+                if failure.signature == fault.signature {
                     break;
                 }
                 // Another failure can mean that somebody needed this mod silently.
-                if !self.learn(&start, base) {
-                    return Some(Some(Set::from([one])));
+                if self.learn(&failure, base) {
+                    continue;
                 }
+                // The copy can also fail in another way than the game did for the player.
+                self.again(fault)?;
+                return Ok(Some(Set::from([one])));
             }
         }
-        Some(None)
+        Ok(None)
     }
 
     /// The game starts without this mod. Without the one it clashes with, it has to start as well.
-    async fn with_rival(&mut self, one: usize, base: &Set, fault: &Start) -> Option<Set> {
+    fn with_rival(&self, one: usize, base: &Set, fault: &Arc<Failure>) -> Result<Set, Question> {
         let other = match fault.rivals {
             Some((a, b)) if a == one => b,
             Some((a, b)) if b == one => a,
-            _ => return Some(Set::from([one])),
+            _ => return Ok(Set::from([one])),
         };
-        let rest = minus(base, &self.dependents(&Set::from([other])));
-        let is_pair = self.start(&rest, &Set::from([one, other])).await?.is_good;
-        Some(if is_pair {
-            Set::from([one, other])
-        } else {
-            Set::from([one])
-        })
+        let rest = self.without(base, Set::from([other]));
+        let both = Set::from([one, other]);
+        let is_pair = self.start(&rest, fault, &both, 0.8)?.is_none();
+        Ok(if is_pair { both } else { Set::from([one]) })
     }
 
     /// What changed since the game ran well is the likeliest cause, and one start tells.
-    async fn narrow(&mut self, low: &mut Set, high: &mut Set, fault: &Start) -> Option<()> {
-        let changed: Set = self.changed.intersection(high).copied().collect();
-        if changed.is_empty() || changed == *high {
-            return Some(());
+    fn narrow(&self, base: &Set, fault: &Arc<Failure>) -> Result<(Set, Set), Question> {
+        let changed: Set = self.case.changed.intersection(base).copied().collect();
+        if !changed.is_empty() && changed != *base {
+            let rest = self.without(base, changed);
+            match self.start(&rest, fault, base, 0.8)? {
+                None => return Ok((rest, base.clone())),
+                Some(failure) if failure.signature == fault.signature => {
+                    return Ok((Set::new(), rest));
+                }
+                Some(_) => (),
+            }
         }
-        let rest = minus(high, &self.dependents(&changed));
-        let start = self.start(&rest, high).await?;
-        if start.is_good {
-            *low = rest;
-        } else if start.signature == fault.signature {
-            *high = rest;
-        }
-        Some(())
+        Ok((Set::new(), base.clone()))
     }
 
     /// The mods that fail together. `low` starts and `high` fails.
-    async fn group(&mut self, low: Set, high: Set, fault: &Start) -> Option<Set> {
-        let (culprit, low) = self.halve(low, high, fault).await?;
+    fn group(&mut self, low: Set, high: Set, fault: &Arc<Failure>) -> Result<Set, Question> {
+        let (culprit, low) = self.halve(low, high, fault)?;
         let mut group = match culprit {
             Culprit::One(one) => Set::from([one]),
-            Culprit::Bound(some) => return Some(some),
+            Culprit::Bound(some) => return Ok(some),
         };
         while group.len() < MAX_GROUP {
             let alone = self.close(&group);
-            if !self.start(&alone, &group).await?.is_good {
+            if self.start(&alone, fault, &group, 0.3)?.is_some() {
                 break;
             }
             let high = union(&low, &alone);
-            let (partner, _) = self.halve(alone, high, fault).await?;
+            let (partner, _) = self.halve(alone, high, fault)?;
             match partner {
                 Culprit::One(one) => {
                     if !group.insert(one) {
@@ -266,51 +470,51 @@ impl<'a, S: Starts> Search<'a, S> {
                 }
             }
         }
-        Some(group)
+        Ok(group)
     }
 
     /// Narrows down to the one mod whose arrival breaks the game.
-    async fn halve(
+    fn halve(
         &mut self,
         mut low: Set,
         mut high: Set,
-        fault: &Start,
-    ) -> Option<(Culprit, Set)> {
-        let mut signature = fault.signature.clone();
+        fault: &Arc<Failure>,
+    ) -> Result<(Culprit, Set), Question> {
+        let mut fault = fault.clone();
         let mut split = 0;
         loop {
             if !low.is_subset(&high) {
                 low = low.intersection(&high).copied().collect();
             }
             let left = minus(&high, &low);
-            if left.len() == 1 {
-                return Some((Culprit::One(left.first().copied()?), low));
+            if left.len() == 1
+                && let Some(one) = left.first()
+            {
+                return Ok((Culprit::One(*one), low));
             }
-            let Some(half) = self.half(&low, &left, fault, split) else {
-                return Some((Culprit::Bound(left), low));
+            let Some(half) = self.half(&low, &left, &fault, split) else {
+                return Ok((Culprit::Bound(left), low));
             };
             let middle = union(&low, &half);
-            let start = self.start(&middle, &left).await?;
-            if start.is_good {
+            let Some(failure) = self.start(&middle, &fault, &left, 0.5)? else {
                 low = middle;
                 continue;
-            }
-            if start.signature == signature {
+            };
+            if failure.signature == fault.signature {
                 high = middle;
                 continue;
             }
             // This part fails in its own way, so it lacks something outside it.
-            if self.learn(&start, &high) {
+            if self.learn(&failure, &high) {
                 continue;
             }
             let rest = union(&self.close(&minus(&high, &half)), &low);
             if rest.len() < high.len() && rest.is_subset(&high) {
-                let other = self.start(&rest, &left).await?;
-                if other.is_good {
+                let Some(other) = self.start(&rest, &fault, &left, 0.5)? else {
                     low = rest;
                     continue;
-                }
-                if other.signature == signature {
+                };
+                if other.signature == fault.signature {
                     high = rest;
                     continue;
                 }
@@ -323,15 +527,15 @@ impl<'a, S: Starts> Search<'a, S> {
                 continue;
             }
             high = middle;
-            signature = start.signature;
+            fault = failure;
         }
     }
 
     /// About half of `left` that can be there without the other half.
-    fn half(&self, low: &Set, left: &Set, fault: &Start, split: u64) -> Option<Set> {
+    fn half(&self, low: &Set, left: &Set, fault: &Failure, split: u64) -> Option<Set> {
         let weight = |i: &usize| match i {
             i if fault.named.contains(i) => 6,
-            i if self.changed.contains(i) => 4,
+            i if self.case.changed.contains(i) => 4,
             _ => 1,
         };
         let weigh = |set: &Set| set.iter().map(weight).sum::<usize>();
@@ -365,9 +569,9 @@ impl<'a, S: Starts> Search<'a, S> {
     }
 }
 
-/// About how many starts are left when these many mods can be at fault.
+/// About how many starts follow each other when these many mods can be at fault.
 pub(super) fn starts_left(left: usize) -> u32 {
-    left.max(1).next_power_of_two().ilog2() + 2
+    left.max(1).next_power_of_two().ilog2() + 1
 }
 
 #[cfg(test)]
@@ -376,52 +580,79 @@ mod tests {
     use crate::faults::pack::tests::jar;
 
     /// A game that fails with any of these sets of mods in it.
-    struct Game<'a> {
-        pack: &'a Pack,
+    #[derive(Default)]
+    struct Game {
         faults: Vec<Vec<usize>>,
         /// Someone who needs another one and does not say so.
         silent: Vec<(usize, usize)>,
+        /// Whether the evidence names those at fault.
         names: bool,
-        starts: usize,
+        changed: Set,
+        was_faster: bool,
+        /// It only fails with what Axial prepared.
+        needs_help: bool,
     }
 
-    impl Starts for Game<'_> {
-        async fn start(&mut self, set: &Set, _: &Set) -> Option<Start> {
-            assert_eq!(*set, self.pack.close(set), "a start without its needs");
-            self.starts += 1;
-            let lacks = self
-                .silent
-                .iter()
-                .find(|(who, what)| set.contains(who) && !set.contains(what));
-            if let Some((who, what)) = lacks {
-                return Some(Start {
+    impl Game {
+        fn failure(&self, set: &Set) -> Option<Failure> {
+            let lacks = |(who, what): &&(usize, usize)| set.contains(who) && !set.contains(what);
+            if let Some((who, what)) = self.silent.iter().find(lacks) {
+                return Some(Failure {
                     signature: format!("lacks {what}"),
                     undeclared: vec![(Some(*who), *what)],
-                    ..Start::default()
+                    ..Failure::default()
                 });
             }
-            let fault = self
-                .faults
-                .iter()
-                .find(|fault| fault.iter().all(|i| set.contains(i)));
-            Some(match fault {
-                None => Start {
-                    is_good: true,
-                    ..Start::default()
+            let is_there = |fault: &&Vec<usize>| fault.iter().all(|i| set.contains(i));
+            let fault = self.faults.iter().find(is_there)?;
+            Some(Failure {
+                stage: Stage::Created,
+                signature: format!("{fault:?}"),
+                named: fault.iter().copied().filter(|_| self.names).collect(),
+                rivals: match fault[..] {
+                    [one, other] if self.names => Some((one, other)),
+                    _ => None,
                 },
-                Some(fault) => Start {
-                    signature: format!("{fault:?}"),
-                    named: match self.names {
-                        true => fault.clone(),
-                        false => Vec::new(),
-                    },
-                    rivals: match fault[..] {
-                        [one, other] if self.names => Some((one, other)),
-                        _ => None,
-                    },
-                    ..Start::default()
-                },
+                ..Failure::default()
             })
+        }
+
+        /// The answer, how many starts it took and how many of them came one after the other.
+        fn search(self, size: usize, slots: usize) -> (End, usize, usize) {
+            let pack = Arc::new(pack(size));
+            let case = Case {
+                fault: Arc::new(self.failure(&pack.all()).unwrap_or_default()),
+                pack,
+                goal: Stage::Title,
+                changed: self.changed.clone(),
+                was_faster: self.was_faster,
+            };
+            let (mut known, mut rounds) = (Known::new(), 0);
+            loop {
+                let (end, wishes) = wishes(&case, &known, slots);
+                if wishes.is_empty() {
+                    return (end.unwrap(), known.len(), rounds);
+                }
+                assert!(wishes.len() <= slots && rounds < 60);
+                rounds += 1;
+                for wish in wishes {
+                    let failure = match &wish.trial {
+                        Trial::With(set) => {
+                            assert_eq!(*set, case.pack.close(set), "a start without its needs");
+                            self.failure(set)
+                        }
+                        Trial::Plain if self.needs_help => None,
+                        _ => Some(self.failure(&case.pack.all()).unwrap_or_default()),
+                    };
+                    let answer = Answer {
+                        stage: failure
+                            .as_ref()
+                            .map_or(Stage::Title, |failure| failure.stage),
+                        failure: failure.map(Arc::new),
+                    };
+                    known.insert(wish.trial, answer);
+                }
+            }
         }
     }
 
@@ -445,105 +676,112 @@ mod tests {
         )
     }
 
-    struct Case {
-        faults: Vec<Vec<usize>>,
-        silent: Vec<(usize, usize)>,
-        names: bool,
-        changed: Set,
-    }
-
-    async fn search(size: usize, case: Case) -> (End, usize) {
-        let pack = pack(size);
-        let mut game = Game {
-            pack: &pack,
-            faults: case.faults,
-            silent: case.silent,
-            names: case.names,
-            starts: 0,
-        };
-        let end = Search::new(&pack, &mut game, case.changed, true)
-            .run()
-            .await;
-        (end.unwrap(), game.starts)
-    }
-
-    fn blind(faults: Vec<Vec<usize>>) -> Case {
-        Case {
+    fn blind(faults: Vec<Vec<usize>>) -> Game {
+        Game {
             faults,
-            silent: Vec::new(),
-            names: false,
-            changed: Set::new(),
+            ..Game::default()
         }
     }
 
-    #[tokio::test]
-    async fn it_finds_one_mod_without_any_lead() {
+    fn found<const N: usize>(groups: [&[usize]; N]) -> End {
+        End::Found {
+            groups: groups.map(|group| group.iter().copied().collect()).into(),
+            help: None,
+        }
+    }
+
+    #[test]
+    fn it_finds_one_mod_without_any_lead() {
         for culprit in [0, 7, 63, 199] {
-            let (end, starts) = search(200, blind(vec![vec![culprit]])).await;
-            assert_eq!(end, End::Found(vec![Set::from([culprit])]));
-            assert!(starts <= 14, "{starts} starts for {culprit}");
+            let (end, starts, _) = blind(vec![vec![culprit]]).search(200, 1);
+            assert_eq!(end, found([&[culprit]]));
+            assert!(starts <= 16, "{starts} starts for {culprit}");
         }
     }
 
-    #[tokio::test]
-    async fn it_finds_mods_that_only_fail_together() {
-        let (end, _) = search(60, blind(vec![vec![13, 47]])).await;
-        assert_eq!(end, End::Found(vec![Set::from([13, 47])]));
+    #[test]
+    fn more_starts_at_the_same_time_need_fewer_rounds() {
+        let rounds = |slots| blind(vec![vec![63]]).search(200, slots).2;
+        let (one, two, four) = (rounds(1), rounds(2), rounds(4));
+        assert!(two < one && four < two, "{one} {two} {four}");
+        assert_eq!(blind(vec![vec![63]]).search(200, 4).0, found([&[63]]));
     }
 
-    #[tokio::test]
-    async fn it_finds_two_separate_faults() {
-        let (end, _) = search(60, blind(vec![vec![13], vec![47]])).await;
-        let End::Found(found) = end else {
+    #[test]
+    fn it_finds_mods_that_only_fail_together() {
+        for slots in [1, 3] {
+            assert_eq!(
+                blind(vec![vec![13, 47]]).search(60, slots).0,
+                found([&[13, 47]])
+            );
+        }
+    }
+
+    #[test]
+    fn it_finds_two_separate_faults() {
+        let (end, _, _) = blind(vec![vec![13], vec![47]]).search(60, 2);
+        let End::Found { groups, .. } = end else {
             panic!("{end:?}")
         };
-        let found: Set = found.into_iter().flatten().collect();
-        assert_eq!(found, Set::from([13, 47]));
+        let all: Set = groups.into_iter().flatten().collect();
+        assert_eq!(all, Set::from([13, 47]));
     }
 
-    #[tokio::test]
-    async fn a_named_mod_needs_two_starts() {
-        let case = Case {
+    #[test]
+    fn a_named_mod_needs_one_start() {
+        let game = |faults, was_faster| Game {
             names: true,
-            ..blind(vec![vec![63]])
+            was_faster,
+            ..blind(faults)
         };
+        // Two more tell whether other settings or another version would help.
         assert_eq!(
-            search(200, case).await,
-            (End::Found(vec![Set::from([63])]), 2)
+            game(vec![vec![63]], false).search(200, 1),
+            (found([&[63]]), 3, 3)
         );
-        let clash = Case {
-            names: true,
-            ..blind(vec![vec![13, 47]])
-        };
         assert_eq!(
-            search(200, clash).await,
-            (End::Found(vec![Set::from([13, 47])]), 3)
+            game(vec![vec![63]], true).search(200, 1),
+            (found([&[63]]), 4, 4)
+        );
+        assert_eq!(
+            game(vec![vec![13, 47]], false).search(200, 1),
+            (found([&[13, 47]]), 3, 3)
         );
     }
 
-    #[tokio::test]
-    async fn a_silent_need_accuses_nobody() {
-        let case = Case {
+    #[test]
+    fn a_silent_need_accuses_nobody() {
+        let game = Game {
             silent: vec![(15, 38), (52, 38), (4, 27)],
             ..blind(vec![vec![44]])
         };
-        assert_eq!(search(60, case).await.0, End::Found(vec![Set::from([44])]));
+        assert_eq!(game.search(60, 1).0, found([&[44]]));
     }
 
-    #[tokio::test]
-    async fn a_recent_change_comes_first() {
-        let case = Case {
+    #[test]
+    fn a_recent_change_comes_first() {
+        let game = Game {
             changed: Set::from([31, 63]),
             ..blind(vec![vec![63]])
         };
-        let (end, starts) = search(200, case).await;
-        assert_eq!(end, End::Found(vec![Set::from([63])]));
-        assert!(starts <= 5, "{starts}");
+        let (end, starts, _) = game.search(200, 1);
+        assert_eq!(end, found([&[63]]));
+        assert!(starts <= 7, "{starts}");
     }
 
-    #[tokio::test]
-    async fn a_game_can_fail_without_mods_or_not_at_all() {
-        assert_eq!(search(20, blind(vec![vec![]])).await.0, End::NotMods);
-        assert_eq!(search(20, blind(vec![])).await, (End::Fine, 1));
+    #[test]
+    fn a_game_can_fail_without_mods_or_not_at_all() {
+        let end = End::NotMods {
+            helps_fresh_settings: false,
+        };
+        assert_eq!(blind(vec![vec![]]).search(20, 1).0, end);
+        assert_eq!(blind(vec![]).search(20, 1), (End::Fine, 1, 1));
+        let game = Game {
+            names: true,
+            was_faster: true,
+            needs_help: true,
+            ..blind(vec![vec![7]])
+        };
+        assert_eq!(game.search(20, 1).0, End::Ours);
     }
 }

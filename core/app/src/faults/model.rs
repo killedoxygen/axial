@@ -1,7 +1,7 @@
 //! What the player is told about a game that failed. The frontend writes the
 //! sentences and offers the actions.
 
-use crate::{content::model::CanonicalId, instances::model::InstanceId};
+use crate::{content::model::CanonicalId, guard::Sign, instances::model::InstanceId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -13,11 +13,10 @@ pub struct Activity {
     pub faults: Vec<Fault>,
 }
 
-/// A game with mods that failed, from its end to the player's decision.
+/// A game with mods that failed or must not start, until the player has decided.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct Fault {
     pub instance_id: InstanceId,
-    pub session_id: String,
     pub place: FaultPlace,
     pub mods: usize,
     pub state: FaultState,
@@ -45,6 +44,11 @@ pub enum FaultPlace {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FaultState {
+    /// These mods look dangerous, so nothing starts until the player decides.
+    Dangerous {
+        mods: Vec<FaultMod>,
+        signs: Vec<Sign>,
+    },
     /// The files that the game left are read.
     Reading,
     /// Something that a mod needs is missing or does not fit.
@@ -66,6 +70,8 @@ pub enum FaultState {
     Searching {
         /// Files of the mods that can still be at fault.
         left: Vec<String>,
+        /// What the failed game points at, tried out right now.
+        suspect: Option<FaultMod>,
         seconds: u32,
         /// It waits for a game or an installation.
         is_paused: bool,
@@ -76,6 +82,8 @@ pub enum FaultState {
         groups: Vec<Vec<FaultMod>>,
         /// With these versions the whole pack started.
         fix: Vec<FixStep>,
+        /// Whether something else helps is still tried out.
+        is_checking: bool,
     },
     /// The mod works with fresh settings.
     Settings {

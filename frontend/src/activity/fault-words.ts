@@ -5,6 +5,7 @@ import type { FaultState } from '../generated/FaultState';
 import type { FixStep } from '../generated/FixStep';
 import type { MissingNeed } from '../generated/MissingNeed';
 import type { ModChange } from '../generated/ModChange';
+import type { Sign } from '../generated/Sign';
 import type { FaceTone } from '../ui/Face';
 
 export interface FaultWords {
@@ -28,6 +29,15 @@ const NAMES: Record<string, string> = {
 const LOADERS = new Set(['fabricloader', 'quilt_loader', 'neoforge', 'forge']);
 const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const LINES = 4;
+const SIGNS: Record<Sign, string> = {
+  logins: 'knows where other programs keep your logins',
+  session: 'can give your Minecraft login away',
+  reports: 'reports to a private address',
+  loads: 'loads more code from the internet',
+  stays: 'changes what your computer starts or blocks',
+  watches: 'checks whether someone examines it',
+  hides: 'hides what it connects to',
+};
 const EITHER = 'Each of them works without the other, so disabling one is enough.';
 
 const numberWord = (value: number): string => NUMBERS[value] ?? String(value);
@@ -64,8 +74,12 @@ function blames(who: string, place: FaultPlace, several: boolean): string {
     : `${who} ${several ? 'make' : 'makes'} the game close ${where(place)}`;
 }
 
-/** "2 to 6 minutes" */
+/** "10 to 40 seconds" or "2 to 6 minutes" */
 function range([least, most]: [number, number]): string {
+  if (most < 90) {
+    const [from, to] = [least, most].map((seconds) => Math.max(1, Math.round(seconds / 10)) * 10);
+    return from === to ? `about ${to} seconds` : `${from} to ${to} seconds`;
+  }
   const from = Math.max(1, Math.round(least / 60));
   const to = Math.max(from, Math.ceil(most / 60));
   if (to === 1) return 'about a minute';
@@ -176,7 +190,7 @@ function fixWords(fix: FixStep[], versionOf: (raw: string) => string): string {
 
 function foundWords(
   place: FaultPlace,
-  { groups, fix }: State<'found'>,
+  { groups, fix, is_checking }: State<'found'>,
   versionOf: (raw: string) => string,
 ): FaultWords {
   const culprits = groups.flat();
@@ -190,24 +204,28 @@ function foundWords(
         ? `With ${fixWords(fix, versionOf)}, ${works}. Axial tried it.`
         : isClash
           ? EITHER
-          : `Without ${culprits.length > 1 ? 'them' : 'it'}, ${works}. Axial tried it.`,
+          : `Without ${culprits.length > 1 ? 'them' : 'it'}, ${works}. ${is_checking ? 'Axial is checking the rest.' : 'Axial tried it.'}`,
     ],
   };
 }
 
-function searchingWords(mods: number, { left, seconds, is_paused, step }: State<'searching'>): FaultWords {
-  const count = `${left.length} of ${mods} mods ${left.length === 1 ? 'is' : 'are'} left.`;
+function searchingWords(mods: number, { left, suspect, seconds, is_paused, step }: State<'searching'>): FaultWords {
+  const count = suspect
+    ? `It looks like ${suspect.name}.`
+    : `${left.length} of ${mods} mods ${left.length === 1 ? 'is' : 'are'} left.`;
   const now = is_paused
     ? 'It goes on after your game or download.'
     : step === 'settings'
       ? 'Now without the old settings.'
       : step === 'update'
         ? 'Now with a newer version.'
-        : toGo(seconds);
+        : suspect
+          ? `Now without it. ${toGo(seconds)}`
+          : toGo(seconds);
   return {
     tone: 'accent',
     title: 'Looking for the mod',
-    lines: [`${count} ${now}`, 'The game opens for a few seconds on each try, without sound.'],
+    lines: [`${count} ${now}`, 'Axial starts a private copy of the game, without sound.'],
   };
 }
 
@@ -260,11 +278,27 @@ function fineWords({ place, mods, changes }: Fault, { cause }: State<'fine'>): F
   };
 }
 
+function dangerousWords({ mods, signs }: State<'dangerous'>): FaultWords {
+  const several = mods.length > 1;
+  const who = mods.length > 2 ? `${numberWord(mods.length)} mods` : named(mods);
+  const shown = signs.slice(0, 2).map((sign) => SIGNS[sign]);
+  return {
+    tone: 'err',
+    title: `${who} ${several ? 'look' : 'looks'} dangerous`,
+    lines: [
+      `${several ? 'One of them' : 'It'} ${shown.join(' and ')}. Hardly any mod needs that.`,
+      `Axial has not started ${several ? 'them' : 'it'}. If you don’t know who made ${several ? 'them' : 'it'}, disable ${several ? 'them' : 'it'}.`,
+    ],
+  };
+}
+
 /** What happened to a game that failed, and what can be said about it, in the player's words. */
 export function faultWords(fault: Fault, versionOf: (raw: string) => string): FaultWords {
   const { state, place, mods } = fault;
   const broken = (title: string, lines: string[]): FaultWords => ({ tone: 'err', title, lines });
   switch (state.kind) {
+    case 'dangerous':
+      return dangerousWords(state);
     case 'reading':
       return broken('The game crashed', ['Axial is reading what it left behind.']);
     case 'needs':
@@ -280,7 +314,10 @@ export function faultWords(fault: Fault, versionOf: (raw: string) => string): Fa
       ]);
     }
     case 'unclear':
-      return broken(`The game closed ${where(place)}`, unclearWords(fault));
+      return broken(
+        place.kind === 'start' ? 'The game didn’t reach the title screen' : `The game closed ${where(place)}`,
+        unclearWords(fault),
+      );
     case 'searching':
       return searchingWords(mods, state);
     case 'found':

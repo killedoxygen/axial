@@ -1,5 +1,5 @@
 import type { ComponentChildren, JSX } from 'preact';
-import { closeFault, isCrash, resetSettings, startSearch, stopSearch } from '../../../activity/state';
+import { allowMods, closeFault, isCrash, resetSettings, startSearch, stopSearch } from '../../../activity/state';
 import { navigate } from '../../../app/route';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { Fault } from '../../../generated/Fault';
@@ -223,6 +223,21 @@ function FaultActions({
   switch (state.kind) {
     case 'reading':
       return null;
+    case 'dangerous':
+      return (
+        <>
+          <Button
+            size="sm"
+            variant="soft"
+            icon="check"
+            title={`Start the game with ${state.mods.length > 1 ? 'them' : 'it'} anyway`}
+            onClick={() => void allowMods(inst.id)}
+          >
+            Allow
+          </Button>
+          <Disable inst={inst} mods={state.mods} />
+        </>
+      );
     case 'needs': {
       if (!state.needs.some(isMisfit)) return missing(state.needs);
       const [need] = state.needs;

@@ -15,7 +15,13 @@ use crate::{
 };
 use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    sync::Arc,
+    time::SystemTime,
+};
 
 pub(super) const REFUSED: i64 = i64::MAX;
 /// All tables and images together. The launches played last keep theirs.
@@ -37,6 +43,8 @@ pub(super) enum Image {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Classes {
+    /// The mods that were there.
+    pub(super) mods: BTreeMap<String, String>,
     pub(super) loader: Output,
     pub(super) table: Output,
     pub(super) settings: Settings,
@@ -47,6 +55,8 @@ pub(super) struct Classes {
 pub(super) struct Record {
     /// Another compiler never uses this record.
     pub(super) compiler: String,
+    /// The launch, whatever its mods are.
+    pub(super) launch: [u8; 32],
     pub(super) classes: Option<Classes>,
     pub(super) image: Image,
 }
@@ -72,16 +82,13 @@ impl Record {
         (dump.inputs == *inputs).then_some(output)
     }
 
-    pub(super) fn open(
-        &self,
-        op: &ManagedLibraryOperation,
-        game: &ScopedDirectory,
-    ) -> io::Result<Vec<ManagedLibraryFile>> {
-        if let Some(classes) = &self.classes
-            && !classes.settings.hold(game)
-        {
-            return Err(refused());
-        }
+    /// Whether the settings still are what its classes were made with.
+    pub(super) fn holds(&self, game: &ScopedDirectory) -> bool {
+        let classes = self.classes.as_ref();
+        classes.is_none_or(|classes| classes.settings.hold(game))
+    }
+
+    pub(super) fn open(&self, op: &ManagedLibraryOperation) -> io::Result<Vec<ManagedLibraryFile>> {
         self.outputs()
             .map(|(output, extension)| output.open(op, extension))
             .collect()
@@ -114,6 +121,7 @@ impl Store {
     }
 
     /// A finished record replaces what this instance had before its mods changed.
+    /// Of a launch that failed only the failure stays.
     pub(super) fn put(
         &self,
         inputs: &[u8; 32],
@@ -127,15 +135,28 @@ impl Store {
             (inputs.as_slice(), &self.instance, failures, json, now()),
         )?;
         if record.is_some() {
-            self.db
-                .execute(
-                    "DELETE FROM linked_launches
-                 WHERE instance=?1 AND inputs<>?2 AND record IS NOT NULL",
-                    (&self.instance, inputs.as_slice()),
-                )
-                .map_err(io::Error::other)?;
+            for sql in [
+                "UPDATE linked_launches SET record=NULL
+                 WHERE instance=?1 AND inputs<>?2 AND failures=?3",
+                "DELETE FROM linked_launches
+                 WHERE instance=?1 AND inputs<>?2 AND failures<>?3 AND record IS NOT NULL",
+            ] {
+                self.db
+                    .execute(sql, (&self.instance, inputs.as_slice(), REFUSED))
+                    .map_err(io::Error::other)?;
+            }
         }
         Ok(())
+    }
+
+    /// The launch never uses its record again. A search for the reason of its failure still can.
+    pub(super) fn refuse(&self, inputs: &[u8; 32]) -> io::Result<()> {
+        self.write(
+            "INSERT INTO linked_launches(inputs,instance,failures,record,used)
+             VALUES (?1,?2,?3,NULL,?4)
+             ON CONFLICT(inputs) DO UPDATE SET failures=excluded.failures",
+            (inputs.as_slice(), &self.instance, REFUSED, now()),
+        )
     }
 
     pub(super) fn touch(&self, inputs: &[u8; 32]) -> io::Result<()> {

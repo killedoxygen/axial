@@ -53,6 +53,8 @@ const PLAIN_ORIGINS: [&str; 2] = [
     "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED",
     "-Djava.system.class.loader=axial.Origins",
 ];
+/// Loaders remap the game and foreign mods into these folders on a first launch.
+pub(in crate::launch) const LOADER_CACHES: [&str; 3] = [".fabric", ".cache", "mods/.connector"];
 /// Room for one large pack and for everything else on the disk.
 const HEADROOM: u64 = 3 << 30;
 
@@ -215,7 +217,8 @@ impl Preparation {
             let (this, launch) = &*known;
             let store = this.store();
             let (failures, record) = store.get(&launch.inputs).unwrap_or_default();
-            let record = record.filter(|record| record.open(this.library(), &this.game).is_ok());
+            let record = record
+                .filter(|record| record.holds(&this.game) && record.open(this.library()).is_ok());
             if record.is_some() {
                 store.touch(&launch.inputs)?;
             }
@@ -298,6 +301,7 @@ impl Preparation {
                 };
                 Record {
                     compiler: compiler::digest().into(),
+                    launch: this.1.base,
                     classes,
                     image: Image::Pending,
                 }
@@ -506,7 +510,9 @@ impl Preparation {
             let (sha, file) = workspace.publish("table", "tab")?;
             fs::remove_file(folder.join("record"))?;
             source.0.keep_loader_cache(&workspace)?;
+            let mods = source.0.mods.as_ref();
             Ok(Classes {
+                mods: mods.map_or_else(Default::default, |mods| mods.files().clone()),
                 loader,
                 table: Output::of(sha, &file)?,
                 settings,
@@ -515,14 +521,14 @@ impl Preparation {
         .await
     }
 
-    /// Loaders remap the game and foreign mods into these folders on a first launch. That happened already.
+    /// The loader did this work already.
     fn keep_loader_cache(&self, workspace: &ManagedWorkspace) -> io::Result<()> {
         let game = self.game.read_projection()?;
         let game = game
             .strip_prefix(&self.command.library_dir)
             .map_err(|_| refused())?;
         let relative = |path: &Path| PortableRelativePath::from_path(path).map_err(|_| refused());
-        for cache in [".fabric", ".cache", "mods/.connector"] {
+        for cache in LOADER_CACHES {
             // An instance that has one keeps it.
             let _ = workspace.release(
                 &relative(&Path::new("game").join(cache))?,

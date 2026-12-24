@@ -22,10 +22,17 @@ use crate::{
 };
 use arguments::{SHARED_LIBRARIES, archives, arguments, layout, loader, replace};
 use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse};
-pub(super) use prepare::{Preparation, folder, has_other_java};
-use records::{REFUSED, Store};
+pub(super) use prepare::{LOADER_CACHES, Preparation, folder, has_other_java};
+use records::{REFUSED, Record, Store};
 use sha2::Digest;
-use std::{borrow::Cow, io, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) const MIGRATION: Migration = Migration {
     id: "linked_launches.v1",
@@ -56,6 +63,8 @@ struct Launch {
     shares_libraries: bool,
     layout: Vec<String>,
     arguments: [u8; 32],
+    /// Names it without its mods.
+    base: [u8; 32],
     inputs: [u8; 32],
 }
 
@@ -87,7 +96,7 @@ impl Launch {
             .is_some_and(|(kind, _)| *kind == SHARED_LIBRARIES);
         let loader = loader.map(|(_, path)| path);
         let arguments = arguments(&args, &main, &folders);
-        let mut inputs = compiler::key("linked launch", &command.installed, mods);
+        let mut inputs = compiler::key("linked launch", &command.installed, None);
         inputs.update(program.as_os_str().as_encoded_bytes());
         inputs.update([0]);
         inputs.update(arguments);
@@ -96,6 +105,8 @@ impl Launch {
             inputs.update(option);
             inputs.update([0]);
         }
+        let base = inputs.clone().finalize().into();
+        inputs.update(mods.map_or([0; 32], ModSet::digest));
         Ok(Some(Self {
             program,
             java,
@@ -106,6 +117,7 @@ impl Launch {
             shares_libraries,
             layout,
             arguments,
+            base,
             inputs: inputs.finalize().into(),
         }))
     }
@@ -143,44 +155,61 @@ pub(super) async fn lookup(
     let library = command.library_dir.clone();
     let game = game.clone();
     let mods = mods.cloned();
-    tokio::task::spawn_blocking(move || {
-        let record = store.get(&launch.inputs)?.1?;
-        let names = record.outputs().map(|(output, kind)| output.name(kind));
-        let published = op.use_published(names).ok()?;
-        let files = record.open(&op, &game).ok()?;
-        let image = record.image(&launch, &library);
-        let mut properties = Vec::new();
-        let mut loader = None;
-        if let Some(classes) = &record.classes {
-            let table = classes.table.path(&library, "tab").ok()?;
-            properties.push(format!("-Daxial.table={table}"));
-            loader = Some((launch.loader?, classes.loader.path(&library, "jar").ok()?));
-        }
-        if let Some(image) = image {
-            let image = image.path(&library, "jsa").ok()?;
-            properties.push(format!("-XX:SharedArchiveFile={image}"));
-            // Otherwise the VM moves the image to a random address, which copies
-            // nearly all of it into the memory of the game.
-            if launch.java <= LAST_KNOWN_JAVA {
-                properties.push("-XX:+UnlockDiagnosticVMOptions".into());
-                properties.push("-XX:ArchiveRelocationMode=0".into());
-            }
-        }
-        (!properties.is_empty()).then_some(Linked {
-            store,
-            inputs: launch.inputs,
-            main: launch.main,
-            folders: launch.folders,
-            arguments: launch.arguments,
-            loader,
-            properties,
+    let find = move || {
+        let (failures, record) = store.get(&launch.inputs)?;
+        let record = record.filter(|record| failures != REFUSED && record.holds(&game))?;
+        Linked::of(&record, store, launch, mods, &op, &library)
+    };
+    tokio::task::spawn_blocking(find).await.ok()?
+}
+
+/// The classes of another launch, for a private copy of a game that has nearly the same mods.
+pub(super) struct Lent {
+    pub(super) linked: Linked,
+    /// The mods that both have. Every other one of this game has to be named to the table.
+    pub(super) mods: BTreeSet<String>,
+    /// The other launch had mods that are not here.
+    pub(super) lacks_some: bool,
+}
+
+/// Finds the launch that has most of these mods.
+pub(super) async fn lend(
+    storage: &Arc<MetadataStore>,
+    instance: &InstanceId,
+    command: &ValidatedLaunchCommand,
+    mods: &ModSet,
+) -> Option<Lent> {
+    let launch = Launch::of(command, Some(mods)).ok()??;
+    let store = Store {
+        db: storage.clone(),
+        instance: instance.to_string(),
+    };
+    let op = command.library_operation.clone();
+    let library = command.library_dir.clone();
+    let mods = mods.files().clone();
+    let find = move || {
+        let shared = |record: Record| {
+            let then = &record.classes.as_ref()?.mods;
+            let shared = then
+                .iter()
+                .filter(|(file, now)| mods.get(*file) == Some(now));
+            let shared: BTreeSet<_> = shared.map(|(file, _)| file.clone()).collect();
+            let lacks = then.len() - shared.len();
+            let fits = record.launch == launch.base && lacks <= shared.len();
+            fits.then_some((shared, lacks, record))
+        };
+        let records = store.all().ok()?.into_iter();
+        let found = records.filter_map(|(_, record)| shared(record?));
+        let (mods, lacks, record) =
+            found.min_by_key(|(shared, lacks, _)| (Reverse(shared.len()), *lacks))?;
+        let linked = Linked::of(&record, store, launch, None, &op, &library)?;
+        Some(Lent {
+            linked,
             mods,
-            files,
-            _published: published,
+            lacks_some: lacks > 0,
         })
-    })
-    .await
-    .ok()?
+    };
+    tokio::task::spawn_blocking(find).await.ok()?
 }
 
 /// Every instance that has something here, including those that were deleted since.
@@ -224,6 +253,49 @@ pub(super) fn clean(
 }
 
 impl Linked {
+    fn of(
+        record: &Record,
+        store: Store,
+        launch: Launch,
+        mods: Option<ModSet>,
+        op: &ManagedLibraryOperation,
+        library: &Path,
+    ) -> Option<Self> {
+        let names = record.outputs().map(|(output, kind)| output.name(kind));
+        let published = op.use_published(names).ok()?;
+        let files = record.open(op).ok()?;
+        let image = record.image(&launch, library);
+        let mut properties = Vec::new();
+        let mut loader = None;
+        if let Some(classes) = &record.classes {
+            let table = classes.table.path(library, "tab").ok()?;
+            properties.push(format!("-Daxial.table={table}"));
+            loader = Some((launch.loader?, classes.loader.path(library, "jar").ok()?));
+        }
+        if let Some(image) = image {
+            let image = image.path(library, "jsa").ok()?;
+            properties.push(format!("-XX:SharedArchiveFile={image}"));
+            // Otherwise the VM moves the image to a random address, which copies
+            // nearly all of it into the memory of the game.
+            if launch.java <= LAST_KNOWN_JAVA {
+                properties.push("-XX:+UnlockDiagnosticVMOptions".into());
+                properties.push("-XX:ArchiveRelocationMode=0".into());
+            }
+        }
+        (!properties.is_empty()).then_some(Self {
+            store,
+            inputs: launch.inputs,
+            main: launch.main,
+            folders: launch.folders,
+            arguments: launch.arguments,
+            loader,
+            properties,
+            mods,
+            files,
+            _published: published,
+        })
+    }
+
     /// Called once in the admitted spawn section. Anything that changed leaves the command as it was.
     pub(super) fn apply<'a>(&self, stock: Cow<'a, [String]>) -> (bool, Cow<'a, [String]>) {
         if self.files.iter().any(|file| file.revalidate().is_err())
@@ -244,7 +316,7 @@ impl Linked {
 
     /// The game failed with it. It must not fail the same way twice.
     pub(super) fn refuse(&self) -> io::Result<()> {
-        self.store.put(&self.inputs, REFUSED, None)
+        self.store.refuse(&self.inputs)
     }
 }
 

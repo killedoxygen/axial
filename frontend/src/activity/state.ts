@@ -3,7 +3,7 @@ import { errMessage, showError } from '../app/toast';
 import type { Activity } from '../generated/Activity';
 import type { Fault } from '../generated/Fault';
 import { clearLaunchNotice } from '../launch/state';
-import { dismissFault, freshSettings, searchFault, stopFaultSearch, subscribeActivity } from './api';
+import { dismissFault, freshSettings, searchFault, stopFaultSearch, subscribeActivity, trustMods } from './api';
 
 export const activity = signal<Activity>({ preparing: null, faults: [] });
 
@@ -49,6 +49,7 @@ const command =
 export const startSearch = command(searchFault);
 export const stopSearch = command(stopFaultSearch);
 export const resetSettings = command(freshSettings);
+export const allowMods = command(trustMods);
 /** The player has read it, or acted on it. */
 export const closeFault = command(async (instanceId) => {
   clearLaunchNotice(instanceId);

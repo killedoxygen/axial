@@ -5,12 +5,17 @@ import type { FineCause } from "./FineCause";
 import type { FixStep } from "./FixStep";
 import type { MissingNeed } from "./MissingNeed";
 import type { SearchStep } from "./SearchStep";
+import type { Sign } from "./Sign";
 
-export type FaultState = { "kind": "reading" } | { "kind": "needs", needs: Array<MissingNeed>, } | { "kind": "named", is_certain: boolean, reason: FaultReason, mods: Array<FaultMod>, } | { "kind": "out_of_memory" } | { "kind": "old_java", mods: Array<FaultMod>, } | { "kind": "unclear" } | { "kind": "searching", 
+export type FaultState = { "kind": "dangerous", mods: Array<FaultMod>, signs: Array<Sign>, } | { "kind": "reading" } | { "kind": "needs", needs: Array<MissingNeed>, } | { "kind": "named", is_certain: boolean, reason: FaultReason, mods: Array<FaultMod>, } | { "kind": "out_of_memory" } | { "kind": "old_java", mods: Array<FaultMod>, } | { "kind": "unclear" } | { "kind": "searching", 
 /**
  * Files of the mods that can still be at fault.
  */
-left: Array<string>, seconds: number, 
+left: Array<string>, 
+/**
+ * What the failed game points at, tried out right now.
+ */
+suspect: FaultMod | null, seconds: number, 
 /**
  * It waits for a game or an installation.
  */
@@ -18,4 +23,8 @@ is_paused: boolean, step: SearchStep, } | { "kind": "found", groups: Array<Array
 /**
  * With these versions the whole pack started.
  */
-fix: Array<FixStep>, } | { "kind": "settings", culprit: FaultMod, } | { "kind": "fine", cause: FineCause, } | { "kind": "not_mods", helps_fresh_settings: boolean, } | { "kind": "stopped" };
+fix: Array<FixStep>, 
+/**
+ * Whether something else helps is still tried out.
+ */
+is_checking: boolean, } | { "kind": "settings", culprit: FaultMod, } | { "kind": "fine", cause: FineCause, } | { "kind": "not_mods", helps_fresh_settings: boolean, } | { "kind": "stopped" };

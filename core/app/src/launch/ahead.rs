@@ -2,24 +2,26 @@
 //! while no game runs and nothing installs, and Play never waits for it.
 
 use super::{
-    compiler,
+    QuickPlay, compiler,
     coordinator::{LaunchCoordinator, launch_options},
     delivery::Offer,
     linking,
-    model::{LaunchAuthContext, LaunchPlanRequest},
+    model::{LaunchAuthContext, LaunchPlanRequest, ValidatedLaunchCommand},
     mods::ModSet,
     newer::NewerJava,
     resources,
     tool::{Stop, blocking},
 };
 use crate::{
+    files::ScopedDirectory,
     install::{artifacts::InstalledVersionReceipt, vanilla::NativeUse},
     instances::model::{InstanceError, InstanceId},
-    tasks::CancellationToken,
+    tasks::{CancellationToken, ExclusionLease},
 };
 use axial_minecraft::VersionBundleReadGuard;
 use std::{
     collections::{BTreeSet, VecDeque},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -225,13 +227,13 @@ impl LaunchCoordinator {
             self.ahead.working.send_replace(Some(id.clone()));
             let prepared = self.rehearse(&id, &cancel, &stop).await;
             self.ahead.working.send_replace(None);
-            drop(turn);
             // An install may have waited for the library.
             self.installs.resume_queued();
             tracing::debug!(instance = %id, prepared = prepared.is_some(), "Launch preparation settled");
             if self.ahead.wanted().is_empty() && !stop() {
                 self.clean(stop.clone()).await;
             }
+            drop(turn);
             if prepared.is_none() && stop() && !cancel.is_cancelled() {
                 self.ahead.want(id, false);
             }
@@ -253,8 +255,8 @@ impl LaunchCoordinator {
         }
     }
 
-    /// Plans the launch as Play would, without an account and in a copy of the
-    /// game folder, then prepares whatever that launch still lacks.
+    /// Plans the launch as Play would, in a copy of the game folder, then
+    /// prepares whatever that launch still lacks.
     async fn rehearse(
         &self,
         id: &InstanceId,
@@ -262,14 +264,47 @@ impl LaunchCoordinator {
         stop: &Stop,
     ) -> Option<()> {
         let storage = self.intents.storage.clone()?;
-        let admitted = match self.instances.admit_read(id) {
-            Ok(admitted) => admitted,
-            Err(InstanceError::NotFound) => {
-                let id = id.clone();
-                return blocking(move || linking::forget(&storage, &id)).await.ok();
-            }
-            Err(_) => return None,
-        };
+        if matches!(self.instances.admit_read(id), Err(InstanceError::NotFound)) {
+            let id = id.clone();
+            return blocking(move || linking::forget(&storage, &id)).await.ok();
+        }
+        let Copy {
+            command,
+            mods,
+            game,
+            host,
+            _library,
+        } = Box::pin(self.plan_copy(id, Help::Make(stop), None, cancel)).await?;
+        let natives = command.prepared_natives.clone();
+        let prepared = linking::Preparation {
+            storage,
+            instance: id.clone(),
+            command,
+            mods,
+            game,
+            host: host?,
+            memory_mb: (resources::capture_host().capacity_mb.unwrap_or(4096) / 3)
+                .clamp(1536, 6144),
+            stop: stop.clone(),
+        }
+        .run()
+        .await;
+        if prepared.as_ref().is_err_and(linking::has_other_java) {
+            self.ahead.want(id.clone(), false);
+        }
+        super::prepare::settle_natives(natives).await;
+        prepared.ok()
+    }
+
+    /// Plans the launch as Play would, without an account, for a copy of the game folder.
+    pub(super) async fn plan_copy(
+        &self,
+        id: &InstanceId,
+        help: Help<'_>,
+        world: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Option<Copy> {
+        let admitted = self.instances.admit_read(id).ok()?;
         let instance = &admitted.record().instance;
         let game = admitted.game_directory();
         let pin = game.pin();
@@ -285,114 +320,139 @@ impl LaunchCoordinator {
             .ok()?;
         let global = self.settings.current().ok()?;
         let settings = instance.settings.effective(&global).ok()?;
-        let host = resources::capture_host();
-        let heap = resources::decide_heap(settings.heap, host.capacity_mb, 0);
+        let heap = resources::decide_heap(settings.heap, resources::capture_host().capacity_mb, 0);
         let (maximum, minimum, _) = settings.heap_bounds(heap.max_mb);
         let mut options = launch_options(&settings, maximum, minimum).ok()?;
-        if !super::coordinator::optimizes(&settings, &options) {
-            return Some(());
+        let is_helped = !matches!(help, Help::None);
+        if is_helped && !super::coordinator::optimizes(&settings, &options) {
+            return None;
         }
         let operation = pin.managed_library().ok()?;
         let library = pin.read_projection().ok()?;
-        let publication = operation.clone();
-        blocking(move || compiler::publish(&publication))
-            .await
-            .ok()?;
-        let mut installed = self
+        let installed = self
             .installs
             .ready_version(pin, &instance.version_id)
             .await
             .ok()?;
+        // Releases before 1.6 write their own files into the game folder first.
+        let (mut installed, old) = installed.prepare_game_libraries(None).await.ok()?;
+        if old.is_some() {
+            return None;
+        }
         let version_guard = VersionBundleReadGuard::acquire(&operation).ok()?;
         let required = installed.version().java_for(&instance.minecraft_version);
         // The first launch needs this runtime as well.
-        let own = Box::pin(
-            self.runtime_discovery(&settings, &required)
-                .prepare_for_launch(&required, "", cancel),
-        )
-        .await
-        .ok()?;
-        let own_java = own.probe.executable().to_owned();
-        let host_java = if required.major_version >= 17 {
-            own.managed.clone()?
-        } else if let Some(host) = self.runtimes.compiler_host(cancel).await {
-            host
-        } else {
-            let java = super::newer::version();
-            let provision = self.runtimes.prepare_for_launch(&java, "", cancel);
-            Box::pin(provision).await.ok()?.managed?
+        let path = if is_helped { "" } else { &settings.java_path };
+        let own = self.runtime_discovery(&settings, &required);
+        let own = Box::pin(own.prepare_for_launch(&required, path, cancel));
+        let own = own.await.ok()?;
+        let mods = self.admitted_mods(instance, game).await.ok()?;
+        let mut newer = None;
+        let mut host = None;
+        if is_helped {
+            newer = self
+                .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
+                .await;
         }
-        .component()
-        .java_executable_path();
-
-        let mods = ModSet::of(instance, game).await;
-        let mut newer = self
-            .newer_java(&options, instance, &installed, mods.as_ref(), cancel)
-            .await;
-        if let Some(java) = &mut newer
-            && let Err(error) = java.check(&host_java, &own_java, &library, stop).await
-        {
-            tracing::info!(kind = ?error.kind(), "The mods could not be checked for a newer Java");
-            if stop() {
-                return None;
+        if let Help::Make(stop) = help {
+            let publication = operation.clone();
+            blocking(move || compiler::publish(&publication))
+                .await
+                .ok()?;
+            let java = if required.major_version >= 17 {
+                own.managed.clone()?
+            } else if let Some(host) = self.runtimes.compiler_host(cancel).await {
+                host
+            } else {
+                let java = super::newer::version();
+                let provision = self.runtimes.prepare_for_launch(&java, "", cancel);
+                Box::pin(provision).await.ok()?.managed?
             }
+            .component()
+            .java_executable_path();
+            if let Some(newer) = &mut newer
+                && let Err(error) = newer
+                    .check(&java, own.probe.executable(), &library, stop)
+                    .await
+            {
+                tracing::info!(kind = ?error.kind(), "The mods could not be checked for a newer Java");
+                if stop() {
+                    return None;
+                }
+            }
+            host = Some(java);
         }
         let newer = newer.filter(NewerJava::runs);
         let runtime = newer.as_ref().map_or(own, |newer| newer.runtime.clone());
-        let managed = runtime.managed.clone()?;
+        if is_helped && runtime.managed.is_none() {
+            return None;
+        }
         options.launcher_args = super::jvm::proven_launcher_args(
             options.performance_mode,
             &options.jvm_preset,
             &runtime.probe,
-            true,
+            runtime.managed.is_some(),
             cancel.cancelled(),
         )
         .await
         .ok()?;
 
         let environment = super::plan::environment(options.resolution.is_some());
-        let lookup = async |mods: &Option<ModSet>, installed: &InstalledVersionReceipt| {
-            Offer::lookup(
-                &storage,
-                instance,
-                mods.clone(),
-                installed,
-                &library,
-                &environment,
-                &operation,
-            )
-            .await
-            .unwrap_or_default()
-        };
-        let mut offer = lookup(&mods, &installed).await;
-        if offer.refused {
-            return Some(());
-        }
-        let missing = offer.build.take();
-        if let Some(build) = missing.filter(|build| !self.ahead.failed().contains(&build.key())) {
-            let key = build.key();
-            let inventory = installed.retain_inventory().ok()?;
-            let made = build.run(inventory, &host_java, cancel, stop).await;
-            if stop() {
+        if is_helped {
+            let storage = self.intents.storage.clone()?;
+            let lookup = async |installed: &InstalledVersionReceipt| {
+                Offer::lookup(
+                    &storage,
+                    instance,
+                    mods.clone(),
+                    installed,
+                    &library,
+                    &environment,
+                    &operation,
+                )
+                .await
+                .unwrap_or_default()
+            };
+            let mut offer = lookup(&installed).await;
+            if offer.refused && host.is_some() {
                 return None;
             }
-            if let Err(error) = made {
-                tracing::info!(kind = ?error.kind(), "A launch keeps its original classes");
-                self.ahead.failed().insert(key);
+            let missing = offer.build.take();
+            if let Help::Make(stop) = help
+                && let Some(host) = &host
+                && let Some(build) =
+                    missing.filter(|build| !self.ahead.failed().contains(&build.key()))
+            {
+                let key = build.key();
+                let inventory = installed.retain_inventory().ok()?;
+                let made = build.run(inventory, host, cancel, stop).await;
+                if stop() {
+                    return None;
+                }
+                if let Err(error) = made {
+                    tracing::info!(kind = ?error.kind(), "A launch keeps its original classes");
+                    self.ahead.failed().insert(key);
+                }
+                offer = lookup(&installed).await;
             }
-            offer = lookup(&mods, &installed).await;
+            if mods.as_ref().is_some_and(|mods| !mods.valid()) {
+                // Someone changed them meanwhile.
+                self.ahead.want(id.clone(), false);
+                return None;
+            }
+            if let Some(delivery) = offer.ready.or(offer.spare) {
+                options.delivery = Some(delivery.clone());
+                let user = id.clone();
+                blocking(move || delivery.claim(&user)).await.ok()?;
+            }
         }
-        if mods.as_ref().is_some_and(|mods| !mods.valid()) {
-            // Someone changed them meanwhile.
-            self.ahead.want(id.clone(), false);
-            return None;
-        }
-        if let Some(delivery) = offer.ready {
-            options.delivery = Some(delivery.clone());
-            let user = id.clone();
-            blocking(move || delivery.claim(&user)).await.ok()?;
-        }
-
+        let quick_play = match world {
+            Some(name) => {
+                let world = QuickPlay::World { name: name.into() };
+                Some(world.prepare(game).ok()?)
+            }
+            None => None,
+        };
         let natives = installed
             .prepare_natives(
                 &operation,
@@ -410,14 +470,14 @@ impl LaunchCoordinator {
             .map(Arc::new);
         let command = super::plan::build_admitted(
             LaunchPlanRequest {
-                quick_play: None,
+                quick_play,
                 library_operation: operation,
                 game_dir: linking::folder(&library),
                 library_dir: library,
                 target_version_id: instance.minecraft_version.clone(),
                 auth: LaunchAuthContext::offline("Player"),
                 runtime: runtime.probe,
-                managed_launch: Some(managed),
+                managed_launch: runtime.managed,
                 newer,
                 installed,
                 version_guard,
@@ -429,29 +489,44 @@ impl LaunchCoordinator {
             cancel,
         )
         .await;
-        let result = match command {
-            Ok(command) => {
-                let prepared = linking::Preparation {
-                    storage,
-                    instance: id.clone(),
-                    command,
-                    mods,
-                    game: game.clone(),
-                    host: host_java,
-                    memory_mb: (host.capacity_mb.unwrap_or(4096) / 3).clamp(1536, 6144),
-                    stop: stop.clone(),
-                }
-                .run()
-                .await;
-                if prepared.as_ref().is_err_and(linking::has_other_java) {
-                    self.ahead.want(id.clone(), false);
-                }
-                prepared
-            }
-            Err(_) => Err(std::io::Error::other("the launch could not be planned")),
+        let Ok(command) = command else {
+            super::prepare::settle_natives(natives).await;
+            return None;
         };
-        super::prepare::settle_natives(natives).await;
-        result.ok()
+        Some(Copy {
+            command,
+            mods,
+            game: game.clone(),
+            host,
+            _library,
+        })
+    }
+}
+
+/// What a launch gets that Axial prepares ahead of Play.
+pub(super) enum Help<'a> {
+    None,
+    /// Only what is there already.
+    Ready,
+    /// Also what is missing, until this says no.
+    Make(&'a Stop),
+}
+
+/// A planned launch in a copy of the game folder. It has to be closed.
+pub(super) struct Copy {
+    pub(super) command: ValidatedLaunchCommand,
+    pub(super) mods: Option<ModSet>,
+    /// The folder that is copied.
+    pub(super) game: ScopedDirectory,
+    /// Runs the compiler, not the game. Only there while something is made.
+    host: Option<PathBuf>,
+    pub(super) _library: ExclusionLease,
+}
+
+impl Copy {
+    /// Gives back what the plan holds. No game may use it any more.
+    pub(super) async fn close(self) {
+        super::prepare::settle_natives(self.command.prepared_natives.clone()).await;
     }
 }
 

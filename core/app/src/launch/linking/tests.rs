@@ -29,6 +29,7 @@ fn output(name: &str, size: u64) -> Output {
 fn image(name: &str, size: u64) -> Record {
     Record {
         compiler: crate::launch::compiler::digest().into(),
+        launch: [0; 32],
         classes: None,
         image: Image::Ready {
             inputs: String::new(),
@@ -106,6 +107,22 @@ fn the_launches_played_last_keep_their_files() {
 }
 
 #[test]
+fn a_failed_launch_keeps_its_record_until_another_one_is_linked() {
+    let store = store();
+    store.put(&[1; 32], 0, Some(&image("first", 1))).unwrap();
+    store.refuse(&[1; 32]).unwrap();
+    let (failures, record) = store.get(&[1; 32]).unwrap();
+    assert!(failures == REFUSED && record.is_some());
+    store.put(&[2; 32], 0, Some(&image("second", 1))).unwrap();
+    let (failures, record) = store.get(&[1; 32]).unwrap();
+    assert!(failures == REFUSED && record.is_none());
+    store.put(&[3; 32], 0, Some(&image("third", 1))).unwrap();
+    assert!(store.get(&[2; 32]).is_none());
+    store.refuse(&[4; 32]).unwrap();
+    assert_eq!(store.get(&[4; 32]).unwrap().0, REFUSED);
+}
+
+#[test]
 fn a_deleted_instance_leaves_nothing_that_it_alone_used() {
     let temp = temporary();
     let op = ManagedLibraryTestAuthority::open(temp.path()).unwrap();
@@ -138,6 +155,7 @@ fn launch(folder: &Path, args: &[&str]) -> Launch {
         shares_libraries: false,
         layout: Vec::new(),
         arguments: [0; 32],
+        base: [0; 32],
         inputs: [0; 32],
     }
 }

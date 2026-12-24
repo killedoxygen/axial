@@ -69,6 +69,8 @@ pub(super) struct Offer {
     pub(super) build: Option<Box<Build>>,
     /// A game with these mods failed with its delivery, so nothing is prepared for it.
     pub(super) refused: bool,
+    /// What it failed with. A private copy of the game can still use it.
+    pub(super) spare: Option<Arc<Prepared>>,
     changed: bool,
 }
 
@@ -96,24 +98,28 @@ impl Offer {
     }
 
     fn of(build: Build) -> io::Result<Self> {
+        let answer = build.slot.get()?;
+        let has_answer = answer.is_some();
+        let ready = match answer {
+            Some(Answer::Receipt(receipt)) => build.reopen(receipt).ok().map(Arc::new),
+            _ => None,
+        };
         if build.failure.get()?.is_some() {
             return Ok(Self {
                 refused: true,
+                spare: ready,
                 ..Self::default()
             });
         }
-        let answer = build.slot.get()?;
-        if let Some(Answer::Receipt(receipt)) = answer
-            && let Ok(prepared) = build.reopen(receipt)
-        {
+        if ready.is_some() {
             return Ok(Self {
-                ready: Some(Arc::new(prepared)),
+                ready,
                 ..Self::default()
             });
         }
         Ok(Self {
             build: Some(Box::new(build)),
-            changed: answer.is_some(),
+            changed: has_answer,
             ..Self::default()
         })
     }

@@ -12,6 +12,8 @@ pub(super) struct Left {
     pub(super) log: String,
     /// The crash report of the game or of Java.
     pub(super) report: String,
+    /// The calls that ended the game, or that it stood still at.
+    pub(super) last: String,
 }
 
 /// How something names a mod, the clearest first.
@@ -280,6 +282,9 @@ pub(super) fn read(left: &Left, pack: &Pack) -> Reading {
     }
     if !reader.needs(&log, report, &both) && !reader.native(&both, report) {
         reader.error(&log, report);
+    }
+    if reader.out.points.is_empty() {
+        reader.last(&left.last);
     }
     reader.out
 }
@@ -561,6 +566,18 @@ impl Reader<'_> {
         self.out.headline = prefix(&head, MAX_LINE).to_owned();
     }
 
+    /// Nobody is named, so where the game was says the most.
+    fn last(&mut self, calls: &str) {
+        let traces = traces(calls);
+        for frame in traces.iter().flat_map(|trace| &trace.frames) {
+            self.add(self.owner(frame), How::Running, &frame.line);
+        }
+        if let Some(point) = self.out.points.first() {
+            self.out.headline = point.line.clone();
+            self.out.signature = point.line.clone();
+        }
+    }
+
     fn named(&mut self, part: &str, log: &str) {
         for m in PROVIDED
             .captures_iter(part)
@@ -658,6 +675,7 @@ mod tests {
         let left = Left {
             log: log.into(),
             report: report.into(),
+            ..Left::default()
         };
         let reading = read(&left, pack);
         let point = reading.named().first().map(|point| (point.who, point.how));
@@ -753,6 +771,24 @@ mod tests {
             read(&left, &pack).undeclared(&pack, &[0, 1]),
             [(Some(0), 1)]
         );
+    }
+
+    #[test]
+    fn the_last_calls_only_count_without_any_other_word() {
+        let pack = pack(&[
+            ("a", "a.mixins.json", "net.a"),
+            ("b", "b.mixins.json", "net.b"),
+        ]);
+        let mut left = Left {
+            last: "main\n\tat java.base/java.lang.System.exit(System.java:1)\n\
+                \tat knot//net.a.Main.init(Main.java:3)\n"
+                .into(),
+            ..Left::default()
+        };
+        assert_eq!(read(&left, &pack).named()[0].who, 0);
+        left.report =
+            "Description: Ticking\n\njava.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n".into();
+        assert_eq!(read(&left, &pack).named()[0].who, 1);
     }
 
     #[test]

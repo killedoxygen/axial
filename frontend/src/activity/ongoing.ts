@@ -48,6 +48,8 @@ function ofFault(fault: Fault, inst: EnrichedInstance): Pick<Ongoing, 'label' | 
       progress: state.step === 'mods' ? 1 - Math.log(Math.max(left, 1)) / Math.log(Math.max(mods, 2)) : 0.95,
     };
   }
+  if (state.kind === 'dangerous')
+    return { label: 'Dangerous mod', line: 'A mod looks dangerous', tone: 'err', mood: 'rest' };
   if (isCrash(fault)) return { label: `${inst.name} crashed`, line: 'Crashed', tone: 'err', mood: 'rest' };
   const found = state.kind === 'found' || state.kind === 'settings';
   return {
