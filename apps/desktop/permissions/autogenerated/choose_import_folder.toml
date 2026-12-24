@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-choose-import-folder"
+description = "Enables the choose_import_folder command without any pre-configured scope."
+commands.allow = ["choose_import_folder"]
+
+[[permission]]
+identifier = "deny-choose-import-folder"
+description = "Denies the choose_import_folder command without any pre-configured scope."
+commands.deny = ["choose_import_folder"]

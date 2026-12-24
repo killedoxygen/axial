@@ -6,6 +6,7 @@ mod bootstrap;
 mod lifecycle;
 mod native_content;
 mod native_files;
+mod native_import;
 mod native_skin;
 mod presence;
 #[cfg(debug_assertions)]
@@ -166,6 +167,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .manage(lifecycle.clone())
         .manage(skin_files)
         .manage(content_files)
+        .manage(services.import.clone())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -175,6 +177,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             native_skin::export_saved_skin_png,
             native_content::pick_content_files,
             native_content::take_content_file,
+            native_import::choose_import_folder,
             bootstrap::api_transport_bootstrap,
             window::desktop_chrome,
             window::window_minimize,

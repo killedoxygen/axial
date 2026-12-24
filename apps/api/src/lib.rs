@@ -177,6 +177,7 @@ pub struct DesktopServices {
     pub launch: Arc<LaunchCoordinator>,
     pub reports: LaunchReportStore,
     pub content_mutations: Arc<ContentMutations>,
+    pub import: ImportService,
     pub music: Arc<MusicService>,
 }
 
@@ -873,7 +874,7 @@ async fn start_profile_inner(
             sessions.clone(),
         ))
         .merge(routes::install::router(installs.clone(), setup.clone()))
-        .merge(routes::import::router(import))
+        .merge(routes::import::router(import.clone()))
         .merge(routes::versions::router(catalogs))
         .merge(routes::java::router(runtimes))
         .merge(routes::launch::router(
@@ -961,6 +962,7 @@ async fn start_profile_inner(
         launch,
         reports,
         content_mutations,
+        import,
         music,
     })
 }
