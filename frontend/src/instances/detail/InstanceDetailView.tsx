@@ -203,7 +203,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       <Status busy>{sessionLabel}</Status>
     )
   ) : crashed ? (
-    <Status tone="err">Crashed</Status>
+    <Status tone="err">{fault.state.kind === 'dangerous' ? 'Dangerous mod' : 'Crashed'}</Status>
   ) : null;
 
   const onInstall = (): void => {
