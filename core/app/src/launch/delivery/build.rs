@@ -9,7 +9,6 @@ use crate::{
     install::artifacts::InventoryEvidence,
     launch::{
         compiler::{self, java_path},
-        libraries::REVALIDATION,
         tool::{self, Stop, blocking},
     },
     tasks::CancellationToken,
@@ -19,7 +18,9 @@ use axial_minecraft::{
     managed_path::{ManagedLibraryFile, ManagedLibraryOperation},
     portable_path::PortableRelativePath,
 };
-use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
+use axial_resource::{
+    PhysicalIoClass, PhysicalWorkParallelism, PhysicalWorkRequest, process_physical_work,
+};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -84,50 +85,46 @@ impl Build {
     /// makes of it. Each range closes its own validation window.
     fn observe<T: Send>(
         &self,
+        workers: &PhysicalWorkParallelism,
         proof: impl Fn(usize, &Path, &ManagedLibraryFile) -> io::Result<T> + Sync,
     ) -> io::Result<(Revisions, Vec<T>)> {
         let files: Vec<_> = self.files().into_iter().collect();
-        #[cfg(test)]
-        let owner = axial_resource::PhysicalWorkOwner::isolated_for_test();
-        #[cfg(not(test))]
-        let owner = process_physical_work();
-        let observed = owner
-            .try_run_inline_parallel(REVALIDATION, |workers| {
-                workers
-                    .run_ranges(files.len(), files.len().div_ceil(12).min(6), |range| {
-                        self.op.observe_validated(|| {
-                            let mut batch = self.op.file_batch();
-                            // Count even shared ancestors. Larger sets use the ordinary cursor.
-                            let mut handles = 640 * range.len() / files.len();
-                            let mut observed = Vec::with_capacity(range.len());
-                            for index in range {
-                                let file = files[index];
-                                let path = file.strip_prefix(&self.root).map_err(|_| refused())?;
-                                let path =
-                                    PortableRelativePath::from_path(path).map_err(|_| refused())?;
-                                let (opened, revision) = batch.observe_input(path, &mut handles)?;
-                                observed.push((revision, proof(index, file, &opened)?));
-                            }
-                            Ok(observed)
-                        })?
-                    })
-                    .into_iter()
-                    .collect::<io::Result<Vec<_>>>()
+        let observed = workers
+            .run_ranges(files.len(), files.len().div_ceil(12).min(6), |range| {
+                self.op.observe_validated(|| {
+                    let mut batch = self.op.file_batch();
+                    // Count even shared ancestors. Larger sets use the ordinary cursor.
+                    let mut handles = 640 * range.len() / files.len();
+                    let mut observed = Vec::with_capacity(range.len());
+                    for index in range {
+                        let file = files[index];
+                        let path = file.strip_prefix(&self.root).map_err(|_| refused())?;
+                        let path = PortableRelativePath::from_path(path).map_err(|_| refused())?;
+                        let (opened, revision) = batch.observe_input(path, &mut handles)?;
+                        observed.push((revision, proof(index, file, &opened)?));
+                    }
+                    Ok(observed)
+                })?
             })
-            .map_err(|_| refused())??;
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?;
         let (revisions, proofs): (Vec<_>, Vec<_>) = observed.into_iter().flatten().unzip();
         Ok((revisions.into(), proofs))
     }
 
     /// The delivery of this receipt, while it and all its inputs are the files that they were.
-    pub(super) fn reopen(&self, receipt: [u8; 32]) -> io::Result<Prepared> {
+    pub(super) fn reopen(
+        &self,
+        receipt: [u8; 32],
+        workers: &PhysicalWorkParallelism,
+    ) -> io::Result<Prepared> {
         self.op.validate_read_projection(&self.root)?;
         let receipt = self.op.observe_validated(|| {
             let receipt = Receipt::read(&self.op, receipt)?.ok_or_else(refused)?;
             receipt.artifact.open(&self.op, "jar")?;
             Ok::<_, io::Error>(receipt)
         })??;
-        let (inputs, _) = self.observe(|index, _, file| {
+        let (inputs, _) = self.observe(workers, |index, _, file| {
             let known = receipt.inputs.get(index) == Some(&compiler::revision(file)?);
             known.then_some(()).ok_or_else(refused)
         })?;
@@ -149,10 +146,10 @@ impl Build {
         })
     }
 
-    pub(super) fn inspect(&self) -> io::Result<Inputs> {
+    pub(super) fn inspect(&self, workers: &PhysicalWorkParallelism) -> io::Result<Inputs> {
         self.op.validate_read_projection(&self.root)?;
         let room = AtomicU64::new(MAX_INPUT_BYTES);
-        let (files, proofs) = self.observe(|_, path, file| {
+        let (files, proofs) = self.observe(workers, |_, path, file| {
             let size = file.size();
             room.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |room| {
                 room.checked_sub(size)
@@ -219,7 +216,7 @@ impl Build {
             .arg(java_path(&request)?);
         let (build, inputs, workspace) = admission
             .run_parallel(move |_, workers| {
-                let inputs = self.inspect()?;
+                let inputs = self.inspect(&workers)?;
                 // After the inspection, so that it proves the files that it saw.
                 inventory.revalidate(&workers).map_err(|_| refused())?;
                 let workspace = self.op.workspace()?;

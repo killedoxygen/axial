@@ -1,4 +1,5 @@
 use super::*;
+use crate::install::artifacts::tests::admitted;
 use crate::launch::compiler::{digest, java_path, printed};
 use axial_minecraft::{launch::DownloadEntry, managed_path::ManagedLibraryTestAuthority};
 use sha1::Sha1;
@@ -73,12 +74,12 @@ impl Fixture {
     }
 
     fn make(&self) {
-        let inputs = self.build.inspect().unwrap();
+        let inputs = admitted(|workers| self.build.inspect(workers)).unwrap();
         self.build.keep(inputs, &frame()).unwrap();
     }
 
     fn offer(&self) -> Offer {
-        Offer::of(self.build.clone()).unwrap()
+        admitted(|workers| Offer::of(self.build.clone(), workers)).unwrap()
     }
 
     fn ready(&self) -> Arc<Prepared> {
@@ -205,15 +206,20 @@ fn a_game_that_failed_gets_no_other_delivery() {
     // Other mods may still start with it.
     let mut other = fixture.build.clone();
     other.failure = Slot::new(fixture.build.slot.storage(), [4; 32]);
-    assert!(Offer::of(other).unwrap().ready.is_some());
+    assert!(
+        admitted(|workers| Offer::of(other, workers))
+            .unwrap()
+            .ready
+            .is_some()
+    );
 }
 
 #[test]
 fn only_the_published_client_is_compiled() {
     let mut fixture = Fixture::new();
-    fixture.build.inspect().unwrap();
+    admitted(|workers| fixture.build.inspect(workers)).unwrap();
     fixture.build.published.sha1 = "0".repeat(40);
-    assert!(fixture.build.inspect().is_err());
+    assert!(admitted(|workers| fixture.build.inspect(workers)).is_err());
 }
 
 #[test]
@@ -224,10 +230,10 @@ fn only_a_whole_archive_of_unchanged_inputs_is_kept() {
     let mut other = whole.clone();
     *other.last_mut().unwrap() ^= 1;
     for broken in [&[][..], &whole[..20], &whole[..whole.len() - 1], &other] {
-        let inputs = fixture.build.inspect().unwrap();
+        let inputs = admitted(|workers| fixture.build.inspect(workers)).unwrap();
         assert!(fixture.build.keep(inputs, broken).is_err());
     }
-    let inputs = fixture.build.inspect().unwrap();
+    let inputs = admitted(|workers| fixture.build.inspect(workers)).unwrap();
     let library = &fixture.build.libraries[0];
     fs::rename(library, library.with_file_name("old.jar")).unwrap();
     fs::write(library, "library.jar").unwrap();
@@ -277,8 +283,13 @@ fn a_delivery_leaves_with_the_last_instance_that_used_it() {
     let selection = fixture.admit(&ready).unwrap();
     let mut other = fixture.build.clone();
     other.slot = Slot::new(storage, [3; 32]);
-    other.keep(other.inspect().unwrap(), &frame()).unwrap();
-    let offer = Offer::of(other).unwrap();
+    other
+        .keep(
+            admitted(|workers| other.inspect(workers)).unwrap(),
+            &frame(),
+        )
+        .unwrap();
+    let offer = admitted(|workers| Offer::of(other, workers)).unwrap();
     offer.ready.unwrap().claim(&users[1]).unwrap();
     sweep();
     assert_eq!(fixture.compiled(), all);
