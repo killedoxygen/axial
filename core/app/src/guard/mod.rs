@@ -3,12 +3,19 @@
 //! file that looks dangerous and that nobody has published.
 
 mod look;
+mod origin;
 
 pub use look::Sign;
 use look::{Signs, look};
+pub(crate) use origin::site_of;
 
 use crate::{
-    content::{catalog::ContentService, install::recorded, model::ProviderId},
+    content::{
+        catalog::ContentService,
+        install::recorded,
+        model::ProviderId,
+        provenance::{ContentManifest, ManifestEntry},
+    },
     instances::model::InstanceId,
     launch::{
         mods::ModSet,
@@ -120,10 +127,27 @@ impl Guard {
         let known = known.unwrap_or_default();
         let folder = mods.directory()?;
         let new = mods.files().iter();
-        let new = new.filter(|(_, revision)| !known.contains_key(*revision));
-        let seen = several(new.collect(), |(file, revision)| {
+        let new: Vec<_> = new
+            .filter(|(_, revision)| !known.contains_key(*revision))
+            .collect();
+        let record = match new.is_empty() {
+            true => ContentManifest::default(),
+            false => recorded(mods.game()).unwrap_or_default(),
+        };
+        let seen = several(new, |(file, revision)| {
             let bytes = std::fs::read(folder.join(file)).ok()?;
-            Some((revision.clone(), look(&bytes)))
+            let mut signs = look(&bytes);
+            // Whatever spreads from mod to mod makes them larger.
+            let mut entries = record.entries().iter();
+            let entry = entries.find(|entry| {
+                let name = entry.managed_filename();
+                name.is_some_and(|name| name.as_str() == file)
+            });
+            let size = entry.and_then(ManifestEntry::size);
+            if size.is_some_and(|size| size != bytes.len() as u64) {
+                signs.insert(Sign::Changed, file.clone());
+            }
+            Some((revision.clone(), signs))
         });
         let seen: Vec<_> = seen.into_iter().flatten().collect();
         let mut signs: HashMap<_, Signs> = known
@@ -152,7 +176,7 @@ impl Guard {
         }
     }
 
-    /// Those of the files that somebody has published on Modrinth, which looks at them as well.
+    /// Those of the files that come from Modrinth or CurseForge, which look at them as well.
     async fn published(&self, mods: &ModSet, files: Vec<String>) -> Vec<String> {
         let set = mods.clone();
         let read = blocking(move || {
@@ -180,6 +204,10 @@ impl Guard {
         {
             files.extend(known.keys().filter_map(|hash| hashes.remove(hash)));
         }
+        let folder = mods.directory().unwrap_or_default();
+        files.extend(hashes.into_values().filter(|file| {
+            site_of(&folder.join(file)).is_some_and(|site| site.ends_with(".forgecdn.net"))
+        }));
         self.trust(mods, &files);
         files
     }
@@ -198,7 +226,7 @@ mod tests {
     use crate::{
         content::{
             model::{CanonicalId, ContentKind},
-            provenance::{ContentManifest, MANIFEST_FILE, ManagedContentFileName, ManifestEntry},
+            provenance::{MANIFEST_FILE, ManagedContentFileName},
         },
         faults::pack::tests::jar,
         files::ScopedDirectory,
@@ -269,5 +297,12 @@ mod tests {
         assert!(!second.admits(&id, &mods()).await);
         fs::write(home.join(MANIFEST_FILE), manifest.encode_managed().unwrap()).unwrap();
         assert!(second.admits(&id, &mods()).await);
+        // Something has added to it since.
+        let file = jar(&[("a/B.class", b"harmless"), ("a/C.class", b"more")]);
+        fs::write(&on, file).unwrap();
+        let mut threats = second.threats();
+        assert!(!second.admits(&id, &mods()).await);
+        let signs = &threats.try_recv().unwrap().files["bad.jar"];
+        assert_eq!(signs.keys().collect::<Vec<_>>(), [&Sign::Changed]);
     }
 }

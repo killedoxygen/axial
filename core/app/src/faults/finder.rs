@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     content::{catalog::ContentService, install::ContentMutations},
-    guard::{Guard, Threat},
+    guard::{Guard, Threat, site_of},
     instances::{
         directory::{InstanceDirectories, ReadInstance},
         model::InstanceId,
@@ -379,7 +379,7 @@ impl Finder {
         let loader = &admitted.record().instance.loader_key;
         let pack = read_pack(admitted.game_directory(), loader).ok()?;
         let files = threat.files.keys();
-        let mods = files.map(|file| FaultMod {
+        let mods = files.clone().map(|file| FaultMod {
             file: file.clone(),
             name: pack
                 .by_file(file)
@@ -388,8 +388,11 @@ impl Finder {
             needed_by: pack.by_file(file).map_or(0, |i| pack.needed_by(i)),
         });
         let signs = threat.files.values().flatten();
+        let folder = threat.mods.directory().ok()?;
+        let mut sites: BTreeSet<_> = files.map(|file| site_of(&folder.join(file))).collect();
         let state = FaultState::Dangerous {
             mods: mods.collect(),
+            site: sites.pop_first().filter(|_| sites.is_empty()).flatten(),
             signs: signs
                 .clone()
                 .map(|(sign, _)| *sign)

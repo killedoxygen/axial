@@ -48,6 +48,8 @@ pub enum FaultState {
     Dangerous {
         mods: Vec<FaultMod>,
         signs: Vec<Sign>,
+        /// The site that they were downloaded from, if it is one and the browser noted it.
+        site: Option<String>,
     },
     /// The files that the game left are read.
     Reading,

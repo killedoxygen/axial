@@ -14,11 +14,15 @@ use ts_rs::TS;
 const MAX_ENTRY: u64 = 64 << 20;
 const MAX_DEPTH: u8 = 3;
 const MAX_SHOWN: usize = 200;
+/// What Java hands to a method that picks the target of a call.
+const LINKER: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;";
 
 /// Something that no player wants from a mod.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Sign {
+    /// It is another file than the one that Axial has downloaded.
+    Changed,
     /// It knows where other programs keep their logins.
     Logins,
     /// It takes the player's session where it also talks to the internet.
@@ -33,6 +37,8 @@ pub enum Sign {
     Watches,
     /// It hides what it talks to.
     Hides,
+    /// Its code is made so that nobody can read it.
+    Scrambled,
 }
 
 /// Each sign with the text or the class that shows it.
@@ -73,9 +79,31 @@ words!(
     r"\.define(?:Hidden|Anonymous)?Class$|^java/net/URLClassLoader\.(?:<init>|newInstance)$"
 );
 words!(
+    ADDRESSES,
+    r"^java/net/(?:URL\.<init>|URI\.(?:<init>|create)|Socket\.<init>)|^okhttp3/Request|^org/apache/http/client/methods/"
+);
+words!(
+    STARTS,
+    r"^java/lang/(?:ProcessBuilder\.<init>|Runtime\.exec)$"
+);
+words!(
+    PROGRAMS,
+    r"(?i)\.(?:exe|bat|cmd|msi|ps1|scr|vbs)$|^(?:powershell|javaw)\b"
+);
+words!(
+    // Names that nobody would choose.
+    SCRAMBLED,
+    r"(?:^|\.)(?:[Il1]{6,}|[O0]{6,})(?:\.|$)|[^\w$.+-]"
+);
+words!(
+    // Compilers that let their own code pick the target of a call.
+    LINKERS,
+    r"^(?:java|scala|org/(?:codehaus|apache)/groovy)/|^architectury_inject"
+);
+words!(
     // What the game calls the login of its player, under every kind of names.
     SESSION,
-    r"^net/minecraft/.*(?:User|Session)\.(?:getAccessToken|getSessionId|getSessionID|getToken)$|(?:^|\.)(?:method_167[45]|field_1983|m_9254[47]_|f_92537_|func_(?:111286_b|148254_d)|field_148258_c)$|^--accessToken$|^sun\.java\.command$"
+    r"^net/minecraft/.*(?:User|Session)\.(?:getAccessToken|getSessionId|getSessionID|getToken)$|(?:^|\.)(?:method_167[45]|field_1983|m_9254[47]_|f_92537_|func_(?:111286_b|148254_d)|field_148258_c)$|^sun\.java\.command$"
 );
 
 /// What one class says about itself.
@@ -86,6 +114,8 @@ struct Class {
     texts: Vec<String>,
     /// The methods and fields that it uses, as `package/Class.name`.
     uses: Vec<String>,
+    /// The classes that decide only while it runs what it calls.
+    linkers: Vec<String>,
 }
 
 struct Bytes<'a>(&'a [u8]);
@@ -122,7 +152,10 @@ impl Class {
                 7 | 8 | 16 | 19 | 20 => links[i] = (tag, data.number()?, 0),
                 9..=12 | 17 | 18 => links[i] = (tag, data.number()?, data.number()?),
                 3 | 4 => drop(data.take(4)?),
-                15 => drop(data.take(3)?),
+                15 => {
+                    data.take(1)?;
+                    links[i] = (tag, data.number()?, 0);
+                }
                 5 | 6 => {
                     data.take(8)?;
                     i += 1;
@@ -148,6 +181,14 @@ impl Class {
                     found
                         .uses
                         .extend(both.map(|(class, member)| format!("{class}.{member}")));
+                }
+                15 => {
+                    let method = link(*a);
+                    let shape = method.and_then(|(_, _, both)| text(link(both)?.2));
+                    let class = method.and_then(|(_, class, _)| text(link(class)?.1));
+                    if shape.is_some_and(|shape| shape.starts_with(LINKER)) {
+                        found.linkers.extend(class.map(str::to_owned));
+                    }
                 }
                 _ => (),
             }
@@ -207,7 +248,7 @@ pub(super) fn look(archive: &[u8]) -> Signs {
     let mut look = Look::default();
     look.archive(archive, 0);
     for package in look.packages.values() {
-        let Some(talks) = &package.talks else {
+        let Some(talks) = package.talks.as_ref().filter(|_| package.addresses) else {
             continue;
         };
         for (sign, is_there) in [
@@ -234,7 +275,10 @@ pub(super) fn look(archive: &[u8]) -> Signs {
 struct Package {
     /// The class that uses the internet.
     talks: Option<String>,
+    /// It chooses itself whom it talks to.
+    addresses: bool,
     session: bool,
+    /// It runs code that no class of the archive contains.
     defines: bool,
 }
 
@@ -284,6 +328,11 @@ impl Look {
         for text in &class.texts {
             self.text(text);
         }
+        let odd = class.linkers.iter().find(|name| !LINKERS.is_match(name));
+        let odd = odd.or(Some(&class.name).filter(|name| SCRAMBLED.is_match(name)));
+        if let Some(odd) = odd {
+            self.add(Sign::Scrambled, odd);
+        }
         let package = class
             .name
             .rsplit_once('.')
@@ -292,6 +341,10 @@ impl Look {
         package.session |=
             class.is_using(&SESSION) || class.texts.iter().any(|text| SESSION.is_match(text));
         package.defines |= class.is_using(&DEFINES);
+        // One that starts a program does so for a file that it has just fetched.
+        package.defines |=
+            class.is_using(&STARTS) && class.texts.iter().any(|text| PROGRAMS.is_match(text));
+        package.addresses |= class.is_using(&ADDRESSES);
         if package.talks.is_none() && class.is_using(&TALKS) {
             package.talks = Some(class.name);
         }
@@ -346,7 +399,8 @@ pub(super) mod tests {
             let class = put(7, &[&class]);
             let method = text(&mut put, method);
             let method = put(12, &[&method, &method]);
-            put(10, &[&class, &method]);
+            let method = put(10, &[&class, &method]);
+            put(15, &[&[6], &method]);
         }
         let count = (count + 1).to_be_bytes();
         let start: &[&[u8]] = &[&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61], &count, &pool];
@@ -368,9 +422,10 @@ pub(super) mod tests {
 
     #[test]
     fn it_sees_what_thieves_do() {
-        const FROM_NET: &str = "java/net/URL.openStream";
-        let loads = ["java/net/URLClassLoader.<init>", FROM_NET];
-        let session = ["net/minecraft/class_320.method_1674", FROM_NET];
+        let (address, talks) = ("java/net/URL.<init>", "java/net/URL.openStream");
+        let loads = ["java/net/URLClassLoader.<init>", address, talks];
+        let starts = ["java/lang/Runtime.exec", address, talks];
+        let session = ["net/minecraft/class_320.method_1674", address, talks];
         let hook = "https://discord.com/api/webhooks/123456789012345678/abc";
         let logins = [
             r"\Chrome\User Data\Default\Login Data",
@@ -378,8 +433,12 @@ pub(super) mod tests {
         ];
         let encoded = STANDARD.encode("https://example.org/next");
         let backwards: String = "https://example.org/next".chars().rev().collect();
+        let mut odd = class(&[], &[], &[]);
+        let name = odd.windows(6).position(|name| name == b"a/Fake").unwrap();
+        odd[name..name + 6].copy_from_slice("a/F\u{200b}".as_bytes());
         for (sign, class) in [
             (Sign::Loads, class(&[], &loads, &[])),
+            (Sign::Loads, class(&["update.exe"], &starts, &[])),
             (Sign::Session, class(&[], &session, &[])),
             (Sign::Reports, class(&[hook], &[], &[])),
             (Sign::Logins, class(&logins, &[], &[])),
@@ -397,6 +456,11 @@ pub(super) mod tests {
                 Sign::Hides,
                 class(&[], &[], &spells("java.net.URLClassLoader")),
             ),
+            (
+                Sign::Scrambled,
+                class(&[], &[&format!("a/Key.{LINKER}")], &[]),
+            ),
+            (Sign::Scrambled, odd),
         ] {
             let mod_file = jar(&[("a/Fake.class", &class)]);
             assert_eq!(signs(&mod_file), [sign]);
@@ -413,6 +477,16 @@ pub(super) mod tests {
             class(&[&skin, "Local State", "https://example.org"], &[], &[]),
             class(&[], &["java/net/URL.openStream", "a/B.getSessionId"], &[]),
             class(&[], &["net/minecraft/class_320.method_1674"], &[]),
+            class(&[], &[&format!("scala/runtime/X.{LINKER}")], &[]),
+            // Many class loaders open the files that they already know this way.
+            class(
+                &[],
+                &[
+                    "java/net/URL.openStream",
+                    "java/lang/ClassLoader.defineClass",
+                ],
+                &[],
+            ),
             class(
                 &[],
                 &["java/lang/invoke/MethodHandles$Lookup.defineClass"],

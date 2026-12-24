@@ -30,6 +30,7 @@ const LOADERS = new Set(['fabricloader', 'quilt_loader', 'neoforge', 'forge']);
 const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const LINES = 4;
 const SIGNS: Record<Sign, string> = {
+  changed: 'was changed after Axial downloaded it',
   logins: 'knows where your logins are kept',
   session: 'can give your Minecraft login away',
   reports: 'reports to a private address',
@@ -37,6 +38,7 @@ const SIGNS: Record<Sign, string> = {
   stays: 'changes what your computer starts or blocks',
   watches: 'checks whether someone examines it',
   hides: 'hides what it connects to',
+  scrambled: 'is written so that nobody can read it',
 };
 const EITHER = 'Each of them works without the other, so disabling one is enough.';
 
@@ -278,16 +280,18 @@ function fineWords({ place, mods, changes }: Fault, { cause }: State<'fine'>): F
   };
 }
 
-function dangerousWords({ mods, signs }: State<'dangerous'>): FaultWords {
+function dangerousWords({ mods, signs, site }: State<'dangerous'>): FaultWords {
   const several = mods.length > 1;
   const who = mods.length > 2 ? `${numberWord(mods.length)} mods` : named(mods);
+  const them = several ? 'them' : 'it';
   const shown = signs.slice(0, 2).map((sign) => SIGNS[sign]);
+  const from = site ? ` ${several ? 'They come' : 'It comes'} from ${site}.` : '';
   return {
     tone: 'err',
     title: `${who} ${several ? 'look' : 'looks'} dangerous`,
     lines: [
-      `${several ? 'One of them' : 'It'} ${shown.join(' and ')}. Hardly any mod needs that.`,
-      `Axial has not started ${several ? 'them' : 'it'}. If you don’t know who made ${several ? 'them' : 'it'}, disable ${several ? 'them' : 'it'}.`,
+      `${several ? 'One of them' : 'It'} ${shown.join(' and ')}. That is rare for a mod.`,
+      `Axial has not started ${them}.${from} If you don’t know who made ${them}, disable ${them}.`,
     ],
   };
 }

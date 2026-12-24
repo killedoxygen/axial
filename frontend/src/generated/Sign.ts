@@ -3,4 +3,4 @@
 /**
  * Something that no player wants from a mod.
  */
-export type Sign = "logins" | "session" | "reports" | "loads" | "stays" | "watches" | "hides";
+export type Sign = "changed" | "logins" | "session" | "reports" | "loads" | "stays" | "watches" | "hides" | "scrambled";
