@@ -9,7 +9,6 @@ pub(crate) struct PreflightProjection {
     pub(super) finalize_scan: bool,
     pub(super) context: Result<(CapturedSelection, u64), LaunchError>,
     pub(super) host: Arc<crate::launch::resources::HostResources>,
-    pub(super) diagnostics: bool,
     pub(crate) inspection: Inspection,
     pub(super) installs: InstallQueue,
     pub(super) runtimes: RuntimeProjection,
@@ -84,8 +83,6 @@ pub struct LaunchPreflight {
     #[serde(skip)]
     pub(crate) quick_play: bool,
     pub error: Option<LaunchErrorResponse>,
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub diagnostics: Option<PreflightDiagnostics>,
 }
 
 impl LaunchPreflight {
@@ -95,187 +92,6 @@ impl LaunchPreflight {
             launchable: false,
             quick_play: false,
             error: Some(error.into()),
-            diagnostics: None,
-        }
-    }
-}
-
-/// Safe facts from a completed diagnostic observation, not launch authority.
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightDiagnostics {
-    pub status: PreflightStatus,
-    pub memory: PreflightMemory,
-    pub overrides: PreflightOverrides,
-    pub readiness: PreflightReadiness,
-    pub resource_budget: PreflightResourceBudget,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreflightStatus {
-    Ready,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightMemory {
-    pub max_memory_mb: i32,
-    pub min_memory_mb: i32,
-    pub source: crate::launch::resources::HeapSource,
-    pub min_clamped: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightOverrides {
-    pub java: PreflightOverride,
-    pub preset: PreflightOverride,
-    pub raw_jvm_args: PreflightOverride,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightOverride {
-    pub present: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<OverrideOrigin>,
-}
-
-impl From<Option<OverrideOrigin>> for PreflightOverride {
-    fn from(origin: Option<OverrideOrigin>) -> Self {
-        Self {
-            present: origin.is_some(),
-            origin,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightReadiness {
-    pub launchable: bool,
-    pub reasons: Vec<PreflightReadinessReason>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightReadinessReason {
-    pub id: PreflightReadinessReasonId,
-    pub severity: PreflightReadinessSeverity,
-    pub message: &'static str,
-}
-
-impl PreflightReadinessReason {
-    fn blocking(id: PreflightReadinessReasonId, message: &'static str) -> Self {
-        Self {
-            id,
-            severity: PreflightReadinessSeverity::Blocking,
-            message,
-        }
-    }
-
-    fn damage(error: InstallError) -> Result<Self, LaunchError> {
-        let (id, message) = match error {
-            InstallError::ClientJarMissing => (
-                PreflightReadinessReasonId::ClientJarMissing,
-                "Client game files are missing. Install this version before launching.",
-            ),
-            InstallError::ClientJarCorrupt => (
-                PreflightReadinessReasonId::ClientJarCorrupt,
-                "Client game files are corrupt. Repair this version before launching.",
-            ),
-            InstallError::VersionJsonMissing => (
-                PreflightReadinessReasonId::VersionJsonMissing,
-                "Installed version metadata is missing. Install this version before launching.",
-            ),
-            InstallError::LibrariesMissing => (
-                PreflightReadinessReasonId::LibrariesMissing,
-                "Required libraries are missing. Install this version before launching.",
-            ),
-            InstallError::LibrariesCorrupt => (
-                PreflightReadinessReasonId::LibrariesCorrupt,
-                "Required libraries are corrupt. Repair this version before launching.",
-            ),
-            InstallError::AssetIndexMissing => (
-                PreflightReadinessReasonId::AssetIndexMissing,
-                "Asset index is missing. Install this version before launching.",
-            ),
-            InstallError::AssetIndexCorrupt => (
-                PreflightReadinessReasonId::AssetIndexCorrupt,
-                "Asset index is corrupt. Repair this version before launching.",
-            ),
-            _ => return Err(install_read_error(error)),
-        };
-        Ok(Self::blocking(id, message))
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreflightReadinessReasonId {
-    ClientJarMissing,
-    ClientJarCorrupt,
-    VersionJsonMissing,
-    LibrariesMissing,
-    LibrariesCorrupt,
-    AssetIndexMissing,
-    AssetIndexCorrupt,
-    JavaOverrideMissing,
-    ManagedRuntimeMissing,
-    IncompleteInstall,
-    InstalledVersionsDegraded,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreflightReadinessSeverity {
-    Blocking,
-    Recoverable,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PreflightResourceBudget {
-    pub active_session_count: usize,
-    pub active_install_count: usize,
-    pub active_memory_allocation_mb: u64,
-    pub requested_memory_mb: Option<i32>,
-    pub estimated_remaining_memory_mb: Option<i64>,
-    pub memory_pressure: bool,
-    pub cpu_pressure: bool,
-    pub install_pressure: bool,
-    pub disk_pressure: bool,
-}
-
-impl PreflightDiagnostics {
-    pub(super) fn from_capture(
-        settings: &EffectiveLaunchSettings,
-        heap: crate::launch::resources::HeapDecision,
-        budget: crate::launch::reports::LaunchProofResourceBudget,
-        readiness: PreflightReadiness,
-    ) -> Self {
-        Self {
-            status: PreflightStatus::Ready,
-            memory: {
-                let (max_memory_mb, min_memory_mb, min_clamped) = settings.heap_bounds(heap.max_mb);
-                PreflightMemory {
-                    max_memory_mb,
-                    min_memory_mb,
-                    source: heap.source,
-                    min_clamped,
-                }
-            },
-            overrides: PreflightOverrides {
-                java: settings.java_override_origin.into(),
-                preset: settings.preset_override_origin.into(),
-                raw_jvm_args: settings.raw_jvm_args_origin.into(),
-            },
-            readiness,
-            resource_budget: PreflightResourceBudget {
-                active_session_count: budget.active_session_count,
-                active_install_count: budget.active_install_count,
-                active_memory_allocation_mb: budget.active_memory_allocation_mb,
-                requested_memory_mb: budget.requested_memory_mb,
-                estimated_remaining_memory_mb: budget.estimated_remaining_memory_mb,
-                memory_pressure: budget.memory_pressure,
-                cpu_pressure: budget.cpu_pressure,
-                install_pressure: budget.install_pressure,
-                disk_pressure: budget.disk_pressure,
-            },
         }
     }
 }
@@ -425,7 +241,6 @@ impl LaunchCoordinator {
     /// launch or native extraction. It does not reserve the instance while probing.
     pub async fn preflight(&self, id: InstanceId) -> LaunchPreflight {
         let mut projection = self.preflight_projection(None, InventoryBudget::projection());
-        projection.diagnostics = true;
         projection.finalize_scan = true;
         self.preflight_with_projection(id, &mut projection).await
     }
@@ -453,7 +268,6 @@ impl LaunchCoordinator {
                 ))
             })(),
             host: Arc::new(crate::launch::resources::capture_host()),
-            diagnostics: false,
             inspection: Inspection::Reverified,
             installs: self.installs.clone(),
             runtimes: RuntimeProjection::new(budget.clone()),
@@ -723,7 +537,6 @@ impl LaunchCoordinator {
         let owned_scan = scan_slot.clone();
         let coordinator = self.clone();
         let host = projection.host.clone();
-        let diagnostics = projection.diagnostics;
         let inspection = projection.inspection;
         let finalize_scan = projection.finalize_scan;
         let budget = projection.budget.clone();
@@ -736,19 +549,7 @@ impl LaunchCoordinator {
                 let mut observed_damage = None;
                 let mut runtime_absence = None;
                 let mut runtime_replaced = false;
-                let mut refused_reasons = None;
                 let mut captured_context = None;
-                let mut disk_mb = None;
-                let sample_disk = async {
-                    if !diagnostics {
-                        return None;
-                    }
-                    let game = admitted.game_directory();
-                    crate::launch::resources::sample_disk([
-                        game.pin().read_projection().ok()?,
-                        game.read_projection().ok()?,
-                    ]).await
-                };
                 let mut result = async {
                     // Installation can be repaired without selecting an account.
                     // Only the guarded install proof establishes that need;
@@ -759,7 +560,6 @@ impl LaunchCoordinator {
                     // file evidence is revalidated once, with every retained
                     // inventory, before the projection publishes.
                     let proof = if let Some(proof) = previous {
-                        disk_mb = sample_disk.await;
                         if let Err(error) = proof.inventory.bundle.revalidate() {
                             *owned_proof.lock().unwrap() = None;
                             return Err(bundle_read_error(error));
@@ -769,39 +569,40 @@ impl LaunchCoordinator {
                         let operation = pin
                             .managed_library()
                             .map_err(|_| LaunchError::LibraryUnavailable)?;
-                        bundle_guard = Some(match axial_minecraft::VersionBundleReadGuard::acquire(&operation) {
-                            Ok(guard) => guard,
-                            Err(error) => {
-                                if diagnostics {
-                                    disk_mb = sample_disk.await;
-                                    let (id, message) = if error.kind() == std::io::ErrorKind::WouldBlock {
-                                        (PreflightReadinessReasonId::IncompleteInstall,
-                                            "Installation is changing. Wait for it to finish before launching.")
-                                    } else {
-                                        (PreflightReadinessReasonId::InstalledVersionsDegraded,
-                                            "Installed versions could not be inspected safely.")
-                                    };
-                                    refused_reasons = Some(vec![PreflightReadinessReason::blocking(id, message)]);
+                        bundle_guard = Some(
+                            match axial_minecraft::VersionBundleReadGuard::acquire(&operation) {
+                                Ok(guard) => guard,
+                                Err(error) => {
+                                    return Ok(LaunchPreflight::refused(
+                                        admitted.record().instance.id.clone(),
+                                        bundle_read_error(error),
+                                    ));
                                 }
-                                return Ok(LaunchPreflight::refused(
-                                    admitted.record().instance.id.clone(),
-                                    bundle_read_error(error),
-                                ));
-                            }
-                        });
+                            },
+                        );
                         if owned_scan.lock().unwrap().is_none() {
                             #[cfg(test)]
-                            coordinator.installed_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let scan = crate::catalog::installed_snapshot(&pin).await
-                                .map(Arc::new).map_err(|_| LaunchError::LibraryUnavailable);
+                            coordinator
+                                .installed_scans
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let scan = crate::catalog::installed_snapshot(&pin)
+                                .await
+                                .map(Arc::new)
+                                .map_err(|_| LaunchError::LibraryUnavailable);
                             *owned_scan.lock().unwrap() = Some(scan);
                         }
-                        let scan = owned_scan.lock().unwrap().clone()
+                        let scan = owned_scan
+                            .lock()
+                            .unwrap()
+                            .clone()
                             .ok_or(LaunchError::PreparationFailed)??;
                         // Summary inputs, including this scan, are revalidated
                         // by the projection before it publishes any rows.
                         if inspection != Inspection::Summary {
-                            budget.lock().unwrap().reserve_checks(scan.entry_count())
+                            budget
+                                .lock()
+                                .unwrap()
+                                .reserve_checks(scan.entry_count())
                                 .map_err(install_read_error)?;
                             coordinator.revalidate_scan(scan.clone()).await?;
                         }
@@ -809,25 +610,32 @@ impl LaunchCoordinator {
                         coordinator
                             .fresh_install_checks
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let collect_damage = diagnostics || scan.is_degraded() || inspection == Inspection::Summary;
-                        let (installed, disk) = tokio::join!(
-                            coordinator.installs.inspect_version(
-                                &pin, &admitted.record().instance.version_id,
-                                inspection, collect_damage, Some(budget.clone()),
-                            ),
-                            sample_disk,
-                        );
-                        disk_mb = disk;
+                        let collect_damage = finalize_scan
+                            || scan.is_degraded()
+                            || inspection == Inspection::Summary;
+                        let installed = coordinator
+                            .installs
+                            .inspect_version(
+                                &pin,
+                                &admitted.record().instance.version_id,
+                                inspection,
+                                collect_damage,
+                                Some(budget.clone()),
+                            )
+                            .await;
                         let (version, evidence) = match installed {
                             Ok(VersionInspection::Ready(installed)) => {
                                 let (mut installed, _) = installed
                                     .prepare_game_libraries(Some(budget.clone()))
-                                    .await.map_err(game_libraries_error)?;
-                                let evidence = installed.retain_inventory().map_err(install_read_error)?;
+                                    .await
+                                    .map_err(game_libraries_error)?;
+                                let evidence =
+                                    installed.retain_inventory().map_err(install_read_error)?;
                                 (installed.into_version(), evidence)
                             }
                             Ok(VersionInspection::Summary(mut summary)) => {
-                                let evidence = InventoryEvidence::retain(&mut summary.evidence).map_err(install_read_error)?;
+                                let evidence = InventoryEvidence::retain(&mut summary.evidence)
+                                    .map_err(install_read_error)?;
                                 (Arc::new(summary.version), evidence)
                             }
                             Ok(VersionInspection::Damaged(damage)) => {
@@ -845,10 +653,7 @@ impl LaunchCoordinator {
                             bundle: bundle_guard.take().unwrap(),
                             evidence,
                         });
-                        let proof = Arc::new(PreflightArtifacts {
-                            inventory,
-                            version,
-                        });
+                        let proof = Arc::new(PreflightArtifacts { inventory, version });
                         *owned_proof.lock().unwrap() = Some(proof.clone());
                         proof
                     };
@@ -865,7 +670,8 @@ impl LaunchCoordinator {
                             }
                             let verified = credentials.lock().unwrap().iter().any(|checked| {
                                 checked.account_id() == account.account_id()
-                                    && checked.credential_revision() == account.credential_revision()
+                                    && checked.credential_revision()
+                                        == account.credential_revision()
                             });
                             if !verified {
                                 coordinator
@@ -880,7 +686,12 @@ impl LaunchCoordinator {
                         let required = version.java_for(&target.minecraft_version);
                         let runtime = match coordinator
                             .runtime_discovery(&settings, &required)
-                            .observe_for_preflight(&runtimes, &required, &settings.java_path, &cancel)
+                            .observe_for_preflight(
+                                &runtimes,
+                                &required,
+                                &settings.java_path,
+                                &cancel,
+                            )
                             .await
                         {
                             Ok(RuntimeObservation::Ready(runtime)) => Some(runtime),
@@ -892,40 +703,16 @@ impl LaunchCoordinator {
                                 runtime_replaced = true;
                                 None
                             }
-                            Err(error @ (JavaDiscoveryError::Missing | JavaDiscoveryError::NotExecutable))
-                                if diagnostics && settings.java_override_origin.is_some() =>
-                            {
-                                proof.inventory.bundle.revalidate().map_err(bundle_read_error)?;
-                                let mut refused = LaunchPreflight::refused(
-                                    target.id.clone(),
-                                    LaunchError::RuntimeFailure(error),
-                                );
-                                refused.diagnostics = coordinator
-                                    .preflight_diagnostics(
-                                        &admitted,
-                                        &settings,
-                                        &host,
-                                        disk_mb,
-                                        PreflightReadiness {
-                                            launchable: false,
-                                            reasons: vec![PreflightReadinessReason::blocking(
-                                                PreflightReadinessReasonId::JavaOverrideMissing,
-                                                "Selected Java override is unavailable. Choose another Java runtime.",
-                                            )],
-                                        },
-                                    )
-                                    .ok();
-                                return Ok(refused);
-                            }
                             Err(error) => return Err(runtime_error(error)),
                         };
                         let heap = crate::launch::resources::decide_heap(
                             settings.heap,
                             host.capacity_mb,
-                            axial_resource::process_physical_work().activity().reserved_mib,
+                            axial_resource::process_physical_work()
+                                .activity()
+                                .reserved_mib,
                         );
-                        let (max_memory_mb, min_memory_mb, _) = settings.heap_bounds(heap.max_mb);
-                        let options = launch_options(&settings, max_memory_mb, min_memory_mb)?;
+                        let options = launch_options(&settings, heap)?;
                         // A runtime still to be provisioned proves its flags at launch.
                         let validated = match (
                             crate::launch::plan::validate_options(
@@ -957,34 +744,11 @@ impl LaunchCoordinator {
                             );
                             LaunchError::PlanRejected
                         })?;
-                        let diagnostics = if diagnostics {
-                            Some(coordinator.preflight_diagnostics(
-                                &admitted,
-                                &settings,
-                                &host,
-                                disk_mb,
-                                PreflightReadiness {
-                                    launchable: true,
-                                    reasons: if runtime_absence.is_some() || runtime_replaced {
-                                        vec![PreflightReadinessReason {
-                                            id: PreflightReadinessReasonId::ManagedRuntimeMissing,
-                                            severity: PreflightReadinessSeverity::Recoverable,
-                                            message: "Managed Java runtime is missing and will be prepared before launch.",
-                                        }]
-                                    } else {
-                                        Vec::new()
-                                    },
-                                },
-                            )?)
-                        } else {
-                            None
-                        };
                         Ok::<_, LaunchError>(LaunchPreflight {
                             instance_id: target.id.clone(),
                             launchable: true,
                             quick_play: crate::launch::quick_play::supported(version),
                             error: None,
-                            diagnostics,
                         })
                     }
                     .await;
@@ -1006,15 +770,17 @@ impl LaunchCoordinator {
                             .reserve_checks(damage.entry_count())
                             .map_err(install_read_error);
                         let checked = match reserved {
-                            Ok(()) => try_readiness_proof(
-                                coordinator.installs.physical_work().clone(),
-                                "readiness_damage",
-                                move |workers| {
-                                    damage.revalidate(workers).map_err(install_read_error)?;
-                                    Ok(damage)
-                                },
-                            )
-                            .await,
+                            Ok(()) => {
+                                try_readiness_proof(
+                                    coordinator.installs.physical_work().clone(),
+                                    "readiness_damage",
+                                    move |workers| {
+                                        damage.revalidate(workers).map_err(install_read_error)?;
+                                        Ok(damage)
+                                    },
+                                )
+                                .await
+                            }
                             Err(error) => Err(error),
                         };
                         match checked {
@@ -1030,7 +796,10 @@ impl LaunchCoordinator {
                 let scan = owned_scan.lock().unwrap().clone();
                 if finalize_scan && let Some(scan) = scan {
                     let scan = scan?;
-                    let reserved = budget.lock().unwrap().reserve_checks(scan.entry_count())
+                    let reserved = budget
+                        .lock()
+                        .unwrap()
+                        .reserve_checks(scan.entry_count())
                         .map_err(install_read_error);
                     match reserved {
                         Ok(()) => coordinator.revalidate_scan(scan).await?,
@@ -1042,7 +811,9 @@ impl LaunchCoordinator {
                 }
                 let final_proof = owned_proof.lock().unwrap().clone();
                 if finalize_scan && let Some(proof) = &final_proof {
-                    let reserved = budget.lock().unwrap()
+                    let reserved = budget
+                        .lock()
+                        .unwrap()
                         .reserve_checks(proof.inventory.evidence.entry_count())
                         .map_err(install_read_error);
                     let checked = match reserved {
@@ -1053,7 +824,10 @@ impl LaunchCoordinator {
                                 "readiness_inventory",
                                 move |workers| {
                                     proof.bundle.revalidate().map_err(bundle_read_error)?;
-                                    proof.evidence.revalidate(workers).map_err(install_read_error)
+                                    proof
+                                        .evidence
+                                        .revalidate(workers)
+                                        .map_err(install_read_error)
                                 },
                             )
                             .await
@@ -1066,17 +840,25 @@ impl LaunchCoordinator {
                     }
                 }
                 if let Some((selection, revision)) = captured_context {
-                    selection.validate(&coordinator.accounts)
+                    selection
+                        .validate(&coordinator.accounts)
                         .map_err(|_| LaunchError::AccountChanged)?;
-                    coordinator.settings.validate_revision(revision)
+                    coordinator
+                        .settings
+                        .validate_revision(revision)
                         .map_err(|_| LaunchError::SettingsChanged)?;
                 }
                 let observation = coordinator.validate_preflight_target(&admitted)?;
                 if let Some(absence) = runtime_absence {
-                    absence.revalidate()
+                    absence
+                        .revalidate()
                         .map_err(|_| LaunchError::RuntimeFailure(JavaDiscoveryError::Replaced))?;
                     let proof = final_proof.as_ref().ok_or(LaunchError::PreparationFailed)?;
-                    proof.inventory.bundle.revalidate().map_err(bundle_read_error)?;
+                    proof
+                        .inventory
+                        .bundle
+                        .revalidate()
+                        .map_err(bundle_read_error)?;
                 }
                 if let Some(damage) = observed_damage {
                     bundle_guard
@@ -1084,57 +866,30 @@ impl LaunchCoordinator {
                         .unwrap()
                         .revalidate()
                         .map_err(bundle_read_error)?;
-                    refused_reasons = Some(
-                        damage
-                            .reasons()
-                            .iter()
-                            .map(|&error| PreflightReadinessReason::damage(error))
-                            .collect::<Result<_, _>>()?,
-                    );
                     let evidence = damage.retain_inventory().map_err(install_read_error)?;
-                    inventories.lock().unwrap().push(Arc::new(PreflightInventory {
-                        pin: admitted.game_directory().pin().clone(),
-                        _lease: damage_lease,
-                        bundle: bundle_guard.take().unwrap(),
-                        evidence,
-                    }));
-                }
-                if diagnostics && let Some(reasons) = refused_reasons {
-                    let target = &admitted.record().instance;
-                    if let Ok(ref mut refused) = result
-                        && let Ok((selection, settings, _)) = coordinator.capture(target, None)
-                        && let Ok(facts) = coordinator.preflight_diagnostics(
-                            &admitted,
-                            &settings,
-                            &host,
-                            disk_mb,
-                            PreflightReadiness { launchable: false, reasons },
-                        )
-                    {
-                        selection.validate(&coordinator.accounts)
-                            .map_err(|_| LaunchError::AccountChanged)?;
-                        coordinator.settings.validate_revision(settings.global_config_revision)
-                            .map_err(|_| LaunchError::SettingsChanged)?;
-                        refused.diagnostics = Some(facts);
-                    }
+                    inventories
+                        .lock()
+                        .unwrap()
+                        .push(Arc::new(PreflightInventory {
+                            pin: admitted.game_directory().pin().clone(),
+                            _lease: damage_lease,
+                            bundle: bundle_guard.take().unwrap(),
+                            evidence,
+                        }));
                 }
                 let target_version = &admitted.record().instance.version_id;
-                if owned_scan.lock().unwrap().as_ref().is_some_and(|scan|
-                    scan.as_ref().is_ok_and(|scan| !scan.admits_target(target_version)))
-                    && let Ok(ref mut preflight) = result
-                    && (preflight.launchable || preflight.diagnostics.is_some()
-                        || preflight.error.as_ref().is_some_and(|error|
-                            error.code == LaunchError::InstallUnavailable))
+                if owned_scan.lock().unwrap().as_ref().is_some_and(|scan| {
+                    scan.as_ref()
+                        .is_ok_and(|scan| !scan.admits_target(target_version))
+                }) && let Ok(ref mut preflight) = result
+                    && (preflight.launchable
+                        || preflight
+                            .error
+                            .as_ref()
+                            .is_some_and(|error| error.code == LaunchError::InstallUnavailable))
                 {
                     preflight.launchable = false;
                     preflight.error = Some(LaunchError::InstalledVersionsDegraded.into());
-                    if let Some(facts) = &mut preflight.diagnostics {
-                        facts.readiness.launchable = false;
-                        facts.readiness.reasons.push(PreflightReadinessReason::blocking(
-                            PreflightReadinessReasonId::InstalledVersionsDegraded,
-                            "Could not verify installed versions. Check the library folder and try again.",
-                        ));
-                    }
                 }
                 drop(bundle_guard);
                 if !observation.current() {
@@ -1143,7 +898,11 @@ impl LaunchCoordinator {
                 result
             })
             .map_err(|cause| {
-                tracing::debug!(stage = "readiness_task", ?cause, "Launch readiness admission refused.");
+                tracing::debug!(
+                    stage = "readiness_task",
+                    ?cause,
+                    "Launch readiness admission refused."
+                );
                 LaunchError::AtCapacity
             })?;
         let result = task.join().await;
@@ -1160,38 +919,5 @@ impl LaunchCoordinator {
             }
         }
         result.map_err(|_| LaunchError::PreparationFailed)?
-    }
-
-    pub(super) fn preflight_diagnostics(
-        &self,
-        admitted: &ReadInstance,
-        settings: &EffectiveLaunchSettings,
-        host: &crate::launch::resources::HostResources,
-        disk_mb: Option<u64>,
-        readiness: PreflightReadiness,
-    ) -> Result<PreflightDiagnostics, LaunchError> {
-        let game = admitted.game_directory();
-        game.pin()
-            .read_projection()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        game.read_projection()
-            .map_err(|_| LaunchError::InstanceChanged)?;
-        let heap = crate::launch::resources::decide_heap(
-            settings.heap,
-            host.capacity_mb,
-            axial_resource::process_physical_work()
-                .activity()
-                .reserved_mib,
-        );
-        let budget = crate::launch::resources::capture_with_disk(
-            host,
-            self.sessions.resource_use(),
-            self.installs.active_count(),
-            heap.max_mb,
-            disk_mb,
-        );
-        Ok(PreflightDiagnostics::from_capture(
-            settings, heap, budget, readiness,
-        ))
     }
 }

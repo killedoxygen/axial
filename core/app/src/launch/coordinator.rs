@@ -64,7 +64,7 @@ use crate::{
         discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
         model::JavaDiscoveryError,
     },
-    settings::{EffectiveLaunchSettings, OverrideOrigin, SettingsStore},
+    settings::{EffectiveLaunchSettings, SettingsStore},
     tasks::{CancellationToken, ExclusionLease, TaskOwner},
 };
 
@@ -448,9 +448,9 @@ impl LaunchCoordinator {
         // The heap is decided against every other running game's reservation
         // and reserved for this session's life in the same step.
         let work = axial_resource::process_physical_work();
-        let (activity, heap) = super::resources::reserve_heap(&work, effective.heap, &host)?;
-        let (max_memory_mb, min_memory_mb, _) = effective.heap_bounds(heap.max_mb);
-        let mut options = launch_options(&effective, max_memory_mb, min_memory_mb)?;
+        let (activity, max_memory_mb) =
+            super::resources::reserve_heap(&work, effective.heap, &host)?;
+        let mut options = launch_options(&effective, max_memory_mb)?;
         let library_operation = admitted
             .generation()
             .managed_library()
@@ -753,7 +753,6 @@ fn capture_after_profile(
 pub(super) fn launch_options(
     effective: &EffectiveLaunchSettings,
     max_memory_mb: i32,
-    min_memory_mb: i32,
 ) -> Result<LaunchOptions, LaunchError> {
     let resolution = match (effective.window_width, effective.window_height) {
         (0, 0) => None,
@@ -761,7 +760,7 @@ pub(super) fn launch_options(
         _ => return Err(LaunchError::PlanRejected),
     };
     Ok(LaunchOptions {
-        min_memory_mb: Some(min_memory_mb),
+        min_memory_mb: Some(effective.min_memory_mb.min(max_memory_mb)),
         max_memory_mb: Some(max_memory_mb),
         resolution,
         extra_jvm_args: super::plan::split_extra_args(&effective.extra_jvm_args)

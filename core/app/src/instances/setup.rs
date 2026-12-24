@@ -1086,8 +1086,7 @@ impl SetupService {
                 .validate_projection_target(&projection, &instance));
             let preflight = match &current {
                 Ok(()) => preflight,
-                Err(error) if preflight.launchable || preflight.diagnostics.is_some()
-                    || preflight.error.as_ref().is_some_and(|error|
+                Err(error) if preflight.launchable || preflight.error.as_ref().is_some_and(|error|
                         error.code == crate::launch::coordinator::LaunchError::InstallUnavailable) =>
                     crate::launch::coordinator::LaunchPreflight::refused(
                     instance.id.clone(), error.clone(),

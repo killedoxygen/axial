@@ -439,7 +439,7 @@ fn flags_reset_to_default_and_release_never_exposes_developer_capabilities() {
 }
 
 #[test]
-fn instance_settings_inherit_and_reset_with_retained_memory_clamping() {
+fn instance_settings_inherit_and_reset() {
     let global = ConfigView {
         revision: 7,
         java_path_override: "/custom/java".into(),
@@ -452,14 +452,6 @@ fn instance_settings_inherit_and_reset_with_retained_memory_clamping() {
     let inherited = instance.effective(&global).unwrap();
     assert_eq!(inherited.heap, HeapChoice::Automatic);
     assert_eq!(inherited.min_memory_mb, 512);
-    assert_eq!(inherited.heap_bounds(3072), (3072, 512, false));
-    let small = InstanceSettings {
-        min_memory_mb: 2048,
-        ..InstanceSettings::default()
-    }
-    .effective(&global)
-    .unwrap();
-    assert_eq!(small.heap_bounds(1024), (1024, 1024, true));
     let explicit_global = ConfigView {
         max_memory_mb: 6144,
         ..global.clone()
@@ -478,7 +470,7 @@ fn instance_settings_inherit_and_reset_with_retained_memory_clamping() {
     instance.window_width = 1920;
     let overridden = instance.effective(&global).unwrap();
     assert_eq!(overridden.heap, HeapChoice::Explicit(1024));
-    assert_eq!(overridden.heap_bounds(1024), (1024, 1024, true));
+    assert_eq!(overridden.min_memory_mb, 2048);
     assert_eq!(overridden.java_path, "/instance/java");
     assert_eq!(overridden.performance_mode, ConfigPerformanceMode::Vanilla);
     assert_eq!(

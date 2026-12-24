@@ -5512,21 +5512,7 @@ printf 'java.version = %s.0.3\nos.arch = {}\njava.vendor = Eclipse Adoptium\n' "
                 );
                 assert!(row.needs_install.is_empty());
             }
-            assert_eq!(degraded["status"], "ready", "{degraded}");
             assert_eq!(degraded["launchable"], !publication_starts, "{degraded}");
-            if publication_starts {
-                assert_eq!(
-                    degraded["readiness"],
-                    serde_json::json!({
-                        "launchable":false,"reasons":[{
-                            "id":"incomplete_install","severity":"blocking",
-                            "message":"Installation is changing. Wait for it to finish before launching."
-                        }]
-                    })
-                );
-            } else {
-                assert_eq!(degraded["readiness"]["launchable"], true, "{degraded}");
-            }
             assert_eq!(rows.len(), input.len());
             for (row, instance) in rows.iter().zip(&input) {
                 assert_eq!(row.instance.id, instance.id);

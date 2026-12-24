@@ -1044,10 +1044,6 @@ impl ObservedDamage {
         InventoryEvidence::retain(&mut Arc::new(self.evidence))
     }
 
-    pub(crate) fn reasons(&self) -> &[super::queue::InstallError] {
-        &self.reasons
-    }
-
     pub(crate) fn entry_count(&self) -> u64 {
         self.evidence.entry_count()
     }
@@ -2730,7 +2726,7 @@ pub(crate) mod tests {
         else {
             panic!("expected {reason:?}");
         };
-        assert_eq!(damage.reasons(), &[reason]);
+        assert_eq!(damage.reasons, [reason]);
         admitted(|workers| damage.revalidate(workers)).unwrap();
         damage
     }

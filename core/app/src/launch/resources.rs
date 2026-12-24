@@ -8,22 +8,6 @@ const MIB: u64 = 1024 * 1024;
 
 pub(super) use crate::system::{HostResources, capture_host};
 
-/// How a launch's maximum heap was decided.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HeapSource {
-    Explicit,
-    Automatic,
-    /// Host memory could not be sampled; the conventional default was used.
-    AutomaticHostUnknown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct HeapDecision {
-    pub max_mb: i32,
-    pub source: HeapSource,
-}
-
 /// The heap an Automatic choice aims for when the host has room.
 const AUTOMATIC_HEAP_TARGET_MB: u64 = 4096;
 /// Automatic when host memory could not be sampled.
@@ -44,7 +28,7 @@ pub(super) fn has_startup_headroom(host: &HostResources, reserved_mb: u64) -> bo
             .is_some_and(|limit| limit.saturating_sub(reserved_mb) >= MEMORY_HEADROOM_MB)
 }
 
-/// Decides the maximum heap. Automatic sizes from the effective memory limit
+/// Decides the maximum heap in MiB. Automatic sizes from the effective memory limit
 /// less headroom and the heaps other running games reserved, never more than
 /// half the host or the target. It does not read available memory, which
 /// already excludes those games' resident pages, so nothing is counted twice.
@@ -52,27 +36,18 @@ pub(super) fn decide_heap(
     choice: crate::settings::HeapChoice,
     capacity_mb: Option<u64>,
     reserved_by_others_mb: u64,
-) -> HeapDecision {
+) -> i32 {
     let floor = crate::settings::HEAP_MIN_MB as u64;
     match (choice, capacity_mb) {
-        (crate::settings::HeapChoice::Explicit(max_mb), _) => HeapDecision {
-            max_mb,
-            source: HeapSource::Explicit,
-        },
-        (crate::settings::HeapChoice::Automatic, None) => HeapDecision {
-            max_mb: AUTOMATIC_HEAP_UNKNOWN_HOST_MB,
-            source: HeapSource::AutomaticHostUnknown,
-        },
+        (crate::settings::HeapChoice::Explicit(max_mb), _) => max_mb,
+        (crate::settings::HeapChoice::Automatic, None) => AUTOMATIC_HEAP_UNKNOWN_HOST_MB,
         (crate::settings::HeapChoice::Automatic, Some(total)) => {
             let room = total
                 .saturating_sub(AUTOMATIC_HEADROOM_MB)
                 .saturating_sub(reserved_by_others_mb);
             let heap = AUTOMATIC_HEAP_TARGET_MB.min(total / 2).min(room);
             let heap = (heap / HEAP_GRANULE_MB * HEAP_GRANULE_MB).max(floor);
-            HeapDecision {
-                max_mb: i32::try_from(heap).unwrap_or(crate::settings::HEAP_MIN_MB),
-                source: HeapSource::Automatic,
-            }
+            i32::try_from(heap).unwrap_or(crate::settings::HEAP_MIN_MB)
         }
     }
 }
@@ -85,13 +60,13 @@ pub(super) fn reserve_heap(
     work: &axial_resource::PhysicalWorkOwner,
     choice: crate::settings::HeapChoice,
     host: &HostResources,
-) -> Result<(axial_resource::ActivityLease, HeapDecision), super::coordinator::LaunchError> {
+) -> Result<(axial_resource::ActivityLease, i32), super::coordinator::LaunchError> {
     let mut decision = None;
     let lease = work.begin_activity(
         |ledger| {
             let decided = decide_heap(choice, host.capacity_mb, ledger.reserved_mib);
             decision = Some(decided);
-            Ok(decided.max_mb.max(0) as u64)
+            Ok(decided.max(0) as u64)
         },
         super::coordinator::LaunchError::AtCapacity,
     )?;
@@ -642,8 +617,8 @@ mod tests {
         let host = HostResources::sample(8192, 0, 8192, read());
         assert_eq!(host.capacity_mb, Some(3072));
         let heap = decide_heap(crate::settings::HeapChoice::Automatic, host.capacity_mb, 0);
-        assert_eq!(heap.max_mb, 1536);
-        let budget = capture(&host, (0, 0), 0, heap.max_mb, [root; 2]);
+        assert_eq!(heap, 1536);
+        let budget = capture(&host, (0, 0), 0, heap, [root; 2]);
         assert_eq!(budget.host_total_memory_mb, Some(8192));
         assert_eq!(budget.estimated_remaining_memory_mb, Some(1536));
         assert_eq!(budget.host_available_memory_mb, Some(0));
@@ -673,23 +648,10 @@ mod tests {
             (1_024, 0, 512),
         ] {
             let decided = decide_heap(Automatic, Some(total), reserved);
-            assert_eq!(decided.source, HeapSource::Automatic);
-            assert_eq!(decided.max_mb, expected, "{total} {reserved}");
+            assert_eq!(decided, expected, "{total} {reserved}");
         }
-        assert_eq!(
-            decide_heap(Automatic, None, 0),
-            HeapDecision {
-                max_mb: 2048,
-                source: HeapSource::AutomaticHostUnknown
-            }
-        );
-        assert_eq!(
-            decide_heap(Explicit(16_384), Some(4096), 8192),
-            HeapDecision {
-                max_mb: 16_384,
-                source: HeapSource::Explicit
-            }
-        );
+        assert_eq!(decide_heap(Automatic, None, 0), 2048);
+        assert_eq!(decide_heap(Explicit(16_384), Some(4096), 8192), 16_384);
     }
 
     #[test]
@@ -712,12 +674,9 @@ mod tests {
         let automatic = crate::settings::HeapChoice::Automatic;
         let (first, a) = reserve_heap(&work, automatic, &host).unwrap();
         let (second, b) = reserve_heap(&work, automatic, &host).unwrap();
-        assert_eq!((a.max_mb, b.max_mb), (4096, 4096));
+        assert_eq!((a, b), (4096, 4096));
         let (third, c) = reserve_heap(&work, automatic, &host).unwrap();
-        assert_eq!(
-            c.max_mb, 512,
-            "the third start sees both earlier reservations"
-        );
+        assert_eq!(c, 512, "the third start sees both earlier reservations");
         assert_eq!(work.activity().reserved_mib, 4096 + 4096 + 512);
         drop(third);
         drop((first, second));

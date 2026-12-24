@@ -13,7 +13,13 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
         }
         .effective(&Default::default())
         .unwrap();
-        let mut options = launch_options(&settings, 4096, 512).unwrap();
+        // The game refuses to start when it should begin with more than it may use.
+        let small = launch_options(&settings, 256).unwrap();
+        assert_eq!(
+            (small.min_memory_mb, small.max_memory_mb),
+            (Some(256), Some(256))
+        );
+        let mut options = launch_options(&settings, 4096).unwrap();
         options.defer_metadata_gc = resources::has_startup_headroom(&host, 4096);
         for (major, size) in [(21, 64), (25, 128)] {
             options.launcher_args = jvm::automatic_args(major);
@@ -339,7 +345,7 @@ async fn preflight_reserves_observed_damage_revalidation_before_publication() {
     let client = root.path().join("versions/1.20.1/1.20.1.jar");
     std::fs::remove_file(&client).unwrap();
     let mut ordinary = coordinator.preflight_projection(None, InventoryBudget::projection());
-    ordinary.diagnostics = true;
+    ordinary.finalize_scan = true;
     let damaged = coordinator
         .preflight_with_projection(id.clone(), &mut ordinary)
         .await;
@@ -353,7 +359,7 @@ async fn preflight_reserves_observed_damage_revalidation_before_publication() {
         .files
         .len() as u64;
     let mut limited = coordinator.preflight_projection(None, InventoryBudget::projection());
-    limited.diagnostics = true;
+    limited.finalize_scan = true;
     let scan_checks =
         crate::catalog::installed_snapshot(&coordinator.instances.library().admit().unwrap())
             .await

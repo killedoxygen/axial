@@ -1422,143 +1422,6 @@ async fn observed_settlement_crash_helper() {
     std::process::exit(SETTLED_CHILD_EXIT);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn preflight_preserves_safe_memory_override_and_budget_diagnostics() {
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let (created, config) = preflight_instance(&api, "Preflight diagnostics").await;
-    let instance = created["id"].as_str().unwrap();
-    let preflight = instance.to_string();
-    let reports_before = api.get("/api/v1/launch/reports").await;
-    let queue_before = api.get("/api/v1/install/queue").await;
-    let inherited = api.preflight(&preflight).await;
-    let java = services
-        .installs
-        .runtime_cache()
-        .root()
-        .join(COMPONENT)
-        .join(java_relative_path());
-    api.request(
-        reqwest::Method::PUT,
-        "/api/v1/config",
-        Some(json!({
-            "expected_revision":config["revision"],"java_path_override":java,
-            "jvm_preset":"performance"
-        })),
-    )
-    .await;
-    let global = api.preflight(&preflight).await;
-    let current = api.get(&format!("/api/v1/instances/{instance}")).await;
-    let private_args = "-Dpreflight.private=preflight-secret-sentinel";
-    api.request(
-        reqwest::Method::PUT,
-        &format!("/api/v1/instances/{instance}"),
-        Some(json!({
-            "expected_revision":current["revision"],"java_path":java,"jvm_preset":"performance",
-            "extra_jvm_args":private_args,"max_memory_mb":768,"min_memory_mb":1536
-        })),
-    )
-    .await;
-    let local = api.preflight(&preflight).await;
-    let sessions = api.get("/api/v1/launch/sessions").await;
-    let reports_after = api.get("/api/v1/launch/reports").await;
-    let queue_after = api.get("/api/v1/install/queue").await;
-    services.server.shutdown().await.unwrap();
-    assert!(services.server.is_shutdown_settled());
-    drop(services);
-    provider.shutdown().await;
-
-    assert_eq!(sessions, json!({"sessions":[]}));
-    assert_eq!(reports_before, json!({"reports":[]}));
-    assert_eq!(reports_after, reports_before);
-    assert_eq!(queue_after, queue_before);
-    for (response, maximum, minimum, clamped, overrides) in [
-        (
-            inherited,
-            2048,
-            1024,
-            false,
-            json!({
-                "java":{"present":false},"preset":{"present":false},"raw_jvm_args":{"present":false}
-            }),
-        ),
-        (
-            global,
-            2048,
-            1024,
-            false,
-            json!({
-                "java":{"present":true,"origin":"global"},"preset":{"present":true,"origin":"global"},
-                "raw_jvm_args":{"present":false}
-            }),
-        ),
-        (
-            local,
-            768,
-            768,
-            true,
-            json!({
-                "java":{"present":true,"origin":"instance"},"preset":{"present":true,"origin":"instance"},
-                "raw_jvm_args":{"present":true,"origin":"instance"}
-            }),
-        ),
-    ] {
-        assert_eq!(response["status"], "ready", "{response}");
-        assert_eq!(response["instance_id"], instance);
-        assert_eq!(response["launchable"], true, "{response}");
-        assert_eq!(response.get("error"), Some(&Value::Null));
-        assert_eq!(
-            response["readiness"],
-            json!({"launchable":true,"reasons":[]})
-        );
-        assert_eq!(
-            response["memory"],
-            json!({
-                "max_memory_mb":maximum,"min_memory_mb":minimum,"min_clamped":clamped,
-                "source":"explicit"
-            })
-        );
-        assert_eq!(response["overrides"], overrides);
-        assert_eq!(response.as_object().unwrap().len(), 8);
-        let budget = response["resource_budget"]
-            .as_object()
-            .expect("safe resource budget");
-        assert_eq!(budget.len(), 9);
-        assert_eq!(budget["active_session_count"], 0);
-        assert_eq!(budget["active_install_count"], 0);
-        assert_eq!(budget["active_memory_allocation_mb"], 0);
-        assert_eq!(budget["requested_memory_mb"], maximum);
-        let remaining = budget.get("estimated_remaining_memory_mb").unwrap();
-        assert!(remaining.is_null() || remaining.as_i64().is_some());
-        for pressure in [
-            "memory_pressure",
-            "cpu_pressure",
-            "install_pressure",
-            "disk_pressure",
-        ] {
-            assert!(budget[pressure].is_boolean(), "{pressure}: {budget:?}");
-        }
-        assert_eq!(budget["install_pressure"], false);
-        let encoded = response.to_string();
-        for private in [
-            profile.to_str().unwrap(),
-            java.to_str().unwrap(),
-            private_args,
-            "preflight-secret-sentinel",
-            &api.capability,
-        ] {
-            assert!(
-                !encoded.contains(private),
-                "preflight exposed private input"
-            );
-        }
-    }
-}
-
 #[test]
 fn preflight_reports_publication_contention_without_waiting_or_launching() {
     let _process_work = PROCESS_WORK.blocking_lock();
@@ -1773,10 +1636,6 @@ async fn publication_preflight(retain_runtime: &mut bool) {
             );
             assert_eq!(strict_corrupt["launchable"], false, "{strict_corrupt}");
             assert_eq!(strict_corrupt["error"]["code"], "install_unavailable");
-            assert_eq!(
-                strict_corrupt["readiness"]["reasons"][0]["id"],
-                "client_jar_corrupt"
-            );
             assert_eq!(strict_restored["launchable"], true, "{strict_restored}");
             assert_eq!(requests_after, requests_before);
             assert_eq!(queue_after, queue_before);
@@ -1858,40 +1717,20 @@ async fn publication_preflight(retain_runtime: &mut bool) {
             }
             for ready in [recovered, restored] {
                 assert_eq!(ready["launchable"], true, "{ready}");
-                assert_eq!(ready["readiness"], json!({"launchable":true,"reasons":[]}));
             }
             assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
             assert_eq!(busy["launchable"], false, "{busy}");
             assert_eq!(busy["error"]["code"], "instance_busy", "{busy}");
-            assert_eq!(busy["status"], "ready", "{busy}");
-            assert_eq!(
-                busy["readiness"],
-                json!({"launchable":false,"reasons":[{
-                    "id":"incomplete_install","severity":"blocking",
-                    "message":"Installation is changing. Wait for it to finish before launching."
-                }]}),
-                "{busy}"
-            );
             assert_eq!(
                 target_busy["error"]["code"], "instance_busy",
                 "{target_busy}"
             );
-            assert_eq!(target_busy["readiness"], Value::Null, "{target_busy}");
             assert_eq!(target_busy["launchable"], false, "{target_busy}");
             assert_eq!(
                 unsafe_lane["error"]["code"], "library_unavailable",
                 "{unsafe_lane}"
             );
-            assert_eq!(unsafe_lane["status"], "ready", "{unsafe_lane}");
             assert_eq!(unsafe_lane["launchable"], false, "{unsafe_lane}");
-            assert_eq!(
-                unsafe_lane["readiness"],
-                json!({"launchable":false,"reasons":[{
-                    "id":"installed_versions_degraded","severity":"blocking",
-                    "message":"Installed versions could not be inspected safely."
-                }]}),
-                "{unsafe_lane}"
-            );
         }
     })
     .catch_unwind()
@@ -2091,7 +1930,6 @@ async fn unrelated_degraded_versions_neither_block_the_target_nor_get_repaired()
             }
             assert_eq!(restored_versions.1["scan_state"]["degraded"], false);
             assert_eq!(restored.1["launchable"], true, "{restored:?}");
-            assert_eq!(restored.1["readiness"], json!({"launchable":true,"reasons":[]}));
             assert_eq!(restored_list.1["instances"].as_array().unwrap().len(), 1);
             for detail in [&restored_detail.1, &restored_list.1["instances"][0]] {
                 assert_eq!(detail["id"], instance);
@@ -2103,15 +1941,10 @@ async fn unrelated_degraded_versions_neither_block_the_target_nor_get_repaired()
             let (status, response) = degraded;
             assert_eq!(status, StatusCode::OK, "{response}");
             assert_eq!(response["launchable"], true, "{response}");
-            assert_eq!(response["readiness"], json!({"launchable":true,"reasons":[]}));
             // The target's own missing client still blocks, alone.
             let (status, response) = combined;
             assert_eq!(status, StatusCode::OK, "{response}");
             assert_eq!(response["launchable"], false, "{response}");
-            assert_eq!(response["readiness"]["reasons"], json!([
-                {"id":"client_jar_missing","severity":"blocking",
-                 "message":"Client game files are missing. Install this version before launching."}
-            ]));
             for ((detail_status, detail), (list_status, list), launchable) in [
                 (degraded_detail, degraded_list, true),
                 (combined_detail, combined_list, false),
@@ -2871,9 +2704,7 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     .await;
     let preflight = instance.to_string();
     let ready = api.preflight(&preflight).await;
-    assert_eq!(ready["status"], "ready", "{ready}");
     assert_eq!(ready["launchable"], true, "{ready}");
-    assert_eq!(ready["readiness"], json!({"launchable":true,"reasons":[]}));
     let reports_before = api.get("/api/v1/launch/reports").await;
     let queue_before = api.get("/api/v1/install/queue").await;
     let sessions_before = api.get("/api/v1/launch/sessions").await;
@@ -3156,14 +2987,34 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     assert_eq!(metadata_after, original_metadata);
     assert_eq!(client_after_metadata, original);
     assert_eq!(canary_after, original);
+    assert_eq!(changed.len(), original.len());
+    assert_ne!(changed, original);
+    assert_eq!(
+        bytes_after_preflight, changed,
+        "preflight must not repair files"
+    );
+    assert!(
+        !client.try_exists().unwrap(),
+        "preflight must not repair files"
+    );
     for response in [
+        missing_files,
         invalid_metadata,
+        missing_libraries,
+        corrupt_log_config,
+        missing_log_config,
         log_inadmissible,
-        missing_asset,
+        corrupt_index,
+        missing_index,
         index_inadmissible,
+        missing_asset,
+        corrupt_library,
+        missing_library,
         library_inadmissible,
         metadata_inadmissible,
+        corrupt,
         inadmissible,
+        missing,
     ] {
         assert_eq!(
             response,
@@ -3176,172 +3027,16 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
             })
         );
     }
-    assert_eq!(changed.len(), original.len());
-    assert_ne!(changed, original);
     assert_eq!(
-        bytes_after_preflight, changed,
-        "preflight must not repair files"
-    );
-    assert!(
-        !client.try_exists().unwrap(),
-        "preflight must not repair files"
-    );
-    let install_error = json!({
-        "code":"install_unavailable",
-        "error":"The installed version requires a completed installation before launch."
-    });
-    let responses = [
-        (
-            missing_libraries,
-            "libraries_missing",
-            "Required libraries are missing. Install this version before launching.",
-        ),
-        (
-            corrupt_log_config,
-            "libraries_corrupt",
-            "Required libraries are corrupt. Repair this version before launching.",
-        ),
-        (
-            missing_log_config,
-            "libraries_missing",
-            "Required libraries are missing. Install this version before launching.",
-        ),
-        (
-            corrupt_index,
-            "asset_index_corrupt",
-            "Asset index is corrupt. Repair this version before launching.",
-        ),
-        (
-            missing_index,
-            "asset_index_missing",
-            "Asset index is missing. Install this version before launching.",
-        ),
-        (
-            corrupt_library,
-            "libraries_corrupt",
-            "Required libraries are corrupt. Repair this version before launching.",
-        ),
-        (
-            missing_library,
-            "libraries_missing",
-            "Required libraries are missing. Install this version before launching.",
-        ),
-        (
-            missing,
-            "client_jar_missing",
-            "Client game files are missing. Install this version before launching.",
-        ),
-        (
-            corrupt,
-            "client_jar_corrupt",
-            "Client game files are corrupt. Repair this version before launching.",
-        ),
-    ]
-    .map(|(response, reason, message)| {
-        (
-            response,
-            json!([{"id":reason,"severity":"blocking","message":message}]),
-            install_error.clone(),
-        )
-    });
-    for (response, reasons, error) in [(
-        missing_files,
-        json!([
-            {
-                "id":"client_jar_missing","severity":"blocking",
-                "message":"Client game files are missing. Install this version before launching."
-            },
-            {
-                "id":"libraries_missing","severity":"blocking",
-                "message":"Required libraries are missing. Install this version before launching."
-            }
-        ]),
-        install_error,
-    )]
-    .into_iter()
-    .chain(responses)
-    .chain([(
         missing_metadata,
-        json!([
-            {
-                "id":"installed_versions_degraded","severity":"blocking",
-                "message":"Could not verify installed versions. Check the library folder and try again."
-            },
-            {
-                "id":"version_json_missing","severity":"blocking",
-                "message":"Installed version metadata is missing. Install this version before launching."
-            }
-        ]),
         json!({
-            "code":"installed_versions_degraded",
-            "error":"Could not verify installed versions. Check the library folder and try again."
-        }),
-    )])
-    {
-        assert_eq!(response["instance_id"], instance);
-        assert_eq!(response["launchable"], false, "{response}");
-        assert_eq!(response["error"], error, "{response}");
-        assert_eq!(response["status"], "ready", "{response}");
-        let mut readiness = response["readiness"].clone();
-        readiness["reasons"]
-            .as_array_mut()
-            .expect("readiness reasons")
-            .sort_unstable_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
-        assert_eq!(readiness, json!({"launchable":false,"reasons":reasons}));
-        assert_eq!(
-            response["memory"],
-            json!({"max_memory_mb":2048,"min_memory_mb":1024,"min_clamped":false,"source":"explicit"})
-        );
-        assert_eq!(
-            response["overrides"],
-            json!({
-                "java":{"present":false},"preset":{"present":false},
-                "raw_jvm_args":{"present":true,"origin":"instance"}
-            })
-        );
-        assert_eq!(response.as_object().unwrap().len(), 8);
-        let budget = response["resource_budget"]
-            .as_object()
-            .expect("safe resource budget");
-        assert_eq!(budget.len(), 9);
-        assert_eq!(budget["active_session_count"], 0);
-        assert_eq!(budget["active_install_count"], 0);
-        assert_eq!(budget["active_memory_allocation_mb"], 0);
-        assert_eq!(budget["requested_memory_mb"], 2048);
-        let remaining = budget.get("estimated_remaining_memory_mb").unwrap();
-        assert!(remaining.is_null() || remaining.as_i64().is_some());
-        for pressure in [
-            "memory_pressure",
-            "cpu_pressure",
-            "install_pressure",
-            "disk_pressure",
-        ] {
-            assert!(budget[pressure].is_boolean(), "{pressure}: {budget:?}");
-        }
-        assert_eq!(budget["install_pressure"], false);
-        let encoded = response.to_string();
-        for private in [
-            profile.to_str().unwrap(),
-            log_config.to_str().unwrap(),
-            log_canary.to_str().unwrap(),
-            client.to_str().unwrap(),
-            metadata.to_str().unwrap(),
-            metadata_canary.to_str().unwrap(),
-            required_library.to_str().unwrap(),
-            library_canary.to_str().unwrap(),
-            asset_index.to_str().unwrap(),
-            index_canary.to_str().unwrap(),
-            asset.to_str().unwrap(),
-            private_args,
-            "missing-client-secret",
-            &api.capability,
-        ] {
-            assert!(
-                !encoded.contains(private),
-                "preflight exposed private input"
-            );
-        }
-    }
+            "instance_id":instance,"launchable":false,
+            "error":{
+                "code":"installed_versions_degraded",
+                "error":"Could not verify installed versions. Check the library folder and try again."
+            }
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3386,9 +3081,7 @@ async fn preflight_reports_missing_java_override_without_launching() {
         json!({"sessions":[]})
     );
     let ready = api.preflight(&preflight).await;
-    assert_eq!(ready["status"], "ready", "{ready}");
     assert_eq!(ready["launchable"], true, "{ready}");
-    assert_eq!(ready["readiness"], json!({"launchable":true,"reasons":[]}));
     let reports_before = api.get("/api/v1/launch/reports").await;
     let queue_before = api.get("/api/v1/install/queue").await;
     let sessions_before = api.get("/api/v1/launch/sessions").await;
@@ -3535,44 +3228,15 @@ async fn preflight_reports_missing_java_override_without_launching() {
         );
     }
     assert_eq!(selected["java_path"], "");
-    assert_eq!(selected_override["status"], "ready");
     assert_eq!(selected_override["launchable"], true);
-    assert_eq!(
-        selected_override["readiness"],
-        json!({"launchable":true,"reasons":[]})
-    );
-    assert_eq!(
-        selected_override["overrides"],
-        json!({
-            "java":{"present":true,"origin":"instance"},"preset":{"present":false},
-            "raw_jvm_args":{"present":false}
-        })
-    );
     assert_eq!(selected_override.get("error"), Some(&Value::Null));
     assert_eq!(inherited["java_path"], "");
     assert_eq!(inherited_detail["java_path"], "");
-    assert_eq!(inherited_override["status"], "ready");
     assert_eq!(inherited_override["launchable"], false);
-    assert_eq!(
-        inherited_override["overrides"],
-        json!({
-            "java":{"present":true,"origin":"global"},"preset":{"present":false},
-            "raw_jvm_args":{"present":false}
-        })
-    );
     assert_eq!(
         inherited_override["error"],
         json!({
             "code":"runtime_unavailable","error":"The selected Java executable is missing."
-        })
-    );
-    assert_eq!(
-        inherited_override["readiness"],
-        json!({
-            "launchable":false,"reasons":[{
-                "id":"java_override_missing","severity":"blocking",
-                "message":"Selected Java override is unavailable. Choose another Java runtime."
-            }]
         })
     );
     let listed = inherited_list["instances"].as_array().unwrap();
@@ -3586,88 +3250,18 @@ async fn preflight_reports_missing_java_override_without_launching() {
     assert_eq!(data_after, data);
     assert_eq!(canary_after, canary_bytes);
     assert!(!missing_java.try_exists().unwrap());
-    assert_eq!(
-        responses[1],
-        json!({
-            "instance_id":instance,"launchable":false,
-            "error":{
-                "code":"runtime_unavailable","error":"The selected Java executable could not run."
-            }
-        })
-    );
-    for (response, error) in [
-        (&responses[0], "The selected Java executable is missing."),
-        (
-            &responses[2],
-            "The selected Java file is not an executable regular file.",
-        ),
-    ] {
-        assert_eq!(response["instance_id"], instance);
-        assert_eq!(response["launchable"], false, "{response}");
+    for (response, error) in responses.iter().zip([
+        "The selected Java executable is missing.",
+        "The selected Java executable could not run.",
+        "The selected Java file is not an executable regular file.",
+    ]) {
         assert_eq!(
-            response["error"],
-            json!({"code":"runtime_unavailable","error":error})
-        );
-        assert_eq!(response["status"], "ready", "{response}");
-        assert_eq!(
-            response["readiness"],
-            json!({"launchable":false,"reasons":[{
-                "id":"java_override_missing","severity":"blocking",
-                "message":"Selected Java override is unavailable. Choose another Java runtime."
-            }]})
-        );
-        assert_eq!(
-            response["memory"],
-            json!({"max_memory_mb":2048,"min_memory_mb":1024,"min_clamped":false,"source":"explicit"})
-        );
-        assert_eq!(
-            response["overrides"],
+            *response,
             json!({
-                "java":{"present":true,"origin":"instance"},"preset":{"present":false},
-                "raw_jvm_args":{"present":true,"origin":"instance"}
+                "instance_id":instance,"launchable":false,
+                "error":{"code":"runtime_unavailable","error":error}
             })
         );
-        assert_eq!(response.as_object().unwrap().len(), 8);
-        let budget = response["resource_budget"]
-            .as_object()
-            .expect("safe resource budget");
-        assert_eq!(budget.len(), 9);
-        assert_eq!(budget["active_session_count"], 0);
-        assert_eq!(budget["active_install_count"], 0);
-        assert_eq!(budget["active_memory_allocation_mb"], 0);
-        assert_eq!(budget["requested_memory_mb"], 2048);
-        let remaining = budget.get("estimated_remaining_memory_mb").unwrap();
-        assert!(remaining.is_null() || remaining.as_i64().is_some());
-        for pressure in [
-            "memory_pressure",
-            "cpu_pressure",
-            "install_pressure",
-            "disk_pressure",
-        ] {
-            assert!(budget[pressure].is_boolean(), "{pressure}: {budget:?}");
-        }
-        assert_eq!(budget["install_pressure"], false);
-    }
-    for response in responses
-        .iter()
-        .chain([&selected_override, &inherited_override])
-    {
-        let encoded = response.to_string();
-        for private in [
-            temporary.path().to_str().unwrap(),
-            profile.to_str().unwrap(),
-            missing_java.to_str().unwrap(),
-            broken_java.to_str().unwrap(),
-            non_executable_java.to_str().unwrap(),
-            private_args,
-            "java-override-secret",
-            &api.capability,
-        ] {
-            assert!(
-                !encoded.contains(private),
-                "preflight exposed private input"
-            );
-        }
     }
 }
 
@@ -3895,7 +3489,6 @@ async fn missing_default_runtime_after_reopen() {
                 "GET /java-runtime/java",
             ]);
             let ready = restarted_api.preflight(&preflight).await;
-            assert_eq!(ready["status"], "ready", "{ready}");
             assert_eq!(ready["launchable"], true, "{ready}");
             assert_installed(&restarted_api, true).await;
 
@@ -3983,8 +3576,6 @@ async fn missing_default_runtime_after_reopen() {
                 assert_eq!(restored_instance["extra_jvm_args"], "");
                 assert_eq!(invalid_instance["extra_jvm_args"], "");
                 assert_eq!(invalid_plan["launchable"], false, "{invalid_plan}");
-                assert_eq!(invalid_plan["status"], Value::Null);
-                assert_eq!(invalid_plan["readiness"], Value::Null);
                 assert_eq!(invalid_plan["error"], json!({
                     "code":"plan_rejected",
                     "error":"The launch command could not be validated. Check the instance settings and installation."
@@ -3993,15 +3584,7 @@ async fn missing_default_runtime_after_reopen() {
                     assert_eq!(blocked["launch_action"]["launchable"], false, "{blocked}");
                     assert_eq!(blocked["launch_action"]["primary_action"], "blocked");
                 }
-                assert_eq!(override_preflight["status"], "ready", "{override_preflight}");
                 assert_eq!(override_preflight["launchable"], false);
-                assert_eq!(override_preflight["overrides"]["java"], json!({"present":true,"origin":"global"}));
-                assert_eq!(override_preflight["readiness"], json!({
-                    "launchable":false,"reasons":[{
-                        "id":"java_override_missing","severity":"blocking",
-                        "message":"Selected Java override is unavailable. Choose another Java runtime."
-                    }]
-                }));
                 for (status, body, message) in [
                     (corrupt_status, corrupt_body, "The selected Java executable changed. Select it again."),
                     (override_status, override_body, "The selected Java executable is missing."),
@@ -4089,19 +3672,8 @@ async fn missing_default_runtime_after_reopen() {
             readonly_requests_after, readonly_requests_before,
             "readiness must not acquire provider data"
         );
-        assert_eq!(preflight_before["status"], "ready", "{preflight_before}");
         assert_eq!(preflight_before["launchable"], true, "{preflight_before}");
         assert_eq!(preflight_before["error"], Value::Null);
-        assert_eq!(
-            preflight_before["readiness"],
-            json!({
-                "launchable":true,
-                "reasons":[{
-                    "id":"managed_runtime_missing","severity":"recoverable",
-                    "message":"Managed Java runtime is missing and will be prepared before launch."
-                }]
-            })
-        );
         assert_eq!(
             instance_before["launch_action"]["launchable"], true,
             "{instance_before}"

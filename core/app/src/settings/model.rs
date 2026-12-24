@@ -314,13 +314,6 @@ pub struct InstanceSettings {
     pub auto_optimize: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverrideOrigin {
-    Global,
-    Instance,
-}
-
 /// The maximum heap a launch was configured with. Automatic is resolved by
 /// the launch resources owner from the observed host and running games.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -347,26 +340,12 @@ pub struct EffectiveLaunchSettings {
     /// The configured initial heap; the launch bounds it by the decided maximum.
     pub min_memory_mb: i32,
     pub java_path: String,
-    pub java_override_origin: Option<OverrideOrigin>,
     pub window_width: i32,
     pub window_height: i32,
     pub jvm_preset: ConfigJvmPreset,
-    pub preset_override_origin: Option<OverrideOrigin>,
     pub performance_mode: ConfigPerformanceMode,
     pub extra_jvm_args: String,
-    pub raw_jvm_args_origin: Option<OverrideOrigin>,
     pub auto_optimize: bool,
-}
-
-impl EffectiveLaunchSettings {
-    /// (maximum, initial, initial clamped) for a decided maximum heap.
-    pub fn heap_bounds(&self, max_memory_mb: i32) -> (i32, i32, bool) {
-        (
-            max_memory_mb,
-            self.min_memory_mb.min(max_memory_mb),
-            self.min_memory_mb > max_memory_mb,
-        )
-    }
 }
 
 impl InstanceSettings {
@@ -408,28 +387,16 @@ impl InstanceSettings {
         } else {
             HeapChoice::from_global(global.max_memory_mb)
         };
-        let min_memory_mb = inherit(self.min_memory_mb, global.min_memory_mb);
-        let origin = |local: bool, global: bool| {
-            if local {
-                Some(OverrideOrigin::Instance)
-            } else {
-                global.then_some(OverrideOrigin::Global)
-            }
-        };
         Ok(EffectiveLaunchSettings {
             global_config_revision: global.revision,
             heap,
-            min_memory_mb,
+            min_memory_mb: inherit(self.min_memory_mb, global.min_memory_mb),
             java_path: if self.java_path.trim().is_empty() {
                 global.java_path_override.trim()
             } else {
                 self.java_path.trim()
             }
             .into(),
-            java_override_origin: origin(
-                !self.java_path.trim().is_empty(),
-                !global.java_path_override.trim().is_empty(),
-            ),
             window_width: inherit(self.window_width, global.window_width),
             window_height: inherit(self.window_height, global.window_height),
             jvm_preset: if self.jvm_preset.trim().is_empty() {
@@ -438,10 +405,6 @@ impl InstanceSettings {
                 ConfigJvmPreset::parse(self.jvm_preset.trim())
                     .ok_or(SettingsError::Validation("Unknown JVM preset."))?
             },
-            preset_override_origin: origin(
-                !self.jvm_preset.trim().is_empty(),
-                global.jvm_preset != ConfigJvmPreset::Automatic,
-            ),
             performance_mode: if self.performance_mode.trim().is_empty() {
                 global.performance_mode
             } else {
@@ -449,8 +412,6 @@ impl InstanceSettings {
                     .ok_or(SettingsError::Validation("Unknown performance mode."))?
             },
             extra_jvm_args: self.extra_jvm_args.clone(),
-            raw_jvm_args_origin: (!self.extra_jvm_args.trim().is_empty())
-                .then_some(OverrideOrigin::Instance),
             auto_optimize: self.auto_optimize,
         })
     }

@@ -321,8 +321,7 @@ impl LaunchCoordinator {
         let global = self.settings.current().ok()?;
         let settings = instance.settings.effective(&global).ok()?;
         let heap = resources::decide_heap(settings.heap, resources::capture_host().capacity_mb, 0);
-        let (maximum, minimum, _) = settings.heap_bounds(heap.max_mb);
-        let mut options = launch_options(&settings, maximum, minimum).ok()?;
+        let mut options = launch_options(&settings, heap).ok()?;
         let is_helped = !matches!(help, Help::None);
         if is_helped && !super::coordinator::optimizes(&settings, &options) {
             return None;

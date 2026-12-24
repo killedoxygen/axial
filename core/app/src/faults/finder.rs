@@ -218,7 +218,11 @@ impl Finder {
                 }
                 Ok(threat) = threats.recv() => {
                     let this = self.clone();
-                    let _ = blocking(move || Ok(this.warn(threat))).await;
+                    let _ = blocking(move || {
+                        this.warn(threat);
+                        Ok(())
+                    })
+                    .await;
                 }
                 _ = looks.tick() => self.forget_changed().await,
             }
@@ -239,7 +243,8 @@ impl Finder {
             let read = move |_| async move {
                 let read = move || {
                     let record = this.read(&session);
-                    Ok(this.put(&session.instance_id, record))
+                    this.put(&session.instance_id, record);
+                    Ok(())
                 };
                 let _ = blocking(read).await;
             };
