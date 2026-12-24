@@ -110,7 +110,7 @@
       "source": {
         "kind": "repository-owned",
         "locator": "repository://frontend/static/play/*.webp",
-        "revision": "photos-v1"
+        "revision": "photos-v2"
       },
       "rights": {
         "basis": "minecraft-usage-guidelines",
@@ -119,10 +119,18 @@
           "sha256": null
         },
         "current_policy": "https://www.minecraft.net/en-us/usage-guidelines",
-        "reviewed_at": "2026-12-23"
+        "reviewed_at": "2026-12-24"
       },
-      "refresh": "Photograph the running game again and replace all five pictures together.",
+      "refresh": "Photograph the running game again and replace all six pictures together.",
       "files": [
+        {
+          "path": "frontend/static/play/before.webp",
+          "mode": "100644",
+          "sha256": "6cb068993065ee0d70d3d8a21f0f9dfaf62239bca090b2440047b7e2c30a05fb",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
         {
           "path": "frontend/static/play/mods.webp",
           "mode": "100644",

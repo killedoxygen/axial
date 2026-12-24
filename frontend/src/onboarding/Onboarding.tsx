@@ -11,7 +11,7 @@ import { Logo } from '../ui/Logo';
 import { leaveBehind } from '../ui/motion';
 import { enterHome } from './arrival';
 import { finishOnboarding, type Preferences } from './finish';
-import { installPack, listVersions, startFirstGame, type FirstGame } from './first-game';
+import { findLaunchers, firstGame, installPack, listVersions, startFirstGame, type FirstGame } from './first-game';
 import { GameStep, loadPictures } from './Game';
 import { Identity } from './Identity';
 import { useIdentity, type Choice } from './use-identity';
@@ -66,9 +66,10 @@ export function Onboarding(): JSX.Element {
   const form = useRef<HTMLFormElement>(null);
   const firstView = useRef(true);
   const [player, setPlayer] = useState<Choice | null>(null);
-  const [game, setGame] = useState<FirstGame>({ pick: 'plain', loader: 'fabric', asked: {} });
+  const [game, setGame] = useState<FirstGame | null>(null);
   const chooseGame = (choice: Choice | null): void => {
     setPlayer(choice);
+    setGame(game ?? firstGame());
     setStep('game');
   };
   const identity = useIdentity(step === 'identity', () => chooseGame({ kind: 'microsoft' }));
@@ -115,8 +116,9 @@ export function Onboarding(): JSX.Element {
       setStep('identity');
       loadPictures();
       listVersions();
+      findLaunchers();
     } else if (step === 'identity') chooseGame(identity.choice);
-    else void finish(() => startFirstGame(game));
+    else if (game) void finish(() => startFirstGame(game));
   };
 
   return (
@@ -156,26 +158,28 @@ export function Onboarding(): JSX.Element {
               <Privacy preferences={preferences} onChange={setPreferences} disabled={identity.view === 'waiting'} />
             </Identity>
           ) : (
-            <>
-              <GameStep
-                identity={identity}
-                game={game}
-                busy={saveState === 'slow'}
-                error={error ?? file.error}
-                onGame={(next) => {
-                  setError(null);
-                  setGame(next);
-                }}
-                onFile={file.pick}
-              />
-              {file.input}
-              <Back onClick={() => setStep('identity')} />
-              <div class="cp-ob-later">
-                <Button variant="ghost" onClick={() => void finish()}>
-                  Not now
-                </Button>
-              </div>
-            </>
+            game && (
+              <>
+                <GameStep
+                  identity={identity}
+                  game={game}
+                  busy={saveState === 'slow'}
+                  error={error ?? file.error}
+                  onGame={(next) => {
+                    setError(null);
+                    setGame(next);
+                  }}
+                  onFile={file.pick}
+                />
+                {file.input}
+                <Back onClick={() => setStep('identity')} />
+                <div class="cp-ob-later">
+                  <Button variant="ghost" onClick={() => void finish()}>
+                    Not now
+                  </Button>
+                </div>
+              </>
+            )
           )}
         </div>
       </form>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { LOADER_LABELS } from '../create/defaults';
 import { LoaderLogo } from '../create/loader-logos';
 import { rankVersions } from '../create/search';
+import { LauncherMark } from '../import/launchers';
 import { Button } from '../ui/Atoms';
 import { Icon, type IconName } from '../ui/Icons';
 import { useChoiceNavigation } from '../ui/use-choice-navigation';
@@ -15,6 +16,7 @@ type Action = { label: string; icon: IconName };
 
 /** `focus` is the part of the picture a closed panel shows, from its left edge to its right. */
 const picks: { value: FirstGame['pick']; title: string; focus: number }[] = [
+  { value: 'before', title: 'Same as before', focus: 0.62 },
   { value: 'plain', title: 'Minecraft', focus: 0.42 },
   { value: 'shaders', title: 'With shaders', focus: 0.64 },
   { value: 'mods', title: 'With mods', focus: 0.49 },
@@ -77,7 +79,9 @@ export function GameStep({
   useEffect(listVersions, []);
   const [dial, setDial] = useState<'loader' | 'version' | null>(null);
   const word = useRef<EventTarget | null>(null);
-  const buttonProps = useChoiceNavigation(picks, game.pick, (pick) => {
+  /** Always five. An older version can also be picked under Minecraft, so that picture is the one to make room. */
+  const panels = picks.filter(({ value }) => value !== (game.before.length ? 'old' : 'before'));
+  const buttonProps = useChoiceNavigation(panels, game.pick, (pick) => {
     setDial(null);
     onGame({ ...game, pick });
   });
@@ -102,6 +106,11 @@ export function GameStep({
   const release = version && turn('version', `Minecraft version ${version.displayName}`, version.displayName);
   const install: Action = { label: 'Install', icon: 'download' };
   const about: Record<FirstGame['pick'], { text: string; words: ComponentChildren; go: Action }> = {
+    before: {
+      text: 'Your worlds and mods.',
+      words: game.before.map(({ launcher, name }) => <LauncherMark key={launcher} launcher={launcher} name={name} />),
+      go: { label: 'Bring over', icon: 'copy' },
+    },
     plain: { text: 'Just as it comes.', words: release, go: install },
     shaders: { text: 'New light, water and skies.', words: release, go: install },
     mods: {
@@ -136,7 +145,7 @@ export function GameStep({
       </div>
       <h1>What are you playing?</h1>
       <div class="cp-ob-games" role="radiogroup" aria-label="What are you playing?">
-        {picks.map(({ value, title, focus }, i) => {
+        {panels.map(({ value, title, focus }, i) => {
           const open = value === game.pick;
           return (
             <div key={value} class="cp-ob-pick" data-open={open} style={{ '--i': i, '--focus': focus }}>

@@ -4,10 +4,10 @@
     "initial_javascript": 228600,
     "initial_css": 191681,
     "lazy_total": 1200989,
-    "public_assets": 2128539,
+    "public_assets": 2270114,
     "largest_public_asset": 929167,
     "largest_generated_output": 728258,
     "generated_total": 1617396,
-    "packaged_payload": 3745935
+    "packaged_payload": 3887510
   }
 }

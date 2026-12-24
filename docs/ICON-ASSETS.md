@@ -134,12 +134,14 @@ the Minecraft Usage Guidelines.
 
 ## First game photos
 
-`frontend/static/play/` holds the five pictures of the last setup step: `plain`,
-`shaders`, `mods`, `pack` and `old`. We photographed all five in the running game
-for Axial. None comes from the gallery of a modpack, because many of those
-reserve all rights. `plain` and `shaders` show the same village from the same
-spot, so take those two together. The artwork in the pictures stays Mojang's and
-the mod authors', under the Minecraft Usage Guidelines.
+`frontend/static/play/` holds the six pictures of the last setup step: `before`,
+`plain`, `shaders`, `mods`, `pack` and `old`. The step shows five of them:
+`before` takes the place of `old` when another launcher is found. We
+photographed all six in the running game for Axial. None comes from the gallery
+of a modpack, because many of those reserve all rights. `plain` and `shaders`
+show the same village from the same spot, so take those two together. The
+artwork in the pictures stays Mojang's and the mod authors', under the Minecraft
+Usage Guidelines.
 
 ## Third-party assets
 
