@@ -101,7 +101,7 @@ impl LaunchPreflight {
 }
 
 /// Safe facts from a completed diagnostic observation, not launch authority.
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightDiagnostics {
     pub status: PreflightStatus,
     pub memory: PreflightMemory,
@@ -110,13 +110,13 @@ pub struct PreflightDiagnostics {
     pub resource_budget: PreflightResourceBudget,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreflightStatus {
     Ready,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightMemory {
     pub max_memory_mb: i32,
     pub min_memory_mb: i32,
@@ -124,18 +124,17 @@ pub struct PreflightMemory {
     pub min_clamped: bool,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightOverrides {
     pub java: PreflightOverride,
     pub preset: PreflightOverride,
     pub raw_jvm_args: PreflightOverride,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightOverride {
     pub present: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub origin: Option<OverrideOrigin>,
 }
 
@@ -148,13 +147,13 @@ impl From<Option<OverrideOrigin>> for PreflightOverride {
     }
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightReadiness {
     pub launchable: bool,
     pub reasons: Vec<PreflightReadinessReason>,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightReadinessReason {
     pub id: PreflightReadinessReasonId,
     pub severity: PreflightReadinessSeverity,
@@ -206,7 +205,7 @@ impl PreflightReadinessReason {
     }
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreflightReadinessReasonId {
     ClientJarMissing,
@@ -222,14 +221,14 @@ pub enum PreflightReadinessReasonId {
     InstalledVersionsDegraded,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreflightReadinessSeverity {
     Blocking,
     Recoverable,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PreflightResourceBudget {
     pub active_session_count: usize,
     pub active_install_count: usize,

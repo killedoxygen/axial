@@ -315,7 +315,7 @@ pub struct InstanceSettings {
     pub auto_optimize: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideOrigin {
     Global,

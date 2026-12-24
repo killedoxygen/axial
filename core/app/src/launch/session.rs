@@ -383,7 +383,7 @@ impl ObservedSettlement {
                 ))
             && time(&self.launched_at)
             && time(&self.ended_at)
-            && self.failure_classes.len() <= 17
+            && self.failure_classes.len() <= 4
             && !self
                 .failure_classes
                 .iter()
@@ -563,9 +563,6 @@ impl SessionEntry {
                     }
                 }
                 report.stages.extend_from_slice(&state.milestones);
-                if let Some(budget) = &report.resource_budget {
-                    report.device = super::reports::LaunchProofDevice::from_budget(budget);
-                }
                 state.report = Some(report);
             }
             (

@@ -1,15 +1,9 @@
-//! Sanitized launch proof reports, their durable store and comparison baselines.
+//! Sanitized launch proof reports and their durable store.
 
-mod comparison;
 #[cfg(test)]
 mod tests;
-mod views;
-
-use comparison::*;
-pub use views::{LaunchProofView, LaunchReportsResponse, proof_view};
 
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 use super::logs::{LogEntry, MAX_LOG_ENTRIES, MAX_LOG_LINE_CHARS, Redactor};
 use super::outcome::{SessionOutcome, SessionOutcomeKind};
@@ -51,7 +45,7 @@ impl From<rusqlite::Error> for ReportError {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchProofStage {
     pub stage: String,
     pub label: String,
@@ -190,7 +184,7 @@ fn epoch_ms() -> u64 {
 /// Schema 4 includes sanitized output. Reading ignores the fields of it that
 /// Axial no longer writes. IDs identify metadata only and never grant
 /// authority to a filesystem location.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaunchProofRecord {
     pub schema: String,
     pub schema_version: u32,
@@ -202,12 +196,10 @@ pub struct LaunchProofRecord {
     pub outcome: String,
     pub session_outcome: SessionOutcome,
     pub scenario: LaunchProofScenario,
-    pub device: LaunchProofDevice,
     pub resource_budget: Option<LaunchProofResourceBudget>,
     pub exit_code: Option<i32>,
     pub boot_duration_ms: Option<u64>,
     pub stages: Vec<LaunchProofStage>,
-    pub comparison: Option<LaunchProofComparison>,
     pub logs: Vec<LogEntry>,
     pub logs_dropped: u64,
 }
@@ -240,12 +232,10 @@ impl LaunchProofRecord {
             outcome: outcome_name(&input.outcome).to_owned(),
             session_outcome: input.outcome,
             scenario: LaunchProofScenario::default(),
-            device: LaunchProofDevice::default(),
             resource_budget: None,
             exit_code: input.exit_code,
             boot_duration_ms: input.boot_duration_ms,
             stages: Vec::new(),
-            comparison: None,
             logs: input.entries,
             logs_dropped: input.logs_dropped,
         }
@@ -344,30 +334,19 @@ impl LaunchReportStore {
         redactor: &Redactor,
     ) -> Result<(), ReportError> {
         sanitize_report(&mut report, redactor)?;
-        // Comparison is derived locally from committed reports, never caller-authored.
-        report.comparison = None;
         self.metadata.transaction(|tx| -> Result<(), ReportError> {
-            if let Some(mut saved) = stored_report(tx, &report.session_id)? {
-                saved.comparison = None;
-                if saved != report { return Err(ReportError::ConflictingSession); }
+            if let Some(saved) = stored_report(tx, &report.session_id)? {
+                if saved != report {
+                    return Err(ReportError::ConflictingSession);
+                }
                 return super::coordinator::acknowledge_terminal(tx, &saved);
             }
-            let mut statement = tx.prepare(
-                "SELECT payload FROM launch_reports ORDER BY recorded_at DESC, session_id DESC LIMIT 100",
-            )?;
-            let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
-            let mut candidates = Vec::new();
-            for row in rows {
-                // An unreadable older report costs a comparison, not this session's proof.
-                let Ok(mut candidate) = decode_report(&row?) else { continue };
-                candidate.logs.clear();
-                candidates.push(candidate);
-            }
-            report.comparison = build_comparison_from_candidates(&report, &candidates);
             let payload = encode_report(&report)?;
             insert_report(tx, &report, &payload)?;
             let saved = stored_report(tx, &report.session_id)?.ok_or(ReportError::Invalid)?;
-            if saved != report { return Err(ReportError::Invalid); }
+            if saved != report {
+                return Err(ReportError::Invalid);
+            }
             super::coordinator::acknowledge_terminal(tx, &saved)?;
             Ok(())
         })
@@ -502,15 +481,11 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
     report.session_outcome.summary = report.session_outcome.summary().to_owned();
     report.scenario.performance_mode =
         safe_token(&report.scenario.performance_mode, redactor).unwrap_or_else(|| "unknown".into());
-    report.scenario.scenario_id =
-        scenario_id_for_performance_mode(&report.scenario.performance_mode).into();
     report.scenario.version_id = report
         .scenario
         .version_id
         .as_deref()
         .and_then(|value| safe_version_id(value, redactor));
-    report.device.tier =
-        safe_token(&report.device.tier, redactor).unwrap_or_else(|| "unknown".into());
     report.stages.truncate(32);
     for stage in &mut report.stages {
         stage.stage = safe_token(&stage.stage, redactor).unwrap_or_else(|| "unknown".into());
@@ -555,63 +530,22 @@ fn sanitize_report(report: &mut LaunchProofRecord, redactor: &Redactor) -> Resul
     }
     report.logs.drain(..remove);
     report.logs_dropped = report.logs_dropped.saturating_add(remove as u64);
-    sanitize_comparison(report, redactor)?;
     Ok(())
 }
 
-fn sanitize_comparison(
-    report: &mut LaunchProofRecord,
-    redactor: &Redactor,
-) -> Result<(), ReportError> {
-    let Some(comparison) = &mut report.comparison else {
-        return Ok(());
-    };
-    if !valid_report_id(&comparison.baseline_session_id)
-        || comparison.baseline_session_id == report.session_id
-        || redactor.contains_secret(&comparison.baseline_session_id)
-        || comparison.baseline_value_ms == 0
-        || comparison.matched_sample_count == 0
-        || !comparison.delta_percent.is_finite()
-        || !matches!(
-            comparison.metric_name.as_str(),
-            LAUNCH_BOOT_COMPARISON_METRIC_NAME | LAUNCH_STAGE_COMPARISON_METRIC_NAME
-        )
-    {
-        return Err(ReportError::Invalid);
-    }
-    comparison.baseline_recorded_at = canonical_time(&comparison.baseline_recorded_at)?;
-    comparison.baseline.version_id =
-        safe_version_id(&comparison.baseline.version_id, redactor).ok_or(ReportError::Invalid)?;
-    for token in [
-        &mut comparison.baseline.performance_mode,
-        &mut comparison.baseline.device_tier,
-    ] {
-        *token = safe_token(token, redactor).ok_or(ReportError::Invalid)?;
-    }
-    comparison.delta_ms =
-        metric_delta_ms(comparison.current_value_ms, comparison.baseline_value_ms);
-    comparison.delta_percent =
-        (comparison.delta_ms as f64 / comparison.baseline_value_ms as f64) * 100.0;
-    Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchProofScenario {
-    pub scenario_id: String,
     pub performance_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub requested_memory_mb: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub version_id: Option<String>,
 }
 
 impl Default for LaunchProofScenario {
     fn default() -> Self {
         Self {
-            scenario_id: "unknown_launch".to_string(),
             performance_mode: "unknown".to_string(),
             requested_memory_mb: None,
             version_id: None,
@@ -619,122 +553,37 @@ impl Default for LaunchProofScenario {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchProofDevice {
-    pub tier: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub total_memory_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub cpu_threads: Option<usize>,
-}
-
-impl Default for LaunchProofDevice {
-    fn default() -> Self {
-        Self {
-            tier: "unknown".to_string(),
-            total_memory_mb: None,
-            cpu_threads: None,
-        }
-    }
-}
-
-impl LaunchProofDevice {
-    pub(super) fn from_budget(budget: &LaunchProofResourceBudget) -> Self {
-        let cpu_threads = budget.host_cpu_threads.filter(|threads| *threads > 0);
-        let total_memory_mb = budget.host_total_memory_mb.filter(|memory| *memory > 0);
-        let cpu_tier = cpu_threads.map(|threads| match threads {
-            0..=4 => 0,
-            8.. => 2,
-            _ => 1,
-        });
-        let memory_tier = total_memory_mb.map(|memory| match memory {
-            0..=8192 => 0,
-            32768.. => 2,
-            _ => 1,
-        });
-        let tier = cpu_tier
-            .into_iter()
-            .chain(memory_tier)
-            .min()
-            .map_or("unknown", |tier| ["low", "mid", "high"][tier]);
-        Self {
-            tier: tier.into(),
-            total_memory_mb,
-            cpu_threads,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchProofComparison {
-    pub baseline_session_id: String,
-    pub baseline_recorded_at: String,
-    pub baseline: LaunchProofComparisonBaseline,
-    pub matched_sample_count: usize,
-    pub metric_name: String,
-    pub current_value_ms: u64,
-    pub baseline_value_ms: u64,
-    pub delta_ms: i64,
-    pub delta_percent: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchProofComparisonBaseline {
-    pub performance_mode: String,
-    pub version_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub requested_memory_mb: Option<i32>,
-    pub device_tier: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchProofResourceBudget {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_total_memory_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_available_memory_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_used_memory_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_cpu_threads: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_cpu_load_1m_x100: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_cpu_load_5m_x100: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host_cpu_load_15m_x100: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub launcher_process_memory_mb: Option<u64>,
     pub active_session_count: usize,
     pub active_install_count: usize,
     pub active_memory_allocation_mb: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub requested_memory_mb: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub estimated_remaining_memory_mb: Option<i64>,
     pub memory_headroom_mb: u64,
     pub memory_pressure: bool,
     pub cpu_pressure: bool,
     pub install_pressure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub launch_disk_available_mb: Option<u64>,
     pub launch_disk_headroom_mb: u64,
     pub disk_pressure: bool,

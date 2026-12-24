@@ -4,23 +4,15 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// What changes Axial's words or its next step, the strongest reason first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureClass {
-    Unknown,
-    JvmUnsupportedOption,
-    JvmExperimentalUnlock,
-    JvmOptionOrdering,
-    JavaRuntimeMismatch,
-    OutOfMemory,
+    StartupStalled,
     GraphicsUnavailable,
     MissingDependency,
-    ModTransformationFailure,
     ClasspathModuleConflict,
-    LauncherManagedArtifactSignature,
-    AuthModeIncompatible,
-    LoaderBootstrapFailure,
-    StartupStalled,
+    Unknown,
 }
 
 const PIXEL_ERROR: &str = "org.lwjgl.LWJGLException: Pixel format not accelerated";
@@ -262,102 +254,25 @@ pub fn boot_marker_detected(text: &str) -> bool {
             && (text.contains("textures/atlas/") || text.contains("-atlas")))
 }
 
-fn is_out_of_memory_failure_line(line: &str) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    let marker = "java.lang.outofmemoryerror";
-    let throwable = lower
-        .strip_prefix(marker)
-        .is_some_and(has_throwable_boundary)
-        || lower
-            .strip_prefix("caused by: ")
-            .and_then(|value| value.strip_prefix(marker))
-            .is_some_and(has_throwable_boundary)
-        || lower
-            .strip_prefix("exception in thread ")
-            .is_some_and(|value| {
-                value.find(marker).is_some_and(|index| {
-                    index > 0 && has_throwable_boundary(&value[index + marker.len()..])
-                })
-            });
-    throwable
-        || lower == "gc overhead limit exceeded"
-        || lower == "# there is insufficient memory for the java runtime environment to continue."
-        || lower
-            .strip_prefix("# native memory allocation (")
-            .and_then(|detail| detail.split_once(") failed to "))
-            .is_some_and(|(_, failure)| {
-                failure.starts_with("allocate ") || failure.starts_with("map ")
-            })
-        || lower
-            .strip_prefix("# out of memory error (")
-            .is_some_and(|detail| detail.ends_with(')'))
-}
-
-fn has_throwable_boundary(remainder: &str) -> bool {
-    remainder
-        .chars()
-        .next()
-        .is_none_or(|character| character == ':' || character.is_ascii_whitespace())
-}
-
 pub fn classify_startup_failure_text(text: &str) -> FailureClass {
     if is_graphics_unavailable_failure(text) {
         return FailureClass::GraphicsUnavailable;
     }
     let lower = text.trim().to_lowercase();
-    if lower.is_empty() {
-        return FailureClass::Unknown;
-    }
-    if lower.contains("unrecognized vm option") || lower.contains("unsupported vm option") {
-        return FailureClass::JvmUnsupportedOption;
-    }
-    if lower.contains("must be enabled via -xx:+unlockexperimentalvmoptions") {
-        return FailureClass::JvmExperimentalUnlock;
-    }
-    if lower.contains("unlock option must precede")
-        || lower.contains("unlockexperimentalvmoptions must precede")
-        || lower.contains("unlockdiagnosticvmoptions must precede")
-    {
-        return FailureClass::JvmOptionOrdering;
-    }
-    if lower.contains("unsupportedclassversionerror")
-        || lower.contains("compiled by a more recent version of the java runtime")
-        || contains_requires_java_version(&lower)
-    {
-        return FailureClass::JavaRuntimeMismatch;
-    }
-    if contains_out_of_memory_failure(&lower) {
-        return FailureClass::OutOfMemory;
-    }
-    if contains_artifact_signature_failure(&lower) {
-        return FailureClass::LauncherManagedArtifactSignature;
-    }
     if contains_missing_dependency_failure(&lower) {
         return FailureClass::MissingDependency;
     }
-    if contains_mod_transformation_failure(&lower) {
-        return FailureClass::ModTransformationFailure;
-    }
-    if lower.contains("resolutionexception: modules")
-        || lower.contains("export package")
-        || lower.contains("modulelayerhandler.buildlayer")
-        || lower.contains("noclassdeffounderror")
-        || lower.contains("classnotfoundexception")
-        || lower.contains("failed to locate library:")
-        || lower.contains("unsatisfiedlinkerror")
-    {
+    let conflicts = [
+        "resolutionexception: modules",
+        "export package",
+        "modulelayerhandler.buildlayer",
+        "noclassdeffounderror",
+        "classnotfoundexception",
+        "failed to locate library:",
+        "unsatisfiedlinkerror",
+    ];
+    if conflicts.iter().any(|conflict| lower.contains(conflict)) {
         return FailureClass::ClasspathModuleConflict;
-    }
-    if lower.contains("nosuchelementexception: no value present")
-        || (contains_loader_bootstrap_marker(&lower) && contains_failure_context(&lower))
-    {
-        return FailureClass::LoaderBootstrapFailure;
-    }
-    if lower.contains("microsoft account")
-        || lower.contains("check your microsoft account")
-        || lower.contains("multiplayer is disabled")
-    {
-        return FailureClass::AuthModeIncompatible;
     }
     FailureClass::Unknown
 }
@@ -421,62 +336,9 @@ pub fn classify_launch_failure(
             .iter()
             .copied()
             .filter(|class| *class != FailureClass::StartupStalled)
-            .min_by_key(|class| failure_class_precedence(*class))
+            .min()
             .unwrap_or(FailureClass::Unknown),
     )
-}
-
-fn failure_class_precedence(class: FailureClass) -> u8 {
-    match class {
-        FailureClass::StartupStalled => 0,
-        FailureClass::JvmUnsupportedOption => 1,
-        FailureClass::JvmExperimentalUnlock => 2,
-        FailureClass::JvmOptionOrdering => 3,
-        FailureClass::JavaRuntimeMismatch => 4,
-        FailureClass::OutOfMemory => 5,
-        FailureClass::LauncherManagedArtifactSignature => 6,
-        FailureClass::GraphicsUnavailable => 7,
-        FailureClass::MissingDependency => 8,
-        FailureClass::ModTransformationFailure => 9,
-        FailureClass::ClasspathModuleConflict => 10,
-        FailureClass::LoaderBootstrapFailure => 11,
-        FailureClass::AuthModeIncompatible => 12,
-        FailureClass::Unknown => 13,
-    }
-}
-
-fn contains_out_of_memory_failure(text: &str) -> bool {
-    text.lines().any(is_out_of_memory_failure_line)
-}
-
-fn contains_requires_java_version(text: &str) -> bool {
-    text.lines().any(|line| {
-        ["requires java ", "requires java version "]
-            .into_iter()
-            .any(|marker| {
-                line.find(marker).is_some_and(|index| {
-                    line[index + marker.len()..]
-                        .trim_start()
-                        .chars()
-                        .next()
-                        .is_some_and(|character| character.is_ascii_digit())
-                })
-            })
-    })
-}
-
-fn contains_artifact_signature_failure(text: &str) -> bool {
-    text.contains("invalid signature file digest")
-        || (text.contains("securityexception")
-            && text.contains("signer information does not match")
-            && text.contains("same package"))
-        || (text.contains("securityexception")
-            && text.contains("signature file")
-            && text.contains("digest"))
-        || (text.contains("securityexception")
-            && text.contains("manifest main attributes")
-            && text.contains("digest"))
-        || (text.contains("securityexception") && text.contains("digest error"))
 }
 
 fn contains_missing_dependency_failure(text: &str) -> bool {
@@ -497,66 +359,15 @@ fn contains_missing_dependency_failure(text: &str) -> bool {
     })
 }
 
-fn contains_mod_transformation_failure(text: &str) -> bool {
-    const MIXIN_THROWABLES: [&str; 6] = [
-        "org.spongepowered.asm.mixin.transformer.throwables.mixinapplyerror",
-        "org.spongepowered.asm.mixin.transformer.throwables.mixintransformererror",
-        "org.spongepowered.asm.mixin.transformer.throwables.invalidmixinexception",
-        "org.spongepowered.asm.mixin.injection.throwables.injectionerror",
-        "org.spongepowered.asm.mixin.injection.throwables.invalidinjectionexception",
-        "org.spongepowered.asm.mixin.injection.throwables.injectionvalidationexception",
-    ];
-    text.lines().map(str::trim).any(|line| {
-        MIXIN_THROWABLES
-            .iter()
-            .any(|class| throwable_line_names(line, class))
-            || line.starts_with("failed to load coremod ")
-            || line.starts_with("error loading coremod ")
-    })
-}
-
 fn throwable_line_names(line: &str, class: &str) -> bool {
     line.split_ascii_whitespace()
         .map(|token| token.trim_end_matches(':'))
         .any(|token| token == class)
 }
 
-fn contains_loader_bootstrap_marker(text: &str) -> bool {
-    text.contains("bootstraplauncher")
-        || text.contains("modlauncher")
-        || text.contains("fml loading")
-}
-
-fn contains_failure_context(text: &str) -> bool {
-    text.contains("exception")
-        || text.contains("error")
-        || text.contains("fail")
-        || text.contains("unable")
-        || text.contains("could not")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn out_of_memory_lines_require_a_throwable_boundary() {
-        for line in [
-            "java.lang.OutOfMemoryError: Java heap space",
-            "Caused by: java.lang.OutOfMemoryError",
-            "Exception in thread main java.lang.OutOfMemoryError: Metaspace",
-        ] {
-            assert!(is_out_of_memory_failure_line(line), "{line}");
-        }
-        for line in [
-            "java.lang.OutOfMemoryErrorHelper: decoy",
-            "Caused by: java.lang.OutOfMemoryErrorGuide: decoy",
-            "Exception in thread main java.lang.OutOfMemoryErrorHelper: decoy",
-            "Comment: Out of Memory Error is the title of this guide",
-        ] {
-            assert!(!is_out_of_memory_failure_line(line), "{line}");
-        }
-    }
 
     fn exit_facts() -> SessionExitFacts {
         SessionExitFacts {
@@ -684,19 +495,6 @@ mod tests {
         );
         for (output, expected) in [
             (
-                "Unrecognized VM option '-XX:+UseZGC' in /home/alice/.axial/instances/secret",
-                JvmUnsupportedOption,
-            ),
-            (
-                "java.lang.UnsupportedClassVersionError: compiled by a more recent version of the Java Runtime",
-                JavaRuntimeMismatch,
-            ),
-            ("Mod Example requires Java 17 or later", JavaRuntimeMismatch),
-            (
-                "UnlockExperimentalVMOptions must precede 'UseZGC'",
-                JvmOptionOrdering,
-            ),
-            (
                 "Caused by: java.lang.NoClassDefFoundError: org/lwjgl/glfw/GLFW",
                 ClasspathModuleConflict,
             ),
@@ -705,24 +503,8 @@ mod tests {
                 ClasspathModuleConflict,
             ),
             (
-                "java.lang.SecurityException: class net.minecraft.SomeClass signer information does not match signer information of other classes in the same package",
-                LauncherManagedArtifactSignature,
-            ),
-            (
-                "Exception in thread \"main\" java.lang.SecurityException: Invalid signature file digest for Manifest main attributes",
-                LauncherManagedArtifactSignature,
-            ),
-            (
-                "java.lang.SecurityException: SHA-256 digest error for net/minecraft/client/Minecraft.class",
-                LauncherManagedArtifactSignature,
-            ),
-            (
                 "FATAL ERROR in native method: [LWJGL] Thread[#3,Render thread,5,main]: No context is current or a function that is not available in the current context was called. The JVM will abort execution.",
                 GraphicsUnavailable,
-            ),
-            (
-                "cpw.mods.modlauncher.api.IncompatibleEnvironmentException: failed to load transformation service",
-                LoaderBootstrapFailure,
             ),
         ] {
             assert_class(expected, &[output]);
@@ -737,7 +519,7 @@ mod tests {
         for (lines, stop_requested) in [([API, FATAL], false), ([FATAL, API], true)] {
             let mut evidence = LaunchEvidence::default();
             evidence.observe_line("Setting user: player");
-            evidence.observe_failure(FailureClass::LoaderBootstrapFailure);
+            evidence.observe_failure(FailureClass::ClasspathModuleConflict);
             for line in lines {
                 evidence.observe_line(line);
             }
@@ -784,34 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_failure_text_classifies_only_exact_memory_failures() {
-        assert_class(
-            FailureClass::OutOfMemory,
-            &[
-                "Exception in thread \"Render thread\" java.lang.OutOfMemoryError: Java heap space",
-                "java.lang.OutOfMemoryError: GC overhead limit exceeded",
-                "GC overhead limit exceeded",
-                "# There is insufficient memory for the Java Runtime Environment to continue.",
-                "# Native memory allocation (malloc) failed to allocate 1048576 bytes. Error detail: AllocateHeap",
-                "# Native memory allocation (mmap) failed to map 65536 bytes. Error detail: committing reserved memory.",
-                "# Out of Memory Error (allocation.cpp:44)",
-            ],
-        );
-        assert_class(
-            FailureClass::Unknown,
-            &[
-                "[main/INFO] Loading MemoryLeakFix 1.1.5 and ModernFix",
-                "[main/INFO] Allocated memory: 4096 MiB",
-                "Memory settings saved successfully",
-                "Native memory allocation completed",
-                "Out of Memory Error is the title of this troubleshooting guide",
-                "# Out of Memory Error handling is enabled",
-            ],
-        );
-    }
-
-    #[test]
-    fn dependency_and_transformation_text_markers_are_narrow() {
+    fn dependency_text_markers_are_narrow() {
         assert_class(
             FailureClass::MissingDependency,
             &[
@@ -826,23 +581,12 @@ mod tests {
             ],
         );
         assert_class(
-            FailureClass::ModTransformationFailure,
-            &[
-                "Caused by: org.spongepowered.asm.mixin.transformer.throwables.MixinApplyError: failed",
-                "org.spongepowered.asm.mixin.injection.throwables.InjectionError: failed",
-                "Failed to load coremod example.CorePlugin",
-                "Error loading coremod example.CorePlugin",
-            ],
-        );
-        assert_class(
             FailureClass::Unknown,
             &[
                 "Missing dependency documentation loaded",
                 "- Mod 'Example' recommends library 1.0, which is missing!",
                 "net.minecraftforge.fml.common.MissingModsExceptionHelper: decoy",
                 "[main/INFO] Loading mixin configuration example.mixins.json",
-                "org.spongepowered.asm.mixin.transformer.MixinTransformer running",
-                "Failed to load coremodel example.Model",
             ],
         );
     }
@@ -851,19 +595,18 @@ mod tests {
     fn fusion_is_independent_of_candidate_order_and_ignores_lifecycle_state() {
         let mut candidates = vec![
             FailureClass::Unknown,
-            FailureClass::OutOfMemory,
-            FailureClass::JvmUnsupportedOption,
+            FailureClass::ClasspathModuleConflict,
             FailureClass::MissingDependency,
             FailureClass::StartupStalled,
         ];
         assert_eq!(
             classify_launch_failure(&candidates, Some(1)),
-            Some(FailureClass::JvmUnsupportedOption)
+            Some(FailureClass::MissingDependency)
         );
         candidates.reverse();
         assert_eq!(
             classify_launch_failure(&candidates, Some(1)),
-            Some(FailureClass::JvmUnsupportedOption)
+            Some(FailureClass::MissingDependency)
         );
         assert_eq!(
             classify_launch_failure(&[FailureClass::StartupStalled], Some(1)),
@@ -873,7 +616,7 @@ mod tests {
 
     #[test]
     fn exit_status_table_distinguishes_clean_and_failed_processes_exactly() {
-        let semantic = [FailureClass::JvmUnsupportedOption];
+        let semantic = [FailureClass::MissingDependency];
         for (exit_code, classes, expected) in [
             (Some(0), &[][..], None),
             (Some(0), &semantic[..], None),
@@ -882,7 +625,7 @@ mod tests {
             (
                 Some(-1),
                 &semantic[..],
-                Some(FailureClass::JvmUnsupportedOption),
+                Some(FailureClass::MissingDependency),
             ),
         ] {
             assert_eq!(

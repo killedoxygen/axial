@@ -440,12 +440,12 @@ mod tests {
         let mut collector = LogCollector::new(Vec::new());
         let events = collector.push(
             LogStream::Stderr,
-            b"Unrecognized VM option in /home/alice/game\n",
+            b"java.lang.NoClassDefFoundError in /home/alice/game\n",
         );
         assert_eq!(events[0].text, REDACTED_LINE);
         assert_eq!(
             collector.evidence().failure_classes,
-            vec![FailureClass::JvmUnsupportedOption]
+            vec![FailureClass::ClasspathModuleConflict]
         );
         let events = collector.push(
             LogStream::Stdout,

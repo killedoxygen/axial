@@ -27,8 +27,7 @@ use axial_app::{
         },
     },
     launch::{
-        coordinator::{LaunchErrorResponse, LaunchIntentView, LaunchRequest, PreflightDiagnostics},
-        reports::{LaunchProofView, LaunchReportsResponse},
+        coordinator::{LaunchErrorResponse, LaunchIntentView, LaunchRequest},
         session::{SessionLogsResponse, SessionSnapshot, SessionsResponse},
     },
     music::MusicStatusResponse,
@@ -119,7 +118,6 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // Launch
         LaunchRequest, LaunchErrorResponse, SessionSnapshot, SessionsResponse, SessionLogsResponse,
         LaunchIntentView, Activity,
-        PreflightDiagnostics, LaunchReportsResponse, LaunchProofView,
         // Accounts and skins
         AccountListResponse, AccountCommandResponse, AccountRemovedResponse,
         ProfileRefreshResponse, SavedSkinsResponse, SkinNormalizeResponse, SkinApplyResponse,

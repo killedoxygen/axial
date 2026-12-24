@@ -9,7 +9,7 @@ const MIB: u64 = 1024 * 1024;
 pub(super) use crate::system::{HostResources, capture_host};
 
 /// How a launch's maximum heap was decided.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeapSource {
     Explicit,

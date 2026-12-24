@@ -1,15 +1,12 @@
 //! HTTP adapts domain-owned sessions; reconnects never repeat a launch mutation.
 
 use super::error::{ApiError, ApiResult, Extracted};
-use axial_app::{
-    launch::reports::{LaunchProofView, LaunchReportsResponse, proof_view},
-    launch::{
-        coordinator::{LaunchCoordinator, LaunchError, LaunchIntentView, LaunchRequest},
-        logs::LogEntry,
-        reports::{LaunchReportStore, valid_report_id},
-        session::{
-            SessionLogsResponse, SessionManager, SessionPhase, SessionSnapshot, SessionsResponse,
-        },
+use axial_app::launch::{
+    coordinator::{LaunchCoordinator, LaunchError, LaunchIntentView, LaunchRequest},
+    logs::LogEntry,
+    reports::{LaunchProofRecord, LaunchReportStore, valid_report_id},
+    session::{
+        SessionLogsResponse, SessionManager, SessionPhase, SessionSnapshot, SessionsResponse,
     },
 };
 use axum::{
@@ -252,20 +249,17 @@ pub fn reports_router(reports: LaunchReportStore) -> Router {
         .with_state(reports)
 }
 
-async fn reports_list(
-    State(reports): State<LaunchReportStore>,
-) -> ApiResult<LaunchReportsResponse> {
-    let records = reports
+async fn reports_list(State(reports): State<LaunchReportStore>) -> ApiResult<serde_json::Value> {
+    let reports = reports
         .list_recent(64)
         .map_err(|_| LaunchError::PreparationFailed)?;
-    let reports = records.into_iter().map(proof_view).collect();
-    Ok(Json(LaunchReportsResponse { reports }))
+    Ok(Json(serde_json::json!({ "reports": reports })))
 }
 
 async fn report(
     State(reports): State<LaunchReportStore>,
     Path(id): Path<String>,
-) -> ApiResult<LaunchProofView> {
+) -> ApiResult<LaunchProofRecord> {
     if !valid_report_id(&id) {
         return Err(LaunchError::InvalidRequest.into());
     }
@@ -273,51 +267,5 @@ async fn report(
         .get(&id)
         .map_err(|_| LaunchError::PreparationFailed)?
         .ok_or(LaunchError::InstanceNotFound)?;
-    Ok(Json(proof_view(report)))
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::fixture::Profile;
-    use axial_app::launch::{
-        logs::Redactor,
-        outcome::SessionOutcome,
-        reports::{LaunchProofRecord, LaunchReportStore, SessionReportInput},
-    };
-
-    #[tokio::test]
-    async fn historical_reports_include_the_retained_history_view_model() {
-        let profile = Profile::start().await;
-        let reports = LaunchReportStore::new(profile.services.settings.metadata().clone()).unwrap();
-        let session_id = uuid::Uuid::new_v4().to_string();
-        reports
-            .record(
-                LaunchProofRecord::from_session(SessionReportInput {
-                    session_id: session_id.clone(),
-                    instance_id: uuid::Uuid::new_v4().to_string(),
-                    version_id: "1.21.1".into(),
-                    launched_at: "2026-09-26T10:00:00.000Z".into(),
-                    ended_at: "2026-09-26T10:00:01.000Z".into(),
-                    outcome: SessionOutcome::spawn_failed(),
-                    entries: vec![],
-                    exit_code: None,
-                    boot_duration_ms: None,
-                    logs_dropped: 0,
-                }),
-                &Redactor::new(Vec::new()),
-            )
-            .unwrap();
-        let list = profile.api.get("/api/v1/launch/reports").await;
-        let single = profile
-            .api
-            .get(&format!("/api/v1/launch/reports/{session_id}"))
-            .await;
-        for report in [&list["reports"][0], &single] {
-            assert_eq!(report["session_id"], session_id);
-            assert_eq!(report["view_model"]["outcome_tone"], "err");
-            assert!(report["view_model"]["outcome_label"].is_string());
-            assert!(report["view_model"]["comparison"]["detail"].is_string());
-        }
-        profile.close().await;
-    }
+    Ok(Json(report))
 }
