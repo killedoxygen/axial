@@ -2,17 +2,20 @@
 //! they use is only in the app's database.
 
 use super::{
-    Found, Launcher, Note, Problem, Settings, Version, clean_loader_version,
+    Found, Launcher, Note, Problem, Version, component, moment,
     outside::Outside,
-    settings::{split_memory, window},
+    settings::{java_arguments, joined, memory, window},
 };
 use crate::storage::rusqlite::{
     Connection, OpenFlags, Row,
     hooks::{AuthAction, AuthContext, Authorization},
 };
-use axial_minecraft::LoaderComponentId;
 use serde::Deserialize;
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const DATABASE: &str = "app.db";
 const MAX_PROFILES: usize = 4096;
@@ -26,6 +29,7 @@ const READABLE: [(&str, &[&str]); 5] = [
         &[
             "path",
             "name",
+            "icon_path",
             "game_version",
             "mod_loader",
             "mod_loader_version",
@@ -46,6 +50,7 @@ const READABLE: [(&str, &[&str]); 5] = [
             "id",
             "path",
             "name",
+            "icon_path",
             "last_played",
             "applied_content_set_id",
         ],
@@ -61,24 +66,62 @@ pub(super) fn is_root(folder: &Outside) -> bool {
     folder.has_file(DATABASE)
 }
 
-pub(super) struct Library {
+struct Library {
     /// Where the player told the app to keep its files instead.
-    pub moved_to: Option<PathBuf>,
+    moved_to: Option<PathBuf>,
     rows: Vec<ProfileRow>,
 }
 
 struct ProfileRow {
     path: String,
     name: String,
+    icon: Option<PathBuf>,
     minecraft: String,
     loader: String,
     loader_version: Option<String>,
     last_played: Option<i64>,
-    settings: Settings,
-    start_commands: bool,
+    overrides: Overrides,
 }
 
-pub(super) fn read(root: &Outside) -> io::Result<Library> {
+pub(super) fn instances(root: &Outside) -> io::Result<Vec<Found>> {
+    let Library { moved_to, rows } = read(root)?;
+    let home = match &moved_to {
+        Some(path) => root.elsewhere(path)?,
+        None => root.clone(),
+    };
+    let profiles = match home.folder("profiles") {
+        Ok(profiles) => profiles,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    // The app's pictures lie together; older versions kept them with its cache.
+    let icons = [
+        home.folder("icons"),
+        home.folder("caches")
+            .and_then(|caches| caches.folder("icons")),
+    ];
+    let icon = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        icons.iter().flatten().find_map(|icons| icons.picture(name))
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let folder = profiles.folder(&row.path);
+            let place = folder.as_ref().unwrap_or(&profiles).path();
+            let mut found = Found::new(Launcher::Modrinth, &row.name, place);
+            found.picture = row.icon.as_deref().and_then(icon);
+            found.last_played = row.last_played.and_then(moment);
+            found.version = folder
+                .map_err(|_| Problem::NoGameFolder)
+                .and_then(|_| version(row.minecraft, &row.loader, row.loader_version));
+            row.overrides.apply(&mut found);
+            found
+        })
+        .collect())
+}
+
+fn read(root: &Outside) -> io::Result<Library> {
     // Opening it here proves that it is a plain file in this folder.
     root.file(DATABASE)?;
     let changes = root
@@ -108,7 +151,7 @@ pub(super) fn read(root: &Outside) -> io::Result<Library> {
     ))
 }
 
-fn open(path: &std::path::Path, options: &str) -> crate::storage::rusqlite::Result<Connection> {
+fn open(path: &Path, options: &str) -> crate::storage::rusqlite::Result<Connection> {
     let mut address = url::Url::from_file_path(path)
         .map_err(|()| crate::storage::rusqlite::Error::InvalidPath(path.to_owned()))?;
     address.set_query(Some(options));
@@ -167,36 +210,56 @@ fn library(database: &Connection) -> crate::storage::rusqlite::Result<Library> {
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from);
     // Installations from before June 2026 only have the older table.
-    let rows = match rows(database, CURRENT, current) {
+    let rows = match rows(database, CURRENT) {
         Ok(rows) if !rows.is_empty() => rows,
-        newer => rows(database, OLDER, older).or(newer)?,
+        newer => rows(database, OLDER).or(newer)?,
     };
     Ok(Library { moved_to, rows })
 }
 
-fn rows(
-    database: &Connection,
-    query: &str,
-    read: fn(&Row<'_>) -> crate::storage::rusqlite::Result<ProfileRow>,
-) -> crate::storage::rusqlite::Result<Vec<ProfileRow>> {
+fn rows(database: &Connection, query: &str) -> crate::storage::rusqlite::Result<Vec<ProfileRow>> {
+    let read = |row: &Row<'_>| {
+        let overrides: Option<String> = row.get(7)?;
+        Ok(ProfileRow {
+            path: row.get(0)?,
+            name: row.get(1)?,
+            icon: row.get::<_, Option<String>>(2)?.map(PathBuf::from),
+            minecraft: row.get(3)?,
+            loader: row.get(4)?,
+            loader_version: row.get(5)?,
+            last_played: row.get(6)?,
+            overrides: overrides
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
+        })
+    };
     database
         .prepare(query)?
         .query_map([MAX_PROFILES as i64], read)?
         .collect()
 }
 
-const CURRENT: &str = "SELECT instances.path, instances.name, sets.game_version, sets.loader,
-        sets.loader_version, instances.last_played, json(overrides.overrides)
+const CURRENT: &str = "SELECT instances.path, instances.name, instances.icon_path,
+        sets.game_version, sets.loader, sets.loader_version, instances.last_played,
+        json(overrides.overrides)
     FROM instances
     JOIN instance_content_sets AS sets ON sets.id = instances.applied_content_set_id
     LEFT JOIN instance_launch_overrides AS overrides ON overrides.instance_id = instances.id
     ORDER BY instances.path LIMIT ?1";
 
-const OLDER: &str = "SELECT path, name, game_version, mod_loader, mod_loader_version, last_played,
-        json(override_extra_launch_args), override_mc_memory_max,
-        override_mc_game_resolution_x, override_mc_game_resolution_y,
-        json_array_length(override_custom_env_vars) > 0
-            OR COALESCE(override_hook_pre_launch, override_hook_wrapper, override_hook_post_exit, '') <> ''
+/// Puts the older columns into the form that `CURRENT` finds.
+const OLDER: &str = "SELECT path, name, icon_path,
+        game_version, mod_loader, mod_loader_version, last_played,
+        json_object(
+            'extra_launch_args', json(override_extra_launch_args),
+            'custom_env_vars', json(override_custom_env_vars),
+            'memory', json_object('maximum', override_mc_memory_max),
+            'game_resolution',
+                json_array(override_mc_game_resolution_x, override_mc_game_resolution_y),
+            'hooks', json_object(
+                'pre_launch', override_hook_pre_launch,
+                'wrapper', override_hook_wrapper,
+                'post_exit', override_hook_post_exit))
     FROM profiles ORDER BY path LIMIT ?1";
 
 #[derive(Default, Deserialize)]
@@ -205,13 +268,13 @@ struct Overrides {
     extra_launch_args: Option<Vec<String>>,
     custom_env_vars: Option<Vec<(String, String)>>,
     memory: Option<Memory>,
-    game_resolution: Option<(i64, i64)>,
+    game_resolution: Option<(Option<i64>, Option<i64>)>,
     hooks: Hooks,
 }
 
 #[derive(Deserialize)]
 struct Memory {
-    maximum: i64,
+    maximum: Option<i64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -222,98 +285,30 @@ struct Hooks {
     post_exit: Option<String>,
 }
 
-fn current(row: &Row<'_>) -> crate::storage::rusqlite::Result<ProfileRow> {
-    let overrides = row
-        .get::<_, Option<String>>(6)?
-        .and_then(|json| serde_json::from_str::<Overrides>(&json).ok())
-        .unwrap_or_default();
-    let hooks = &overrides.hooks;
-    Ok(ProfileRow {
-        path: row.get(0)?,
-        name: row.get(1)?,
-        minecraft: row.get(2)?,
-        loader: row.get(3)?,
-        loader_version: row.get(4)?,
-        last_played: row.get(5)?,
-        start_commands: overrides
-            .custom_env_vars
-            .is_some_and(|variables| !variables.is_empty())
-            || [&hooks.pre_launch, &hooks.wrapper, &hooks.post_exit]
-                .into_iter()
-                .flatten()
-                .any(|command| !command.is_empty()),
-        settings: settings(
-            overrides.extra_launch_args.unwrap_or_default(),
-            overrides.memory.map(|memory| memory.maximum),
-            overrides.game_resolution,
-        ),
-    })
-}
-
-fn older(row: &Row<'_>) -> crate::storage::rusqlite::Result<ProfileRow> {
-    let arguments = row
-        .get::<_, Option<String>>(6)?
-        .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
-        .unwrap_or_default();
-    let width: Option<i64> = row.get(8)?;
-    let height: Option<i64> = row.get(9)?;
-    Ok(ProfileRow {
-        path: row.get(0)?,
-        name: row.get(1)?,
-        minecraft: row.get(2)?,
-        loader: row.get(3)?,
-        loader_version: row.get(4)?,
-        last_played: row.get(5)?,
-        settings: settings(arguments, row.get(7)?, width.zip(height)),
-        start_commands: row.get::<_, Option<bool>>(10)?.unwrap_or(false),
-    })
-}
-
-fn settings(
-    arguments: Vec<String>,
-    memory: Option<i64>,
-    resolution: Option<(i64, i64)>,
-) -> Settings {
-    let mut settings = Settings::default();
-    split_memory(
-        &shlex::try_join(arguments.iter().map(String::as_str)).unwrap_or_default(),
-        &mut settings,
-    );
-    settings.set_memory(memory, None);
-    if let Some((width, height)) = resolution {
-        window(Some(width), Some(height), &mut settings);
-    }
-    settings
-}
-
-impl Library {
-    pub(super) fn instances(self, profiles: &Outside) -> Vec<Found> {
-        self.rows
-            .into_iter()
-            .map(|row| {
-                let folder = profiles.folder(&row.path);
-                let mut found = Found::new(
-                    Launcher::Modrinth,
-                    row.name,
-                    folder.as_ref().map_or_else(
-                        |_| profiles.path().to_owned(),
-                        |folder| folder.path().to_owned(),
-                    ),
-                );
-                found.version = if folder.is_err() {
-                    Version::Unknown(Problem::NoGameFolder)
-                } else {
-                    version(row.minecraft, &row.loader, row.loader_version)
-                        .unwrap_or_else(Version::Unknown)
-                };
-                found.last_played = row.last_played.and_then(super::moment);
-                found.settings = row.settings;
-                if row.start_commands {
-                    found.notes.push(Note::StartCommands);
-                }
-                found
-            })
-            .collect()
+impl Overrides {
+    fn apply(self, found: &mut Found) {
+        let settings = &mut found.settings;
+        java_arguments(
+            settings,
+            &joined(&self.extra_launch_args.unwrap_or_default()),
+        );
+        memory(
+            settings,
+            self.memory.and_then(|memory| memory.maximum),
+            None,
+        );
+        let (width, height) = self.game_resolution.unwrap_or_default();
+        window(settings, width, height);
+        let hooks = [
+            self.hooks.pre_launch,
+            self.hooks.wrapper,
+            self.hooks.post_exit,
+        ];
+        if self.custom_env_vars.is_some_and(|all| !all.is_empty())
+            || hooks.iter().flatten().any(|command| !command.is_empty())
+        {
+            found.notes.push(Note::StartCommands);
+        }
     }
 }
 
@@ -322,23 +317,18 @@ fn version(
     loader: &str,
     loader_version: Option<String>,
 ) -> Result<Version, Problem> {
-    let component = match loader {
-        "vanilla" => return Version::known(minecraft, None),
-        "forge" => LoaderComponentId::Forge,
-        "neoforge" => LoaderComponentId::NeoForge,
-        "fabric" => LoaderComponentId::Fabric,
-        "quilt" => LoaderComponentId::Quilt,
-        other => return Err(Problem::Loader(other.to_owned())),
-    };
-    let version = clean_loader_version(&loader_version.ok_or(Problem::Damaged)?, &minecraft);
-    Version::known(minecraft, Some((component, version)))
+    if loader == "vanilla" {
+        return Version::new(minecraft, None);
+    }
+    let version = loader_version.ok_or(Problem::Damaged)?;
+    Version::new(minecraft, Some((component(loader)?, &version)))
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use crate::{library::ApplicationRootPin, testing::Fixture};
-    use std::path::Path;
+    use axial_minecraft::LoaderComponentId;
 
     const SIGN_INS: &str =
         "CREATE TABLE minecraft_users (uuid TEXT, access_token TEXT, refresh_token TEXT);
@@ -354,25 +344,25 @@ pub(super) mod tests {
         database.execute_batch(SIGN_INS).unwrap();
         database
             .execute_batch(
-                "CREATE TABLE profiles (path TEXT, name TEXT, game_version TEXT, mod_loader TEXT,
+                "CREATE TABLE profiles (path TEXT, name TEXT, icon_path TEXT, game_version TEXT, mod_loader TEXT,
                     mod_loader_version TEXT, last_played INTEGER, override_extra_launch_args JSONB,
                     override_custom_env_vars JSONB, override_mc_memory_max INTEGER,
                     override_mc_game_resolution_x INTEGER, override_mc_game_resolution_y INTEGER,
                     override_hook_pre_launch TEXT, override_hook_wrapper TEXT, override_hook_post_exit TEXT);
-                INSERT INTO profiles VALUES ('Cozy', 'Cozy Farm', '1.21.1', 'fabric', '0.16.9', 1764000000,
+                INSERT INTO profiles VALUES ('Cozy', 'Cozy Farm', '/moved/caches/icons/cozy.png', '1.21.1', 'fabric', '0.16.9', 1764000000,
                     jsonb('[\"-Xss2m\", \"-Xmx3G\"]'), jsonb('[]'), 6144, 1280, 720, NULL, NULL, NULL);
-                INSERT INTO profiles VALUES ('Gone', 'Gone', '1.21.1', 'vanilla', NULL, NULL,
+                INSERT INTO profiles VALUES ('Gone', 'Gone', NULL, '1.21.1', 'vanilla', NULL, NULL,
                     jsonb('[]'), jsonb('[]'), NULL, NULL, NULL, '', NULL, NULL);",
             )
             .unwrap();
         if newer {
             database
                 .execute_batch(
-                    "CREATE TABLE instances (id TEXT, path TEXT, name TEXT, last_played INTEGER,
+                    "CREATE TABLE instances (id TEXT, path TEXT, name TEXT, icon_path TEXT, last_played INTEGER,
                         applied_content_set_id TEXT);
                     CREATE TABLE instance_content_sets (id TEXT, game_version TEXT, loader TEXT, loader_version TEXT);
                     CREATE TABLE instance_launch_overrides (instance_id TEXT, overrides JSONB);
-                    INSERT INTO instances VALUES ('i', 'Cozy', 'Cozy Farm II', 1765000000, 's');
+                    INSERT INTO instances VALUES ('i', 'Cozy', 'Cozy Farm II', NULL, 1765000000, 's');
                     INSERT INTO instance_content_sets VALUES ('s', '1.21.4', 'vanilla', NULL);
                     INSERT INTO instance_launch_overrides VALUES ('i', jsonb('{\"memory\":{\"maximum\":4096},
                         \"hooks\":{\"pre_launch\":\"backup.sh\"}}'));",
@@ -386,7 +376,10 @@ pub(super) mod tests {
         let fixture = Fixture::new();
         let root = fixture.library.admit_application_root().unwrap();
         let home = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        std::fs::create_dir_all(home.path().join("profiles/Cozy")).unwrap();
+        for folder in ["profiles/Cozy", "caches/icons"] {
+            std::fs::create_dir_all(home.path().join(folder)).unwrap();
+        }
+        std::fs::write(home.path().join("caches/icons/cozy.png"), "").unwrap();
         let app = database(&home.path().join(DATABASE), newer);
         (fixture, home, app, root)
     }
@@ -400,29 +393,25 @@ pub(super) mod tests {
                     app.pragma_update(None, "wal_checkpoint", "TRUNCATE")
                         .unwrap();
                 }
-                let folder = Outside::open(&root, home.path()).unwrap();
-                let found = read(&folder)
-                    .unwrap()
-                    .instances(&folder.folder("profiles").unwrap());
+                let found = instances(&Outside::open(&root, home.path()).unwrap()).unwrap();
                 let cozy = &found[0];
                 if newer {
                     assert_eq!(found.len(), 1);
                     assert_eq!(cozy.name, "Cozy Farm II");
-                    assert_eq!(cozy.version, Version::known("1.21.4".into(), None).unwrap());
+                    assert_eq!(cozy.version, Version::new("1.21.4".into(), None));
                     assert_eq!(cozy.settings.max_memory_mb, 4096);
                     assert_eq!(cozy.notes, [Note::StartCommands]);
                 } else {
-                    let loader = Some((LoaderComponentId::Fabric, "0.16.9".to_owned()));
-                    assert_eq!(
-                        cozy.version,
-                        Version::known("1.21.1".into(), loader).unwrap()
-                    );
+                    let loader = Some((LoaderComponentId::Fabric, "0.16.9"));
+                    assert_eq!(cozy.version, Version::new("1.21.1".into(), loader));
                     assert_eq!(cozy.path, home.path().join("profiles/Cozy"));
+                    let icon = home.path().join("caches/icons/cozy.png");
+                    assert_eq!(cozy.picture, Some(icon));
                     assert_eq!(cozy.settings.max_memory_mb, 6144);
-                    assert_eq!(cozy.settings.java_arguments, "-Xss2m");
+                    assert_eq!(cozy.settings.extra_jvm_args, "-Xss2m");
                     assert_eq!(cozy.settings.window_width, 1280);
                     assert!(cozy.notes.is_empty());
-                    assert_eq!(found[1].version, Version::Unknown(Problem::NoGameFolder));
+                    assert_eq!(found[1].version, Err(Problem::NoGameFolder));
                 }
             }
         }

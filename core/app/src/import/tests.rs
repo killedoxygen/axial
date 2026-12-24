@@ -1,7 +1,6 @@
 use super::{
     outside::Outside,
-    places::{System, UserFolders, known},
-    service::{chosen_folder, search_places},
+    places::{System, UserFolders, chosen, known, search},
     *,
 };
 use crate::{
@@ -86,9 +85,10 @@ impl Home {
             "[General]\nConfigVersion=1.3\nInstanceDir=instances\n",
         );
         self.write("data/PrismLauncher/accounts.json", "SECRET");
+        self.write("data/PrismLauncher/icons/island.png", "\u{89}PNG");
         let game = self.prism_instance(
             "Skyblock",
-            "name=Skyblock\nlastLaunchTime=1764000000000\nOverrideMemory=true\nMaxMemAlloc=4096\nMinMemAlloc=512\nOverrideJavaArgs=true\nJvmArgs=-Xss2m -javaagent:x.jar\n",
+            "name=Skyblock\niconKey=island\nlastLaunchTime=1764000000000\nOverrideMemory=true\nMaxMemAlloc=4096\nMinMemAlloc=512\nOverrideJavaArgs=true\nJvmArgs=-Xss2m -javaagent:x.jar\n",
             &[("org.lwjgl3", "3.3.3"), ("net.minecraft", "1.21.4")],
         );
         self.world(&format!("{game}/saves/Island"), "1.21.4");
@@ -231,15 +231,13 @@ impl Home {
 
 fn describe(found: &Found) -> String {
     let version = match &found.version {
-        Version::Known {
-            minecraft,
-            loader: None,
-        } => minecraft.clone(),
-        Version::Known {
-            minecraft,
-            loader: Some((component, version)),
-        } => format!("{minecraft} {} {version}", component.short_key()),
-        Version::Unknown(problem) => format!("{problem:?}"),
+        Ok(Version { minecraft, loader }) => match loader {
+            None => minecraft.clone(),
+            Some((component, version)) => {
+                format!("{minecraft} {} {version}", component.short_key())
+            }
+        },
+        Err(problem) => format!("{problem:?}"),
     };
     format!("{:?} | {} | {version}", found.launcher, found.name)
 }
@@ -250,7 +248,7 @@ fn every_launcher_is_found_and_nothing_in_it_changes() {
     let before = home.contents();
     let fixture = Fixture::new();
     let root = fixture.library.admit_application_root().unwrap();
-    let (launchers, mut found) = search_places(&root, &home.places(), &CancellationToken::new());
+    let (mut found, problems) = search(&root, &home.places(), &CancellationToken::new());
     found.sort_by_key(describe);
     assert_eq!(
         found.iter().map(describe).collect::<Vec<_>>(),
@@ -293,18 +291,17 @@ fn every_launcher_is_found_and_nothing_in_it_changes() {
         (own.shared.as_ref(), &own.path),
         (None, &home.path("elsewhere"))
     );
-    assert_eq!(skyblock.settings.java_arguments, "-Xss2m");
+    assert_eq!(skyblock.settings.extra_jvm_args, "-Xss2m -javaagent:x.jar");
     assert_eq!(skyblock.settings.max_memory_mb, 4096);
     assert_eq!(
-        skyblock.notes,
-        [Note::JavaArguments, Note::OwnJavaArguments]
+        skyblock.picture,
+        Some(home.path("data/PrismLauncher/icons/island.png"))
     );
     assert_eq!(
         skyblock.last_played.as_deref(),
         Some("2025-11-24T16:00:00+00:00")
     );
-    assert!(launchers.iter().all(|launcher| launcher.problem.is_none()));
-    assert_eq!(launchers.len(), 4);
+    assert!(problems.is_empty());
     assert_eq!(home.contents(), before);
 }
 
@@ -313,8 +310,7 @@ fn the_player_may_point_at_a_launcher_its_instances_or_one_of_them() {
     let home = Home::with_every_launcher();
     let fixture = Fixture::new();
     let root = fixture.library.admit_application_root().unwrap();
-    let count =
-        |path: &str| chosen_folder(&root, &Outside::open(&root, &home.path(path)).unwrap()).len();
+    let count = |path: &str| chosen(&Outside::open(&root, &home.path(path)).unwrap()).len();
     for (path, expected) in [
         ("data/PrismLauncher", 3),
         ("data/PrismLauncher/instances", 3),
@@ -363,6 +359,13 @@ async fn settled(service: &ImportService) -> ImportState {
     })
     .await
     .expect("the import settles")
+}
+
+fn request(ids: &[u32]) -> StartImportRequest {
+    StartImportRequest {
+        ids: ids.to_vec(),
+        java_arguments: false,
+    }
 }
 
 fn named<'a>(state: &'a ImportState, name: &str) -> &'a ImportInstance {
@@ -424,7 +427,7 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     ])
     .await;
     let service = service(&home, &setup, &instances, content);
-    service.look().unwrap();
+    service.look(None).unwrap();
     let state = settled(&service).await;
     let skyblock = named(&state, "Skyblock");
     assert_eq!(
@@ -432,6 +435,7 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
         (3, 1, 1)
     );
     assert_eq!(skyblock.problem, None);
+    assert!(skyblock.java_arguments && !named(&state, "Other").java_arguments);
     let bytes = skyblock.bytes.unwrap();
     assert!((9000..11_000).contains(&bytes), "{bytes}");
     assert!(named(&state, "Lite").problem.is_some());
@@ -439,13 +443,16 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     let id = skyblock.id;
     assert_eq!(
         service
-            .start(StartImportRequest {
-                ids: vec![named(&state, "Lite").id]
-            })
+            .start(request(&[named(&state, "Lite").id]))
             .unwrap_err(),
         ImportError::Changed
     );
-    service.start(StartImportRequest { ids: vec![id] }).unwrap();
+    service
+        .start(StartImportRequest {
+            ids: vec![id],
+            java_arguments: true,
+        })
+        .unwrap();
     let state = settled(&service).await;
     provider.await.unwrap();
     let skyblock = named(&state, "Skyblock");
@@ -498,6 +505,7 @@ async fn an_instance_comes_along_complete_and_its_mods_are_recognised() {
     let notes = skyblock.notes.join("\n");
     assert!(notes.contains("2 mods aren't on Modrinth"), "{notes}");
     assert!(notes.contains("A switched-off mod"), "{notes}");
+    assert!(notes.contains("Java arguments that Axial sets"), "{notes}");
     assert!(
         notes.contains("1 file with sign-ins stayed behind: config/ias.json"),
         "{notes}"
@@ -514,18 +522,14 @@ async fn one_bad_instance_does_not_stop_the_others_and_leaves_nothing() {
     let (_root, setup, instances) = ready_fixture().await;
     let (content, _provider) = metadata_provider(vec!["[".into(), "[".into()]).await;
     let service = service(&home, &setup, &instances, content);
-    service.look().unwrap();
+    service.look(None).unwrap();
     let state = settled(&service).await;
-    let ids = ["Other", "Skyblock"]
-        .map(|name| named(&state, name).id)
-        .to_vec();
+    let both = request(&["Other", "Skyblock"].map(|name| named(&state, name).id));
     let folder = home.path("data/PrismLauncher/instances/Other/minecraft");
     let away = home.path("away");
     std::fs::rename(&folder, &away).unwrap();
-    service
-        .start(StartImportRequest { ids: ids.clone() })
-        .unwrap();
-    assert_eq!(service.look().unwrap_err(), ImportError::Busy);
+    service.start(both).unwrap();
+    assert_eq!(service.look(None).unwrap_err(), ImportError::Busy);
     let state = settled(&service).await;
     let other = named(&state, "Other");
     assert_eq!(other.progress, ImportProgress::Failed);
@@ -534,7 +538,12 @@ async fn one_bad_instance_does_not_stop_the_others_and_leaves_nothing() {
         Some("Its game folder is missing.")
     );
     let skyblock = named(&state, "Skyblock");
-    assert!(matches!(skyblock.progress, ImportProgress::Done { .. }));
+    let ImportProgress::Done { instance_id } = &skyblock.progress else {
+        panic!("{skyblock:?}")
+    };
+    // Nobody asked for the other launcher's Java arguments.
+    let copy = instances.directories.admit(instance_id).unwrap();
+    assert_eq!(copy.record().instance.settings.extra_jvm_args, "");
     assert!(
         skyblock
             .notes
@@ -544,11 +553,7 @@ async fn one_bad_instance_does_not_stop_the_others_and_leaves_nothing() {
     assert_eq!(instances.registry().list().unwrap().len(), 1);
 
     std::fs::rename(&away, &folder).unwrap();
-    service
-        .start(StartImportRequest {
-            ids: vec![other.id],
-        })
-        .unwrap();
+    service.start(request(&[other.id])).unwrap();
     let state = settled(&service).await;
     let other = named(&state, "Other");
     assert!(matches!(other.progress, ImportProgress::Done { .. }));
@@ -571,12 +576,10 @@ async fn stopping_removes_the_unfinished_copy_and_keeps_waiting_ones_out() {
     let (_root, setup, instances) = ready_fixture().await;
     let (content, _provider) = metadata_provider(Vec::new()).await;
     let service = service(&home, &setup, &instances, content);
-    service.look().unwrap();
+    service.look(None).unwrap();
     let state = settled(&service).await;
-    let ids = ["Other", "Skyblock"]
-        .map(|name| named(&state, name).id)
-        .to_vec();
-    service.start(StartImportRequest { ids }).unwrap();
+    let both = request(&["Other", "Skyblock"].map(|name| named(&state, name).id));
+    service.start(both).unwrap();
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let ImportProgress::Copying { copied, total } =

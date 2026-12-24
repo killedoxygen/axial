@@ -1,7 +1,9 @@
-//! Where other launchers keep their data on each system.
+//! Where other launchers keep their instances, and what is in a folder.
 
-use super::Launcher;
-use std::path::PathBuf;
+use super::{Found, Launcher, curseforge, modrinth, official, outside::Outside, prism};
+use crate::{library::ApplicationRootPin, tasks::CancellationToken};
+use axial_fs::EntryKind;
+use std::{io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum System {
@@ -119,6 +121,119 @@ pub(super) fn known(system: System, user: &UserFolders) -> Vec<Place> {
             path,
         })
         .collect()
+}
+
+impl Place {
+    /// macOS would ask the player before this place opens.
+    pub(super) fn asks(&self) -> bool {
+        !self.only_with.is_empty()
+    }
+
+    pub(super) fn has_reason(&self) -> bool {
+        !self.asks() || self.only_with.iter().any(|sign| sign.exists())
+    }
+}
+
+/// Everything in these places, and the launchers whose folder cannot be read.
+pub(super) fn search<'a>(
+    root: &ApplicationRootPin,
+    places: impl IntoIterator<Item = &'a Place>,
+    cancel: &CancellationToken,
+) -> (Vec<Found>, Vec<(Launcher, &'static str)>) {
+    let mut found = Vec::new();
+    let mut problems = Vec::new();
+    for place in places {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let read = Outside::open(root, &place.path).and_then(|folder| {
+            let all = launcher(&folder)?;
+            if all.is_empty() {
+                several(&folder)
+            } else {
+                Ok(all)
+            }
+        });
+        match read {
+            Ok(instances) => found.extend(instances),
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {}
+                io::ErrorKind::PermissionDenied => problems.push((
+                    place.launcher,
+                    "Your system doesn't let Axial open its folder.",
+                )),
+                _ => problems.push((
+                    place.launcher,
+                    "Its files are damaged, or from a version that Axial doesn't know yet.",
+                )),
+            },
+        }
+    }
+    (found, problems)
+}
+
+/// The player may point at a launcher, at its instances or at one of them. A
+/// launcher knows its instances best, so one around the folder is asked first.
+pub(super) fn chosen(folder: &Outside) -> Vec<Found> {
+    let any = |found: io::Result<Vec<Found>>| found.ok().filter(|found| !found.is_empty());
+    let above = folder.path().ancestors().skip(1).take(3);
+    let above = above
+        .filter_map(|path| folder.elsewhere(path).ok())
+        .collect::<Vec<_>>();
+    let inside = |found: Vec<Found>| {
+        let inside = |found: &Found| found.path.starts_with(folder.path());
+        any(Ok(found.into_iter().filter(inside).collect()))
+    };
+    // Portable installs, `MultiMC.app` and CurseForge keep them deeper.
+    let deeper = [
+        "UserData",
+        "Data",
+        "Instances",
+        "instances",
+        "minecraft",
+        ".minecraft",
+    ]
+    .iter()
+    .filter_map(|name| folder.folder(name).ok())
+    .collect::<Vec<_>>();
+    any(launcher(folder))
+        .or_else(|| above.iter().find_map(|above| inside(any(launcher(above))?)))
+        .or_else(|| one(folder).map(|one| vec![one]))
+        .or_else(|| above.iter().find_map(|above| inside(vec![one(above)?])))
+        .or_else(|| deeper.iter().find_map(|deeper| any(launcher(deeper))))
+        .or_else(|| any(several(folder)))
+        .or_else(|| deeper.iter().find_map(|deeper| any(several(deeper))))
+        .unwrap_or_default()
+}
+
+/// All instances of the launcher that this folder belongs to.
+fn launcher(folder: &Outside) -> io::Result<Vec<Found>> {
+    if prism::is_root(folder) {
+        prism::instances(folder)
+    } else if modrinth::is_root(folder) {
+        modrinth::instances(folder)
+    } else if official::is_root(folder) {
+        official::instances(folder)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// An instance that describes itself.
+fn one(folder: &Outside) -> Option<Found> {
+    if prism::is_instance(folder) {
+        Some(prism::instance(folder))
+    } else {
+        curseforge::is_instance(folder).then(|| curseforge::instance(folder))
+    }
+}
+
+fn several(folder: &Outside) -> io::Result<Vec<Found>> {
+    Ok(folder
+        .names(EntryKind::Directory)?
+        .iter()
+        .filter_map(|name| one(&folder.folder(name).ok()?))
+        .collect())
 }
 
 #[cfg(test)]

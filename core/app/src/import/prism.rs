@@ -1,18 +1,15 @@
 //! Prism Launcher and MultiMC. Both write the same files; see `docs/IMPORT.md`.
 
 use super::{
-    Found, Launcher, Note, Problem, Settings, Version,
+    Found, Launcher, Note, Problem, Version, moment,
     outside::Outside,
-    settings::{split_memory, window},
+    settings::{java_arguments, memory, window},
 };
+use crate::settings::InstanceSettings;
 use axial_fs::EntryKind;
 use axial_minecraft::LoaderComponentId;
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 const CONFIGS: [&str; 3] = ["prismlauncher.cfg", "multimc.cfg", "polymc.cfg"];
 const TEXT_LIMIT: u64 = 1024 * 1024;
@@ -26,51 +23,61 @@ pub(super) fn is_instance(folder: &Outside) -> bool {
     folder.has_file("instance.cfg")
 }
 
-pub(super) fn launcher(folder: &Outside) -> Launcher {
-    if folder.has_file("multimc.cfg") && !folder.has_file("prismlauncher.cfg") {
-        Launcher::MultiMc
-    } else {
-        Launcher::Prism
-    }
-}
-
-/// Instance folders the launcher is set to use, the usual one first.
-pub(super) fn instance_folders(root: &Outside) -> Vec<PathBuf> {
-    let config = CONFIGS
-        .iter()
-        .find_map(|name| root.read(name, TEXT_LIMIT).ok())
-        .map(|bytes| Ini::parse(&bytes))
-        .unwrap_or_default();
-    let main = config
-        .text("InstanceDir")
-        .filter(|folder| !folder.is_empty())
-        .unwrap_or("instances")
-        .to_owned();
+/// Everything in the instance folders that the launcher is set to use.
+pub(super) fn instances(root: &Outside) -> io::Result<Vec<Found>> {
+    let name = CONFIGS.iter().find(|name| root.has_file(name));
+    let config = Ini::parse(&root.read(name.unwrap_or(&CONFIGS[0]), TEXT_LIMIT)?);
+    let launcher = match name {
+        Some(&"multimc.cfg") => Launcher::MultiMc,
+        _ => Launcher::Prism,
+    };
+    let folder = |key, usual| {
+        let set = config.text(key).filter(|folder| !folder.is_empty());
+        root.path().join(Path::new(set.unwrap_or(usual)))
+    };
+    let icons = root.elsewhere(&folder("IconsDir", "icons"));
+    let icons = icons.and_then(|icons| Ok((icons.names(EntryKind::File)?, icons)));
     let more = config
         .text("AdditionalInstanceDirs")
         .and_then(|list| serde_json::from_str::<Vec<String>>(list).ok())
-        .unwrap_or_default();
-    let mut folders = Vec::new();
-    for folder in std::iter::once(main).chain(more).take(MAX_FOLDERS) {
-        let folder = root.path().join(Path::new(&folder));
-        if !folders.contains(&folder) {
-            folders.push(folder);
+        .unwrap_or_default()
+        .into_iter()
+        .map(|folder| root.path().join(folder));
+    let mut found = Vec::new();
+    for path in std::iter::once(folder("InstanceDir", "instances"))
+        .chain(more)
+        .take(MAX_FOLDERS)
+    {
+        let folder = match root.elsewhere(&path) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for name in folder.names(EntryKind::Directory)? {
+            let Ok(folder) = folder.folder(&name) else {
+                continue;
+            };
+            if is_instance(&folder) {
+                let (mut instance, icon) = read(&folder);
+                instance.launcher = launcher;
+                instance.picture = icons.as_ref().ok().and_then(|(names, icons)| {
+                    let stem = |name: &str| name.rsplit_once('.').map(|(stem, _)| stem.to_owned());
+                    let name = names.iter().find(|name| stem(name) == icon)?;
+                    icons.picture(name)
+                });
+                found.push(instance);
+            }
         }
     }
-    folders
+    Ok(found)
 }
 
-pub(super) fn instances(folder: &Outside, launcher: Launcher) -> io::Result<Vec<Found>> {
-    Ok(folder
-        .names(EntryKind::Directory)?
-        .iter()
-        .filter_map(|name| folder.folder(name).ok())
-        .filter(is_instance)
-        .map(|folder| instance(&folder, launcher))
-        .collect())
+pub(super) fn instance(folder: &Outside) -> Found {
+    read(folder).0
 }
 
-pub(super) fn instance(folder: &Outside, launcher: Launcher) -> Found {
+/// An instance and the key of its picture in the launcher's own folder.
+fn read(folder: &Outside) -> (Found, Option<String>) {
     let config = folder
         .read("instance.cfg", TEXT_LIMIT)
         .map(|bytes| Ini::parse(&bytes))
@@ -79,37 +86,32 @@ pub(super) fn instance(folder: &Outside, launcher: Launcher) -> Found {
         .iter()
         .find_map(|name| folder.folder(name).ok());
     let mut found = Found::new(
-        launcher,
-        config
-            .text("name")
-            .map(str::to_owned)
-            .unwrap_or_else(|| folder.folder_name()),
-        game.as_ref().unwrap_or(folder).path().to_owned(),
+        Launcher::Prism,
+        config.text("name").unwrap_or(&folder.folder_name()),
+        game.as_ref().unwrap_or(folder).path(),
     );
     found.last_played = config
         .number("lastLaunchTime")
-        .and_then(|milliseconds| super::moment(milliseconds / 1000));
-    found.version = match (game.is_some(), pack(folder)) {
-        (true, Ok(version)) => version,
-        (false, _) => Version::Unknown(Problem::NoGameFolder),
-        (true, Err(problem)) => Version::Unknown(problem),
+        .and_then(|milliseconds| moment(milliseconds / 1000));
+    found.version = match game {
+        Some(_) => pack(folder),
+        None => Err(Problem::NoGameFolder),
     };
-    found.settings = settings(&config);
+    found.settings = settings(&config, found.settings);
     if config.on("OverrideCommands") || config.on("OverrideEnv") {
         found.notes.push(Note::StartCommands);
     }
     // These change the game itself, so the copy would be a different game.
-    for (name, what) in [("patches", Note::Patches), ("jarmods", Note::Patches)] {
-        if folder
+    let has_files = |name: &&str| {
+        folder
             .folder(name)
             .and_then(|folder| folder.names(EntryKind::File))
             .is_ok_and(|files| !files.is_empty())
-            && !found.notes.contains(&what)
-        {
-            found.notes.push(what);
-        }
+    };
+    if ["patches", "jarmods"].iter().any(has_files) {
+        found.notes.push(Note::Patches);
     }
-    found
+    (found, config.text("iconKey").map(str::to_owned))
 }
 
 #[derive(Deserialize)]
@@ -147,23 +149,26 @@ fn pack(folder: &Outside) -> Result<Version, Problem> {
             return Err(Problem::Loader("LiteLoader".into()));
         }
     }
-    Version::known(minecraft.ok_or(Problem::Damaged)?, loader)
+    Version::new(
+        minecraft.ok_or(Problem::Damaged)?,
+        loader
+            .as_ref()
+            .map(|(component, version)| (*component, version.as_str())),
+    )
 }
 
-fn settings(config: &Ini) -> Settings {
-    let mut settings = Settings::default();
+/// Each setting counts only when its switch is on.
+fn settings(config: &Ini, mut settings: InstanceSettings) -> InstanceSettings {
     if config.on("OverrideJavaArgs") {
-        split_memory(config.text("JvmArgs").unwrap_or_default(), &mut settings);
+        java_arguments(&mut settings, config.text("JvmArgs").unwrap_or_default());
     }
     if config.on("OverrideMemory") {
-        settings.set_memory(config.number("MaxMemAlloc"), config.number("MinMemAlloc"));
+        let (max, min) = (config.number("MaxMemAlloc"), config.number("MinMemAlloc"));
+        memory(&mut settings, max, min);
     }
     if config.on("OverrideWindow") && !config.on("LaunchMaximized") {
-        window(
-            config.number("MinecraftWinWidth"),
-            config.number("MinecraftWinHeight"),
-            &mut settings,
-        );
+        let (width, height) = ("MinecraftWinWidth", "MinecraftWinHeight");
+        window(&mut settings, config.number(width), config.number(height));
     }
     settings
 }
@@ -290,21 +295,22 @@ mod tests {
 
     #[test]
     fn a_setting_counts_only_when_its_switch_is_on() {
-        let read = |text: &str| settings(&Ini::parse(text.as_bytes()));
+        let read = |text: &str| settings(&Ini::parse(text.as_bytes()), InstanceSettings::default());
         assert_eq!(
             read("ConfigVersion=1.3\nMaxMemAlloc=8192\nJvmArgs=-Xss2m\nMinecraftWinWidth=1280\n"),
-            Settings::default()
+            InstanceSettings::default()
         );
         assert_eq!(
             read(
                 "ConfigVersion=1.3\nOverrideMemory=true\nMaxMemAlloc=8192\nMinMemAlloc=512\nOverrideJavaArgs=true\nJvmArgs=-Xmx4G -Xss2m\nOverrideWindow=true\nMinecraftWinWidth=1280\nMinecraftWinHeight=720\n"
             ),
-            Settings {
+            InstanceSettings {
                 max_memory_mb: 8192,
                 min_memory_mb: 512,
-                java_arguments: "-Xss2m".into(),
+                extra_jvm_args: "-Xss2m".into(),
                 window_width: 1280,
                 window_height: 720,
+                ..Default::default()
             }
         );
     }

@@ -2,11 +2,15 @@
 import type { ImportProgress } from "./ImportProgress";
 import type { Launcher } from "./Launcher";
 
-export type ImportInstance = { id: number, launcher: Launcher, name: string, minecraft: string | null, loader_key: string, loader_version: string | null, mods: number, mods_off: number, worlds: number, 
+export type ImportInstance = { id: number, launcher: Launcher, name: string, picture: boolean, minecraft: string | null, loader_key: string, loader_version: string | null, 
 /**
- * Absent until it is known.
+ * The player gave it Java arguments of its own.
  */
-bytes: number | null, last_played: string | null, 
+java_arguments: boolean, 
+/**
+ * Absent until the instance is measured; the counts are zero until then.
+ */
+bytes: number | null, mods: number, mods_off: number, worlds: number, last_played: string | null, 
 /**
  * Why it cannot come along.
  */

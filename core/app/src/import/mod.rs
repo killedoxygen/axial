@@ -23,11 +23,14 @@ pub use service::{
     StartImportRequest,
 };
 
+use crate::settings::InstanceSettings;
 use axial_minecraft::LoaderComponentId;
-use payload::{LeftBehind, Listed};
+use payload::Listed;
 use serde::Serialize;
-use settings::Settings;
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 use time::UtcDateTime;
 use ts_rs::TS;
 
@@ -60,46 +63,39 @@ struct Found {
     name: String,
     /// The game folder. Several installations of the official launcher share one.
     path: PathBuf,
-    version: Version,
+    picture: Option<PathBuf>,
+    version: Result<Version, Problem>,
     last_played: Option<String>,
-    settings: Settings,
+    settings: InstanceSettings,
     shared: Option<Shared>,
     notes: Vec<Note>,
 }
 
 impl Found {
-    fn new(launcher: Launcher, name: String, path: PathBuf) -> Self {
-        Self {
-            launcher,
-            name,
-            path,
-            version: Version::Unknown(Problem::Damaged),
-            last_played: None,
-            settings: Settings::default(),
-            shared: None,
-            notes: Vec::new(),
-        }
-    }
-
     /// Names come from foreign files, and Axial accepts 128 characters.
-    fn tidy(mut self) -> Self {
-        let name = self
-            .name
+    fn new(launcher: Launcher, name: &str, path: &Path) -> Self {
+        let name = name
             .chars()
             .filter(|character| !character.is_control())
             .take(120)
             .collect::<String>();
-        self.name = match name.trim() {
-            "" => "Instance".to_owned(),
-            name => name.to_owned(),
-        };
-        if settings::drop_refused(&mut self.settings) {
-            self.notes.push(Note::JavaArguments);
+        Self {
+            launcher,
+            name: match name.trim() {
+                "" => "Instance".to_owned(),
+                name => name.to_owned(),
+            },
+            path: path.to_owned(),
+            picture: None,
+            version: Err(Problem::Damaged),
+            last_played: None,
+            settings: InstanceSettings {
+                auto_optimize: true,
+                ..Default::default()
+            },
+            shared: None,
+            notes: Vec::new(),
         }
-        if !self.settings.java_arguments.is_empty() {
-            self.notes.push(Note::OwnJavaArguments);
-        }
-        self
     }
 }
 
@@ -111,20 +107,16 @@ struct Shared {
     rest: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Version {
-    Known {
-        minecraft: String,
-        loader: Option<(LoaderComponentId, String)>,
-    },
-    Unknown(Problem),
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Version {
+    minecraft: String,
+    loader: Option<(LoaderComponentId, String)>,
 }
 
 impl Version {
-    fn known(
-        minecraft: String,
-        loader: Option<(LoaderComponentId, String)>,
-    ) -> Result<Self, Problem> {
+    fn new(minecraft: String, loader: Option<(LoaderComponentId, &str)>) -> Result<Self, Problem> {
+        let loader = loader
+            .map(|(component, version)| (component, clean_loader_version(version, &minecraft)));
         let usable = |value: &str| {
             (1..=64).contains(&value.len())
                 && value
@@ -133,11 +125,20 @@ impl Version {
                 && !value.contains('|')
         };
         if usable(&minecraft) && loader.as_ref().is_none_or(|(_, version)| usable(version)) {
-            Ok(Self::Known { minecraft, loader })
+            Ok(Self { minecraft, loader })
         } else {
             Err(Problem::Damaged)
         }
     }
+}
+
+/// The loader behind the short names that launchers use.
+fn component(name: &str) -> Result<LoaderComponentId, Problem> {
+    use LoaderComponentId::{Fabric, Forge, NeoForge, Quilt};
+    [Fabric, Forge, NeoForge, Quilt]
+        .into_iter()
+        .find(|component| component.short_key().eq_ignore_ascii_case(name))
+        .ok_or_else(|| Problem::Loader(name.to_owned()))
 }
 
 /// Launchers add the game version to a loader version in different places:
@@ -161,21 +162,21 @@ fn moment(seconds: i64) -> Option<String> {
         .map(crate::timestamp::rfc3339)
 }
 
+/// Launchers write the first year of their calendar for "never".
+fn played(date: Option<&str>) -> Option<String> {
+    let date = crate::timestamp::parse(date?)?;
+    (date.year() > 1970).then(|| crate::timestamp::rfc3339(date))
+}
+
 /// Why an instance cannot come along.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Problem {
     NoGameFolder,
     Damaged,
     Loader(String),
-    NotOffered {
-        minecraft: String,
-        loader: Option<(LoaderComponentId, String)>,
-    },
+    NotOffered(Version),
     Offline,
-    NoSpace {
-        needed: u64,
-        free: u64,
-    },
+    NoSpace { needed: u64, free: u64 },
     Unreadable(String),
     Changed,
     Failed,
@@ -189,17 +190,13 @@ impl Problem {
             Self::NoGameFolder => "Its game folder is missing.".into(),
             Self::Damaged => format!("{launcher}'s own notes about it are damaged."),
             Self::Loader(name) => format!("Axial can't install {name}."),
-            Self::NotOffered {
-                minecraft,
-                loader: None,
-            } => format!("Axial can't install Minecraft {minecraft}."),
-            Self::NotOffered {
-                minecraft,
-                loader: Some((component, version)),
-            } => format!(
-                "Axial can't install {} {version} for Minecraft {minecraft}.",
-                component.display_name()
-            ),
+            Self::NotOffered(Version { minecraft, loader }) => match loader {
+                None => format!("Axial can't install Minecraft {minecraft}."),
+                Some((component, version)) => format!(
+                    "Axial can't install {} {version} for Minecraft {minecraft}.",
+                    component.display_name()
+                ),
+            },
             Self::Offline => {
                 "Axial couldn't look up its version. Check your connection and try again.".into()
             }
@@ -228,7 +225,6 @@ enum Note {
     StartCommands,
     Patches,
     JavaArguments,
-    OwnJavaArguments,
     Links(Listed),
     UnusableNames(Listed),
     SignIns(Listed),
@@ -237,24 +233,6 @@ enum Note {
     UnknownMods(usize),
     ModsNotChecked,
     NotInstalled,
-}
-
-impl Note {
-    fn from_left_behind(left: &LeftBehind) -> Vec<Self> {
-        let listed = |listed: &Listed, note: fn(Listed) -> Self| {
-            (listed.count > 0).then(|| note(listed.clone()))
-        };
-        [
-            listed(&left.links, Self::Links),
-            listed(&left.unusable_names, Self::UnusableNames),
-            listed(&left.sign_ins, Self::SignIns),
-            listed(&left.shared_folders, Self::SharedFolders),
-            (left.repeated_mods.count > 0).then_some(Self::RepeatedMods(left.repeated_mods.count)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
-    }
 }
 
 impl fmt::Display for Note {
@@ -269,9 +247,6 @@ impl fmt::Display for Note {
             Self::JavaArguments => {
                 text.write_str("Java arguments that Axial sets itself stayed behind.")
             }
-            Self::OwnJavaArguments => text.write_str(
-                "Its own Java arguments came along. They turn off Axial's faster start.",
-            ),
             Self::Links(listed) => write!(
                 text,
                 "{} that only point to another place stayed behind: {listed}.",

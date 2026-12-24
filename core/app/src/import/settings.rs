@@ -2,86 +2,33 @@
 
 use crate::{
     launch::plan::sort_foreign_args,
-    settings::{HEAP_MAX_MB, InstanceSettings},
+    settings::{HEAP_MAX_MB, HEAP_MIN_MB, INITIAL_HEAP_MIN_MB, InstanceSettings},
 };
 
-/// Zero and empty mean "not set for this instance", as in Axial itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Settings {
-    pub max_memory_mb: i32,
-    pub min_memory_mb: i32,
-    pub java_arguments: String,
-    pub window_width: i32,
-    pub window_height: i32,
-}
+/// The smallest window a launch accepts.
+const WINDOW: std::ops::RangeInclusive<i32> = 320..=16_384;
 
-impl Settings {
-    pub(super) fn set_memory(&mut self, max: Option<i64>, min: Option<i64>) {
-        let usable = |value: Option<i64>| {
-            value
-                .and_then(|value| i32::try_from(value).ok())
-                .filter(|value| (1..=HEAP_MAX_MB).contains(value))
-        };
-        if let Some(max) = usable(max) {
-            self.max_memory_mb = max;
-        }
-        if let Some(min) = usable(min) {
-            self.min_memory_mb = min;
-        }
-    }
-
-    pub(super) fn into_instance(self) -> InstanceSettings {
-        InstanceSettings {
-            max_memory_mb: self.max_memory_mb,
-            min_memory_mb: self.min_memory_mb.min(self.max_memory_mb),
-            window_width: self.window_width,
-            window_height: self.window_height,
-            extra_jvm_args: self.java_arguments,
-            auto_optimize: true,
-            ..Default::default()
-        }
-    }
-}
-
-/// `-Xmx` and `-Xms` are memory settings in Axial; the rest stay arguments.
-pub(super) fn split_memory(arguments: &str, settings: &mut Settings) {
-    let Some(words) = shlex::split(arguments) else {
-        return;
+pub(super) fn memory(settings: &mut InstanceSettings, max: Option<i64>, min: Option<i64>) {
+    let usable = |value: Option<i64>, least: i32| {
+        value
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| (1..=HEAP_MAX_MB).contains(value))
+            .map(|value| value.max(least))
     };
-    let mut rest = Vec::new();
-    for word in words {
-        if let Some(size) = word.strip_prefix("-Xmx") {
-            settings.set_memory(megabytes(size), None);
-        } else if let Some(size) = word.strip_prefix("-Xms") {
-            settings.set_memory(None, megabytes(size));
-        } else {
-            rest.push(word);
-        }
+    if let Some(max) = usable(max, HEAP_MIN_MB) {
+        settings.max_memory_mb = max;
     }
-    settings.java_arguments = joined(&rest);
+    if let Some(min) = usable(min, INITIAL_HEAP_MIN_MB) {
+        settings.min_memory_mb = min;
+    }
+    settings.min_memory_mb = settings.min_memory_mb.min(settings.max_memory_mb);
 }
 
-/// Removes arguments that Axial sets itself and would refuse to start with.
-/// Returns whether there were any.
-pub(super) fn drop_refused(settings: &mut Settings) -> bool {
-    match sort_foreign_args(&settings.java_arguments) {
-        Ok((_, refused)) if refused.is_empty() => false,
-        Ok((accepted, _)) => {
-            settings.java_arguments = joined(&accepted);
-            true
-        }
-        Err(_) => {
-            settings.java_arguments.clear();
-            true
-        }
-    }
-}
-
-pub(super) fn window(width: Option<i64>, height: Option<i64>, settings: &mut Settings) {
+pub(super) fn window(settings: &mut InstanceSettings, width: Option<i64>, height: Option<i64>) {
     let usable = |value: Option<i64>| {
         value
             .and_then(|value| i32::try_from(value).ok())
-            .filter(|value| (1..=16_384).contains(value))
+            .filter(|value| WINDOW.contains(value))
     };
     if let (Some(width), Some(height)) = (usable(width), usable(height)) {
         settings.window_width = width;
@@ -89,7 +36,33 @@ pub(super) fn window(width: Option<i64>, height: Option<i64>, settings: &mut Set
     }
 }
 
-fn joined(words: &[String]) -> String {
+/// `-Xmx` and `-Xms` are memory settings in Axial; the rest stay arguments.
+pub(super) fn java_arguments(settings: &mut InstanceSettings, written: &str) {
+    let mut words = shlex::split(written).unwrap_or_default();
+    let (mut max, mut min) = (None, None);
+    words.retain(|word| {
+        if let Some(size) = word.strip_prefix("-Xmx") {
+            max = megabytes(size);
+        } else if let Some(size) = word.strip_prefix("-Xms") {
+            min = megabytes(size);
+        } else {
+            return true;
+        }
+        false
+    });
+    memory(settings, max, min);
+    settings.extra_jvm_args = joined(&words);
+}
+
+/// Removes arguments that Axial would refuse to start with. Returns whether
+/// there were any.
+pub(super) fn drop_refused(settings: &mut InstanceSettings) -> bool {
+    let (accepted, refused) = sort_foreign_args(&settings.extra_jvm_args);
+    settings.extra_jvm_args = joined(&accepted);
+    refused
+}
+
+pub(super) fn joined(words: &[String]) -> String {
     shlex::try_join(words.iter().map(String::as_str)).unwrap_or_default()
 }
 
@@ -111,29 +84,31 @@ mod tests {
 
     #[test]
     fn memory_arguments_become_memory_settings() {
-        let mut settings = Settings::default();
-        split_memory(
-            "-Xmx6G -Xms512m -XX:+UseG1GC \"-Dname=two words\"",
+        let mut settings = InstanceSettings::default();
+        java_arguments(
             &mut settings,
+            "-Xms128m -Xmx6G -XX:+UseG1GC \"-Dname=two words\"",
         );
-        assert_eq!(settings.max_memory_mb, 6144);
-        assert_eq!(settings.min_memory_mb, 512);
         assert_eq!(
-            shlex::split(&settings.java_arguments).unwrap(),
+            (settings.max_memory_mb, settings.min_memory_mb),
+            (6144, 256)
+        );
+        assert_eq!(
+            shlex::split(&settings.extra_jvm_args).unwrap(),
             ["-XX:+UseG1GC", "-Dname=two words"]
         );
-        settings.into_instance().validate().unwrap();
+        settings.validate().unwrap();
     }
 
     #[test]
     fn arguments_that_would_stop_every_launch_stay_behind() {
-        let mut settings = Settings {
-            java_arguments:
+        let mut settings = InstanceSettings {
+            extra_jvm_args:
                 "-XX:+UseZGC -javaagent:/opt/agent.jar -Djava.library.path=/opt/natives".into(),
             ..Default::default()
         };
         assert!(drop_refused(&mut settings));
-        assert_eq!(settings.java_arguments, "-XX:+UseZGC");
+        assert_eq!(settings.extra_jvm_args, "-XX:+UseZGC");
         assert!(!drop_refused(&mut settings));
     }
 }

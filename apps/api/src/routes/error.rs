@@ -318,6 +318,7 @@ impl PublicError for ImportError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Nothing => StatusCode::BAD_REQUEST,
+            Self::NoPicture => StatusCode::NOT_FOUND,
             Self::Busy | Self::Changed => StatusCode::CONFLICT,
             Self::LibraryUnavailable | Self::Closed => StatusCode::SERVICE_UNAVAILABLE,
         }

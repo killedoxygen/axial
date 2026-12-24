@@ -1,7 +1,7 @@
 //! What of a foreign game folder comes along, and its copy into a new instance.
 
 use super::{
-    Shared,
+    Note, Shared,
     outside::{Outside, holds_sign_ins},
 };
 use crate::{
@@ -14,17 +14,17 @@ use crate::{
     },
     files::{PortableName, ScopedDirectory},
     instances::{
-        copy::{Copier, CopyBudget, LeaveOut, Room, write_file},
+        copy::{Copier, CopyBudget, LeaveOut, Room, check_cancel, write_file},
         create::{INITIAL_DIRECTORIES, InstanceService},
         model::{InstanceError, InstanceResult},
     },
     tasks::CancellationToken,
 };
 use axial_fs::{EntryKind, SyncMode};
-use axial_minecraft::portable_path::managed_content_name_key;
+use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, atomic::AtomicU64},
+    sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
 const MAX_ENTRIES: usize = 1_000_000;
@@ -102,26 +102,42 @@ const LAUNCHER_FOLDERS: [&str; 6] = [
     "instances",
 ];
 
-const CONTENT: [ContentKind; 3] = [
-    ContentKind::Mod,
-    ContentKind::ResourcePack,
-    ContentKind::ShaderPack,
-];
-
-/// Paths that stayed behind although the player may expect them. Only the first
-/// ones are kept by name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct LeftBehind {
-    pub links: Listed,
-    pub unusable_names: Listed,
-    pub sign_ins: Listed,
+/// What comes along and what stays behind although the player may expect it.
+#[derive(Debug, Default)]
+pub(super) struct Survey {
+    pub bytes: u64,
+    /// Includes the ones that are switched off.
+    pub mods: usize,
+    pub mods_off: usize,
+    pub worlds: usize,
+    /// Mods and packs that may be published somewhere.
+    content: Vec<(ContentKind, String)>,
+    links: Listed,
+    unusable_names: Listed,
+    sign_ins: Listed,
     /// Folders beside the known ones in the official launcher's shared folder.
-    pub shared_folders: Listed,
+    shared_folders: Listed,
     /// Switched-off copies of a mod that is also there switched on.
-    pub repeated_mods: Listed,
-    pub unreadable: Option<String>,
+    repeated_mods: usize,
 }
 
+impl Survey {
+    pub(super) fn into_notes(self) -> impl Iterator<Item = Note> {
+        let listed =
+            |listed: Listed, note: fn(Listed) -> Note| (listed.count > 0).then(|| note(listed));
+        [
+            listed(self.links, Note::Links),
+            listed(self.unusable_names, Note::UnusableNames),
+            listed(self.sign_ins, Note::SignIns),
+            listed(self.shared_folders, Note::SharedFolders),
+            (self.repeated_mods > 0).then_some(Note::RepeatedMods(self.repeated_mods)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// Only the first paths are kept by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Listed {
     pub count: usize,
@@ -137,14 +153,6 @@ impl Listed {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Counts {
-    /// Includes the ones that are switched off.
-    pub mods: usize,
-    pub mods_off: usize,
-    pub worlds: usize,
-}
-
 /// Everything a new instance is filled with. Nothing here can change the source.
 #[derive(Clone)]
 pub(crate) struct Payload {
@@ -154,7 +162,7 @@ pub(crate) struct Payload {
     manifest: Option<Arc<Vec<u8>>>,
     pub(super) copied: Arc<AtomicU64>,
     pub(super) room: Option<Room>,
-    left_behind: Arc<Mutex<LeftBehind>>,
+    pub(super) unreadable: Arc<OnceLock<String>>,
 }
 
 impl Payload {
@@ -166,23 +174,27 @@ impl Payload {
             manifest: None,
             copied: Arc::default(),
             room: None,
-            left_behind: Arc::default(),
+            unreadable: Arc::default(),
         }
     }
 
-    /// The bytes that `fill` will write.
-    pub(super) fn measure(
+    /// The walk of `fill` without writing anything.
+    pub(super) fn survey(
         &self,
         service: &InstanceService,
         cancel: &CancellationToken,
-    ) -> InstanceResult<u64> {
-        let mut choice = self.choice()?;
+    ) -> InstanceResult<Survey> {
+        let mut choice = self.choice();
         let source = self.source.directory();
-        source
+        let bytes = source
             .observe_validated(|| {
-                copier(service, cancel, SyncMode::Full, &mut choice).measure(source, "")
+                copier(service, cancel, SyncMode::Full, &mut choice).measure(source)
             })
-            .map_err(|_| InstanceError::Conflict)?
+            .map_err(|_| InstanceError::Conflict)??;
+        Ok(Survey {
+            bytes,
+            ..choice.survey
+        })
     }
 
     pub(crate) fn fill(
@@ -191,7 +203,7 @@ impl Payload {
         stage: &ScopedDirectory,
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
-        let mut choice = self.choice()?;
+        let mut choice = self.choice();
         let mut copier = copier(
             service,
             cancel,
@@ -200,12 +212,7 @@ impl Payload {
         );
         copier.copied = Some(&self.copied);
         copier.room = self.room;
-        let copied = copier.tree(self.source.directory(), stage);
-        *self
-            .left_behind
-            .lock()
-            .expect("left-behind list lock poisoned") = choice.left_behind;
-        copied?;
+        copier.tree(self.source.directory(), stage)?;
         for name in INITIAL_DIRECTORIES {
             let name = PortableName::new_exact(name).expect("fixed portable name");
             match stage.open_directory(&name) {
@@ -226,142 +233,68 @@ impl Payload {
             .map_err(|_| InstanceError::DirectoryUnavailable)
     }
 
-    /// Mods and packs of this instance, hashed for `recognise`.
-    pub(super) fn content(&self, cancel: &CancellationToken) -> InstanceResult<Vec<LocalFile>> {
-        let mut choice = self.choice()?;
+    /// Mods and packs of this instance, hashed for `recognise`. One that cannot
+    /// be read or managed stays unknown.
+    pub(super) fn content(
+        &self,
+        survey: &Survey,
+        cancel: &CancellationToken,
+    ) -> InstanceResult<Vec<LocalFile>> {
         let mut files = Vec::new();
-        for kind in CONTENT {
-            let folder = kind.install_subdir().expect("single files have a folder");
-            if choice.skip(folder, EntryKind::Directory) {
-                continue;
-            }
-            let Ok(directory) = self.source.folder(folder) else {
-                continue;
-            };
-            let names = directory
-                .names(EntryKind::File)
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            for name in names {
-                crate::instances::copy::check_cancel(cancel)?;
-                if choice.skip(&format!("{folder}/{name}"), EntryKind::File) {
-                    continue;
-                }
-                let (filename, enabled) = switched(&name);
-                let extension = filename.rsplit('.').next().unwrap_or_default();
-                if !extension.eq_ignore_ascii_case(if kind == ContentKind::Mod {
-                    "jar"
-                } else {
-                    "zip"
-                }) {
-                    continue;
-                }
-                let read = directory
-                    .file(&name)
-                    .map_err(|_| MutationError::Files)
-                    .and_then(|file| LocalFile::read(kind, filename.to_owned(), enabled, &file));
-                match read {
-                    Ok(file) => files.push(file),
-                    // Too large to be managed; it is still copied.
-                    Err(MutationError::Capacity) => {}
-                    Err(_) => return Err(InstanceError::DirectoryUnavailable),
-                }
-            }
+        for (kind, path) in &survey.content {
+            check_cancel(cancel)?;
+            let (folder, name) = path.split_once('/').expect("content lies in a folder");
+            let (filename, enabled) = switched(name);
+            let read = self
+                .source
+                .folder(folder)
+                .and_then(|folder| folder.file(name))
+                .map(|file| LocalFile::read(*kind, filename.to_owned(), enabled, &file));
+            files.extend(read.into_iter().flatten());
         }
         Ok(files)
     }
 
     /// Matches this instance's mods and packs with what Modrinth published.
-    /// Returns how many mods stay unknown.
+    /// Returns how many mods it knows.
     pub(super) async fn recognise(
         &mut self,
         service: &ContentService,
         files: Vec<LocalFile>,
         cancel: &CancellationToken,
     ) -> Result<usize, MutationError> {
-        let mods = files
-            .iter()
-            .filter(|file| file.kind == ContentKind::Mod)
-            .count();
         let manifest = recognise(service, files, cancel).await?;
-        let known = manifest
-            .entries()
-            .iter()
-            .filter(|entry| entry.kind() == ContentKind::Mod)
-            .count();
         if !manifest.is_empty() {
             self.manifest = Some(Arc::new(manifest.encode_managed()?));
         }
-        Ok(mods.saturating_sub(known))
+        let mods = manifest.entries().iter();
+        Ok(mods
+            .filter(|entry| entry.kind() == ContentKind::Mod)
+            .count())
     }
 
-    /// What a player counts before anything is copied.
-    pub(super) fn count(&self) -> InstanceResult<Counts> {
-        let mut choice = self.choice()?;
-        let mut counts = Counts::default();
-        if !choice.skip("mods", EntryKind::Directory)
-            && let Ok(mods) = self.source.folder("mods")
-        {
-            let names = mods
-                .names(EntryKind::File)
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            for name in names {
-                let (jar, enabled) = switched(&name);
-                if jar.to_ascii_lowercase().ends_with(".jar")
-                    && !choice.skip(&format!("mods/{name}"), EntryKind::File)
-                {
-                    counts.mods += 1;
-                    counts.mods_off += usize::from(!enabled);
-                }
-            }
-        }
-        if let Ok(saves) = self.source.folder("saves") {
-            let names = saves
-                .names(EntryKind::Directory)
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            counts.worlds = names
-                .iter()
-                .filter(|name| {
-                    !choice.skip(&format!("saves/{name}"), EntryKind::Directory)
-                        && saves
-                            .folder(name)
-                            .is_ok_and(|world| world.has_file("level.dat"))
-                })
-                .count();
-        }
-        Ok(counts)
-    }
-
-    pub(super) fn left_behind(&self) -> LeftBehind {
-        self.left_behind
-            .lock()
-            .expect("left-behind list lock poisoned")
-            .clone()
-    }
-
-    fn choice(&self) -> InstanceResult<Choice> {
-        let mut taken = HashSet::new();
-        let mut repeated = HashSet::new();
-        if let Ok(mods) = self.source.folder("mods") {
-            let mut names = mods
-                .names(EntryKind::File)
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            names.sort_by_key(|name| !switched(name).1);
-            for name in names {
-                let Ok(portable) = PortableName::new(&name) else {
-                    continue;
-                };
-                if !taken.insert(managed_content_name_key(&portable)) {
-                    repeated.insert(portable.as_str().to_owned());
-                }
-            }
-        }
-        Ok(Choice {
+    fn choice(&self) -> Choice {
+        // The walk itself says when this folder cannot be read.
+        let mods = self.source.folder("mods");
+        let names = mods.and_then(|mods| mods.names(EntryKind::File));
+        Choice {
             shared: self.shared.clone(),
             with_mods: self.with_mods,
-            repeated,
-            left_behind: LeftBehind::default(),
-        })
+            switched_on: names
+                .unwrap_or_default()
+                .iter()
+                .filter(|name| switched(name).1)
+                .filter_map(|name| key(name))
+                .collect(),
+            survey: Survey::default(),
+            unreadable: self.unreadable.clone(),
+        }
     }
+}
+
+/// The same for a mod that is switched on and one that is switched off.
+fn key(name: &str) -> Option<PortablePathKey> {
+    Some(managed_content_name_key(&PortableName::new(name).ok()?))
 }
 
 /// Every launcher here switches a file off by adding `.disabled`.
@@ -397,92 +330,126 @@ fn copier<'a>(
 struct Choice {
     shared: Option<Shared>,
     with_mods: bool,
-    repeated: HashSet<String>,
-    left_behind: LeftBehind,
+    switched_on: HashSet<PortablePathKey>,
+    survey: Survey,
+    unreadable: Arc<OnceLock<String>>,
 }
 
 impl LeaveOut for Choice {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
-        let (top, below) = match path.split_once('/') {
-            Some((top, below)) => (top, Some(below)),
-            None => (path, None),
+        let skipped = match path.split_once('/') {
+            Some((top, below)) => self.skips_below(&top.to_ascii_lowercase(), below, path, kind),
+            None => self.skips(path, kind),
         };
-        let top = top.to_ascii_lowercase();
-        let name = path.rsplit('/').next().unwrap_or(path);
-        if name.to_ascii_lowercase().starts_with(".axial")
-            || name.eq_ignore_ascii_case(MANIFEST_FILE)
+        if !skipped && kind == EntryKind::File {
+            self.count(path);
+        }
+        skipped
+    }
+
+    fn link(&mut self, path: &str) {
+        self.survey.links.add(path);
+    }
+
+    fn unusable_name(&mut self, path: &str) {
+        self.survey.unusable_names.add(path);
+    }
+
+    fn unreadable(&mut self, path: &str) {
+        let _ = self.unreadable.set(path.to_owned());
+    }
+}
+
+impl Choice {
+    fn skips(&mut self, name: &str, kind: EntryKind) -> bool {
+        let top = name.to_ascii_lowercase();
+        let top = top.as_str();
+        let file = kind == EntryKind::File;
+        if owned_by_axial(name)
+            || TRANSIENT.contains(&top)
+            || file && (top.ends_with(".log") || top.starts_with("hs_err_"))
         {
             return true;
         }
-        if kind == EntryKind::File && holds_sign_ins(name) {
-            // The official launcher's own files lie beside the shared game folder.
-            if below.is_some() || self.shared.is_none() {
-                self.left_behind.sign_ins.add(path);
+        let sign_ins = file && holds_sign_ins(name);
+        let Some(shared) = &self.shared else {
+            if sign_ins {
+                self.survey.sign_ins.add(name);
             }
-            return true;
-        }
-        let Some(below) = below else {
-            if TRANSIENT.contains(&top.as_str())
-                || kind == EntryKind::File && (top.ends_with(".log") || top.starts_with("hs_err_"))
-            {
-                return true;
-            }
-            let belongs = self.belongs(&top);
-            let unknown = [
+            return sign_ins;
+        };
+        // The official launcher's own files lie beside the shared game folder.
+        let belongs = SHARED_BY_ALL.contains(&top)
+            || top == "saves"
+            || self.with_mods && SHARED_WITH_MODS.contains(&top)
+            || shared.rest && SHARED_ONCE.contains(&top);
+        if !belongs && !file && shared.rest {
+            let known = [
                 &SHARED_WITH_MODS[..],
                 &SHARED_ONCE[..],
                 &LAUNCHER_FOLDERS[..],
-            ]
-            .iter()
-            .all(|known| !known.contains(&top.as_str()));
-            if !belongs
-                && unknown
-                && kind == EntryKind::Directory
-                && self.shared.as_ref().is_some_and(|shared| shared.rest)
-            {
-                self.left_behind.shared_folders.add(path);
+            ];
+            if !known.iter().any(|known| known.contains(&top)) {
+                self.survey.shared_folders.add(name);
             }
-            return !belongs;
-        };
-        match top.as_str() {
+        }
+        !belongs
+    }
+
+    fn skips_below(&mut self, top: &str, below: &str, path: &str, kind: EntryKind) -> bool {
+        let name = below.rsplit('/').next().unwrap_or(below);
+        if owned_by_axial(name) {
+            return true;
+        }
+        if kind == EntryKind::File && holds_sign_ins(name) {
+            self.survey.sign_ins.add(path);
+            return true;
+        }
+        match top {
             // The game holds this file open and writes it anew.
             "saves" if name == "session.lock" => true,
             "saves" => self.shared.as_ref().is_some_and(|shared| {
                 let world = below.split('/').next().unwrap_or(below);
                 !shared.worlds.iter().any(|mine| mine == world)
             }),
-            "mods" if self.repeated.contains(below) => {
-                self.left_behind.repeated_mods.add(path);
-                true
+            "mods" if kind == EntryKind::File && !switched(below).1 => {
+                let repeated = key(below).is_some_and(|key| self.switched_on.contains(&key));
+                self.survey.repeated_mods += usize::from(repeated);
+                repeated
             }
             _ => false,
         }
     }
 
-    fn link(&mut self, path: &str) {
-        self.left_behind.links.add(path);
-    }
-
-    fn unusable_name(&mut self, path: &str) {
-        self.left_behind.unusable_names.add(path);
-    }
-
-    fn unreadable(&mut self, path: &str) {
-        self.left_behind.unreadable = Some(path.to_owned());
+    fn count(&mut self, path: &str) {
+        let [folder, name] = path.split('/').collect::<Vec<_>>()[..] else {
+            let world = path.strip_prefix("saves/");
+            let level = world.and_then(|world| world.strip_suffix("/level.dat"));
+            self.survey.worlds += usize::from(level.is_some_and(|world| !world.contains('/')));
+            return;
+        };
+        let (filename, enabled) = switched(name);
+        let is = |extension: &str| {
+            let actual = filename.rsplit_once('.').map(|(_, actual)| actual);
+            actual.is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
+        };
+        let kind = match folder {
+            "mods" if is("jar") => {
+                self.survey.mods += 1;
+                self.survey.mods_off += usize::from(!enabled);
+                ContentKind::Mod
+            }
+            "resourcepacks" if is("zip") => ContentKind::ResourcePack,
+            "shaderpacks" if is("zip") => ContentKind::ShaderPack,
+            _ => return,
+        };
+        self.survey.content.push((kind, path.to_owned()));
     }
 }
 
-impl Choice {
-    /// Whether this installation brings `top` along from a shared folder.
-    fn belongs(&self, top: &str) -> bool {
-        let Some(shared) = &self.shared else {
-            return true;
-        };
-        SHARED_BY_ALL.contains(&top)
-            || top == "saves"
-            || self.with_mods && SHARED_WITH_MODS.contains(&top)
-            || shared.rest && SHARED_ONCE.contains(&top)
-    }
+/// Names that would mean something else in an instance of Axial.
+fn owned_by_axial(name: &str) -> bool {
+    name.eq_ignore_ascii_case(MANIFEST_FILE) || name.to_ascii_lowercase().starts_with(".axial")
 }
 
 #[cfg(test)]
@@ -493,8 +460,9 @@ mod tests {
         Choice {
             shared,
             with_mods,
-            repeated: HashSet::new(),
-            left_behind: LeftBehind::default(),
+            switched_on: HashSet::new(),
+            survey: Survey::default(),
+            unreadable: Arc::default(),
         }
     }
 
@@ -523,7 +491,7 @@ mod tests {
             assert!(choice.skip(path, kind), "{path}");
         }
         assert_eq!(
-            choice.left_behind.sign_ins.first,
+            choice.survey.sign_ins.first,
             ["essential/microsoft_accounts.json", "config/ias.json"]
         );
     }
@@ -544,7 +512,7 @@ mod tests {
         assert!(plain.skip("mods", folder) && !modded.skip("mods", folder));
         assert!(plain.skip("screenshots", folder) && !modded.skip("screenshots", folder));
         assert!(modded.skip("something-new", folder));
-        assert_eq!(modded.left_behind.shared_folders.first, ["something-new"]);
+        assert_eq!(modded.survey.shared_folders.first, ["something-new"]);
         for choice in [&mut plain, &mut modded] {
             assert!(!choice.skip("options.txt", EntryKind::File));
             for own in ["versions", "assets", "libraries", "runtime"] {

@@ -82,18 +82,14 @@ impl Copier<'_> {
     }
 
     /// Bytes that `tree` would copy, found by the same walk.
-    pub(crate) fn measure(
-        &mut self,
-        source: &axial_fs::Directory,
-        path: &str,
-    ) -> InstanceResult<u64> {
+    pub(crate) fn measure(&mut self, source: &axial_fs::Directory) -> InstanceResult<u64> {
         let before = self.budget.bytes;
-        self.walk(source, None, path, 0, |_| false)?;
+        self.walk(source, None, "", 0, |_| false)?;
         Ok(before - self.budget.bytes)
     }
 
     /// `path` names `source` when entries are left out and reported.
-    pub(crate) fn walk(
+    fn walk(
         &mut self,
         source: &axial_fs::Directory,
         destination: Option<&ScopedDirectory>,

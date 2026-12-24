@@ -36,15 +36,18 @@ impl Outside {
         })
     }
 
+    /// Opens a folder that this launcher keeps somewhere else.
+    pub(super) fn elsewhere(&self, path: &Path) -> io::Result<Self> {
+        Self::open(&self.root, path)
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
 
     pub(super) fn folder_name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        let name = self.path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     pub(super) fn directory(&self) -> &Directory {
@@ -61,6 +64,11 @@ impl Outside {
 
     pub(super) fn has_file(&self, name: &str) -> bool {
         self.file(name).is_ok()
+    }
+
+    /// Where a picture lies that this folder really has.
+    pub(super) fn picture(&self, name: &str) -> Option<PathBuf> {
+        self.has_file(name).then(|| self.path.join(name))
     }
 
     pub(super) fn file(&self, name: &str) -> io::Result<SourceFile> {

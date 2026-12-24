@@ -2,18 +2,16 @@
 //! unless they name a folder of their own, all of them share one game folder.
 
 use super::{
-    Found, Launcher, Problem, Settings, Shared, Version, clean_loader_version,
+    Found, Launcher, Problem, Shared, Version, clean_loader_version,
     outside::Outside,
-    settings::{split_memory, window},
+    played,
+    settings::{java_arguments, window},
     world,
 };
 use axial_fs::EntryKind;
 use axial_minecraft::LoaderComponentId;
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, io, path::PathBuf};
 
 /// The Microsoft Store version of the launcher writes the second file.
 const PROFILES: [&str; 2] = [
@@ -53,9 +51,8 @@ struct Resolution {
     height: Option<i64>,
 }
 
-/// Installations that have been played or at least installed. `own` opens the
-/// folder of an installation that has one.
-pub(super) fn instances(root: &Outside, own: impl Fn(&Path) -> Option<Outside>) -> Vec<Found> {
+/// Installations that have been played or at least installed.
+pub(super) fn instances(root: &Outside) -> io::Result<Vec<Found>> {
     let mut profiles = BTreeMap::new();
     for name in PROFILES {
         if let Ok(read) = root.json::<Profiles>(name, PROFILES_LIMIT) {
@@ -82,10 +79,10 @@ pub(super) fn instances(root: &Outside, own: impl Fn(&Path) -> Option<Outside>) 
         else {
             continue;
         };
-        found.push(instance(root, profile, &version_id, &version, &own));
+        found.push(instance(root, profile, &version_id, &version));
     }
     share_out(root, &mut found);
-    found
+    Ok(found)
 }
 
 fn version_id(profile: &Profile, versions: Option<&Outside>) -> Option<String> {
@@ -110,13 +107,7 @@ fn version_id(profile: &Profile, versions: Option<&Outside>) -> Option<String> {
         .map(|manifest| latest(manifest.latest))
 }
 
-fn instance(
-    root: &Outside,
-    profile: Profile,
-    version_id: &str,
-    version: &Outside,
-    own: &impl Fn(&Path) -> Option<Outside>,
-) -> Found {
+fn instance(root: &Outside, profile: Profile, version_id: &str, version: &Outside) -> Found {
     let name = profile
         .name
         .filter(|name| !name.trim().is_empty())
@@ -133,37 +124,25 @@ fn instance(
         .map(PathBuf::from)
         .filter(|folder| folder != root.path());
     let folder = match &separate {
-        Some(folder) => own(folder),
-        None => Some(root.clone()),
+        Some(folder) => root.elsewhere(folder),
+        None => Ok(root.clone()),
     };
-    let mut found = Found::new(
-        Launcher::Minecraft,
-        name,
-        folder.as_ref().unwrap_or(root).path().to_owned(),
-    );
+    let place = folder.as_ref().unwrap_or(root).path();
+    let mut found = Found::new(Launcher::Minecraft, &name, place);
     found.shared = separate.is_none().then(Shared::default);
-    found.version = if folder.is_none() {
-        Version::Unknown(Problem::NoGameFolder)
-    } else {
-        describe(version_id, version).unwrap_or_else(Version::Unknown)
-    };
-    found.last_played = profile
-        .last_used
-        .as_deref()
-        .and_then(crate::timestamp::parse)
-        .filter(|used| used.year() > 1970)
-        .map(crate::timestamp::rfc3339);
-    let mut settings = Settings::default();
+    found.version = folder
+        .map_err(|_| Problem::NoGameFolder)
+        .and_then(|_| describe(version_id, version));
+    found.last_played = played(profile.last_used.as_deref());
     // The launcher writes its own defaults into this field; only memory and
     // arguments that differ from them are the player's choice.
-    split_memory(
+    java_arguments(
+        &mut found.settings,
         &without_defaults(profile.java_args.as_deref().unwrap_or("")),
-        &mut settings,
     );
     if let Some(resolution) = profile.resolution {
-        window(resolution.width, resolution.height, &mut settings);
+        window(&mut found.settings, resolution.width, resolution.height);
     }
-    found.settings = settings;
     found
 }
 
@@ -222,16 +201,16 @@ fn describe(id: &str, folder: &Outside) -> Result<Version, Problem> {
         .json(&format!("{id}.json"), VERSION_LIMIT)
         .map_err(|_| Problem::Damaged)?;
     let Some(minecraft) = file.inherits_from.clone() else {
-        return Version::known(id.to_owned(), None);
+        return Version::new(id.to_owned(), None);
     };
-    let loader = loader(&file, &minecraft).ok_or_else(|| {
+    let (component, version) = loader(&file, &minecraft).ok_or_else(|| {
         let optifine = file
             .libraries
             .iter()
             .any(|library| library.name.starts_with("optifine:"));
         Problem::Loader(if optifine { "OptiFine" } else { id }.to_owned())
     })?;
-    Version::known(minecraft, Some(loader))
+    Version::new(minecraft, Some((component, &version)))
 }
 
 fn loader(file: &VersionFile, minecraft: &str) -> Option<(LoaderComponentId, String)> {
@@ -303,8 +282,8 @@ fn share_out(root: &Outside, found: &mut [Found]) {
                 .iter()
                 .copied()
                 .filter(|index| {
-                    matches!(&found[*index].version, Version::Known { minecraft, .. }
-                        if Some(minecraft) == played.as_ref())
+                    let version = found[*index].version.as_ref().ok();
+                    version.is_some_and(|version| Some(&version.minecraft) == played.as_ref())
                 })
                 .max_by(|a, b| found[*a].last_played.cmp(&found[*b].last_played))
                 .unwrap_or(main);

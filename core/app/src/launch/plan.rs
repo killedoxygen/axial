@@ -379,20 +379,22 @@ pub(crate) fn split_extra_args(input: &str) -> Result<Vec<String>, LaunchPlanErr
     shlex::split(input).ok_or(LaunchPlanError::InvalidJvmArguments)
 }
 
-/// Splits arguments written for another launcher into those a launch accepts
-/// here and those it would refuse.
-pub(crate) fn sort_foreign_args(
-    input: &str,
-) -> Result<(Vec<String>, Vec<String>), LaunchPlanError> {
+/// The arguments written for another launcher that a launch accepts here, and
+/// whether it would refuse others.
+pub(crate) fn sort_foreign_args(input: &str) -> (Vec<String>, bool) {
+    let Ok(words) = split_extra_args(input) else {
+        return (Vec::new(), true);
+    };
+    let all = words.len();
     let mut accepted = Vec::new();
-    let mut refused = Vec::new();
-    for arg in split_extra_args(input)? {
-        accepted.push(arg);
+    for word in words {
+        accepted.push(word);
         if validate_extra_args(&accepted).is_err() {
-            refused.extend(accepted.pop());
+            accepted.pop();
         }
     }
-    Ok((accepted, refused))
+    let refused = accepted.len() < all;
+    (accepted, refused)
 }
 
 /// Explicit arguments pass to the VM as written, which reports what it does

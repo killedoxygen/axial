@@ -2,6 +2,6 @@
 import type { Launcher } from "./Launcher";
 
 /**
- * A launcher that is on this computer, even without instances.
+ * A launcher that has instances here, or whose folder cannot be read.
  */
 export type ImportLauncher = { launcher: Launcher, name: string, problem: string | null, };
