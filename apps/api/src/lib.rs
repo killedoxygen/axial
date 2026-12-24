@@ -509,7 +509,6 @@ fn report_unresolved_profile_admission(error: &axial_fs::RootSessionError) {
         RootSessionError::Open(cause) => ("open", Some(cause)),
         RootSessionError::Busy => ("busy", None),
         RootSessionError::Lease(cause) => ("lease", Some(cause)),
-        RootSessionError::Recovery(cause) => ("recovery", Some(cause)),
     };
     tracing::error!(
         phase,
@@ -1095,8 +1094,7 @@ mod tests {
                 RootSessionError::Open(hidden()),
                 RootSessionError::Busy,
                 RootSessionError::Lease(hidden()),
-                RootSessionError::Recovery(hidden()),
-                RootSessionError::Recovery(native),
+                RootSessionError::Lease(native),
             ] {
                 report_unresolved_profile_admission(&error);
             }
@@ -1104,19 +1102,15 @@ mod tests {
         let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
         assert!(!output.contains(secret));
         let lines = output.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 7);
-        for (line, phase) in lines.iter().zip([
-            "process_image",
-            "create",
-            "open",
-            "busy",
-            "lease",
-            "recovery",
-            "recovery",
-        ]) {
+        assert_eq!(lines.len(), 6);
+        for (line, phase) in
+            lines
+                .iter()
+                .zip(["process_image", "create", "open", "busy", "lease", "lease"])
+        {
             assert!(line.contains(&format!("phase=\"{phase}\"")), "{line}");
         }
-        for line in [lines[0], lines[1], lines[2], lines[4], lines[5]] {
+        for line in [lines[0], lines[1], lines[2], lines[4]] {
             assert!(
                 line.contains("io_error_kind=Some(PermissionDenied)"),
                 "{line}"
@@ -1125,8 +1119,8 @@ mod tests {
         }
         assert!(lines[3].contains("io_error_kind=None"));
         assert!(lines[3].contains("native_code=None"));
-        assert!(lines[6].contains(&format!("io_error_kind=Some({native_kind:?})")));
-        assert!(lines[6].contains("native_code=Some(123456)"));
+        assert!(lines[5].contains(&format!("io_error_kind=Some({native_kind:?})")));
+        assert!(lines[5].contains("native_code=Some(123456)"));
     }
 
     #[tokio::test]

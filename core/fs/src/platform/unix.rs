@@ -1683,24 +1683,6 @@ pub(crate) fn sample_file_size(parent: &DirectoryHandle, name: &OsStr) -> io::Re
     Ok((stat.st_nlink == 1).then_some(stat.st_size as u64))
 }
 
-pub(crate) fn open_recoverable_stage(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<File> {
-    if file_binding_state(parent, name, expected)? != BindingState::Exact {
-        return Err(binding_changed("recovery stage changed before reopen"));
-    }
-    rfs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(Into::into)
-}
-
 pub(crate) fn create_file(parent: &DirectoryHandle, name: &OsStr) -> Result<File, CreateFileError> {
     let handle = rfs::openat(
         parent,
@@ -1939,77 +1921,6 @@ pub(crate) fn clone_stage_cleanup(
         return Err(binding_changed("created stage changed before registration"));
     }
     Ok(FileCleanupHandle(stage.try_clone()?))
-}
-
-pub(crate) fn remove_recoverable_stage(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    stage: &mut File,
-    expected: Identity,
-) -> io::Result<()> {
-    if file_identity(stage)? != expected
-        || file_binding_state(parent, name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("recovery stage changed before removal"));
-    }
-    rfs::unlinkat(parent, name, AtFlags::empty())?;
-    Ok(())
-}
-
-pub(crate) fn rename_recovery_file_no_replace(
-    parent: &DirectoryHandle,
-    source_name: &OsStr,
-    file: &File,
-    expected: Identity,
-    destination_name: &OsStr,
-) -> io::Result<()> {
-    if file_identity(file)? != expected
-        || file_binding_state(parent, source_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("recovery file changed before rename"));
-    }
-    rfs::renameat_with(
-        parent,
-        source_name,
-        parent,
-        destination_name,
-        rfs::RenameFlags::NOREPLACE,
-    )?;
-    Ok(())
-}
-
-pub(crate) fn settle_renamed_recovery_file(
-    parent: &DirectoryHandle,
-    source_name: &OsStr,
-    destination_name: &OsStr,
-    file: &File,
-    expected: Identity,
-) -> io::Result<()> {
-    sync_directory(parent)?;
-    if file_identity(file)? != expected
-        || file_binding_state(parent, source_name, expected)? != BindingState::Absent
-        || file_binding_state(parent, destination_name, expected)? != BindingState::Exact
-    {
-        return Err(binding_changed("recovery file rename was not exact"));
-    }
-    Ok(())
-}
-
-pub(crate) fn settle_removed_recoverable_stage(
-    parent: &DirectoryHandle,
-    name: &OsStr,
-    stage: &File,
-    expected: Identity,
-) -> io::Result<()> {
-    sync_directory(parent)?;
-    let (identity, links) = retained_file_identity(stage)?;
-    if identity != expected
-        || links != 0
-        || file_binding_state(parent, name, expected)? != BindingState::Absent
-    {
-        return Err(binding_changed("recovery stage removal was not exact"));
-    }
-    Ok(())
 }
 
 pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
@@ -2542,45 +2453,6 @@ pub(crate) fn rename_no_replace(
     Ok(())
 }
 
-pub(crate) fn rename_recovery_publication_no_replace(
-    attempt: &mut PublicationReceipt,
-    attempt_id: u64,
-    parent: &DirectoryHandle,
-    source_name: &OsStr,
-    source: &File,
-    destination_name: &OsStr,
-) -> io::Result<()> {
-    let source_identity = file_identity(source)?;
-    if !matches!(attempt.state, PublicationReceiptState::Attempted) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recovery publication requires an exact unconsumed attempt",
-        ));
-    }
-    PublicationReceipt::validate_binding(
-        attempt.binding(),
-        attempt_id,
-        source_identity,
-        parent,
-        source_name,
-        parent,
-        destination_name,
-    )?;
-    if file_binding_state(parent, source_name, source_identity)? != BindingState::Exact {
-        return Err(binding_changed("recovery publication source changed"));
-    }
-    PublicationReceipt::validate_exact_revision(attempt.binding(), source)?;
-    rfs::renameat_with(
-        parent,
-        source_name,
-        parent,
-        destination_name,
-        rfs::RenameFlags::NOREPLACE,
-    )?;
-    attempt.mark_parents_pending();
-    Ok(())
-}
-
 pub(crate) fn settle_publication(
     receipt: &mut PublicationReceipt,
     attempt_id: u64,
@@ -2605,31 +2477,6 @@ pub(crate) fn settle_publication(
         destination_name,
         false,
         ordered,
-    )
-}
-
-pub(crate) fn settle_recovery_publication(
-    receipt: &mut PublicationReceipt,
-    attempt_id: u64,
-    staged_file: &File,
-    parent: &DirectoryHandle,
-    source_name: &OsStr,
-    destination_name: &OsStr,
-) -> io::Result<()> {
-    let staged_identity = file_identity(staged_file)?;
-    let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
-    settle_publication_observation(
-        receipt,
-        attempt_id,
-        staged_identity,
-        staged_size,
-        staged_stamp,
-        parent,
-        source_name,
-        parent,
-        destination_name,
-        true,
-        false,
     )
 }
 
@@ -3640,98 +3487,6 @@ pub(crate) fn validate_lease_preallocated(
     } else {
         Err(io::ErrorKind::InvalidData.into())
     }
-}
-
-pub(crate) fn recovery_control_initialize_len(lease: &LeaseHandle) -> io::Result<()> {
-    validate_lease(lease)?;
-    let length = lease.handle.metadata()?.len();
-    if length == 0 {
-        lease.handle.set_len(RECOVERY_CONTROL_BYTES)?;
-        sync_recovery_control_file(&lease.handle)?;
-    } else if length != RECOVERY_CONTROL_BYTES {
-        return Err(binding_changed("recovery control length is corrupt"));
-    }
-    validate_recovery_control(lease)?;
-    Ok(())
-}
-
-pub(crate) fn recovery_control_read_exact_at(
-    lease: &LeaseHandle,
-    offset: u64,
-    bytes: &mut [u8],
-) -> io::Result<()> {
-    validate_recovery_control_range(lease, offset, bytes.len())?;
-    recovery_control_read_exact_with(offset, bytes, |bytes, position| {
-        lease.handle.read_at(bytes, position)
-    })?;
-    validate_recovery_control(lease)
-}
-
-pub(crate) fn recovery_control_write_all_at(
-    lease: &LeaseHandle,
-    offset: u64,
-    bytes: &[u8],
-) -> io::Result<()> {
-    validate_recovery_control_range(lease, offset, bytes.len())?;
-    recovery_control_write_all_with(offset, bytes, |bytes, position| {
-        lease.handle.write_at(bytes, position)
-    })?;
-    validate_recovery_control(lease)
-}
-
-pub(crate) fn recovery_control_sync(lease: &LeaseHandle) -> Result<(), RecoveryControlSyncError> {
-    validate_recovery_control(lease).map_err(RecoveryControlSyncError::before_barrier)?;
-    sync_recovery_control_file(&lease.handle).map_err(RecoveryControlSyncError::before_barrier)?;
-    validate_recovery_control(lease).map_err(RecoveryControlSyncError::after_barrier)
-}
-
-fn sync_recovery_control_file(handle: &File) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    return full_fsync(handle);
-    #[cfg(not(target_os = "macos"))]
-    loop {
-        match rfs::fsync(handle) {
-            Ok(()) => return Ok(()),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
-fn validate_recovery_control_range(
-    lease: &LeaseHandle,
-    offset: u64,
-    length: usize,
-) -> io::Result<()> {
-    validate_recovery_control(lease)?;
-    let end = offset
-        .checked_add(u64::try_from(length).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "recovery control length is not representable",
-            )
-        })?)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "recovery control range overflowed",
-            )
-        })?;
-    if end > RECOVERY_CONTROL_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recovery control range exceeds fixed capacity",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_recovery_control(lease: &LeaseHandle) -> io::Result<()> {
-    validate_lease(lease)?;
-    if lease.handle.metadata()?.len() != RECOVERY_CONTROL_BYTES {
-        return Err(binding_changed("recovery control length is not exact"));
-    }
-    Ok(())
 }
 
 fn require_regular_file(handle: &impl std::os::fd::AsFd) -> io::Result<rfs::Stat> {

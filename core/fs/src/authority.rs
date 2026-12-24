@@ -1,9 +1,5 @@
 use super::*;
 
-fn recovery_owns_park(record: &RecoveryRecord) -> bool {
-    record.old.is_some()
-}
-
 pub(crate) const AUTHORITY_LIVE: u8 = 0;
 
 pub(crate) const AUTHORITY_QUIESCING: u8 = 1;
@@ -500,7 +496,6 @@ pub(crate) struct StageRecord {
     pub(crate) phase: StageRegistryPhase,
     pub(crate) carrier: StageCarrierState,
     pub(crate) promotion: Option<StagePromotionRecord>,
-    pub(crate) recovery: Option<recovery::RecoveryRegistration>,
 }
 
 pub(crate) struct StagePromotionRecord {
@@ -513,12 +508,6 @@ pub(crate) struct StagePromotionRecord {
 pub(crate) struct NamespaceLeaf {
     pub(crate) parent: Directory,
     pub(crate) name: LeafName,
-}
-
-pub(crate) struct RecoveryOrphan {
-    pub(crate) registration: recovery::RecoveryRegistration,
-    pub(crate) ancestors: Vec<platform::Identity>,
-    pub(crate) files: Vec<platform::Identity>,
 }
 
 pub(crate) struct MoveEffectRecord {
@@ -573,8 +562,6 @@ pub(crate) struct StageCreateRecord {
     pub(crate) identity: Option<platform::Identity>,
     pub(crate) phase: StageCreatePhase,
     pub(crate) checked_out: bool,
-    pub(crate) recovery: Option<recovery::RecoveryRegistration>,
-    pub(crate) recovery_intent: Option<recovery::RecoveryRecord>,
 }
 
 pub(crate) struct StageCreateToken {
@@ -610,15 +597,11 @@ impl StageCreateRecordGuard {
         operation: &CapabilityOperation,
     ) -> io::Result<()> {
         assert!(Arc::ptr_eq(&self.authority, &operation.authority));
-        let recovery = self.record().recovery;
         let mut state = self
             .authority
             .operations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(registration) = recovery {
-            clear_recovery(&self.authority.lease, &mut state, registration)?;
-        }
         self.record
             .take()
             .expect("stage create guard retains record");
@@ -660,8 +643,6 @@ impl Drop for StageCreateRecordGuard {
         header.identity = record.identity;
         header.phase = record.phase;
         header.checked_out = false;
-        header.recovery = record.recovery;
-        header.recovery_intent = record.recovery_intent;
     }
 }
 
@@ -1179,9 +1160,6 @@ impl CapabilityAuthority {
                 && terminal_effect_settlement_admits(self))
         {
             return Err(stale_capability());
-        }
-        if state.recovery.is_uncertain() {
-            state.recovery.reconcile_uncertain(&self.lease)?;
         }
         state.active = state
             .active
@@ -1822,7 +1800,6 @@ impl CapabilityAuthority {
         {
             return Err(stale_capability());
         }
-        let recovery = creation_header.recovery;
         if state.namespace_footprint_is_reserved(FootprintQuery {
             leaves: &[(&parent, &name)],
             file: Some(identity),
@@ -1846,7 +1823,6 @@ impl CapabilityAuthority {
                 phase: StageRegistryPhase::Writing,
                 carrier: StageCarrierState::Live,
                 promotion: None,
-                recovery,
             },
         );
         let removed = state
@@ -1867,7 +1843,6 @@ impl CapabilityAuthority {
         operation: &CapabilityOperation,
         parent: &Directory,
         name: &LeafName,
-        recovery: Option<recovery::RecoveryRegistration>,
     ) -> io::Result<StageCreateToken> {
         if !Arc::ptr_eq(self, &operation.authority) {
             return Err(stale_capability());
@@ -1894,8 +1869,6 @@ impl CapabilityAuthority {
                 identity: None,
                 phase: StageCreatePhase::Reserved,
                 checked_out: false,
-                recovery,
-                recovery_intent: None,
             },
         );
         Ok(StageCreateToken {
@@ -1948,8 +1921,6 @@ impl CapabilityAuthority {
             identity: header.identity,
             phase: header.phase,
             checked_out: true,
-            recovery: header.recovery,
-            recovery_intent: header.recovery_intent.clone(),
         };
         Ok(StageCreateRecordGuard {
             authority: self.clone(),
@@ -2462,7 +2433,6 @@ impl CapabilityAuthority {
         attempt_id: u64,
         receipt: platform::PublicationReceipt,
         displaced_park: Option<&FileParkRegistryToken>,
-        expected_recovery: Option<&RecoveryRecord>,
     ) -> io::Result<()> {
         let mut state = self.state()?;
         if !(matches!(state.phase, AUTHORITY_LIVE | AUTHORITY_DRAINING)
@@ -2488,7 +2458,8 @@ impl CapabilityAuthority {
         if state.namespace_footprint_is_reserved(FootprintQuery {
             leaves: &[(&destination, &name)],
             excluded_file_park_original: displaced_park_id,
-            excluded_recovery_target_stage: Some(id),
+            #[cfg(not(target_os = "linux"))]
+            excluded_stage: Some(id),
             ..FootprintQuery::default()
         }) {
             return Err(io::Error::new(
@@ -2505,7 +2476,6 @@ impl CapabilityAuthority {
                 "stage is not ready for a new publication attempt",
             ));
         }
-        prepare_recovery_publication(&self.lease, &mut state, id, expected_recovery)?;
         let record = state
             .stages
             .get_mut(&id)
@@ -2643,9 +2613,6 @@ impl CapabilityAuthority {
             {
                 return Err(stale_capability());
             }
-            if state.recovery.is_uncertain() {
-                state.recovery.reconcile_uncertain(&self.lease)?;
-            }
             if !state.stages.contains_key(&id) {
                 return Ok(());
             }
@@ -2681,7 +2648,6 @@ impl CapabilityAuthority {
                         receipt: promotion.receipt.clone(),
                         displaced_park: promotion.displaced_park,
                     }),
-                recovery: header.recovery,
             };
             state.active = active;
             (
@@ -2695,7 +2661,6 @@ impl CapabilityAuthority {
             )
         };
         forget_window_files_or_fail(self);
-        let mut expected_recovery = None;
         let result = platform::validate_lease(&self.lease)
             .and_then(|()| platform::validate_root(&self.root))
             .and_then(|()| record.parent.validate(&operation))
@@ -2720,21 +2685,16 @@ impl CapabilityAuthority {
                         (
                             platform::BindingState::Exact,
                             platform::BindingState::Absent | platform::BindingState::Occupied,
-                        ) if promotion.receipt.is_attempted() => {
-                            expected_recovery = prepare_recovery_stage_removal(self, &record)?;
-                            platform::remove_parked_file(
-                                record.parent.inner.handle(),
-                                record.name.as_os_str(),
-                                record
-                                    .cleanup
-                                    .as_mut()
-                                    .expect("checked-out stage retains cleanup authority"),
-                                record.identity,
-                            )
-                        }
+                        ) if promotion.receipt.is_attempted() => platform::remove_parked_file(
+                            record.parent.inner.handle(),
+                            record.name.as_os_str(),
+                            record
+                                .cleanup
+                                .as_mut()
+                                .expect("checked-out stage retains cleanup authority"),
+                            record.identity,
+                        ),
                         (platform::BindingState::Absent, platform::BindingState::Exact) => {
-                            expected_recovery =
-                                selected_recovery_stage_record(self, record.recovery)?;
                             platform::settle_parked_publication(
                                 &mut promotion.receipt,
                                 promotion.attempt_id,
@@ -2755,7 +2715,6 @@ impl CapabilityAuthority {
                     }
                 }
                 StageRegistryPhase::CleanupAttempted => {
-                    expected_recovery = prepare_recovery_stage_removal(self, &record)?;
                     if platform::settle_removed_file(
                         record.parent.inner.handle(),
                         record.name.as_os_str(),
@@ -2780,33 +2739,24 @@ impl CapabilityAuthority {
                         )
                     }
                 }
-                StageRegistryPhase::Writing => {
-                    expected_recovery = prepare_recovery_stage_removal(self, &record)?;
-                    platform::remove_parked_file(
-                        record.parent.inner.handle(),
-                        record.name.as_os_str(),
-                        record
-                            .cleanup
-                            .as_mut()
-                            .expect("checked-out stage retains cleanup authority"),
-                        record.identity,
-                    )
-                }
-                StageRegistryPhase::Sealed => {
-                    expected_recovery = prepare_recovery_stage_removal(self, &record)?;
-                    platform::remove_parked_file(
-                        record.parent.inner.handle(),
-                        record.name.as_os_str(),
-                        record
-                            .cleanup
-                            .as_mut()
-                            .expect("checked-out stage retains cleanup authority"),
-                        record.identity,
-                    )
-                }
-            })
-            .and_then(|()| {
-                settle_removed_recovery_stage(self, &operation, &record, expected_recovery.as_ref())
+                StageRegistryPhase::Writing => platform::remove_parked_file(
+                    record.parent.inner.handle(),
+                    record.name.as_os_str(),
+                    record
+                        .cleanup
+                        .as_mut()
+                        .expect("checked-out stage retains cleanup authority"),
+                    record.identity,
+                ),
+                StageRegistryPhase::Sealed => platform::remove_parked_file(
+                    record.parent.inner.handle(),
+                    record.name.as_os_str(),
+                    record
+                        .cleanup
+                        .as_mut()
+                        .expect("checked-out stage retains cleanup authority"),
+                    record.identity,
+                ),
             });
         if let Err(error) = result {
             record.phase = match record.phase {
@@ -2828,7 +2778,6 @@ impl CapabilityAuthority {
             header.phase = record.phase;
             header.carrier = record.carrier;
             header.promotion = record.promotion;
-            header.recovery = record.recovery;
             drop(state);
             return Err(error);
         }
@@ -2895,8 +2844,6 @@ impl CapabilityAuthority {
                 identity: header.identity,
                 phase: header.phase,
                 checked_out: true,
-                recovery: header.recovery,
-                recovery_intent: header.recovery_intent.clone(),
             };
             state.active = active;
             (
@@ -2954,8 +2901,7 @@ impl CapabilityAuthority {
                         identity,
                     )
                 }
-            })
-            .and_then(|()| settle_removed_recovery_stage_create(self, &operation, &record));
+            });
         if let Err(error) = result {
             record.phase = StageCreatePhase::CleanupAttempted;
             let mut state = self
@@ -2972,8 +2918,6 @@ impl CapabilityAuthority {
             header.identity = record.identity;
             header.phase = record.phase;
             header.checked_out = false;
-            header.recovery = record.recovery;
-            header.recovery_intent = record.recovery_intent;
             drop(state);
             return Err(error);
         }
@@ -3121,19 +3065,11 @@ impl CapabilityAuthority {
         Ok(())
     }
 
-    pub(crate) fn begin_terminal_drain(&self, require_empty_recovery: bool) -> io::Result<()> {
+    pub(crate) fn begin_terminal_drain(&self) -> io::Result<()> {
         {
             let mut state = self.state()?;
             if state.phase != AUTHORITY_LIVE {
                 return Err(stale_capability());
-            }
-            if state.recovery.is_uncertain()
-                || require_empty_recovery && state.recovery.has_live_or_uncertain()
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "root recovery control retains unsettled ownership",
-                ));
             }
             if state.active != 0 {
                 return Err(io::Error::new(
@@ -3470,12 +3406,6 @@ impl CapabilityAuthority {
         if state.phase != AUTHORITY_DRAINING {
             return Err(stale_capability());
         }
-        if terminal_phase == AUTHORITY_RESETTING && state.recovery.has_live_or_uncertain() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "root reset is blocked by durable recovery ownership",
-            ));
-        }
         let directory_creations_settled = state.directory_creations.is_empty()
             || (terminal_phase == AUTHORITY_RESETTING
                 && state.directory_creations.len() == reset_pending_count
@@ -3508,7 +3438,8 @@ pub(crate) struct FootprintQuery<'a> {
     pub(crate) file: Option<platform::Identity>,
     pub(crate) excluded_file_park_original: Option<u64>,
     pub(crate) excluded_stage_create: Option<u64>,
-    pub(crate) excluded_recovery_target_stage: Option<u64>,
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) excluded_stage: Option<u64>,
 }
 
 impl<'a> FootprintQuery<'a> {
@@ -3535,8 +3466,6 @@ pub(crate) struct OperationState {
     pub(crate) file_parks: HashMap<u64, FileParkRegistryRecord>,
     pub(crate) directory_parks: HashMap<u64, DirectoryParkRegistryRecord>,
     pub(crate) transients: HashMap<u64, transient::TransientEffectRecord>,
-    pub(crate) recovery: recovery::RecoveryJournal,
-    pub(crate) recovery_orphans: Vec<RecoveryOrphan>,
 }
 
 impl OperationState {
@@ -3546,7 +3475,7 @@ impl OperationState {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "root recovery control is reserved by the filesystem authority",
+                "the lease of the root is reserved by the filesystem authority",
             ));
         }
         Ok(())
@@ -3639,7 +3568,8 @@ impl OperationState {
             file: candidate_file,
             excluded_file_park_original,
             excluded_stage_create,
-            excluded_recovery_target_stage,
+            #[cfg(not(target_os = "linux"))]
+            excluded_stage,
         } = query;
         if candidate_leaves.iter().any(|(directory, name)| {
             directory.inner.identity.physical == self.root_identity
@@ -3670,41 +3600,6 @@ impl OperationState {
                     })
             };
 
-        let excluded_recovery = excluded_stage_create
-            .and_then(|id| self.stage_creations.get(&id))
-            .and_then(|record| record.recovery);
-        if self.recovery_orphans.iter().any(|orphan| {
-            if Some(orphan.registration) == excluded_recovery {
-                return false;
-            }
-            let Some(record) = self.recovery.record(orphan.registration) else {
-                return true;
-            };
-            let Some(parent) = orphan.ancestors.last().copied() else {
-                return true;
-            };
-            let owns_target = record.phase.owns_target();
-            let stage = recovery::recovery_stage_leaf(record.operation_id);
-            let park = recovery::recovery_park_leaf(record.operation_id);
-            let owns_leaf = candidate_leaves.iter().any(|(directory, name)| {
-                directory.inner.identity.physical == parent
-                    && (leaf_names_equivalent(name.as_os_str(), OsStr::new(stage.as_str()))
-                        || recovery_owns_park(record)
-                            && leaf_names_equivalent(name.as_os_str(), OsStr::new(park.as_str()))
-                        || owns_target
-                            && leaf_names_equivalent(
-                                name.as_os_str(),
-                                OsStr::new(record.destination_leaf.as_str()),
-                            ))
-            });
-            let owns_subtree =
-                candidate_subtree.is_some_and(|(identity, _)| orphan.ancestors.contains(&identity));
-            let owns_file = candidate_file.is_some_and(|identity| orphan.files.contains(&identity));
-            owns_leaf || owns_subtree || owns_file
-        }) {
-            return true;
-        }
-
         self.moves.values().any(|movement| {
             candidate_file.is_some() && candidate_file == movement.moved_file
                 || candidate_conflicts_with_name(
@@ -3724,7 +3619,7 @@ impl OperationState {
             // validation and native no-replace promotion.
             #[cfg(not(target_os = "linux"))]
             if record.stage_id.is_some()
-                && record.stage_id == excluded_recovery_target_stage
+                && record.stage_id == excluded_stage
                 && candidate_file.is_none()
                 && candidate_subtree.is_none()
             {
@@ -3763,7 +3658,7 @@ impl OperationState {
             candidate_conflicts_with_name(&record.parent, record.original_name.as_os_str())
                 || candidate_conflicts_with_name(&record.parent, record.name.as_os_str())
                 || candidate_conflicts_with_subtree(record.identity, &record.parent)
-        }) || self.stages.iter().any(|(id, record)| {
+        }) || self.stages.values().any(|record| {
             candidate_file == Some(record.identity)
                 || candidate_conflicts_with_name(&record.parent, record.name.as_os_str())
                 || record.promotion.as_ref().is_some_and(|promotion| {
@@ -3772,16 +3667,6 @@ impl OperationState {
                         promotion.destination.name.as_os_str(),
                     )
                 })
-                || (Some(*id) != excluded_recovery_target_stage
-                    && record.recovery.is_some_and(|registration| {
-                        self.recovery.record(registration).is_none_or(|recovery| {
-                            recovery.phase.owns_target()
-                                && candidate_conflicts_with_name(
-                                    &record.parent,
-                                    OsStr::new(recovery.destination_leaf.as_str()),
-                                )
-                        })
-                    }))
         })
     }
 
@@ -3893,7 +3778,6 @@ impl StageToken {
         attempt_id: u64,
         receipt: platform::PublicationReceipt,
         displaced_park: Option<&FileParkRegistryToken>,
-        expected_recovery: Option<&RecoveryRecord>,
     ) -> io::Result<()> {
         self.authority
             .upgrade()
@@ -3905,8 +3789,29 @@ impl StageToken {
                 attempt_id,
                 receipt,
                 displaced_park,
-                expected_recovery,
             )
+    }
+
+    /// The registry still knows this stage as this file, open for writing.
+    pub(crate) fn validate_writing(
+        &self,
+        operation: &CapabilityOperation,
+        file: &FileCapability,
+    ) -> io::Result<()> {
+        if !self.armed || self.authority.as_ptr() != Arc::as_ptr(&operation.authority) {
+            return Err(stale_capability());
+        }
+        let state = operation.authority.state()?;
+        let stage = state.stages.get(&self.id).ok_or_else(stale_capability)?;
+        if stage.phase != StageRegistryPhase::Writing
+            || stage.carrier != StageCarrierState::Live
+            || stage.identity != file.identity
+            || stage.parent.inner.identity != file.parent.inner.identity
+            || stage.name != file.name
+        {
+            return Err(stale_capability());
+        }
+        Ok(())
     }
 
     pub(crate) fn allocate_publication_attempt(&self) -> io::Result<u64> {

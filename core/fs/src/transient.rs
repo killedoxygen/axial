@@ -2542,7 +2542,6 @@ impl TransientEffectToken {
             }
             let stage = state.stages.get(&token.id).ok_or_else(stale_capability)?;
             if stage.cleanup.is_none()
-                || stage.recovery.is_some()
                 || stage
                     .promotion
                     .as_ref()
@@ -2550,7 +2549,7 @@ impl TransientEffectToken {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "recoverable or replaced state cannot be preserved as an export",
+                    "replaced state cannot be preserved as an export",
                 ));
             }
         }
@@ -2591,11 +2590,7 @@ impl TransientEffectToken {
             .stage_creations
             .get(&token.id)
             .ok_or_else(stale_capability)?;
-        if create.checked_out
-            || create.parent.inner.identity != header.directory.inner.identity
-            || create.recovery.is_some()
-            || create.recovery_intent.is_some()
-        {
+        if create.checked_out || create.parent.inner.identity != header.directory.inner.identity {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "creation has no fresh external export ownership",

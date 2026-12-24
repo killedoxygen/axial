@@ -7,100 +7,11 @@ use std::path::Path;
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::char::{canonical_combining_class, decompose_canonical};
 
-use crate::recovery::RECOVERY_CONTROL_BYTES;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BindingState {
     Absent,
     Exact,
     Occupied,
-}
-
-#[derive(Debug)]
-pub(crate) struct RecoveryControlSyncError {
-    error: io::Error,
-    barrier_confirmed: bool,
-}
-
-impl RecoveryControlSyncError {
-    fn before_barrier(error: io::Error) -> Self {
-        Self {
-            error,
-            barrier_confirmed: false,
-        }
-    }
-
-    fn after_barrier(error: io::Error) -> Self {
-        Self {
-            error,
-            barrier_confirmed: true,
-        }
-    }
-
-    pub(crate) fn into_error(self) -> io::Error {
-        self.error
-    }
-
-    pub(crate) fn into_error_and_barrier_state(self) -> (io::Error, bool) {
-        (self.error, self.barrier_confirmed)
-    }
-}
-
-fn recovery_control_read_exact_with(
-    offset: u64,
-    bytes: &mut [u8],
-    mut read_at: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
-) -> io::Result<()> {
-    let mut filled = 0_usize;
-    while filled < bytes.len() {
-        let position = offset
-            .checked_add(u64::try_from(filled).map_err(|_| {
-                io::Error::other("recovery control read position is not representable")
-            })?)
-            .ok_or_else(|| io::Error::other("recovery control offset overflowed"))?;
-        match read_at(&mut bytes[filled..], position) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "recovery control ended before the requested range",
-                ));
-            }
-            Ok(read) => {
-                filled = filled
-                    .checked_add(read)
-                    .ok_or_else(|| io::Error::other("recovery control read length overflowed"))?
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn recovery_control_write_all_with(
-    offset: u64,
-    bytes: &[u8],
-    mut write_at: impl FnMut(&[u8], u64) -> io::Result<usize>,
-) -> io::Result<()> {
-    let mut written = 0_usize;
-    while written < bytes.len() {
-        let position = offset
-            .checked_add(u64::try_from(written).map_err(|_| {
-                io::Error::other("recovery control write position is not representable")
-            })?)
-            .ok_or_else(|| io::Error::other("recovery control offset overflowed"))?;
-        match write_at(&bytes[written..], position) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => {
-                written = written
-                    .checked_add(count)
-                    .ok_or_else(|| io::Error::other("recovery control write length overflowed"))?
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone)]
@@ -232,27 +143,6 @@ impl PublicationReceipt {
             (PublicationReceiptState::Committed, PublicationReceiptState::Committed) => true,
             _ => false,
         }
-    }
-
-    pub(crate) fn validate_recovery_binding(
-        &self,
-        attempt_id: u64,
-        staged_file: &File,
-        parent: &DirectoryHandle,
-        source_name: &OsStr,
-        destination_name: &OsStr,
-    ) -> io::Result<()> {
-        Self::validate_binding(
-            self.binding(),
-            attempt_id,
-            file_identity(staged_file)?,
-            parent,
-            source_name,
-            parent,
-            destination_name,
-        )?;
-        let (size, stamp) = file_receipt_fields(staged_file)?;
-        Self::validate_content_observation(self.binding(), size, stamp)
     }
 
     fn validate_binding(

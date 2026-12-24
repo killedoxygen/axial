@@ -26,21 +26,6 @@ impl FileCreateObligation {
             Ok(operation) => operation,
             Err(_) => return FileCreateResolution::Indeterminate(self),
         };
-        match reconcile_recovery_stage_create(&authority, &mut self.token) {
-            Ok(Some((parent, name))) => {
-                return match execute_stage_create(
-                    &parent, &name, &authority, &operation, self.token,
-                ) {
-                    FileCreateOutcome::Created(staged) => FileCreateResolution::Created(staged),
-                    FileCreateOutcome::AppliedUnverified(obligation) => {
-                        FileCreateResolution::Indeterminate(obligation)
-                    }
-                    FileCreateOutcome::NoEffect(error) => FileCreateResolution::NoEffect(error),
-                };
-            }
-            Ok(None) => {}
-            Err(_) => return FileCreateResolution::Indeterminate(self),
-        }
         match finish_stage_create(&authority, &operation, &mut self.token) {
             Ok(staged) => FileCreateResolution::Created(staged),
             Err(_) => FileCreateResolution::Indeterminate(self),
@@ -119,7 +104,7 @@ pub(crate) fn execute_stage_create(
                     if let Err(settlement) = guard.disarm(&mut reservation, operation) {
                         return FileCreateOutcome::AppliedUnverified(FileCreateObligation {
                             error: io::Error::other(format!(
-                                "stage create had no native effect but its recovery record did not settle: {error}; {settlement}"
+                                "stage create had no native effect but its reservation did not settle: {error}; {settlement}"
                             )),
                             token: reservation,
                         });
@@ -237,18 +222,6 @@ impl FilePromotionObligation {
                     return FilePromotionResolution::Indeterminate(Box::new(self));
                 }
                 if self.destination.validate(&operation).is_err() {
-                    return FilePromotionResolution::Indeterminate(Box::new(self));
-                }
-                if let Err(error) = complete_recovery_publication(
-                    &authority,
-                    &operation,
-                    &self.retained.token,
-                    &self.retained.file,
-                    &self.retained.revision,
-                    &self.destination,
-                    &self.destination_name,
-                ) {
-                    self.error = error;
                     return FilePromotionResolution::Indeterminate(Box::new(self));
                 }
                 let handle = match platform::open_file(
@@ -464,7 +437,7 @@ impl StagedFile {
         let authority = self.file.parent.authority()?;
         let operation = authority.enter()?;
         self.file.validate(&operation)?;
-        validate_recovery_stage_writable(&authority, &operation, &self.file, &self.token)?;
+        self.token.validate_writing(&operation, &self.file)?;
         self.file.handle.set_len(0)?;
         Ok(StagedWriter {
             staged: self,
@@ -486,9 +459,6 @@ impl StagedFile {
         let finish = (|| {
             let authority = self.file.parent.authority()?;
             let operation = authority.enter()?;
-            if stage_has_recovery(&authority, &self.token)? {
-                return Err(io::Error::other("a recovery stage requires publication"));
-            }
             let revision = self.file.revision()?;
             let handle = admit_publication_bytes(&self.file, SyncMode::Before(&self.file.parent))?;
             self.file.validate_revision_in(&operation, &revision)?;
@@ -509,22 +479,17 @@ impl StagedFile {
         self.seal_with_sync(SyncMode::Full)
     }
 
-    /// Recoverable stages always flush in full before journaling their proof.
     pub fn seal_with_sync(self, sync: SyncMode<'_>) -> Result<SealedStagedFile, StageSealFailure> {
         self.seal_inner(Some(sync))
     }
 
     /// Seals scratch bytes whose durability is deferred until promotion.
-    /// Recoverable stages journal their sealed proof and stay durable at seal.
     #[cfg(any(test, not(target_os = "linux")))]
     pub(crate) fn seal_scratch(self) -> Result<SealedStagedFile, StageSealFailure> {
         self.seal_inner(None)
     }
 
-    fn seal_inner(
-        self,
-        mut sync: Option<SyncMode<'_>>,
-    ) -> Result<SealedStagedFile, StageSealFailure> {
+    fn seal_inner(self, sync: Option<SyncMode<'_>>) -> Result<SealedStagedFile, StageSealFailure> {
         let authority = match self.file.parent.authority() {
             Ok(authority) => authority,
             Err(error) => return Err(StageSealFailure::new(error, self)),
@@ -546,13 +511,6 @@ impl StagedFile {
             size,
             stamp,
         };
-        if !matches!(sync, Some(SyncMode::Full)) {
-            match stage_has_recovery(&authority, &self.token) {
-                Ok(true) => sync = Some(SyncMode::Full),
-                Ok(false) => {}
-                Err(error) => return Err(StageSealFailure::new(error, self)),
-            }
-        }
         let published = if let Some(sync) = sync {
             match admit_publication_bytes(&self.file, sync) {
                 Ok(handle) => Some(handle),
@@ -564,9 +522,7 @@ impl StagedFile {
         if let Err(error) = self.file.validate_revision_in(&operation, &revision) {
             return Err(StageSealFailure::new(error, self));
         }
-        if let Err(error) =
-            seal_recovery_stage(&authority, &operation, &self.file, &revision, &self.token)
-        {
+        if let Err(error) = self.token.validate_writing(&operation, &self.file) {
             return Err(StageSealFailure::new(error, self));
         }
         if let Err(error) = self.token.update(StageRegistryPhase::Sealed) {
@@ -591,6 +547,18 @@ impl StagedFile {
             }),
         }
     }
+}
+
+/// Open the shared read handle early so on-access scanning stays out of serialized promotion.
+fn admit_publication_bytes(file: &FileCapability, sync: SyncMode<'_>) -> io::Result<File> {
+    sync.sync_file(file)?;
+    let handle = platform::open_file(file.parent.inner.handle(), file.name.as_os_str())?;
+    if platform::file_identity(&handle)? != file.identity {
+        return Err(identity_changed(
+            "staged file changed before read capability admission",
+        ));
+    }
+    Ok(handle)
 }
 
 #[must_use = "stage seal failures retain the staged file"]
@@ -814,22 +782,6 @@ impl SealedStagedFile {
                 item: self,
             };
         }
-        let expected_recovery = match validate_recovery_publication(
-            &authority,
-            &operation,
-            &self.token,
-            &self.file,
-            &self.revision,
-            source_parent,
-            destination_parent,
-            destination_name,
-            displaced,
-        ) {
-            Ok(expected) => expected,
-            Err(error) => {
-                return FilePromotionOutcome::NoEffect { error, item: self };
-            }
-        };
         let attempt_id = match self.token.allocate_publication_attempt() {
             Ok(attempt_id) => attempt_id,
             Err(error) => {
@@ -857,7 +809,6 @@ impl SealedStagedFile {
             attempt_id,
             attempt.clone(),
             displaced.map(|parked| &parked.token),
-            expected_recovery.as_ref(),
         ) {
             return FilePromotionOutcome::NoEffect { error, item: self };
         }
@@ -921,26 +872,6 @@ impl SealedStagedFile {
                 );
                 self.token.record_publication(attempt_id, receipt.clone());
                 if let Err(error) = settlement {
-                    return FilePromotionOutcome::AppliedUnverified(Box::new(
-                        FilePromotionObligation {
-                            error,
-                            retained: self,
-                            destination: destination_parent.clone(),
-                            destination_name: destination_name.clone(),
-                            attempt_id,
-                            receipt,
-                        },
-                    ));
-                }
-                if let Err(error) = complete_recovery_publication(
-                    &authority,
-                    &operation,
-                    &self.token,
-                    &self.file,
-                    &self.revision,
-                    destination_parent,
-                    destination_name,
-                ) {
                     return FilePromotionOutcome::AppliedUnverified(Box::new(
                         FilePromotionObligation {
                             error,

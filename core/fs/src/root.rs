@@ -12,8 +12,6 @@ pub enum RootSessionError {
     Busy,
     #[error("application root lease could not be acquired")]
     Lease(#[source] io::Error),
-    #[error("application root recovery could not be initialized or replayed")]
-    Recovery(#[source] io::Error),
 }
 
 #[must_use = "root acquisition effects must be explicitly acquired, reconciled, cleaned up, or preserved"]
@@ -32,17 +30,11 @@ pub enum AbsoluteDirectoryOutsideRootAdmission {
     Unavailable(io::Error),
 }
 
-pub(crate) struct AcquiredRoot {
-    pub(crate) lease: platform::LeaseHandle,
-    pub(crate) replay: Option<recovery::replay::RecoveryReplay>,
-}
-
 #[must_use = "partial root construction must be reconciled, cleaned up, or preserved"]
 pub struct RootSessionAcquireObligation {
     pub(crate) error: RootSessionError,
     pub(crate) construction: Option<platform::RootConstruction>,
     pub(crate) lease: Option<platform::LeaseAcquisitionObligation>,
-    pub(crate) acquired: Option<Box<AcquiredRoot>>,
     pub(crate) process_image: Option<platform::ProcessImageAncestry>,
     pub(crate) admission: Option<Arc<AdmittedAbsoluteDirectoryInner>>,
 }
@@ -74,52 +66,6 @@ impl RootSessionAcquireObligation {
             .construction
             .take()
             .expect("root acquisition obligation retains construction");
-        if let Some(mut acquired) = self.acquired.take() {
-            let identity = match platform::root_construction_identity(&construction) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.acquired = Some(acquired);
-                    return RootSessionAcquireOutcome::AppliedUnverified(self);
-                }
-            };
-            let process_image = self
-                .process_image
-                .take()
-                .expect("root acquisition obligation retains process image ancestry");
-            if let Some(replay) = acquired.replay.take() {
-                let root = match platform::root_construction_guard(&construction) {
-                    Ok(root) => root,
-                    Err(error) => {
-                        self.error = RootSessionError::Create(error);
-                        acquired.replay = Some(replay);
-                        self.construction = Some(construction);
-                        self.acquired = Some(acquired);
-                        self.process_image = Some(process_image);
-                        return RootSessionAcquireOutcome::AppliedUnverified(self);
-                    }
-                };
-                return match replay.resume(root, &acquired.lease) {
-                    Ok(recovery) => finish_root_session_with_recovery(
-                        construction,
-                        identity,
-                        acquired.lease,
-                        process_image,
-                        recovery,
-                    ),
-                    Err((error, replay)) => {
-                        self.error = RootSessionError::Recovery(error);
-                        acquired.replay = Some(replay);
-                        self.construction = Some(construction);
-                        self.acquired = Some(acquired);
-                        self.process_image = Some(process_image);
-                        RootSessionAcquireOutcome::AppliedUnverified(self)
-                    }
-                };
-            }
-            return finish_root_session(construction, identity, acquired.lease, process_image);
-        }
         if let Some(lease) = self.lease.take() {
             let root = match platform::root_construction_guard(&construction) {
                 Ok(root) => root,
@@ -179,10 +125,6 @@ impl RootSessionAcquireObligation {
             .construction
             .take()
             .expect("root acquisition obligation retains construction");
-        if self.acquired.is_some() {
-            self.construction = Some(construction);
-            return Err(self);
-        }
         if let Some(lease) = self.lease.take() {
             let root = match platform::root_construction_guard(&construction) {
                 Ok(root) => root,
@@ -221,33 +163,6 @@ impl RootSessionAcquireObligation {
             .construction
             .take()
             .expect("root acquisition obligation retains construction");
-        if let Some(mut acquired) = self.acquired.take() {
-            let root = match platform::root_construction_guard(&construction) {
-                Ok(root) => root,
-                Err(error) => {
-                    self.error = RootSessionError::Create(error);
-                    self.construction = Some(construction);
-                    self.acquired = Some(acquired);
-                    return Err(self);
-                }
-            };
-            if let Err(error) = platform::validate_lease(&acquired.lease)
-                .and_then(|()| platform::validate_root(root))
-            {
-                self.error = RootSessionError::Recovery(error);
-                self.construction = Some(construction);
-                self.acquired = Some(acquired);
-                return Err(self);
-            }
-            let root = platform::finish_root_construction(construction);
-            if let Some(replay) = acquired.replay.take() {
-                replay.acknowledge();
-            }
-            drop(self.process_image.take());
-            drop(acquired.lease);
-            drop(root);
-            return Ok(());
-        }
         if !platform::root_construction_has_unclassified(&construction) {
             self.construction = Some(construction);
             return Err(self);
@@ -281,7 +196,7 @@ impl RootSessionAcquireObligation {
 
 impl Drop for RootSessionAcquireObligation {
     fn drop(&mut self) {
-        if self.construction.is_some() || self.lease.is_some() || self.acquired.is_some() {
+        if self.construction.is_some() || self.lease.is_some() {
             std::process::abort();
         }
     }
@@ -560,7 +475,6 @@ impl RootSession {
                             error: RootSessionError::Create(error),
                             construction: Some(construction),
                             lease: None,
-                            acquired: None,
                             process_image: Some(process_image),
                             admission: None,
                         })
@@ -685,7 +599,7 @@ impl RootSession {
     }
 
     pub fn revoke(self) -> RootRevokeOutcome {
-        let start = self.authority.begin_terminal_drain(false);
+        let start = self.authority.begin_terminal_drain();
         match start {
             Ok(()) => RootRevokeDrain {
                 session: Some(self),
@@ -702,7 +616,7 @@ impl RootSession {
         {
             return ResetStartOutcome::Refused(ResetStartFailure::new(self, error));
         }
-        let start = self.authority.begin_terminal_drain(true);
+        let start = self.authority.begin_terminal_drain();
         match start {
             Ok(()) => ResetDrainAuthority {
                 session: Some(self),
@@ -730,7 +644,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Create(error),
                     construction: Some(construction),
                     lease: None,
-                    acquired: None,
                     process_image: Some(process_image),
                     admission: None,
                 })
@@ -746,7 +659,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error: RootSessionError::Create(error),
                 construction: Some(construction),
                 lease: None,
-                acquired: None,
                 process_image: Some(process_image),
                 admission: None,
             });
@@ -763,7 +675,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Busy,
                     construction: Some(construction),
                     lease: None,
-                    acquired: None,
                     process_image: Some(process_image),
                     admission: None,
                 })
@@ -777,7 +688,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                     error: RootSessionError::Lease(error),
                     construction: Some(construction),
                     lease: None,
-                    acquired: None,
                     process_image: Some(process_image),
                     admission: None,
                 })
@@ -792,7 +702,6 @@ pub(crate) fn try_acquire_lease_and_finish_root(
                 error,
                 construction: Some(construction),
                 lease: Some(lease),
-                acquired: None,
                 process_image: Some(process_image),
                 admission: None,
             });
@@ -806,45 +715,6 @@ pub(crate) fn finish_root_session(
     identity: platform::Identity,
     lease: platform::LeaseHandle,
     process_image: platform::ProcessImageAncestry,
-) -> RootSessionAcquireOutcome {
-    let root = match platform::root_construction_guard(&construction) {
-        Ok(root) => root,
-        Err(error) => {
-            return RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                error: RootSessionError::Create(error),
-                construction: Some(construction),
-                lease: None,
-                acquired: Some(Box::new(AcquiredRoot {
-                    lease,
-                    replay: None,
-                })),
-                process_image: Some(process_image),
-                admission: None,
-            });
-        }
-    };
-    let recovery = match recovery::replay::initialize_and_replay(root, &lease) {
-        Ok(recovery) => recovery,
-        Err((error, replay)) => {
-            return RootSessionAcquireOutcome::AppliedUnverified(RootSessionAcquireObligation {
-                error: RootSessionError::Recovery(error),
-                construction: Some(construction),
-                lease: None,
-                acquired: Some(Box::new(AcquiredRoot { lease, replay })),
-                process_image: Some(process_image),
-                admission: None,
-            });
-        }
-    };
-    finish_root_session_with_recovery(construction, identity, lease, process_image, recovery)
-}
-
-pub(crate) fn finish_root_session_with_recovery(
-    construction: platform::RootConstruction,
-    identity: platform::Identity,
-    lease: platform::LeaseHandle,
-    process_image: platform::ProcessImageAncestry,
-    (recovery, recovery_orphans): (RecoveryJournal, Vec<RecoveryOrphan>),
 ) -> RootSessionAcquireOutcome {
     use rand::RngCore;
 
@@ -873,8 +743,6 @@ pub(crate) fn finish_root_session_with_recovery(
                 file_parks: HashMap::new(),
                 directory_parks: HashMap::new(),
                 transients: HashMap::new(),
-                recovery,
-                recovery_orphans,
             }),
             #[cfg(test)]
             directory_open_pause: Mutex::new(None),
@@ -897,7 +765,7 @@ impl Drop for RootSession {
             Err(_) => std::process::abort(),
         }
         .phase;
-        if phase == AUTHORITY_LIVE && self.authority.begin_terminal_drain(false).is_err() {
+        if phase == AUTHORITY_LIVE && self.authority.begin_terminal_drain().is_err() {
             std::process::abort();
         }
         let state = match self.authority.operations.lock() {

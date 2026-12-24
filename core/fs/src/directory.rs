@@ -378,136 +378,6 @@ impl Directory {
         platform::available_bytes(self.inner.handle())
     }
 
-    pub fn create_recoverable_stage(&self, destination: &LeafName) -> FileCreateOutcome {
-        use rand::RngCore as _;
-
-        let authority = match self.authority() {
-            Ok(authority) => authority,
-            Err(error) => return FileCreateOutcome::NoEffect(error),
-        };
-        let operation = match authority.enter() {
-            Ok(operation) => operation,
-            Err(error) => return FileCreateOutcome::NoEffect(error),
-        };
-        if let Err(error) = self.validate(&operation) {
-            return FileCreateOutcome::NoEffect(error);
-        }
-        let destination = match destination
-            .as_os_str()
-            .to_str()
-            .and_then(|name| RecoveryName::new_exact(name.to_owned()).ok())
-        {
-            Some(destination) => destination,
-            None => {
-                return FileCreateOutcome::NoEffect(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid recovery destination",
-                ));
-            }
-        };
-        let parent = match recovery_parent_components(self) {
-            Ok(parent) => parent,
-            Err(error) => return FileCreateOutcome::NoEffect(error),
-        };
-        for _ in 0..MAX_STAGE_ATTEMPTS {
-            let mut operation_id = [0; 16];
-            rand::rngs::OsRng.fill_bytes(&mut operation_id);
-            if operation_id == [0; 16] {
-                continue;
-            }
-            let stage = recovery_leaf(&recovery_stage_leaf(operation_id))
-                .expect("derived recovery stage is valid");
-            let record = RecoveryRecord {
-                operation_id,
-                phase: RecoveryPhase::StagePrepared,
-                destination_parent: parent.clone(),
-                destination_leaf: destination.clone(),
-                old: None,
-                new: None,
-            };
-            let mut state = match authority.state() {
-                Ok(state) => state,
-                Err(error) => return FileCreateOutcome::NoEffect(error),
-            };
-            if state.phase != AUTHORITY_LIVE || state.recovery.is_uncertain() {
-                return FileCreateOutcome::NoEffect(stale_capability());
-            }
-            if state.recovery.records().next().is_some() {
-                return FileCreateOutcome::NoEffect(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "another recoverable publication is active",
-                ));
-            }
-            if state.namespace_footprint_is_reserved(FootprintQuery::leaves(&[(self, &stage)])) {
-                continue;
-            }
-            if let Err(error) = preflight_recovery_create(self, &stage) {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    continue;
-                }
-                return FileCreateOutcome::NoEffect(error);
-            }
-            let registration = match state.recovery.reserve(&record) {
-                Ok(registration) => registration,
-                Err(error) => return FileCreateOutcome::NoEffect(error),
-            };
-            let id = match state.allocate_id() {
-                Ok(id) => id,
-                Err(error) => return FileCreateOutcome::NoEffect(error),
-            };
-            if let Err(error) = state.reserve_effect() {
-                return FileCreateOutcome::NoEffect(error);
-            }
-            state.stage_creations.insert(
-                id,
-                StageCreateRecord {
-                    parent: self.clone(),
-                    name: stage.clone(),
-                    created: None,
-                    cleanup: None,
-                    identity: None,
-                    phase: StageCreatePhase::Reserved,
-                    checked_out: false,
-                    recovery: Some(registration),
-                    recovery_intent: Some(record.clone()),
-                },
-            );
-            let mut token = StageCreateToken {
-                id,
-                authority: Arc::downgrade(&authority),
-                armed: true,
-            };
-            if let Err(error) =
-                state
-                    .recovery
-                    .create_reserved(&authority.lease, registration, record)
-            {
-                if state.recovery.is_uncertain() {
-                    drop(state);
-                    return FileCreateOutcome::AppliedUnverified(FileCreateObligation {
-                        error,
-                        token,
-                    });
-                }
-                state.stage_creations.remove(&id);
-                state.release_effect(&operation);
-                token.armed = false;
-                return FileCreateOutcome::NoEffect(error);
-            }
-            state
-                .stage_creations
-                .get_mut(&id)
-                .expect("persisted recovery carrier remains registered")
-                .recovery_intent = None;
-            drop(state);
-            return execute_stage_create(self, &stage, &authority, &operation, token);
-        }
-        FileCreateOutcome::NoEffect(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not reserve a unique recoverable stage",
-        ))
-    }
-
     pub fn validate_absolute_projection(&self, path: &Path) -> io::Result<()> {
         if !path.is_absolute() {
             return Err(io::Error::new(
@@ -1714,7 +1584,7 @@ impl Directory {
         if let Err(error) = authority.ensure_leaf_not_root_control(&operation, self, name) {
             return FileCreateOutcome::NoEffect(error);
         }
-        let reservation = match authority.reserve_stage_create(&operation, self, name, None) {
+        let reservation = match authority.reserve_stage_create(&operation, self, name) {
             Ok(reservation) => reservation,
             Err(error) => return FileCreateOutcome::NoEffect(error),
         };

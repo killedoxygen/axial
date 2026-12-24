@@ -28,8 +28,6 @@ mod names;
 mod owner;
 mod park;
 mod platform;
-mod recoverable;
-mod recovery;
 mod reset;
 mod root;
 mod sample;
@@ -45,7 +43,6 @@ pub use owner::*;
 pub use park::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
-use recoverable::*;
 pub use reset::PendingRootReset;
 pub use root::*;
 pub use sample::LiveDirectory;
@@ -81,11 +78,6 @@ use std::path::Component;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-
-use recovery::{
-    RecoveryJournal, RecoveryName, RecoveryPhase, RecoveryRecord, RecoveryRegistration,
-    recovery_stage_leaf,
-};
 
 pub const ROOT_LEASE_NAME: &str = ".axial-root.lease";
 const MAX_LEAF_UNITS: usize = 255;
