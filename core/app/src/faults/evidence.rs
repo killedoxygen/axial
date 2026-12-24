@@ -212,6 +212,17 @@ fn errors(log: &str) -> String {
     out
 }
 
+/// The first entry that says which mod failed, and the calls under it.
+fn first_failed(log: &str) -> Option<String> {
+    let found = FAILED.find_iter(log).chain(CAUGHT.find_iter(log));
+    let start = found.map(|found| found.start()).min()?;
+    let start = log[..start].rfind('\n').map_or(0, |end| end + 1);
+    let mut lines = log[start..].lines();
+    let head = lines.next();
+    let rest = lines.take_while(|line| !ENTRY.is_match(line));
+    Some(head.into_iter().chain(rest).collect::<Vec<_>>().join("\n"))
+}
+
 pattern!(
     PRINTED,
     r"(?m)^\[[^\]]+\] \[[^\]]*\] \[(?:STDERR/|STDERR)\]: (?:\[[\w.$]+:\w+:\d+\]: ?)?"
@@ -480,6 +491,8 @@ impl Reader<'_> {
             None => suffix(&errors(log), 60_000).to_owned(),
         };
         let is_report = !report.is_empty();
+        // Forge goes on after it gave a mod up. What fails later only follows from that.
+        let first = (!is_report).then(|| first_failed(log)).flatten();
         let mut part = if is_report { report } else { &errors };
         for end in ["-- System Details --", "-- Last reload --"] {
             part = part.split(end).next().unwrap_or_default();
@@ -512,7 +525,9 @@ impl Reader<'_> {
             })
         });
         let is_cause = |trace: &&Trace| trace.head.starts_with("Caused by");
-        let cause = found.iter().rfind(is_cause).or(found.last());
+        let first = first.map(|entry| traces(&entry)).unwrap_or_default();
+        let cause = first.iter().rfind(is_cause).or(first.last());
+        let cause = cause.or(found.iter().rfind(is_cause)).or(found.last());
         for trace in cause.into_iter().chain(&found) {
             for frame in &trace.frames {
                 self.add(self.owner(frame), How::Running, &frame.line);
@@ -789,6 +804,31 @@ mod tests {
         left.report =
             "Description: Ticking\n\njava.lang.Error: no\n\tat net.b.Main.b(B.java:1)\n".into();
         assert_eq!(read(&left, &pack).named()[0].who, 1);
+    }
+
+    #[test]
+    fn what_fails_after_a_mod_was_given_up_changes_nothing() {
+        let pack = pack(&[
+            ("whimsy", "w.mixins.json", "net.whimsy"),
+            ("other", "o.mixins.json", "net.other"),
+        ]);
+        let first = "[10:19:09] [sync-worker/ERROR] [ModContainer/LOADING]: Caught exception during \
+            event RegisterEvent@6ba02a3 dispatch for modid whimsy\n\
+            java.lang.IllegalStateException: Adding duplicate value\n\
+            \tat net.minecraft.Registry.register(Registry.java:123)\n";
+        let later = "[10:19:10] [Render thread/ERROR] [Other/]: No holder\n\
+            java.lang.IllegalStateException: This registry can't create intrusive holders\n\
+            \tat net.other.Main.make(Main.java:3)\n";
+        let of = |log: String| {
+            let left = Left {
+                log,
+                ..Left::default()
+            };
+            let reading = read(&left, &pack);
+            (reading.signature.clone(), reading.named()[0].who)
+        };
+        assert_eq!(of(first.into()), of(format!("{first}{later}")));
+        assert_eq!(of(first.into()).1, 0);
     }
 
     #[test]

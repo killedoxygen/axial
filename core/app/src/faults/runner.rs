@@ -49,25 +49,13 @@ struct Progress {
     took: Vec<Duration>,
     /// The new versions that helped.
     steps: Vec<FixStep>,
-    trust: Trust,
-}
-
-/// Starts with linked classes are fast. A failure that only they show is not one of the mods.
-#[derive(Default)]
-struct Trust {
-    /// Failures that have nothing to do with them.
-    real: BTreeSet<String>,
-    /// Starts that failed in a new way and have to do so again without them.
-    doubted: HashMap<Trial, String>,
-    is_gone: bool,
+    /// Starts with linked classes are fast, but here they showed what no other start does.
+    is_plain: bool,
 }
 
 enum Attempt {
     Good(Vec<FixStep>),
-    Failed {
-        failure: Failure,
-        is_helped: bool,
-    },
+    Failed(Failure),
     /// There is nothing to try out.
     Nothing,
 }
@@ -85,6 +73,7 @@ pub(super) fn failure(reading: &Reading, stage: Stage, pack: &Pack, there: &[usi
     let named = reading.named();
     let misfits = named.iter().filter(|point| point.how == How::Mixin);
     Failure {
+        is_helped: false,
         stage,
         signature: reading.signature.clone(),
         misfits: misfits.map(|point| there[point.who]).collect(),
@@ -157,12 +146,14 @@ impl Runner {
                 if wishes.is_empty() {
                     halt = Some(Halt::Done);
                 }
-                for Question { trial, .. } in wishes {
+                for Question {
+                    trial, is_plain, ..
+                } in wishes
+                {
                     if stops.len() < slots && !stops.contains_key(&trial) {
                         let stop = CancellationToken::new();
                         stops.insert(trial.clone(), stop.clone());
-                        let is_plain =
-                            progress.trust.is_gone || progress.trust.doubted.contains_key(&trial);
+                        let is_plain = is_plain || progress.is_plain;
                         let sender = sender.clone();
                         running.push(async move {
                             let began = Instant::now();
@@ -213,36 +204,19 @@ impl Runner {
     }
 
     fn learn(&self, progress: &mut Progress, trial: Trial, attempt: Attempt) {
-        let failure = match attempt {
+        let answer = progress.known.entry(trial).or_default();
+        let before = answer.failure.take();
+        match attempt {
             Attempt::Good(steps) => {
                 progress.steps.extend(steps);
-                progress.known.entry(trial).or_default().stage = self.case.goal;
-                return;
+                answer.stage = self.case.goal;
             }
-            Attempt::Nothing => Failure::default(),
-            Attempt::Failed { failure, is_helped } => {
-                let trust = &mut progress.trust;
-                let fault = &self.case.fault;
-                let is_real = failure.signature == fault.signature
-                    || trust.real.contains(&failure.signature)
-                    // The game ended there without a word. Here it had to say why.
-                    || fault.named.is_empty()
-                        && failure.stage == fault.stage
-                        && trial == Trial::With(self.case.pack.all());
-                if is_helped && !is_real {
-                    // It fails in a new way. Without the linked classes it has to do the same.
-                    // How far it came still counts.
-                    trust.doubted.insert(trial, failure.signature);
-                    return;
-                }
-                if let Some(doubted) = trust.doubted.remove(&trial) {
-                    trust.is_gone |= doubted != failure.signature;
-                }
-                trust.real.insert(failure.signature.clone());
-                failure
-            }
-        };
-        progress.known.entry(trial).or_default().failure = Some(Arc::new(failure));
+            Attempt::Nothing => answer.failure = Some(Arc::default()),
+            Attempt::Failed(failure) => answer.failure = Some(Arc::new(failure)),
+        }
+        // A second time means without the linked classes.
+        let now = answer.failure.as_ref().map(|now| &now.signature);
+        progress.is_plain |= before.is_some_and(|before| now != Some(&before.signature));
     }
 
     fn files(&self, set: &Set) -> BTreeSet<String> {
@@ -316,10 +290,10 @@ impl Runner {
         let Some(failed) = bench.start(contents, stop, reached).await? else {
             return Ok(Attempt::Good(steps));
         };
-        Ok(Attempt::Failed {
-            failure: self.read(failed, set),
+        Ok(Attempt::Failed(Failure {
             is_helped,
-        })
+            ..self.read(failed, set)
+        }))
     }
 
     fn read(&self, failed: Failed, set: Set) -> Failure {

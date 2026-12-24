@@ -36,8 +36,10 @@ pub(super) enum Trial {
 }
 
 /// How a game failed.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Failure {
+    /// It started with linked classes. If only such starts fail like this, no mod is at fault.
+    pub(super) is_helped: bool,
     /// How far it came before.
     pub(super) stage: Stage,
     /// Two starts with the same one failed in the same way.
@@ -112,6 +114,8 @@ pub(super) struct Question {
     pub(super) left: Set,
     /// The likeliest one. This start does without it, or with little else.
     pub(super) suspect: Option<usize>,
+    /// It has to show this without the linked classes.
+    pub(super) is_plain: bool,
     past: Stage,
     fault: Arc<Failure>,
     /// How likely it is that this start is good.
@@ -248,7 +252,13 @@ impl Search<'_> {
                     return Ok(Some(failure.clone()));
                 }
                 _ if answer.stage >= past => return Ok(None),
-                Some(failure) => return Ok(Some(failure.clone())),
+                Some(failure) => {
+                    let failure = failure.clone();
+                    return match self.proof(&trial, &failure) {
+                        Some(question) => Err(question),
+                        None => Ok(Some(failure)),
+                    };
+                }
                 None => (),
             }
         }
@@ -267,10 +277,56 @@ impl Search<'_> {
             trial,
             left: left.clone(),
             suspect: None,
+            is_plain: false,
             past,
             fault: fault.clone(),
             hope,
         })
+    }
+
+    /// Whether a start without linked classes failed like this.
+    fn is_proven(&self, fault: &Failure) -> bool {
+        let mut failures = self.known.values().filter_map(|it| it.failure.as_ref());
+        failures.any(|it| !it.is_helped && it.signature == fault.signature)
+    }
+
+    /// The start that shows whether a new failure has to do with the linked classes: a small one
+    /// if the failure names somebody, or else the same one again.
+    fn proof(&self, trial: &Trial, failure: &Failure) -> Option<Question> {
+        let own = &self.case.fault;
+        let all = self.case.pack.all();
+        let is_real = !failure.is_helped
+            || failure.signature == own.signature
+            || self.is_proven(failure)
+            // The game ended there without a word. Here it had to say why.
+            || own.named.is_empty()
+                && failure.stage == own.stage
+                && *trial == Trial::With(all.clone());
+        if is_real {
+            return None;
+        }
+        let suspect = failure.named.first().copied();
+        let few = suspect.and_then(|one| self.few(&Set::from([one]), &all));
+        let few = few
+            .map(Trial::With)
+            .filter(|few| !self.known.contains_key(few));
+        Some(Question {
+            suspect: suspect.filter(|_| few.is_some()),
+            trial: few.unwrap_or_else(|| trial.clone()),
+            left: all,
+            is_plain: true,
+            past: failure.stage.next(),
+            fault: Arc::new(Failure {
+                is_helped: false,
+                ..failure.clone()
+            }),
+            hope: 0.1,
+        })
+    }
+
+    /// These mods and what they need, if that is much less than `base`.
+    fn few(&self, some: &Set, base: &Set) -> Option<Set> {
+        Some(self.close(some)).filter(|few| few.len() + MANY <= base.len())
     }
 
     /// The start that the player saw. Whether it fails here as well settles what `fault` is.
@@ -396,7 +452,7 @@ impl Search<'_> {
             let outcome = self.ask(trial.clone(), self.case.goal, &fault, &culprits, hope);
             outcome.map(|failure| failure.is_none())
         };
-        if self.case.was_faster && helps(&Trial::Plain, 0.1)? {
+        if self.case.was_faster && !self.is_proven(&fault) && helps(&Trial::Plain, 0.1)? {
             self.end = Some(End::Ours);
             return Ok(());
         }
@@ -456,14 +512,14 @@ impl Search<'_> {
         base: &Set,
         fault: &Arc<Failure>,
     ) -> Result<bool, Question> {
-        let few = self.close(some);
-        if few.len() + MANY > base.len() {
+        let Some(few) = self.few(some, base) else {
             return Ok(false);
-        }
+        };
         match self.start(&few, fault, base, 0.5) {
             Ok(failure) => Ok(failure.is_some_and(|it| it.signature == fault.signature)),
             Err(question) => Err(Question {
                 suspect,
+                is_plain: true,
                 ..question
             }),
         }
@@ -855,6 +911,52 @@ mod tests {
         let failure = Some(case.fault.clone());
         known.insert(without, Answer { stage, failure });
         assert_eq!(wishes(&case, &known, 1).0, None);
+    }
+
+    #[test]
+    fn a_failure_with_linked_classes_needs_a_proof() {
+        let pack = Arc::new(pack(200));
+        let failure = |one: usize, is_helped| {
+            Arc::new(Failure {
+                is_helped,
+                // The second one comes later.
+                stage: if one == 63 {
+                    Stage::Begun
+                } else {
+                    Stage::Created
+                },
+                signature: one.to_string(),
+                named: vec![one],
+                ..Failure::default()
+            })
+        };
+        let case = Case {
+            fault: failure(63, true),
+            goal: Stage::Title,
+            changed: Set::new(),
+            was_faster: true,
+            pack,
+        };
+        let mut known = Known::new();
+        let mut answer = |trial: Trial, failure| {
+            let stage = Stage::Created;
+            known.insert(trial, Answer { stage, failure });
+            wishes(&case, &known, 1)
+        };
+        let small = |some: [usize; 2]| Trial::With(Set::from(some));
+        let without = answer(small([60, 63]), Some(failure(63, false)));
+        let without = without.1[0].trial.clone();
+        // The small start of the mod that it names says whether the failure is real.
+        let (_, next) = answer(without.clone(), Some(failure(13, true)));
+        assert_eq!((&next[0].trial, next[0].is_plain), (&small([10, 13]), true));
+        // It is not, so far. Then the same start has to show it.
+        let (_, next) = answer(small([10, 13]), Some(failure(27, false)));
+        assert_eq!((&next[0].trial, next[0].is_plain), (&without, true));
+        // If it is, the search goes on to the start without both.
+        let (_, next) = answer(small([10, 13]), Some(failure(13, false)));
+        assert!(matches!(&next[0].trial, Trial::With(set) if !set.contains(&13)));
+        let (end, _) = answer(next[0].trial.clone(), None);
+        assert_eq!(end, Some(found([&[63], &[13]])));
     }
 
     #[test]
