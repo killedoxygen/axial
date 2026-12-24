@@ -305,17 +305,19 @@ impl Search<'_> {
         if is_real {
             return None;
         }
+        let past = failure.stage.next();
         let suspect = failure.named.first().copied();
         let few = suspect.and_then(|one| self.few(&Set::from([one]), &all));
-        let few = few
-            .map(Trial::With)
-            .filter(|few| !self.known.contains_key(few));
+        let few = few.map(Trial::With).filter(|few| {
+            let answer = self.known.get(few);
+            answer.is_none_or(|it| it.failure.is_none() && it.stage < past)
+        });
         Some(Question {
             suspect: suspect.filter(|_| few.is_some()),
             trial: few.unwrap_or_else(|| trial.clone()),
             left: all,
             is_plain: true,
-            past: failure.stage.next(),
+            past,
             fault: Arc::new(Failure {
                 is_helped: false,
                 ..failure.clone()
@@ -949,7 +951,10 @@ mod tests {
         // The small start of the mod that it names says whether the failure is real.
         let (_, next) = answer(without.clone(), Some(failure(13, true)));
         assert_eq!((&next[0].trial, next[0].is_plain), (&small([10, 13]), true));
-        // It is not, so far. Then the same start has to show it.
+        // It goes on until that one ends.
+        let (_, next) = answer(small([10, 13]), None);
+        assert_eq!((&next[0].trial, next[0].is_plain), (&small([10, 13]), true));
+        // It fails in another way. Then the same start has to show it.
         let (_, next) = answer(small([10, 13]), Some(failure(27, false)));
         assert_eq!((&next[0].trial, next[0].is_plain), (&without, true));
         // If it is, the search goes on to the start without both.

@@ -423,6 +423,8 @@ impl LaunchCoordinator {
 }
 
 const STORE: &str = "mods";
+/// With fewer mods, a start is over before slower but better compiled code pays off.
+const LARGE: usize = 100;
 const COMPANION_FILE: &str = "trial.jar";
 
 /// How many games of this size can start at the same time without slowing each other down much.
@@ -548,7 +550,7 @@ impl Bench<'_> {
             }
             None => (&self.plain, self.plain.command.args.clone()),
         };
-        let mut command = self.command(&copy.command, args, &game)?;
+        let mut command = self.command(&copy.command, args, &game, contents.mods.len())?;
         command.current_dir(&game);
         let (base, store) = (
             linking::folder(&copy.command.library_dir),
@@ -628,12 +630,14 @@ impl Bench<'_> {
         launch: &ValidatedLaunchCommand,
         args: Vec<String>,
         game: &Path,
+        mods: usize,
     ) -> io::Result<tokio::process::Command> {
         let mut command = process::java(launch.program());
         let companion = java_path(&self.folder.join(COMPANION_FILE))?;
         command.arg(format!("-javaagent:{companion}"));
-        // A start is over before slower but better compiled code would pay off.
-        command.arg("-XX:TieredStopAtLevel=1");
+        if mods < LARGE {
+            command.arg("-XX:TieredStopAtLevel=1");
+        }
         // Nobody asked for anything from the network.
         for kind in ["http.proxy", "https.proxy", "socksProxy"] {
             command.args([format!("-D{kind}Host=127.0.0.1"), format!("-D{kind}Port=9")]);
