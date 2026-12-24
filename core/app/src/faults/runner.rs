@@ -231,8 +231,8 @@ impl Runner {
                         && trial == Trial::With(self.case.pack.all());
                 if is_helped && !is_real {
                     // It fails in a new way. Without the linked classes it has to do the same.
-                    trust.doubted.insert(trial.clone(), failure.signature);
-                    progress.known.remove(&trial);
+                    // How far it came still counts.
+                    trust.doubted.insert(trial, failure.signature);
                     return;
                 }
                 if let Some(doubted) = trust.doubted.remove(&trial) {

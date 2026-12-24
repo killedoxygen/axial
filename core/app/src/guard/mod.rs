@@ -10,14 +10,17 @@ use look::{Signs, look};
 use crate::{
     content::{catalog::ContentService, install::recorded, model::ProviderId},
     instances::model::InstanceId,
-    launch::{mods::ModSet, tool::blocking},
+    launch::{
+        mods::ModSet,
+        tool::{blocking, several},
+    },
     storage::{MetadataStore, Migration, StorageError},
 };
 use sha2::{Digest, Sha512};
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::broadcast;
@@ -117,29 +120,16 @@ impl Guard {
         let known = known.unwrap_or_default();
         let folder = mods.directory()?;
         let new = mods.files().iter();
-        let new = Mutex::new(new.filter(|(_, revision)| !known.contains_key(*revision)));
-        let next = || new.lock().unwrap_or_else(PoisonError::into_inner).next();
-        let seen = Mutex::new(Vec::new());
-        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
-        std::thread::scope(|scope| {
-            for _ in 0..cores {
-                scope.spawn(|| {
-                    while let Some((file, revision)) = next() {
-                        let Ok(bytes) = std::fs::read(folder.join(file)) else {
-                            continue;
-                        };
-                        let signs = look(&bytes);
-                        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-                        seen.push((revision.clone(), signs));
-                    }
-                });
-            }
+        let new = new.filter(|(_, revision)| !known.contains_key(*revision));
+        let seen = several(new.collect(), |(file, revision)| {
+            let bytes = std::fs::read(folder.join(file)).ok()?;
+            Some((revision.clone(), look(&bytes)))
         });
+        let seen: Vec<_> = seen.into_iter().flatten().collect();
         let mut signs: HashMap<_, Signs> = known
             .into_iter()
             .map(|(file, signs)| (file, serde_json::from_str(&signs).unwrap_or_default()))
             .collect();
-        let seen = seen.into_inner().unwrap_or_else(PoisonError::into_inner);
         if !seen.is_empty() {
             self.remember(&seen);
         }

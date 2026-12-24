@@ -2,12 +2,12 @@
 
 use super::{
     model::{FaultPlace, ModVersion},
-    pack::Pack,
+    pack::{Mod, Pack},
 };
 use crate::{
     content::{install::recorded, model::ContentKind},
     files::{PortableName, ScopedDirectory, ScopedPath},
-    launch::bench::Stage,
+    launch::{bench::Stage, tool::several},
 };
 use regex::Regex;
 use std::{
@@ -40,11 +40,12 @@ pub(super) fn jars(game: &ScopedDirectory) -> io::Result<Vec<String>> {
 }
 
 pub(super) fn read_pack(game: &ScopedDirectory, loader: &str) -> io::Result<Pack> {
-    let archives = jars(game)?.into_iter().filter_map(|file| {
+    let mods = several(jars(game)?, |file| {
         let path = ScopedPath::new_exact(&format!("mods/{file}")).ok()?;
-        Some((file, game.read_bounded(&path, MAX_MOD).ok()?))
+        let bytes = game.read_bounded(&path, MAX_MOD).ok()?;
+        Some(Mod::read(loader, file, &bytes))
     });
-    Ok(Pack::read(loader, archives))
+    Ok(Pack::of(loader, mods.into_iter().flatten().collect()))
 }
 
 /// The files that Axial installed, with their versions.

@@ -68,6 +68,7 @@ pub(super) struct Pack {
 }
 
 impl Pack {
+    #[cfg(test)]
     pub(super) fn read(loader: &str, archives: impl Iterator<Item = (String, Vec<u8>)>) -> Self {
         let mods = archives.map(|(file, bytes)| Mod::read(loader, file, &bytes));
         Self::of(loader, mods.collect())
