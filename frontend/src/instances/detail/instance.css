@@ -77,7 +77,7 @@
   margin: 32px 0 var(--page-step);
 }
 .cp-instance > .cp-notice {
-  margin-bottom: 18px;
+  margin-bottom: 24px;
 }
 
 /* Waiting on required files: what is happening, how far along, and the way to the queue. */
@@ -401,4 +401,34 @@
 
 .cp-settings-pane > .cp-notice {
   margin-bottom: 18px;
+}
+
+/* A crash is told in words below; the world behind it has lost its colour, and gets it back with the answer. */
+.cp-instance > .cp-vista {
+  transition: filter 600ms var(--ease-out);
+}
+.cp-instance[data-crashed='true'] > .cp-vista {
+  filter: saturate(0.12) brightness(0.8);
+}
+
+/* The mods of a search. They stand still and go dark one by one, so the eye finds what is left. */
+.cp-search-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 28px);
+  justify-content: space-between;
+  gap: 6px 5px;
+}
+.cp-search-wall[data-few] {
+  grid-template-columns: repeat(auto-fill, 48px);
+  justify-content: start;
+  gap: 12px;
+}
+.cp-search-wall > span {
+  transition:
+    opacity 600ms var(--ease-out),
+    filter 600ms var(--ease-out);
+}
+.cp-search-wall > [data-out] {
+  opacity: 0.16;
+  filter: saturate(0);
 }

@@ -4,6 +4,7 @@ import { mediaTicketEpoch } from '../../../platform/transport';
 import { Button, IconButton } from '../../../ui/Atoms';
 import { SelectField } from '../../../ui/Select';
 import { navigate } from '../../../app/route';
+import { faultOf } from '../../../activity/state';
 import type { AvailableUpdate } from '../../../generated/AvailableUpdate';
 import type { InstalledEntry } from '../../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
@@ -23,6 +24,7 @@ import { fileArtUrl } from '../../api';
 import { useListing, useModProvenance } from '../listings';
 import { openInstanceFolder } from '../instance-actions';
 import { EntryPane, compareEntries, fileDisplayName, type EntryView } from '../components/entries';
+import { SearchWall } from '../components/fault';
 import { packMembership } from '../components/pack-origin';
 import { useModImport } from '../components/mod-import';
 import { resourceMutationState } from '../bulk-actions';
@@ -109,6 +111,15 @@ export function ModsPane({
   const packKept = pending.length - bulkUpdates.length;
   const packTitle = pending.find((update) => update.pack)?.pack?.title ?? 'the modpack';
   const browse = (): void => navigate({ name: 'discover', target: inst.id });
+
+  const search = faultOf(inst.id)?.state;
+  if (search?.kind === 'searching') {
+    return (
+      <div class="cp-pane">
+        <SearchWall rows={rows} left={search.left} />
+      </div>
+    );
+  }
 
   return (
     <EntryPane

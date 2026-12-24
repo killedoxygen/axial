@@ -16,6 +16,7 @@ import type { AvailableUpdate } from '../../generated/AvailableUpdate';
 import type { InstalledEntry } from '../../generated/InstalledEntry';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
 import type { InstanceModInfo } from '../../generated/InstanceModInfo';
+import type { ResolutionSelection } from '../../generated/ResolutionSelection';
 import { openInstanceFolder } from './instance-actions';
 import { confirmDeleteItems, partialFailureMessage, runBulkMutation, runResourceMutation } from './bulk-actions';
 import {
@@ -27,6 +28,8 @@ import {
 } from './mod-provenance-cache';
 import { versionLabel, versionText } from './version-label';
 const CONTENT_INSTALL_BATCH_LIMIT = 40;
+
+type ModFile = Pick<InstanceModInfo, 'name' | 'enabled'>;
 
 export { cachedModProvenance, type ModProvenance } from './mod-provenance-cache';
 
@@ -120,30 +123,39 @@ export async function applyModUpdates(inst: EnrichedInstance, requested: Availab
     );
     if (!confirmed) return;
   }
+  await installModVersions(
+    inst,
+    updates.map((update) => ({
+      canonical_id: update.canonical_id,
+      kind: update.kind,
+      version_id: update.latest_version_id,
+    })),
+    updates.length === 1 ? `${updates[0]!.title ?? 'mod'} update queued` : `${updates.length} mod updates queued`,
+  );
+}
+
+/** Queues these versions, whether they replace a file or join the instance. */
+export async function installModVersions(
+  inst: EnrichedInstance,
+  versions: ResolutionSelection[],
+  done: string,
+): Promise<void> {
   await runResourceMutation(inst.id, 'Queue mod updates', async () => {
-    const single = updates.length === 1 ? (updates[0].title ?? 'mod') : null;
     let queuedCount = 0;
     try {
-      for (let offset = 0; offset < updates.length; offset += CONTENT_INSTALL_BATCH_LIMIT) {
-        const batch = updates.slice(offset, offset + CONTENT_INSTALL_BATCH_LIMIT);
-        const queue = await installContent(
-          inst.id,
-          batch.map((update) => ({
-            canonical_id: update.canonical_id,
-            kind: update.kind,
-            version_id: update.latest_version_id,
-          })),
-        );
+      for (let offset = 0; offset < versions.length; offset += CONTENT_INSTALL_BATCH_LIMIT) {
+        const batch = versions.slice(offset, offset + CONTENT_INSTALL_BATCH_LIMIT);
+        const queue = await installContent(inst.id, batch);
         queuedCount += batch.length;
-        const finalBatch = queuedCount === updates.length;
+        const finalBatch = queuedCount === versions.length;
         await applyInstallQueueResponse(queue, {
           showNotice: finalBatch,
           connectActive: finalBatch,
         });
       }
-      toast(single ? `${single} update queued` : `${updates.length} mod updates queued`, 'info');
+      toast(done, 'info');
     } catch (err) {
-      const prefix = queuedCount > 0 ? `Queued ${queuedCount} of ${updates.length} updates. ` : '';
+      const prefix = queuedCount > 0 ? `Queued ${queuedCount} of ${versions.length} updates. ` : '';
       throw new Error(`${prefix}Could not confirm the remaining update requests: ${errMessage(err)}`);
     }
   });
@@ -232,7 +244,7 @@ async function updateModEnabled(
 
 /** Disable a mod; when others need it, offer to disable them too. Resolves
  * false when the person keeps it enabled. */
-async function disableMod(inst: EnrichedInstance, mod: InstanceModInfo, title: string): Promise<boolean> {
+async function disableMod(inst: EnrichedInstance, mod: ModFile, title: string): Promise<boolean> {
   try {
     await updateModEnabled(inst, mod.name, false);
     return true;
@@ -260,7 +272,7 @@ async function removeMod(inst: EnrichedInstance, modName: string): Promise<void>
 
 export async function setModEnabled(
   inst: EnrichedInstance,
-  mod: InstanceModInfo,
+  mod: ModFile,
   onDone: () => void,
   title = mod.name,
 ): Promise<void> {
@@ -277,18 +289,18 @@ export async function setModEnabled(
 
 /** Disable dependents before what they need: a dependent's own dependents are
  * a strict subset of its dependency's, so fewer dependents goes first. */
-async function disableOrder(inst: EnrichedInstance, mods: InstanceModInfo[]): Promise<InstanceModInfo[]> {
+async function disableOrder(inst: EnrichedInstance, mods: ModFile[]): Promise<ModFile[]> {
   if (mods.length < 2) return mods;
   const listed = await listInstanceContent(inst.id).catch(() => null);
   if (!listed) return mods;
   const dependents = new Map(listed.entries.map((entry) => [entry.filename, entry.required_by?.length ?? 0]));
-  const count = (mod: InstanceModInfo): number => dependents.get(modBaseName(mod.name)) ?? 0;
+  const count = (mod: ModFile): number => dependents.get(modBaseName(mod.name)) ?? 0;
   return [...mods].sort((left, right) => count(left) - count(right));
 }
 
 export async function setModsEnabled(
   inst: EnrichedInstance,
-  mods: InstanceModInfo[],
+  mods: ModFile[],
   enabled: boolean,
   onDone: () => void,
   onFailure?: () => void,

@@ -229,6 +229,8 @@ function detailHarness(inst: EnrichedInstance) {
     {
       'ui/use-now': {},
       'launch/PlayClock': {},
+      'activity/state': { faultOf: () => undefined },
+      'instances/detail/components/fault': {},
       'preact/hooks': {
         useState: <T>(initial: T | (() => T)) => {
           const index = cursor++;

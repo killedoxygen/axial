@@ -36,7 +36,9 @@ import { WorldsPane } from './tabs/WorldsPane';
 import { ScreenshotsPane } from './tabs/ScreenshotsPane';
 import { LogsPane } from './tabs/LogsPane';
 import { SettingsPane } from './tabs/SettingsPane';
+import { FaultNotice } from './components/fault';
 import { InstallBarrierPane, LaunchOutcomeNotice, LaunchSplitButton } from './components/launch';
+import { faultOf, isCrash } from '../../activity/state';
 import { PackChips } from './components/pack-origin';
 import { cachedModProvenance } from './mod-provenance-cache';
 
@@ -189,6 +191,9 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     installLocked && matchingInstallFailure && !launchPresentation.progress ? (
       <RetryInstall failure={matchingInstallFailure} size="lg" />
     ) : null;
+  const fault = faultOf(inst.id);
+  const launchNotice = launchNotices.value[inst.id];
+  const crashed = !session && fault !== undefined && isCrash(fault);
   const status = session ? (
     playing ? (
       <Status tone="accent">
@@ -197,6 +202,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     ) : (
       <Status busy>{sessionLabel}</Status>
     )
+  ) : crashed ? (
+    <Status tone="err">Crashed</Status>
   ) : null;
 
   const onInstall = (): void => {
@@ -234,12 +241,11 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     return undefined;
   };
 
-  const launchNotice = launchNotices.value[inst.id];
   const packs = cachedModProvenance(inst.id)?.packs ?? [];
   const loader = inst.version_display;
 
   return (
-    <div class="cp-view-page cp-instance" data-running={playing}>
+    <div class="cp-view-page cp-instance" data-running={playing} data-crashed={crashed}>
       <Vista inst={inst} />
       <header class="cp-instance-head">
         <h1 class="cp-instance-name" title={inst.name}>
@@ -323,7 +329,11 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         />
       )}
 
-      {launchNotice && <LaunchOutcomeNotice inst={inst} notice={launchNotice} />}
+      {fault ? (
+        <FaultNotice inst={inst} fault={fault} onOpenSettings={() => selectTab('settings')} />
+      ) : (
+        launchNotice && <LaunchOutcomeNotice inst={inst} notice={launchNotice} />
+      )}
       {blocked && launchAction.disabled_reason && (
         <Notice tone={launchAction.tone} title={launchAction.disabled_reason} />
       )}
