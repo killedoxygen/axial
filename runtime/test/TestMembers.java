@@ -335,8 +335,41 @@ public final class TestMembers {
         return node;
     }
 
+    /** A method that reads the field, or asks for its value once an edit no longer keeps it there. */
+    private static ClassNode reader(boolean compiled) {
+        var node = owner();
+        var field = node.fields.get(0);
+        var code = node.visitMethod(ACC_STATIC, "read", "(LOwner;)V", null, null);
+        code.visitVarInsn(ALOAD, 0);
+        if (compiled) code.visitMethodInsn(INVOKESTATIC, "axial/runtime/Values", "find", "(Ljava/lang/Object;)V", false);
+        else {
+            code.visitFieldInsn((field.access & ACC_STATIC) != 0 ? GETSTATIC : GETFIELD, "Owner", field.name, field.desc);
+            code.visitInsn(POP);
+        }
+        code.visitInsn(RETURN);
+        code.visitMaxs(1, 1);
+        return node;
+    }
+
+    // Nobody keeps the field up to date any more, so no mod may look at it.
+    private static void abandoned() {
+        assert Members.merge(reader(false), reader(false), reader(true), Map.of()) == null;
+        for (int use = 0; use < 2; use++) {
+            var live = reader(false);
+            var field = live.fields.get(0);
+            if (use == 0) field.access = ACC_PUBLIC | field.access & ACC_STATIC;
+            else {
+                var other = reader(false).methods.get(3);
+                other.name = "mod";
+                live.methods.add(other);
+            }
+            assert ("used-field:" + field.name).equals(Members.merge(live, reader(false), reader(true), Map.of())) : use;
+        }
+    }
+
     public static void run(Path folder) throws Exception {
         moved();
+        abandoned();
         conflicts();
         headers();
         sharedInputs();

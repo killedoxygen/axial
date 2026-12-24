@@ -217,6 +217,7 @@ final class TestLoading {
             out.writeInt(0);
             out.writeUTF("");
             out.writeInt(0);
+            out.writeInt(0);
         }
         return record;
     }

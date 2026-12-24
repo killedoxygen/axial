@@ -1,11 +1,13 @@
 package axial.load;
 
+import java.io.*;
 import java.lang.module.*;
 import java.lang.reflect.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.jar.Manifest;
 
 /** ModLauncher, where one loader serves each layer of modules and only the last one transforms. */
@@ -30,6 +32,62 @@ public final class Layers {
     }
 
     public static byte[] put(ClassLoader loader, byte[] bytes, String name) { return plain(loader) ? bytes : Table.put(bytes, name); }
+
+    private static String packagesOf(Object archive, String... without) {
+        try {
+            return "packages " + ((Path) archive.getClass().getMethod("getPrimaryPath").invoke(archive)).getFileName() + Arrays.toString(without);
+        } catch (ReflectiveOperationException | RuntimeException unknown) {
+            return null;
+        }
+    }
+
+    /** The packages of an archive, or null. The loader walks through all of its files to learn them. */
+    public static Set<String> packages(Object archive, String... without) {
+        String question = packagesOf(archive, without);
+        var answer = question == null ? null : Found.about(question);
+        if (answer == null) return null;
+        var packages = new HashSet<String>();
+        for (int i = answer.getInt(); i > 0; i--) packages.add(Found.text(answer));
+        return packages;
+    }
+
+    public static void packages(Set<String> found, Object archive, String... without) throws IOException {
+        String question = Table.linking() ? packagesOf(archive, without) : null;
+        if (question == null) return;
+        var bytes = new ByteArrayOutputStream();
+        var answer = new DataOutputStream(bytes);
+        answer.writeInt(found.size());
+        for (String name : new TreeSet<>(found)) Found.text(answer, name);
+        Link.fact(question, bytes.toByteArray());
+    }
+
+    /** What the scanner of mods needs from each of them. */
+    private static void scans(ClassLoader game) throws ReflectiveOperationException, IOException {
+        for (String list : List.of("net.neoforged.fml.loading.LoadingModList", "net.minecraftforge.fml.loading.LoadingModList")) try {
+            Object mods = Class.forName(list, true, game).getMethod("get").invoke(null);
+            for (Object info : (Collection<?>) mods.getClass().getMethod("getModFiles").invoke(mods)) {
+                Object mod = info.getClass().getMethod("getFile").invoke(info);
+                var bytes = new ByteArrayOutputStream();
+                var types = new DataOutputStream(bytes);
+                Consumer<Path> scanner = path -> {
+                    try {
+                        byte[] type = Outline.of(Files.readAllBytes(path));
+                        types.writeInt(type.length);
+                        types.write(type);
+                    } catch (IOException failure) {
+                        throw new UncheckedIOException(failure);
+                    }
+                };
+                mod.getClass().getMethod("scanFile", Consumer.class).invoke(mod, scanner);
+                var security = Scans.security(mod);
+                Object status = security == null ? null : security.get(mod);
+                var answer = new ByteArrayOutputStream();
+                Found.text(new DataOutputStream(answer), status == null ? "" : status.toString());
+                bytes.writeTo(answer);
+                Link.fact(Scans.QUESTION + ((Path) mod.getClass().getMethod("getFilePath").invoke(mod)).getFileName(), answer.toByteArray());
+            }
+        } catch (ClassNotFoundException | NoSuchMethodException other) { /* Another loader, or one that scans in another way. */ }
+    }
 
     @SuppressWarnings("unchecked")
     private static <T> T field(Class<?> type, Object owner, String name) throws ReflectiveOperationException {
@@ -66,6 +124,7 @@ public final class Layers {
                     }, loader != game, (name, bytes) -> signed(signatures, name, bytes));
                 }
             }
+            scans(game);
             link.finish(name -> ClassLoader.getPlatformClassLoader().getResource(name.replace('.', '/') + ".class") != null ? null : (byte[]) any.invoke(game, name, null), game);
             Link.end(null);
         } catch (Throwable failure) {

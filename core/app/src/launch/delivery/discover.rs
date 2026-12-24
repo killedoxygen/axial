@@ -24,7 +24,7 @@ fn unique<'a>(mut files: impl Iterator<Item = &'a str>) -> io::Result<&'a str> {
     Ok(path)
 }
 
-/// The archives of a modular Forge or NeoForge, which finds most of them itself.
+/// The archives of the game under Forge or NeoForge, which finds most of them itself.
 #[derive(Debug, PartialEq)]
 struct Modules<'a> {
     client: &'a str,
@@ -60,7 +60,7 @@ impl<'a> Modules<'a> {
         let mut libraries = vec![find(loader, "-universal.jar")?];
         let game = "libraries/net/minecraft/client/";
         let (client, patches) = if has(game, "-srg.jar") {
-            libraries.push(find(game, "-extra.jar")?);
+            // The other half of the game holds no classes.
             (find(game, "-srg.jar")?, Some(patched))
         } else {
             // Later loaders keep the whole game in one archive.
@@ -194,10 +194,6 @@ impl Build {
                 }
             }
             Backend::Forge | Backend::Neoforge => {
-                // The adapters for these loaders need modules.
-                if java < 16 {
-                    return Err(refused());
-                }
                 let modules = Modules::of(backend, &installed_paths)?;
                 let file = |path: &str| root.join(path);
                 build.client = file(modules.client);
@@ -224,7 +220,6 @@ mod tests {
             Modules::of(backend, &paths.iter().copied().collect())
         };
         const SRG: &str = "libraries/net/minecraft/client/1/client-1-srg.jar";
-        const EXTRA: &str = "libraries/net/minecraft/client/1/client-1-extra.jar";
         const FORGE: &str = "libraries/net/minecraftforge/forge/1/forge-1-client.jar";
         const FORGE_OWN: &str = "libraries/net/minecraftforge/forge/1/forge-1-universal.jar";
         const CORE: &str = "libraries/net/minecraftforge/fmlcore/1/fmlcore-1.jar";
@@ -232,13 +227,13 @@ mod tests {
         const NEO_OWN: &str = "libraries/net/neoforged/neoforge/1/neoforge-1-universal.jar";
         const WHOLE: &str =
             "libraries/net/neoforged/minecraft-client-patched/1/minecraft-client-patched-1.jar";
-        let forge = [SRG, EXTRA, FORGE, FORGE_OWN, CORE];
+        let forge = [SRG, FORGE, FORGE_OWN, CORE];
         assert_eq!(
             of(Backend::Forge, &forge).unwrap(),
             Modules {
                 client: SRG,
                 patches: Some(FORGE),
-                libraries: vec![FORGE_OWN, EXTRA, CORE],
+                libraries: vec![FORGE_OWN, CORE],
             }
         );
         let named = |client, libraries| Modules {
@@ -251,10 +246,10 @@ mod tests {
             named(FORGE, vec![FORGE_OWN, CORE])
         );
         assert_eq!(
-            of(Backend::Neoforge, &[NEO, NEO_OWN, SRG, EXTRA]).unwrap(),
+            of(Backend::Neoforge, &[NEO, NEO_OWN, SRG]).unwrap(),
             Modules {
                 patches: Some(NEO),
-                ..named(SRG, vec![NEO_OWN, EXTRA])
+                ..named(SRG, vec![NEO_OWN])
             }
         );
         assert_eq!(
@@ -263,6 +258,6 @@ mod tests {
         );
         let other = "libraries/net/minecraftforge/forge/2/forge-2-client.jar";
         assert!(of(Backend::Forge, &[&forge[..], &[other]].concat()).is_err());
-        assert!(of(Backend::Forge, &forge[..3]).is_err());
+        assert!(of(Backend::Forge, &forge[..2]).is_err());
     }
 }

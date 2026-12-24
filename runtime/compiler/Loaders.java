@@ -16,6 +16,7 @@ import static org.objectweb.asm.Opcodes.*;
  */
 final class Loaders {
     private static final String LOAD = "axial/load/", TABLE = LOAD + "Table", BYTES = "(Ljava/lang/String;)[B", LOADER = "Ljava/lang/ClassLoader;";
+    private static final String JAR = "cpw/mods/jarhandling/impl/Jar";
     private static final int LIMIT = 64 << 20;
 
     private interface Edit { boolean apply(ClassNode type); }
@@ -26,8 +27,9 @@ final class Loaders {
         knot("net/fabricmc/loader/"),
         knot("org/quiltmc/loader/impl/"),
         // This one still ships the class that it replaces.
-        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers),
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers),
+        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::packages),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::packages),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::packages),
         Map.of("net/neoforged/fml/classloading/ModuleClassLoader.class", Loaders::layers),
         Map.of("cpw/mods/modlauncher/ClassTransformer.class", Loaders::jars),
         Map.of(
@@ -275,6 +277,51 @@ final class Loaders {
         source.setOpcode(INVOKESPECIAL);
         transforms.get(0).name = keep.name;
         transforms.get(0).setOpcode(INVOKESPECIAL);
+        return true;
+    }
+
+    /** The method that walks through all files of an archive to find its packages. */
+    private static boolean packages(ClassNode type) {
+        String set = "Ljava/util/Set;", texts = "[Ljava/lang/String;", helper = LOAD + "Layers";
+        var walks = type.methods.stream().filter(method -> method.desc.endsWith(")" + set)
+            && !(calls(method, "java/nio/file/Files", "walk").isEmpty() && calls(method, "java/nio/file/Files", "walkFileTree").isEmpty())).toList();
+        if (walks.size() != 1) return false;
+        var original = walks.get(0);
+        boolean without = original.desc.equals("(" + texts + ")" + set);
+        if (!without && !original.desc.equals("()" + set)) return false;
+        var method = new MethodNode(original.access, original.name, original.desc, null, original.exceptions.toArray(String[]::new));
+        original.name = "axial$" + original.name;
+        original.access = ACC_PRIVATE | ACC_SYNTHETIC;
+        int found = without ? 2 : 1;
+        Runnable names = () -> {
+            if (without) method.visitVarInsn(ALOAD, 1);
+            else {
+                method.visitInsn(ICONST_0);
+                method.visitTypeInsn(ANEWARRAY, "java/lang/String");
+            }
+        };
+        var own = new Label();
+        method.visitVarInsn(ALOAD, 0);
+        names.run();
+        method.visitMethodInsn(INVOKESTATIC, helper, "packages", "(Ljava/lang/Object;" + texts + ")" + set, false);
+        method.visitVarInsn(ASTORE, found);
+        method.visitVarInsn(ALOAD, found);
+        method.visitJumpInsn(IFNULL, own);
+        method.visitVarInsn(ALOAD, found);
+        method.visitInsn(ARETURN);
+        method.visitLabel(own);
+        method.visitFrame(F_APPEND, 1, new Object[]{"java/util/Set"}, 0, null);
+        method.visitVarInsn(ALOAD, 0);
+        if (without) method.visitVarInsn(ALOAD, 1);
+        method.visitMethodInsn(INVOKESPECIAL, type.name, original.name, original.desc, false);
+        method.visitVarInsn(ASTORE, found);
+        method.visitVarInsn(ALOAD, found);
+        method.visitVarInsn(ALOAD, 0);
+        names.run();
+        method.visitMethodInsn(INVOKESTATIC, helper, "packages", "(" + set + "Ljava/lang/Object;" + texts + ")V", false);
+        method.visitVarInsn(ALOAD, found);
+        method.visitInsn(ARETURN);
+        type.methods.add(method);
         return true;
     }
 

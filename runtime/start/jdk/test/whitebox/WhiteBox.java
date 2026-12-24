@@ -9,4 +9,6 @@ public final class WhiteBox {
     public native void setBooleanVMFlag(String name, boolean value);
 
     public native void setIntxVMFlag(String name, long value);
+
+    public native boolean enqueueMethodForCompilation0(java.lang.reflect.Executable method, int level, int from);
 }

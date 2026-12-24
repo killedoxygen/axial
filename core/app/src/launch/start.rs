@@ -68,26 +68,34 @@ impl Start {
 }
 
 fn enter(args: &mut Vec<String>, main: &str, jar: &str, java: u32) {
-    let main = args.iter().position(|arg| arg == main);
-    let (Some(path), Some(main)) = (class_path(args), main) else {
+    let at = args.iter().position(|arg| arg == main);
+    let (Some(path), Some(at)) = (class_path(args), at) else {
         return;
     };
     if args[path].is_empty() {
         return;
     }
-    args.insert(main, MAIN.into());
+    args.insert(at, MAIN.into());
     args[path] = format!("{}{PATH_SEPARATOR}{jar}", args[path]);
-    let mut options = vec![
+    let mut options = [
         // A Java without these starts all the same.
         "-XX:+IgnoreUnrecognizedVMOptions",
         "-XX:+UnlockDiagnosticVMOptions",
         "-XX:+WhiteBoxAPI",
         "-XX:-DisplayVMOutput",
-    ];
+    ]
+    .map(str::to_owned)
+    .to_vec();
     if java > 8 {
-        options.push("--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED");
+        options.push("--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED".into());
+        // Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
+        if let (true, Some((module, _))) =
+            (args.iter().any(|arg| arg == "-p"), main.rsplit_once('.'))
+        {
+            options.push(format!("--add-exports={module}/{module}=ALL-UNNAMED"));
+        }
     }
-    args.splice(0..0, options.into_iter().map(str::to_owned));
+    args.splice(0..0, options);
 }
 
 #[cfg(test)]
@@ -112,5 +120,11 @@ mod tests {
         );
         assert!(start(17, &["-cp", "a.jar", "Game"])[4].starts_with("--add-exports="));
         assert_eq!(start(17, &["-cp", "", "Game"]), ["-cp", "", "Game"]);
+
+        let mut forge = ["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]
+            .map(str::to_owned)
+            .to_vec();
+        enter(&mut forge, "cpw.Launcher", "start.jar", 17);
+        assert_eq!(forge[5], "--add-exports=cpw/cpw=ALL-UNNAMED");
     }
 }

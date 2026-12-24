@@ -33,6 +33,13 @@ public final class Link {
     private final Path target = Paths.get(Table.RECORD), part = target.resolveSibling(target.getFileName() + ".part");
     private final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(part), 1 << 20));
     private int written;
+    /** Answers to questions about archives. A question with two answers has none. */
+    private static final Map<String, byte[]> facts = new TreeMap<>();
+
+    static synchronized void fact(String question, byte[] answer) {
+        byte[] prior = facts.putIfAbsent(question, answer);
+        if (prior != null && !Arrays.equals(prior, answer)) facts.put(question, new byte[0]);
+    }
 
     Link() throws IOException {}
 
@@ -256,6 +263,13 @@ public final class Link {
         out.writeUTF(proofs(game));
         out.writeInt(Table.answers.length);
         out.write(Table.answers);
+        facts.values().removeIf(answer -> answer.length == 0);
+        out.writeInt(facts.entrySet().stream().mapToInt(fact -> fact.getKey().getBytes(StandardCharsets.UTF_8).length + fact.getValue().length + 8).sum());
+        for (Map.Entry<String, byte[]> fact : facts.entrySet()) {
+            Found.text(out, fact.getKey());
+            out.writeInt(fact.getValue().length);
+            out.write(fact.getValue());
+        }
         out.close();
         new File("axial-lookups:" + target + ".lookups").exists();
         Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);

@@ -3,6 +3,7 @@ package axial.start;
 import java.io.*;
 import java.lang.management.*;
 import java.lang.reflect.*;
+import java.security.MessageDigest;
 import java.util.Arrays;
 
 /**
@@ -20,6 +21,7 @@ public final class Main extends Thread {
 
     private final Object vm;
     private final Method set;
+    private final Method compile;
 
     public static void main(String[] args) throws Throwable {
         // The rest of the class path belongs to the game. Some loaders make modules of everything that they find there.
@@ -60,6 +62,7 @@ public final class Main extends Thread {
         // Registering the class reports every other thing that it could do and this copy lacks.
         box.getMethod("setBooleanVMFlag", String.class, boolean.class).invoke(vm, "DisplayVMOutput", true);
         set = box.getMethod("setIntxVMFlag", String.class, long.class);
+        compile = java < 17 ? null : box.getMethod("enqueueMethodForCompilation0", Executable.class, int.class, int.class);
     }
 
     private void level(long highest) throws Exception { set.invoke(vm, "TieredStopAtLevel", highest); }
@@ -67,11 +70,25 @@ public final class Main extends Thread {
     @Override public void run() {
         try {
             try {
+                if (compile != null) digests();
                 hold();
             } finally {
                 level(THOROUGH);
             }
         } catch (Exception stopped) { /* Nothing else can change it either. */ }
+    }
+
+    /**
+     * Loaders check signed archives of many megabytes. Only the thorough compiler knows how a processor does that
+     * quickly, about 30 times as fast. It drops code for a class that never ran.
+     */
+    private void digests() throws Exception {
+        for (String name : new String[]{"SHA-1", "SHA-256", "SHA-384"}) MessageDigest.getInstance(name).digest(new byte[200]);
+        level(THOROUGH);
+        for (String owner : new String[]{"SHA", "SHA2", "SHA5"})
+            for (Method method : Class.forName("sun.security.provider." + owner).getDeclaredMethods())
+                if (method.getName().equals("implCompress")) compile.invoke(vm, method, THOROUGH, -1);
+        level(QUICK);
     }
 
     private void hold() throws Exception {

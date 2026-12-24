@@ -14,13 +14,13 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
-    public static final int MAGIC = 0x41584c54, HEADER = 28;
+    public static final int MAGIC = 0x41584c54, HEADER = 32, FACTS = 24;
     private static final int WAITING = 0, OPENING = 1, SETTLING = 2, SERVING = 3, CLOSED = 4;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
     private static final int mask = data == null ? 0 : data.getInt(4) - 1;
     /** What a loader knows about each archive. It asks once, and the table tells which classes share the answer. */
-    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(24));
+    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(28));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
     /** What the transformers decided when they started with the first class, and what they made of it. */

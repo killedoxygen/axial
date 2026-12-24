@@ -21,7 +21,7 @@ final class Linked {
     private final TreeMap<String, byte[]> classes = new TreeMap<>();
     private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
     private final Map<String, Integer> origins = new HashMap<>();
-    private byte[] decisions, proofs, answers;
+    private byte[] decisions, proofs, answers, facts;
 
     private Linked(Path record) throws IOException {
         var generated = new HashMap<String, String>();
@@ -41,6 +41,7 @@ final class Linked {
             decisions = in.readNBytes(in.readInt());
             proofs = in.readUTF().getBytes(StandardCharsets.US_ASCII);
             answers = in.readNBytes(in.readInt());
+            facts = in.readNBytes(in.readInt());
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
         if (!generated.isEmpty()) separate(generated);
@@ -62,6 +63,7 @@ final class Linked {
     static void table(Path record, Path output) throws IOException {
         var linked = new Linked(record);
         linked.classes.computeIfPresent(Sound.LIBRARY, (name, bytes) -> Sound.share(bytes));
+        linked.scanner();
         int java = Integer.getInteger("axial.java");
         if (java > 8) {
             var open = new TreeMap<>(linked.classes);
@@ -79,6 +81,24 @@ final class Linked {
         System.out.println(linked.classes.size());
     }
 
+    /** The scanner of mods gets its helpers in its own package. No other one is open to it. */
+    private void scanner() throws IOException {
+        for (String folder : List.of("net/neoforged/fml/loading/modscan/", "net/neoforged/fml/loading/moddiscovery/", "net/minecraftforge/fml/loading/moddiscovery/")) {
+            byte[] scanner = classes.get(folder + "Scanner"), edited = scanner == null ? null : Scan.edit(scanner, folder + Scan.HELPER);
+            if (edited == null) continue;
+            classes.put(folder + "Scanner", edited);
+            var names = new Remapper(ASM9) {
+                @Override public String map(String name) { return name.startsWith("axial/load/") ? folder + "Axial" + name.substring(11) : name; }
+            };
+            for (String helper : List.of("Scans", "Found")) try (var source = Linked.class.getResourceAsStream("/axial/load/" + helper + ".class")) {
+                var writer = new ClassWriter(0);
+                new ClassReader(source).accept(new ClassRemapper(writer, names), 0);
+                classes.put(folder + "Axial" + helper, writer.toByteArray());
+                plain.add(folder + "Axial" + helper);
+            }
+        }
+    }
+
     private void write(Path output) throws IOException {
         int capacity = Integer.highestOneBit(classes.size() * 2) * 2;
         var slots = ByteBuffer.allocate(capacity * 8);
@@ -93,7 +113,7 @@ final class Linked {
         }
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(output, CREATE_NEW), 1 << 20))) {
             int most = origins.values().stream().mapToInt(Integer::intValue).max().orElse(0);
-            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length, most}) out.writeInt(value);
+            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length, facts.length, most}) out.writeInt(value);
             out.write(slots.array());
             for (var entry : classes.entrySet()) {
                 out.writeShort(entry.getKey().length());
@@ -106,6 +126,7 @@ final class Linked {
             out.write(decisions);
             out.write(proofs);
             out.write(answers);
+            out.write(facts);
         }
     }
 

@@ -5,17 +5,11 @@ import java.util.*;
 
 /** One registry bootstrap. Never retain a block, a state or a world after it returns. */
 public final class Geometry {
-    public static <T> boolean any(T[] axes, java.util.function.Predicate<T> outside) {
-        for (T axis : axes) if (outside.test(axis)) return true;
-        return false;
-    }
-
     private static volatile Geometry active;
     private final Thread owner = Thread.currentThread();
     private final Map<Box, Object> boxes = new HashMap<>();
     private final Map<Object, Map<?, ?>> rotations = new IdentityHashMap<>();
     private final Map<Object, IdentityHashMap<Object, Object>> unions = new IdentityHashMap<>();
-    private final List<Face> faces = new ArrayList<>(2);
     private int count;
 
     private static final class Box {
@@ -38,7 +32,6 @@ public final class Geometry {
             original.invokeExact();
         } finally {
             active = null;
-            for (Face face : geometry.faces) face.close();
         }
     }
 
@@ -94,50 +87,5 @@ public final class Geometry {
             cache.count++;
         }
         return result;
-    }
-
-    public static CallSite support(MethodHandles.Lookup caller, String name, MethodType type,
-                                   MethodHandle original) throws ReflectiveOperationException {
-        Geometry cache = current();
-        if (cache == null || cache.faces.size() >= 2) return new ConstantCallSite(original);
-        Face face = new Face(original);
-        MethodHandle test = MethodHandles.lookup().findVirtual(Face.class, "test",
-            MethodType.methodType(boolean.class, Object.class, Object.class, Object.class));
-        face.site.setTarget(test.bindTo(face).asType(type));
-        cache.faces.add(face);
-        return face.site;
-    }
-
-    // Only the pure comparison is memoized. Custom shape lookup always executes.
-    private static final class Face {
-        final MutableCallSite site;
-        final MethodHandle original;
-        final IdentityHashMap<Object, Boolean> results = new IdentityHashMap<>();
-        Object mask, operation;
-
-        Face(MethodHandle original) {
-            this.original = original;
-            site = new MutableCallSite(original);
-        }
-
-        boolean test(Object face, Object shape, Object op) throws Throwable {
-            if (current() == null || face == null || shape == null || op == null)
-                return (boolean) original.invoke(face, shape, op);
-            if (mask == null) {
-                mask = shape;
-                operation = op;
-            }
-            if (mask != shape || operation != op) return (boolean) original.invoke(face, shape, op);
-            Boolean known = results.get(face);
-            if (known != null) return known;
-            boolean result = (boolean) original.invoke(face, shape, op);
-            if (results.size() < 2048) results.put(face, result);
-            return result;
-        }
-
-        void close() {
-            site.setTarget(original);
-            MutableCallSite.syncAll(new MutableCallSite[]{site});
-        }
     }
 }

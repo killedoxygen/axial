@@ -251,34 +251,6 @@ public final class TestPreparation {
         assert Atlas.blocks(1, 1 << 14, 1 << 13) == null;
     }
 
-    private static CallSite support;
-    private static MethodHandle comparison;
-
-    private static void abortBootstrap() throws Throwable {
-        support = Geometry.support(MethodHandles.lookup(), "support", comparison.type(), comparison);
-        var test = support.dynamicInvoker();
-        Object face = new Object(), mask = new Object(), op = new Object();
-        assert (boolean) test.invokeExact(face, mask, op);
-        assert (boolean) test.invokeExact(face, mask, op);
-        assert !(boolean) test.invokeExact(face, new Object(), op);
-        throw new EOFException();
-    }
-
-    private static void geometry() throws Throwable {
-        var once = new AtomicBoolean(true);
-        var change = MethodHandles.lookup().findVirtual(AtomicBoolean.class, "getAndSet",
-            MethodType.methodType(boolean.class, boolean.class)).bindTo(once);
-        comparison = MethodHandles.dropArguments(MethodHandles.insertArguments(change, 0, false),
-            0, Object.class, Object.class, Object.class);
-        try {
-            Geometry.bootstrap(MethodHandles.lookup().findStatic(TestPreparation.class, "abortBootstrap",
-                MethodType.methodType(void.class)));
-            throw new AssertionError();
-        } catch (EOFException expected) {
-            assert !once.get() && support.getTarget() == comparison;
-        }
-    }
-
     private static void shaders() throws Throwable {
         var compiler = new Object();
         var device = new Object();
@@ -355,7 +327,6 @@ public final class TestPreparation {
         assets();
         atlas();
         device();
-        geometry();
         shaders();
         assert !Presentation.complete(true);
         assert Presentation.title(2000f) == 2000f;

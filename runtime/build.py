@@ -118,10 +118,10 @@ def build(test):
         compile_sources("load", 16, classes, api, [layers])
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
         adapters = classes / "adapters"
-        plugin, processor = ROOT / "link/LaunchPlugin.java", ROOT / "link/Processor.java"
-        shared = [p for p in plugin.parent.glob("*.java") if p not in (plugin, processor)]
-        compile_sources("link", 8, adapters, api, shared)
-        compile_sources("link", 16, adapters, [*api, str(adapters)], [plugin])
+        modules, processor = ROOT / "link/Modules.java", ROOT / "link/Processor.java"
+        shared = [p for p in modules.parent.glob("*.java") if p not in (modules, processor)]
+        compile_sources("link", 16, adapters, api, [modules])
+        compile_sources("link", 8, adapters, [*api, str(adapters)], shared)
         compile_sources("link", 21, adapters, [*api, str(adapters)], [processor])
         compile_sources("template", 17, classes / "templates", [str(classes)])
         first = Path(tmp) / "start"

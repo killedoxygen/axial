@@ -131,7 +131,6 @@ final class Delivery {
 
     private static byte[] companion(String backend, Inputs inputs, Compiler.Result result) throws Exception {
         boolean knot = backend.equals("fabric") || backend.equals("quilt");
-        if (!knot && inputs.java < 16) throw new IOException("JAVA_TARGET");
         var plans = result.capabilities().stream()
             .filter(plan -> plan.refusalReason() == null && !plan.ownedClasses().isEmpty()
                 && result.classes().keySet().containsAll(plan.ownedClasses())).toList();
@@ -141,7 +140,9 @@ final class Delivery {
             adapter = "LaunchPlugin";
         }
         var content = new TreeMap<String, byte[]>();
-        for (String type : List.of("Guard", "Guard$Group", "Guard$Proof", "Guard$Input", "Conflicts", "Members", "Members$1", adapter)) {
+        var types = new ArrayList<>(List.of("Guard", "Guard$Group", "Guard$Proof", "Guard$Input", "Conflicts", "Members", "Members$1", adapter));
+        if (adapter.equals("LaunchPlugin")) types.add("Modules");
+        for (String type : types) {
             String name = "axial/link/" + type + ".class";
             try (var stream = Delivery.class.getResourceAsStream("/adapters/" + name)) {
                 content.put(name, stream.readAllBytes());
