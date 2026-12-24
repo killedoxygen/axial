@@ -336,89 +336,9 @@
   flex: 0 0 auto;
 }
 
-/* What the launcher is doing right now, shown only while it is doing something. */
-.cp-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 0 auto;
-  max-width: min(260px, 28vw);
-  height: var(--h-sm);
-  padding: 0 11px 0 6px;
-  border: 0;
-  border-radius: var(--rad-ctl);
-  background: var(--tile);
-  color: var(--text-dim);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow: hidden;
-  transition:
-    background 320ms ease,
-    color 320ms ease,
-    scale var(--t-press) var(--ease-spring);
-}
-.cp-status-pill[data-tone='accent'] {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-:is(.cp-update-dock, .cp-status-pill)[data-tone='err'] {
+.cp-update-dock[data-tone='err'] {
   background: color-mix(in oklab, var(--err) 15%, transparent);
   color: var(--err-text);
-}
-.cp-status-pill:enabled {
-  cursor: pointer;
-}
-.cp-status-pill:enabled:active {
-  scale: 0.96;
-}
-.cp-status-pill > .cp-ring {
-  margin: 0 3px;
-}
-.cp-status-pill-body {
-  display: flex;
-  align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  transition: width var(--t-size) var(--ease-glide);
-}
-.cp-status-pill-swap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: max-content;
-  animation: cp-status-swap-in var(--t-move) var(--ease-out) both;
-}
-@keyframes cp-status-swap-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.cp-status-pill-label {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cp-status-pill[data-state='downloading'] .cp-status-pill-label {
-  color: var(--text);
-}
-.cp-status-pill .cp-chip {
-  --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
-  flex: none;
-  height: 18px;
-  color: inherit;
-}
-.cp-status-pill:has(.cp-status-pill-swap > .cp-chip:last-child) {
-  padding-right: 5px;
 }
 
 .cp-music-widget {

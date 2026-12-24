@@ -5,6 +5,7 @@ import '../ui/choice-pills.css';
 import './shell/chrome.css';
 import './shell/shell.css';
 import './shell/rail-icons.css';
+import '../activity/status-indicator.css';
 import '../update/update-card.css';
 import '../ui/instance-visual.css';
 import '../ui/slider.css';

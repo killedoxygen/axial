@@ -6,7 +6,7 @@ import type { Tone } from '../generated/Tone';
 export type FaceTone = Tone | 'accent';
 
 const head = brandMark.paths.face.split('Z')[0] + 'Z';
-const gills = brandMark.paths.left_gills + brandMark.paths.right_gills;
+const { left_gills: leftGills, right_gills: rightGills } = brandMark.paths;
 
 // Symmetric cutouts keep the eyes and mouth readable against any surface, including artwork.
 const expressions: Record<FaceTone, { eyes: string; mouth: string }> = {
@@ -18,11 +18,20 @@ const expressions: Record<FaceTone, { eyes: string; mouth: string }> = {
   err: { eyes: 'M135 227l46 46m0-46-46 46M319 227l46 46m0-46-46 46', mouth: 'M217 318q33-37 66 0' },
 };
 
-export function Face({ tone = 'accent', size = 28 }: { tone?: FaceTone; size?: number }): JSX.Element {
+export function Face({
+  tone = 'accent',
+  look = tone,
+  size = 28,
+}: {
+  tone?: FaceTone;
+  /** The expression, where it says something else than the colour. */
+  look?: FaceTone;
+  size?: number;
+}): JSX.Element {
   const mask = useId();
-  const { eyes, mouth } = expressions[tone];
+  const { eyes, mouth } = expressions[look];
   const small = size < 40;
-  const open = tone === 'accent' || tone === 'info' || tone === 'warn';
+  const open = look === 'accent' || look === 'info' || look === 'warn';
   const stroke = small ? 28 : 19;
   return (
     <svg
@@ -36,12 +45,13 @@ export function Face({ tone = 'accent', size = 28 }: { tone?: FaceTone; size?: n
       <mask id={mask}>
         <rect width="500" height="500" fill="white" />
         <g fill="none" stroke="black" stroke-linecap="round">
-          <path d={eyes} stroke-width={open ? stroke + 18 : stroke} />
-          <path d={mouth} stroke-width={tone === 'warn' ? stroke + 16 : stroke - 4} />
+          <path class="cp-face-eyes" d={eyes} stroke-width={open ? stroke + 18 : stroke} />
+          <path d={mouth} stroke-width={look === 'warn' ? stroke + 16 : stroke - 4} />
         </g>
       </mask>
       <g fill="currentColor" mask={`url(#${mask})`}>
-        <path d={gills} />
+        <path class="cp-face-gill" d={leftGills} />
+        <path class="cp-face-gill" d={rightGills} />
         <path d={head} transform={small ? 'translate(-25 -42) scale(1.1 1.14)' : undefined} />
       </g>
     </svg>

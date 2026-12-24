@@ -1,4 +1,4 @@
-import { useNowTicker, whileVisible } from '../../ui/use-now';
+import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, Chip, Empty, IconButton, Notice, Status, Tabs, type TabItem } from '../../ui/Atoms';
@@ -10,6 +10,7 @@ import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
 import { handleInstallClick } from '../../install/queue';
+import { PlayClock } from '../../launch/PlayClock';
 import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
@@ -51,22 +52,6 @@ const TABS: TabItem<Tab>[] = [
   { id: 'logs', icon: 'terminal', label: 'Logs' },
   { id: 'settings', icon: 'settings', label: 'Settings' },
 ];
-
-function fmtElapsed(startedAt: string | undefined, now: number): string {
-  const start = startedAt ? Date.parse(startedAt) : NaN;
-  if (!Number.isFinite(start)) return '0:00';
-  const secs = Math.max(0, Math.floor((now - start) / 1000));
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const r = String(secs % 60).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
-}
-
-/** How long the game has run. It ticks by itself, so the page around it is not drawn again every second. */
-function PlayClock({ since }: { since?: string }): JSX.Element {
-  const now = useNowTicker(true);
-  return <span class="cp-instance-clock">{fmtElapsed(since, now)}</span>;
-}
 
 function defaultTabFor(inst: EnrichedInstance | undefined): Tab {
   return inst?.version_display.supports_mods ? 'mods' : 'worlds';

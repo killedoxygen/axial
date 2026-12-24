@@ -228,6 +228,7 @@ function detailHarness(inst: EnrichedInstance) {
     'instances/detail/InstanceDetailView.tsx',
     {
       'ui/use-now': {},
+      'launch/PlayClock': {},
       'preact/hooks': {
         useState: <T>(initial: T | (() => T)) => {
           const index = cursor++;

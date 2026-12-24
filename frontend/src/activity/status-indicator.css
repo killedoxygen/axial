@@ -1,0 +1,207 @@
+/* The axolotl in the top bar. Asleep it is only a face; what goes on wakes it and gives it water to swim in. It
+   stands first in its group, so growing pushes nothing aside. */
+.cp-status-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: min(280px, 32vw);
+  height: var(--h-sm);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--rad-ctl);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  isolation: isolate;
+  cursor: pointer;
+  transition:
+    background 320ms ease,
+    color 320ms ease,
+    scale var(--t-press) var(--ease-spring);
+}
+.cp-status-pill:is(:hover, [data-open='true']) {
+  background: var(--tile);
+}
+.cp-status-pill:active {
+  scale: 0.96;
+}
+.cp-status-pill[data-mood] {
+  background: var(--tile);
+}
+.cp-status-pill[data-tone='accent'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.cp-status-pill[data-tone='ok'] {
+  background: color-mix(in oklab, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+.cp-status-pill[data-tone='err'] {
+  background: color-mix(in oklab, var(--err) 16%, transparent);
+  color: var(--err-text);
+}
+.cp-status-face {
+  flex: none;
+  --enter-y: 0;
+  --enter-scale: 0.7;
+  animation: cp-enter var(--t-move) var(--ease-spring) backwards;
+}
+
+/* The words slide out of the face and back into it. */
+.cp-status-body {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    width var(--t-size) var(--ease-glide),
+    opacity var(--t-pop) var(--ease-out);
+}
+.cp-status-pill[data-tells='true'] .cp-status-body {
+  opacity: 1;
+}
+.cp-status-words {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(242px, calc(32vw - 38px));
+  padding: 0 6px 0 7px;
+  box-sizing: border-box;
+  vertical-align: top;
+}
+.cp-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-status-words > .cp-chip {
+  --chip-bg: color-mix(in oklab, currentColor 16%, transparent);
+  flex: none;
+  height: 18px;
+  margin-right: -5px;
+  color: inherit;
+}
+
+/* Water: as far as the work is done, with waves running along its front. */
+.cp-status-water {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: currentColor;
+  opacity: 0;
+  translate: calc((var(--level) - 1) * 100% - 7px) 0;
+  transition:
+    translate 700ms var(--ease-glide),
+    opacity 320ms ease;
+}
+.cp-status-water[data-on='true'] {
+  opacity: 0.3;
+}
+.cp-status-wave {
+  position: absolute;
+  left: calc(100% - 1px);
+  top: -28px;
+  width: 8px;
+  height: 84px;
+  fill: currentColor;
+}
+.cp-status-water[data-on='true'] > .cp-status-wave {
+  animation: cp-status-wave 1800ms linear infinite;
+}
+@keyframes cp-status-wave {
+  to {
+    transform: translateY(28px);
+  }
+}
+
+/* How it carries itself. A game that runs, a crash and a finished job keep it still. */
+.cp-status-pill :is(.cp-face-gill, .cp-face-eyes) {
+  transform-box: fill-box;
+  transform-origin: 100% 60%;
+}
+.cp-status-pill .cp-face-gill + .cp-face-gill {
+  --flap: -9deg;
+  transform-origin: 0 60%;
+}
+.cp-status-pill[data-mood='work'] .cp-face-gill {
+  animation: cp-status-flap 1500ms ease-in-out infinite alternate;
+}
+.cp-status-pill[data-mood='start'] .cp-face-gill {
+  animation: cp-status-flap 340ms ease-in-out infinite alternate;
+}
+@keyframes cp-status-flap {
+  to {
+    transform: rotate(var(--flap, 9deg));
+  }
+}
+.cp-status-pill .cp-face-eyes {
+  transform-origin: center;
+}
+.cp-status-pill[data-mood='work'] .cp-face-eyes {
+  animation: cp-status-blink 4600ms linear infinite;
+}
+@keyframes cp-status-blink {
+  0%,
+  94%,
+  100% {
+    transform: none;
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+.cp-status-pill[data-mood='look'] .cp-face-eyes {
+  animation: cp-status-look 3600ms var(--ease-glide) infinite;
+}
+@keyframes cp-status-look {
+  0%,
+  28% {
+    transform: translateX(-20%);
+  }
+  40%,
+  68% {
+    transform: translateX(20%);
+  }
+  80%,
+  100% {
+    transform: translateX(-20%);
+  }
+}
+.cp-topbar[data-calm='true'] .cp-status-pill :is(.cp-status-wave, .cp-face-gill, .cp-face-eyes) {
+  animation-play-state: paused;
+}
+
+.cp-status-list {
+  width: 300px;
+  padding: 8px;
+}
+.cp-status-list .cp-row {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cp-status-list .cp-row:hover {
+  background: var(--fill-3);
+}
+.cp-status-list .cp-row[data-tone='err'] .cp-row-by {
+  color: var(--err-text);
+}
+.cp-status-list > p {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}

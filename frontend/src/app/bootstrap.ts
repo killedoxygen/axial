@@ -1,3 +1,4 @@
+import { followActivity } from '../activity/state';
 import { initializeApiBase } from '../platform/transport';
 import { preloadDeferredViews } from './App';
 import { applicationStatus, getConfig, initializeSetup, systemResources } from '../settings/api';
@@ -114,6 +115,7 @@ async function runApplicationBootstrap(): Promise<void> {
     refreshAccountsData(),
   ]);
   launchSessions.value = sessionsRes;
+  followActivity();
   for (const instanceId of Object.keys(sessionsRes)) {
     reconnectLaunchSession(
       instanceId,

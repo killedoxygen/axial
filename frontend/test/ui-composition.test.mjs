@@ -944,6 +944,7 @@ function bootstrapHarness({
       'music/api': apiModule('music/api.ts', call),
       'launch/api': apiModule('launch/api.ts', call),
       'install/queue': downloads,
+      'activity/state': { followActivity() {} },
       'launch/controller': {
         reconnectLaunchSession: /** @param {string} id @param {string} name */ (id, name) => {
           assert.ok(store.launchSessions.value);
