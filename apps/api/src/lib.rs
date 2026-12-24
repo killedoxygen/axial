@@ -688,10 +688,8 @@ async fn start_profile_inner(
                         let origins =
                             axial_app::network::OriginPolicy::loopback_for_tests([origin], 0)
                                 .map_err(|error| error.to_string())?;
-                        let content =
-                            ContentService::with_base_url(client.clone(), base_url, origins)
-                                .map_err(|error| error.to_string())?;
-                        content
+                        ContentService::with_base_url(client.clone(), base_url, origins)
+                            .map_err(|error| error.to_string())?
                     }
                     None => content,
                 };
