@@ -8,7 +8,8 @@ const NAME: &str = "workspace";
 const UNUSED: &str = "unused";
 /// Everything that this folder publishes. Other files in it are not ours.
 const EXTENSIONS: [&str; 4] = ["jar", "json", "jsa", "tab"];
-const MAX_OUTPUT_BYTES: u64 = 1 << 30;
+/// Java maps no larger file at once.
+const MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;
 
 pub struct ManagedWorkspace {
     operation: ManagedLibraryOperation,
