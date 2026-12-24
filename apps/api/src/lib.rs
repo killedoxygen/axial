@@ -571,7 +571,13 @@ async fn start_profile_inner(
                 _ => "Could not open profile metadata. Existing data has been preserved.",
             }.to_string())?);
         metadata.migrate(axial_app::storage::SCHEMA)
-            .map_err(|_| "Could not migrate profile metadata. Existing data has been preserved.".to_string())?;
+            .map_err(|error| match error {
+                StorageError::InvalidMigration(_) => format!(
+                    "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
+                    profile.root().display(),
+                ),
+                _ => "Could not set up profile metadata. Existing data has been preserved.".to_string(),
+            })?;
         let settings = Arc::new(SettingsStore::new_with_telemetry_identity(metadata.clone(), telemetry_for_init.export_configured())
             .map_err(|error| error.to_string())?);
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).map_err(|error| error.to_string())?);
