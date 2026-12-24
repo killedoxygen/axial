@@ -48,11 +48,17 @@ export function ResourceStatus({
   }
   if (state.status === 'error') {
     return (
-      <Notice class="cp-resource-note" tone="err" role="alert" title={state.error}>
-        <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
-          Retry
-        </Button>
-      </Notice>
+      <Notice
+        class="cp-resource-note"
+        tone="err"
+        role="alert"
+        title={state.error}
+        actions={
+          <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
+            Retry
+          </Button>
+        }
+      />
     );
   }
   return null;

@@ -1,12 +1,13 @@
 import type { Tone } from '../generated/Tone';
 import type { JSX, ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 import type { SoundKind } from '../app/sound';
 import { Face, type FaceTone } from './Face';
 import { glideThumb, settleWidth } from './motion';
 import { Icon, type IconName } from './Icons';
 
 type ChipTone = Tone | 'neutral' | 'accent' | 'bare';
-type BtnVariant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger';
+type BtnVariant = 'primary' | 'secondary' | 'soft' | 'off' | 'ghost' | 'danger';
 type BtnSize = 'sm' | 'md' | 'lg';
 
 export function Button({
@@ -257,33 +258,65 @@ export function Status({
   );
 }
 
-/** What a page has to say. The face leads the first line, and all that follows starts at the same edge as the face. */
+/**
+ * What a page has to say. The face leads the first line, and all that follows starts at the same edge as the face.
+ * Everything to press is one group at the other edge, so it is never mistaken for part of the text.
+ */
 export function Notice({
   tone = 'info',
   title,
   children,
+  actions,
+  details,
   onDismiss,
   role,
+  alarm,
   class: cls,
 }: {
-  tone?: Tone;
+  tone?: Tone | 'accent';
   title?: ComponentChildren;
   children?: ComponentChildren;
+  actions?: ComponentChildren;
+  /** What stands behind it, for those who ask. */
+  details?: ComponentChildren;
   onDismiss?: () => void;
   role?: 'alert' | 'status';
+  /** Something broke, and that has to be seen before anything else on the page. */
+  alarm?: boolean;
   class?: string;
 }): JSX.Element {
+  const [open, setOpen] = useState(false);
   return (
     <section
       class={cls ? `cp-notice ${cls}` : 'cp-notice'}
       data-tone={tone}
+      data-alarm={alarm || undefined}
       role={role}
       aria-live={role ? undefined : 'polite'}
     >
-      <Face tone={tone} />
-      {title != null && <strong>{title}</strong>}
-      <div class="cp-notice-copy">{children}</div>
-      {onDismiss && <IconButton icon="x" size={28} tooltip="Dismiss" onClick={onDismiss} />}
+      <div class="cp-notice-main">
+        <div class="cp-notice-words">
+          <Face tone={tone} size={alarm ? 36 : 28} />
+          {title != null && <strong>{title}</strong>}
+          {children != null && <div class="cp-notice-copy">{children}</div>}
+        </div>
+        {actions != null && <div class="cp-notice-acts">{actions}</div>}
+      </div>
+      {(details != null || onDismiss) && (
+        <div class="cp-notice-tools">
+          {details != null && (
+            <IconButton
+              icon="info"
+              size={28}
+              active={open}
+              tooltip={open ? 'Hide details' : 'Show details'}
+              onClick={() => setOpen(!open)}
+            />
+          )}
+          {onDismiss && <IconButton icon="x" size={28} tooltip="Dismiss" onClick={onDismiss} />}
+        </div>
+      )}
+      {open && <div class="cp-notice-log">{details}</div>}
     </section>
   );
 }

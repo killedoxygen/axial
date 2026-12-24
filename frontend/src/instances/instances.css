@@ -22,28 +22,7 @@
   flex-direction: column;
   gap: 6px;
 }
-.cp-removal {
-  align-items: center;
-  column-gap: 8px;
-}
-.cp-removal .cp-notice-copy {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: none;
-}
-.cp-removal .cp-notice-copy > p {
-  max-width: 78ch;
-  margin: 0 4px 0 0;
-  color: var(--text);
-  font-size: 13px;
-}
-.cp-removal .cp-notice-copy > .cp-btn {
-  margin-top: 0;
-}
-.cp-removal-error {
-  display: block;
+.cp-notice-copy > .cp-removal-error {
   color: var(--err-text);
 }
 

@@ -95,6 +95,17 @@
 .cp-btn--soft:active:not([disabled]) {
   background: color-mix(in oklab, var(--accent) 30%, transparent);
 }
+/* The soft button in red: it takes something out of the game, and that can be undone. */
+.cp-btn--off {
+  background: color-mix(in oklab, var(--err) 15%, transparent);
+  color: var(--err-text);
+}
+.cp-btn--off:hover:not([disabled]) {
+  background: color-mix(in oklab, var(--err) 24%, transparent);
+}
+.cp-btn--off:active:not([disabled]) {
+  background: color-mix(in oklab, var(--err) 30%, transparent);
+}
 /* The solid actions are the mascot: a head whose leading icon sits in its eye. */
 .cp-btn--primary,
 .cp-btn--danger {
@@ -795,36 +806,100 @@
 /* ── Notice and empty state: the face speaks, on the open panel ── */
 .cp-notice {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   column-gap: 10px;
+  container-type: inline-size;
   animation: cp-enter var(--t-pop) var(--ease-out) backwards;
 }
-.cp-notice:has(> .cp-ibtn) {
-  grid-template-columns: 28px minmax(0, 1fr) 28px;
+.cp-notice:not(:has(> .cp-notice-tools)) {
+  grid-template-columns: minmax(0, 1fr);
 }
-.cp-notice > .cp-face {
+/* Nothing else on the page is this loud, so it is found at once. */
+.cp-notice[data-alarm] {
+  padding: 14px 14px 14px 16px;
+  border-radius: var(--rad-row);
+  background: color-mix(in oklab, var(--err) 11%, transparent);
+}
+.cp-notice-main {
+  display: flex;
+  align-items: center;
+  gap: 12px 24px;
+}
+.cp-notice-words {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
+}
+.cp-notice-words > .cp-face {
   margin-top: 1px;
 }
-.cp-notice > .cp-ibtn {
-  grid-area: 1 / 3;
-  margin-block: -3px;
-}
-.cp-notice > strong {
+.cp-notice-words > strong {
   color: var(--text);
   font-size: 14px;
   font-weight: 650;
   line-height: 22px;
   overflow-wrap: anywhere;
 }
+.cp-notice[data-alarm] .cp-notice-words > strong {
+  font-size: 16px;
+  line-height: 26px;
+}
+.cp-notice-acts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cp-notice-acts:empty {
+  display: none;
+}
+.cp-notice-acts .cp-count {
+  margin-right: -3px;
+}
+.cp-notice-name {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-notice-tools {
+  display: flex;
+  gap: 2px;
+}
+@container (max-width: 560px) {
+  .cp-notice-main {
+    flex-wrap: wrap;
+  }
+}
+/* As wide as the notice already is: opening it moves only what is below. */
+.cp-notice-log {
+  grid-column: 1 / -1;
+  box-sizing: border-box;
+  width: 0;
+  min-width: 100%;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--hold-sm);
+  background: var(--fill-2);
+  color: var(--text-dim);
+  font: 11.5px/1.6 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.cp-notice-log p + p {
+  margin-top: 6px;
+}
 .cp-notice-copy {
   min-width: 0;
   max-width: 78ch;
 }
-.cp-notice > strong ~ .cp-notice-copy {
+.cp-notice-words > strong ~ .cp-notice-copy {
   grid-column: 1 / -1;
 }
-.cp-notice > strong ~ .cp-notice-copy > p:first-child {
+.cp-notice-words > strong ~ .cp-notice-copy > p:first-child {
   margin-top: 5px;
 }
 .cp-notice-copy strong {
@@ -841,9 +916,6 @@
   font-size: 12.5px;
   line-height: 1.45;
   overflow-wrap: anywhere;
-}
-.cp-notice-copy > .cp-btn {
-  margin-top: 12px;
 }
 .cp-notice-details {
   margin-top: 8px;

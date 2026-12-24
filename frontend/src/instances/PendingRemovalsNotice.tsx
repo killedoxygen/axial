@@ -33,45 +33,54 @@ export function PendingRemovalsNotice(): JSX.Element | null {
   return (
     <section class="cp-removals" aria-label="Unfinished instance removals">
       {error && (
-        <Notice tone="warn" class="cp-removal">
-          <p>{error}</p>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void refreshPendingInstanceDeletions().catch(() => undefined)}
-          >
-            Check again
-          </Button>
-        </Notice>
+        <Notice
+          tone="warn"
+          title={error}
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void refreshPendingInstanceDeletions().catch(() => undefined)}
+            >
+              Check again
+            </Button>
+          }
+        />
       )}
       {pending.map((row) => {
         const name = instances.value.find((instance) => instance.id === row.instance_id)?.name ?? row.instance_id;
         const canContinue = row.status === 'pending_restore' || row.status === 'cleanup_pending';
         return (
-          <Notice key={row.operation_id} tone="warn" class="cp-removal">
-            <p>
-              <strong>{name}</strong> {statusLine(row)}
-              {row.error && <span class="cp-removal-error">{row.error}</span>}
-            </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              busy={row.busy}
-              disabled={row.busy}
-              onClick={() => void checkInstanceDeletionFlow(row)}
-            >
-              Check status
-            </Button>
-            {canContinue && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={row.busy}
-                onClick={() => void recoverInstanceDeletionFlow(row)}
-              >
-                {row.status === 'pending_restore' ? 'Restore instance' : 'Finish cleanup'}
-              </Button>
-            )}
+          <Notice
+            key={row.operation_id}
+            tone="warn"
+            title={name}
+            actions={
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={row.busy}
+                  disabled={row.busy}
+                  onClick={() => void checkInstanceDeletionFlow(row)}
+                >
+                  Check status
+                </Button>
+                {canContinue && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={row.busy}
+                    onClick={() => void recoverInstanceDeletionFlow(row)}
+                  >
+                    {row.status === 'pending_restore' ? 'Restore instance' : 'Finish cleanup'}
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <p>{statusLine(row)}</p>
+            {row.error && <p class="cp-removal-error">{row.error}</p>}
           </Notice>
         );
       })}

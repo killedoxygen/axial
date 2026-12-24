@@ -45,12 +45,15 @@ function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (!value || typeof value !== 'object' || !('props' in value)) return [];
   const node = value as Node;
-  return [node, ...nodes(node.props.children)];
+  return [node, ...nodes(node.props.children), ...nodes(node.props.actions)];
 }
 function textOf(value: unknown): string {
   if (Array.isArray(value)) return value.map(textOf).join('');
   if (typeof value === 'string') return value;
-  if (value && typeof value === 'object' && 'props' in value) return textOf((value as Node).props.children);
+  if (value && typeof value === 'object' && 'props' in value) {
+    const { title, children, actions } = (value as Node).props;
+    return [title, children, actions].map(textOf).join('');
+  }
   return '';
 }
 

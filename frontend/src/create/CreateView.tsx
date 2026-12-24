@@ -70,21 +70,34 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
   const { pack, draft, staged, versions, notices } = form;
   const shown = [
     form.lowSpace && (
-      <Notice key="space" tone="warn" role="alert" title="Free up disk space before installing Minecraft.">
-        <Button variant="secondary" size="sm" onClick={form.recheckSpace}>
-          Check again
-        </Button>
-      </Notice>
+      <Notice
+        key="space"
+        tone="warn"
+        role="alert"
+        title="Free up disk space before installing Minecraft."
+        actions={
+          <Button variant="secondary" size="sm" onClick={form.recheckSpace}>
+            Check again
+          </Button>
+        }
+      />
     ),
     packError && <Notice key="pack" tone="err" role="alert" title={packError} />,
     draft && staged.error && (
-      <Notice key="draft" tone="err" role="alert" title="Could not check what your picks support">
+      <Notice
+        key="draft"
+        tone="err"
+        role="alert"
+        title="Could not check what your picks support"
+        actions={
+          staged.retry && (
+            <Button variant="secondary" size="sm" onClick={staged.retry}>
+              Retry
+            </Button>
+          )
+        }
+      >
         <p>{staged.error}</p>
-        {staged.retry && (
-          <Button variant="secondary" size="sm" onClick={staged.retry}>
-            Retry
-          </Button>
-        )}
       </Notice>
     ),
     !pack && draft && staged.candidates?.length === 0 && (
@@ -93,11 +106,18 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
       </Notice>
     ),
     !versions.loading && versions.error && (
-      <Notice key="view" tone="err" role="alert" title="Couldn't load create options">
+      <Notice
+        key="view"
+        tone="err"
+        role="alert"
+        title="Couldn't load create options"
+        actions={
+          <Button variant="secondary" size="sm" onClick={versions.reload}>
+            Retry
+          </Button>
+        }
+      >
         <p>{versions.error}</p>
-        <Button variant="secondary" size="sm" onClick={versions.reload}>
-          Retry
-        </Button>
       </Notice>
     ),
     ...notices.map((notice) => {
@@ -108,11 +128,13 @@ function Notices({ form, packError }: { form: CreateForm; packError: string | nu
           tone={tone}
           role={tone === 'warn' || tone === 'err' ? 'alert' : 'status'}
           title={notice.message}
+          actions={
+            <Button variant="secondary" size="sm" onClick={versions.reload} disabled={versions.loading}>
+              Retry
+            </Button>
+          }
         >
           {notice.detail && <p>{notice.detail}</p>}
-          <Button variant="secondary" size="sm" onClick={versions.reload} disabled={versions.loading}>
-            Retry
-          </Button>
         </Notice>
       );
     }),

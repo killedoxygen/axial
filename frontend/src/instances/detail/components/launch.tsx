@@ -14,7 +14,14 @@ import { launchActionPresentation } from '../../../launch/presenters';
 import { openInstanceFolder } from '../instance-actions';
 
 export function LaunchOutcomeNotice({ inst, notice }: { inst: EnrichedInstance; notice: SessionNotice }): JSX.Element {
-  return <Notice tone={notice.tone} title={notice.message} onDismiss={() => clearLaunchNotice(inst.id)} />;
+  return (
+    <Notice
+      tone={notice.tone}
+      alarm={notice.tone === 'err'}
+      title={notice.message}
+      onDismiss={() => clearLaunchNotice(inst.id)}
+    />
+  );
 }
 
 export function LaunchSplitButton({
