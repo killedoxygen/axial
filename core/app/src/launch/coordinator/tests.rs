@@ -143,8 +143,13 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool, launch: bool) {
     let (root, coordinator, id) = preflight_fixture().await;
     let storage = Arc::new(MetadataStore::open(root.path().join("metadata.sqlite")).unwrap());
     let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
-    let intents =
-        LaunchIntents::restore(storage.clone(), reports.clone(), &coordinator.instances).unwrap();
+    let intents = LaunchIntents::restore(
+        storage.clone(),
+        reports.clone(),
+        &coordinator.instances,
+        &coordinator.tasks,
+    )
+    .unwrap();
     let coordinator = coordinator.with_intents(intents);
     let before = coordinator.instances.registry().get_live(&id).unwrap();
     let game = coordinator
@@ -314,7 +319,9 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool, launch: bool) {
             library,
             crate::tasks::Exclusions::new(),
         );
-        let reopened = LaunchIntents::restore(storage, reports, &directories).unwrap();
+        let reopened =
+            LaunchIntents::restore(storage, reports, &directories, &TaskOwner::new(1).unwrap())
+                .unwrap();
         let status = reopened.snapshot(&key).unwrap().unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
@@ -624,7 +631,13 @@ async fn historical_fml_client_requires_install_before_launch() {
     let storage = Arc::new(MetadataStore::open(root.path().join("metadata.sqlite")).unwrap());
     let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
     coordinator.sessions = SessionManager::with_reports(coordinator.tasks.clone(), reports.clone());
-    let intents = LaunchIntents::restore(storage, reports.clone(), &coordinator.instances).unwrap();
+    let intents = LaunchIntents::restore(
+        storage,
+        reports.clone(),
+        &coordinator.instances,
+        &coordinator.tasks,
+    )
+    .unwrap();
     let coordinator = coordinator.with_intents(intents);
     let target = CreateTarget::loader_for_tests(
         axial_minecraft::LoaderComponentId::Forge,
@@ -1988,10 +2001,7 @@ pub(super) fn binding(request: &LaunchRequest) -> IntentBinding {
     IntentBinding {
         version: 1,
         library_id: uuid::Uuid::new_v4().to_string(),
-        library_root: [1; 32],
-        application_root: [2; 32],
         directory_name: request.instance_id.to_string(),
-        directory_receipt: format!("axial-dir-v1:{}:{}", "01".repeat(32), "02".repeat(32)),
     }
 }
 
@@ -2045,7 +2055,7 @@ async fn replaced_game_library_settles_accepted_session_without_spawning() {
     use axial_minecraft::portable_path::PortableRelativePath;
     use std::time::Duration;
 
-    let (root, mut prepared, application) = fixture().await;
+    let (root, mut prepared) = fixture().await;
     let source_path = root.path().join("libraries/fml/source.jar");
     std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
     std::fs::write(&source_path, b"abc").unwrap();
@@ -2079,7 +2089,7 @@ async fn replaced_game_library_settles_accepted_session_without_spawning() {
         panic!("fresh launch intent");
     };
     let acceptance = intents
-        .accept(&key, prepared.intent_binding(&application).unwrap())
+        .accept(&key, prepared.intent_binding().unwrap())
         .unwrap();
     let target = game_path.join("lib/required.jar");
     let preserved = game_path.join("lib/preserved.jar");
@@ -2174,7 +2184,7 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
     let mut outcomes = Vec::new();
     let mut fixtures = Vec::new();
     for (release, change_managed) in [(false, false), (true, false), (true, true)] {
-        let (root, mut prepared, application) = if change_managed {
+        let (root, mut prepared) = if change_managed {
             managed_fixture().await
         } else {
             fixture().await
@@ -2213,7 +2223,7 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
             panic!("fresh launch intent");
         };
         let acceptance = intents
-            .accept(&key, prepared.intent_binding(&application).unwrap())
+            .accept(&key, prepared.intent_binding().unwrap())
             .unwrap();
         // The command's library proof needs scratch that is held elsewhere;
         // composition proofs request none.
@@ -2702,6 +2712,7 @@ async fn observed_settlement_rejects_unsupported_and_noncanonical_evidence() {
             storage.clone(),
             intents.reports.clone().unwrap(),
             &directories,
+            &TaskOwner::new(1).unwrap(),
         );
         directories.library().try_preserve().unwrap();
         assert!(
@@ -2916,17 +2927,14 @@ fn shortcuts_name_what_came_up_in_the_original_directory() {
     }
     drop(intents);
     let reopened = durable_intents(db);
-    let recent = |version, directory| {
+    let recent = |version, library| {
         reopened
-            .recent_targets(&launch.instance_id, version, &binding.library_id, directory)
+            .recent_targets(&launch.instance_id, version, library)
             .unwrap()
     };
-    assert_eq!(
-        recent("fixture", &binding.directory_receipt),
-        vec![world, server]
-    );
-    assert!(recent("other", &binding.directory_receipt).is_empty());
-    assert!(recent("fixture", "replaced").is_empty());
+    assert_eq!(recent("fixture", &binding.library_id), vec![world, server]);
+    assert!(recent("other", &binding.library_id).is_empty());
+    assert!(recent("fixture", "other").is_empty());
 }
 
 fn insert_unacknowledged_report(
@@ -3229,8 +3237,7 @@ fn accept_admitted(
     request: &LaunchRequest,
 ) -> IntentBinding {
     let instance = directories.admit(&request.instance_id).unwrap();
-    let application = directories.library().admit_application_root().unwrap();
-    let binding = IntentBinding::capture(&instance, &application).unwrap();
+    let binding = IntentBinding::capture(&instance).unwrap();
     intents.reserve(request).unwrap();
     intents
         .accept(request.intent_key.as_deref().unwrap(), binding.clone())
@@ -3238,130 +3245,99 @@ fn accept_admitted(
     binding
 }
 
+/// The launcher can go away before its game does. The instance then waits for
+/// that game, but not for one that runs from the folder this one is a copy of.
+#[cfg(unix)]
 #[tokio::test]
-async fn accepted_binding_restores_target_artifact_and_root_admission() {
-    let (_root, directories, storage, request) = recovery_fixture().await;
-    let intents = durable_intents(storage.clone());
-    let binding = accept_admitted(&intents, &directories, &request);
+async fn an_interrupted_launch_keeps_its_instance_only_while_the_game_runs() {
+    let (root, directories, storage, request) = recovery_fixture().await;
     let key = request.intent_key.as_deref().unwrap();
-    let (payload, state): (Vec<u8>, String) = storage
-        .read(|db| -> Result<_, StorageError> {
-            Ok(db.query_row(
-                "SELECT payload,state FROM launch_intents WHERE intent_key=?1",
-                [key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?)
-        })
+    let binding = accept_admitted(&durable_intents(storage.clone()), &directories, &request);
+    let mut game = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(root.path().join("instances").join(&binding.directory_name))
+        .spawn()
         .unwrap();
-    assert_eq!(state, "accepted");
-    assert_eq!(
-        decode_intent(key, &payload).unwrap().binding,
-        Some(binding.clone())
+
+    let copy = tempfile::tempdir_in(root.path().parent().unwrap()).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .arg(root.path().join("."))
+        .arg(copy.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let library = match crate::library::LibraryLifecycle::open_with_id(
+        copy.path(),
+        crate::library::LibraryId::parse(&binding.library_id).unwrap(),
+    ) {
+        crate::library::LibraryOpenOutcome::Ready(library) => library,
+        other => panic!("open the copy: {other:?}"),
+    };
+    let copied = Arc::new(MetadataStore::open(copy.path().join("metadata.sqlite")).unwrap());
+    let tasks = TaskOwner::new(1).unwrap();
+    let restore = |storage: &Arc<MetadataStore>, directories: &InstanceDirectories| {
+        let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
+        LaunchIntents::restore(storage.clone(), reports, directories, &tasks).unwrap()
+    };
+    let copied_directories = InstanceDirectories::new(
+        crate::instances::directory::Registry::new(copied.clone()),
+        library,
+        crate::tasks::Exclusions::new(),
     );
-    drop(intents);
-    let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
-    assert!(LaunchIntents::needs_recovery(storage.clone(), reports.clone()).unwrap());
-    let restored = LaunchIntents::restore(storage, reports, &directories).unwrap();
-    assert!(restored.has_interrupted_launches());
-    assert!(matches!(
-        restored.snapshot(key).unwrap(),
-        Some(LaunchIntentStatus::Interrupted { .. })
-    ));
+    let in_copy = restore(&copied, &copied_directories);
+    copied_directories
+        .library()
+        .ensure_no_interrupted_launch()
+        .unwrap();
+
+    let intents = restore(&storage, &directories);
     assert!(directories.admit(&request.instance_id).is_err());
+    assert!(directories.library().begin_switch().is_err());
+    let artifact = crate::install::queue::library_artifact(&binding.library_id);
+    let exclusions = directories.exclusions();
     assert!(
-        directories
-            .exclusions()
-            .try_acquire(
-                std::iter::empty::<String>(),
-                [crate::install::queue::library_artifact(&binding.library_id)]
-            )
+        exclusions
+            .try_acquire(["unrelated"], [artifact.clone()])
             .is_err()
     );
-    assert!(
-        directories
-            .exclusions()
-            .try_acquire_read_artifacts(
-                ["unrelated"],
-                [crate::install::queue::library_artifact(&binding.library_id)]
-            )
-            .is_ok()
-    );
-    assert!(directories.library().begin_switch().is_err());
-    let retained = restored.clone();
-    drop(restored);
-    assert!(directories.admit(&request.instance_id).is_err());
-    drop(retained);
-    // Lifecycle protection is sticky, not the lifetime of this status owner.
-    assert!(directories.library().begin_switch().is_err());
-    directories.library().close_admission();
-    assert!(directories.library().take_reset_session().is_err());
-}
+    exclusions
+        .try_acquire_read_artifacts(["unrelated"], [artifact])
+        .unwrap();
 
-#[tokio::test]
-async fn missing_or_changed_binding_refuses_startup_and_leaves_lifecycle_fenced() {
-    for change in [
-        "missing",
-        "version",
-        "library",
-        "application",
-        "directory",
-        "invalid",
-    ] {
-        let (_root, directories, storage, request) = recovery_fixture().await;
-        let intents = durable_intents(storage.clone());
-        accept_admitted(&intents, &directories, &request);
-        let key = request.intent_key.as_deref().unwrap();
-        let mut record = intents.record(key).unwrap().unwrap();
-        match change {
-            "missing" => record.binding = None,
-            "version" => record.binding.as_mut().unwrap().version = 2,
-            "library" => record.binding.as_mut().unwrap().library_root[0] ^= 1,
-            "application" => record.binding.as_mut().unwrap().application_root[0] ^= 1,
-            "directory" => record.binding.as_mut().unwrap().directory_receipt.push('0'),
-            _ => {}
+    game.kill().unwrap();
+    game.wait().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while directories
+            .library()
+            .ensure_no_interrupted_launch()
+            .is_err()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let payload = if change == "invalid" {
-            b"invalid json".to_vec()
-        } else {
-            serde_json::to_vec(&record).unwrap()
-        };
-        storage
-            .transaction(|tx| -> Result<(), StorageError> {
-                tx.execute(
-                    "UPDATE launch_intents SET payload=?2 WHERE intent_key=?1",
-                    params![key, payload],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        drop(intents);
-        let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
-        assert!(
-            LaunchIntents::restore(storage, reports, &directories).is_err(),
-            "{change}"
-        );
-        assert!(directories.library().begin_switch().is_err(), "{change}");
+    })
+    .await
+    .expect("the end of the game frees its instance");
+    directories.admit(&request.instance_id).unwrap();
+    for intents in [in_copy, intents] {
+        assert!(intents.interrupted_records().unwrap().is_empty());
+        assert!(matches!(
+            intents.snapshot(key).unwrap(),
+            Some(LaunchIntentStatus::Interrupted { .. })
+        ));
     }
 }
 
 #[tokio::test]
-async fn replaced_directory_is_not_rebound_from_matching_registry_metadata() {
-    let (root, directories, storage, request) = recovery_fixture().await;
-    let intents = durable_intents(storage.clone());
-    let binding = accept_admitted(&intents, &directories, &request);
-    drop(intents);
-    let original = root.path().join("instances").join(&binding.directory_name);
-    let displaced = root.path().join("displaced-instance");
-    std::fs::rename(&original, &displaced).unwrap();
-    std::fs::create_dir(&original).unwrap();
-    std::fs::write(original.join("canary"), b"unrelated replacement").unwrap();
+async fn unreadable_interrupted_launch_refuses_startup_and_leaves_lifecycle_fenced() {
+    let (_root, directories, storage, request) = recovery_fixture().await;
+    accept_admitted(&durable_intents(storage.clone()), &directories, &request);
+    storage
+        .execute("UPDATE launch_intents SET payload=?1", [b"invalid json"])
+        .unwrap();
     let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
-    assert!(LaunchIntents::restore(storage, reports, &directories).is_err());
-    assert_eq!(
-        std::fs::read(original.join("canary")).unwrap(),
-        b"unrelated replacement"
-    );
-    assert!(displaced.join("mods").is_dir());
+    let tasks = TaskOwner::new(1).unwrap();
+    assert!(LaunchIntents::restore(storage, reports, &directories, &tasks).is_err());
     assert!(directories.library().begin_switch().is_err());
 }
 
@@ -3371,8 +3347,7 @@ async fn ignored_or_failed_acceptance_does_not_persist_a_binding() {
         let (_root, directories, storage, request) = recovery_fixture().await;
         let intents = durable_intents(storage.clone());
         let instance = directories.admit(&request.instance_id).unwrap();
-        let application = directories.library().admit_application_root().unwrap();
-        let binding = IntentBinding::capture(&instance, &application).unwrap();
+        let binding = IntentBinding::capture(&instance).unwrap();
         intents.reserve(&request).unwrap();
         storage.transaction(|tx| -> Result<(), StorageError> {
             tx.execute_batch(&format!("CREATE TRIGGER refuse_accept BEFORE UPDATE ON launch_intents WHEN NEW.state='accepted' BEGIN SELECT RAISE({failure}); END;"))?;
@@ -3463,61 +3438,6 @@ fn recovery_bounds_aggregate_payload_bytes() {
         intents.interrupted_records_with_limits(4096, single_payload_bytes),
         Err(LaunchError::AtCapacity)
     ));
-}
-
-#[tokio::test]
-async fn physical_binding_restores_in_a_fresh_process() {
-    let (root, directories, storage, request) = recovery_fixture().await;
-    let intents = durable_intents(storage.clone());
-    let binding = accept_admitted(&intents, &directories, &request);
-    drop(intents);
-    directories.library().try_preserve().unwrap();
-    drop(directories);
-    drop(storage);
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "launch::coordinator::tests::physical_binding_restart_helper",
-            "--ignored",
-        ])
-        .env("AXIAL_LAUNCH_BINDING_TEST_ROOT", root.path())
-        .env("AXIAL_LAUNCH_BINDING_TEST_LIBRARY", binding.library_id)
-        .env(
-            "AXIAL_LAUNCH_BINDING_TEST_INSTANCE",
-            request.instance_id.to_string(),
-        )
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[test]
-#[ignore = "fresh-process binding fixture invoked by physical_binding_restores_in_a_fresh_process"]
-fn physical_binding_restart_helper() {
-    use crate::{
-        instances::directory::Registry,
-        library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
-        tasks::Exclusions,
-    };
-    let root =
-        std::path::PathBuf::from(std::env::var_os("AXIAL_LAUNCH_BINDING_TEST_ROOT").unwrap());
-    let id =
-        LibraryId::parse(&std::env::var("AXIAL_LAUNCH_BINDING_TEST_LIBRARY").unwrap()).unwrap();
-    let instance: InstanceId = std::env::var("AXIAL_LAUNCH_BINDING_TEST_INSTANCE")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let library = match LibraryLifecycle::open_with_id(&root, id) {
-        LibraryOpenOutcome::Ready(library) => library,
-        other => panic!("reopen fixture: {other:?}"),
-    };
-    let storage = Arc::new(MetadataStore::open(root.join("metadata.sqlite")).unwrap());
-    let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
-    let directories =
-        InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
-    let restored = LaunchIntents::restore(storage, reports, &directories).unwrap();
-    assert!(restored.has_interrupted_launches());
-    assert!(directories.admit(&instance).is_err());
 }
 
 #[test]

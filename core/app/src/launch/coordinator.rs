@@ -58,7 +58,7 @@ use crate::{
         directory::{InstanceDirectories, ReadInstance, RegisteredInstance},
         model::InstanceError,
     },
-    library::{ApplicationRootPin, GenerationPin},
+    library::GenerationPin,
     runtime::{
         discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
         model::JavaDiscoveryError,
@@ -237,12 +237,8 @@ impl LaunchCoordinator {
                             // process instruction. An interrupted acceptance
                             // can never be retried as a new spawn.
                             let began = std::time::Instant::now();
-                            let accepted = coordinator
-                                .instances
-                                .library()
-                                .admit_application_root()
-                                .map_err(|_| LaunchError::LibraryUnavailable)
-                                .and_then(|application| prepared.intent_binding(&application))
+                            let accepted = prepared
+                                .intent_binding()
                                 .and_then(|binding| coordinator.intents.accept(&key, binding));
                             prepared.record(super::reports::since(
                                 "acceptance",

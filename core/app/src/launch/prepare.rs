@@ -91,12 +91,9 @@ impl PreparedSession {
         &self.instance
     }
 
-    pub(super) fn intent_binding(
-        &self,
-        application: &crate::library::ApplicationRootPin,
-    ) -> Result<super::coordinator::IntentBinding, PrepareError> {
+    pub(super) fn intent_binding(&self) -> Result<super::coordinator::IntentBinding, PrepareError> {
         self.validate_context()?;
-        super::coordinator::IntentBinding::capture(&self.instance, application)
+        super::coordinator::IntentBinding::capture(&self.instance)
     }
 
     pub(super) fn version_id(&self) -> &str {
@@ -292,39 +289,23 @@ pub(super) mod tests {
         prepared.command.game_libraries = Some(libraries);
     }
 
-    pub(in crate::launch) async fn fixture() -> (
-        tempfile::TempDir,
-        PreparedSession,
-        crate::library::ApplicationRootPin,
-    ) {
+    pub(in crate::launch) async fn fixture() -> (tempfile::TempDir, PreparedSession) {
         fixture_with_options(false, false).await
     }
 
-    pub(in crate::launch) async fn legacy_fixture() -> (
-        tempfile::TempDir,
-        PreparedSession,
-        crate::library::ApplicationRootPin,
-    ) {
+    pub(in crate::launch) async fn legacy_fixture() -> (tempfile::TempDir, PreparedSession) {
         fixture_with_options(true, false).await
     }
 
-    pub(in crate::launch) async fn managed_fixture() -> (
-        tempfile::TempDir,
-        PreparedSession,
-        crate::library::ApplicationRootPin,
-    ) {
+    pub(in crate::launch) async fn managed_fixture() -> (tempfile::TempDir, PreparedSession) {
         fixture_with_options(false, true).await
     }
 
     async fn fixture_with_options(
         legacy: bool,
         managed: bool,
-    ) -> (
-        tempfile::TempDir,
-        PreparedSession,
-        crate::library::ApplicationRootPin,
-    ) {
-        let (root, prepared, application) = fixture_with_plan(legacy, managed, async |request| {
+    ) -> (tempfile::TempDir, PreparedSession) {
+        let (root, prepared) = fixture_with_plan(legacy, managed, async |request| {
             super::super::plan::build_admitted(
                 request,
                 &axial_resource::process_physical_work(),
@@ -333,7 +314,7 @@ pub(super) mod tests {
             .await
         })
         .await;
-        (root, prepared.unwrap(), application)
+        (root, prepared.unwrap())
     }
 
     /// A prepared session whose command `plan` builds from the fixture's
@@ -344,17 +325,13 @@ pub(super) mod tests {
         plan: impl AsyncFnOnce(
             super::super::model::LaunchPlanRequest,
         ) -> Result<ValidatedLaunchCommand, LaunchError>,
-    ) -> (
-        tempfile::TempDir,
-        Result<PreparedSession, LaunchError>,
-        crate::library::ApplicationRootPin,
-    ) {
+    ) -> (tempfile::TempDir, Result<PreparedSession, LaunchError>) {
         let crate::testing::Fixture {
             root,
-            library,
             storage,
             directories,
             tasks,
+            ..
         } = crate::testing::Fixture::builder()
             .prefix(if legacy { "legacy launch " } else { ".tmp" })
             .build();
@@ -497,10 +474,9 @@ pub(super) mod tests {
             game_assets,
         })
         .await;
-        let application = library.admit_application_root().unwrap();
         let command = match command {
             Ok(command) => command,
-            Err(error) => return (root, Err(error), application),
+            Err(error) => return (root, Err(error)),
         };
         let installed_versions = crate::catalog::installed_snapshot(instance.generation())
             .await
@@ -535,7 +511,7 @@ pub(super) mod tests {
                 .begin_activity(|_| Ok::<_, ()>(0), ())
                 .unwrap(),
         };
-        (root, Ok(prepared), application)
+        (root, Ok(prepared))
     }
 
     fn construct(prepared: PreparedSession) -> Result<PreparedSession, PrepareError> {
@@ -582,22 +558,21 @@ pub(super) mod tests {
             idle.available_workers,
         );
         let cancellation = crate::tasks::CancellationToken::new();
-        let (_cancelled_root, cancelled, _application) =
-            fixture_with_plan(false, false, async |request| {
-                let held = work.admit(saturated).await.unwrap();
-                let build = super::super::plan::build_admitted(request, &work, &cancellation);
-                tokio::pin!(build);
-                assert!(build.as_mut().now_or_never().is_none());
-                cancellation.cancel();
-                let result = build.await;
-                drop(held);
-                result
-            })
-            .await;
+        let (_cancelled_root, cancelled) = fixture_with_plan(false, false, async |request| {
+            let held = work.admit(saturated).await.unwrap();
+            let build = super::super::plan::build_admitted(request, &work, &cancellation);
+            tokio::pin!(build);
+            assert!(build.as_mut().now_or_never().is_none());
+            cancellation.cancel();
+            let result = build.await;
+            drop(held);
+            result
+        })
+        .await;
         let after_cancel = work.snapshot(PhysicalWorkClass::Foreground);
 
         let mut waited = None;
-        let (root, prepared, _application) = fixture_with_plan(false, false, async |request| {
+        let (root, prepared) = fixture_with_plan(false, false, async |request| {
             let held = work.admit(saturated).await.unwrap();
             let uncancelled = crate::tasks::CancellationToken::new();
             let build = super::super::plan::build_admitted(request, &work, &uncancelled);
@@ -631,7 +606,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn changed_installation_is_rejected_at_the_actual_pre_spawn_boundary() {
-        let (root, prepared, _application) = fixture().await;
+        let (root, prepared) = fixture().await;
         let prepared = construct(prepared).unwrap();
         validate_before_spawn(&prepared).await.unwrap();
         std::fs::write(
@@ -647,7 +622,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn changed_staged_native_is_rejected_before_runtime_selection() {
-        let (_root, mut prepared, _application) = fixture().await;
+        let (_root, mut prepared) = fixture().await;
         let (_staging, _authority, natives) = super::super::session::tests::native_fixture().await;
         let path = natives.path().join("fixture-native.bin");
         prepared.command.prepared_natives = Some(natives);
@@ -666,7 +641,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn construction_still_rejects_changed_account_and_settings_context() {
         for change_account in [true, false] {
-            let (_root, prepared, _application) = fixture().await;
+            let (_root, prepared) = fixture().await;
             if change_account {
                 prepared
                     .accounts
@@ -700,7 +675,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn absent_offline_selection_is_fenced_at_the_actual_pre_spawn_boundary() {
         for change_account in [true, false] {
-            let (_root, mut prepared, _application) = fixture().await;
+            let (_root, mut prepared) = fixture().await;
             let selected = prepared.accounts.capture_selected().unwrap();
             prepared.accounts.remove(selected.account_id()).unwrap();
             prepared.account = CapturedSelection::capture(&prepared.accounts).unwrap();
@@ -749,18 +724,13 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn acceptance_binding_uses_prepared_capabilities_and_rejects_replacement() {
-        let (root, prepared, application) = fixture().await;
-        let binding = prepared.intent_binding(&application).unwrap();
+        let (root, prepared) = fixture().await;
+        let binding = prepared.intent_binding().unwrap();
         let saved = serde_json::to_value(binding).unwrap();
         assert_eq!(
             saved["directory_name"],
             prepared.instance.record().directory_name
         );
-        assert_eq!(
-            saved["directory_receipt"],
-            prepared.instance.directory().receipt().unwrap()
-        );
-        assert_eq!(saved["library_root"], saved["application_root"]);
         let instance = root
             .path()
             .join("instances")
@@ -768,7 +738,7 @@ pub(super) mod tests {
         std::fs::rename(&instance, root.path().join("displaced")).unwrap();
         std::fs::create_dir(&instance).unwrap();
         assert!(matches!(
-            prepared.intent_binding(&application),
+            prepared.intent_binding(),
             Err(LaunchError::InstanceChanged)
         ));
     }

@@ -984,7 +984,7 @@ async fn ping_fixture_channels(channels: &mut [tokio::net::TcpStream]) {
 
 // Each case owns its profile, provider and crash child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_interrupted_launch_preserves_quit_and_does_not_repeat_unknown_session() {
+async fn real_interrupted_launch_keeps_its_instance_until_the_game_ends() {
     let _process_work = PROCESS_WORK.lock().await;
     for (case, existing) in [
         ("managed library launch", false),
@@ -1104,10 +1104,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     let accepted: Value = serde_json::from_slice(&payload).unwrap();
     if let Some((id, _)) = &external {
         assert_eq!(accepted["binding"]["library_id"], id.to_string());
-        assert_ne!(
-            accepted["binding"]["library_root"],
-            accepted["binding"]["application_root"]
-        );
     }
     assert_eq!(accepted["request"]["intent_key"], intent);
     let intent = accepted["request"]["intent_key"].as_str().unwrap();
@@ -1222,6 +1218,23 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     for (path, bytes) in &native_files {
         assert_eq!(&std::fs::read(path).unwrap(), bytes);
     }
+    drop(storage);
+
+    // The game is over, so its instance is free. The launch is not repeated.
+    let reopened = start_in_profile(profile.clone(), None).await.unwrap();
+    let api = Api::new(&reopened);
+    let (status, renamed) = api
+        .response(
+            reqwest::Method::PUT,
+            &format!("/api/v1/instances/{instance}"),
+            Some(json!({"name":"Free again"})),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{renamed}");
+    let status = api.get(&format!("/api/v1/launch/intents/{intent}")).await;
+    assert_eq!(status["state"], "interrupted");
+    reopened.server.shutdown().await.unwrap();
+    drop(reopened);
     if let Some((_, root)) = &external {
         assert_eq!(
             std::fs::read(root.join("user-canary.bin")).unwrap(),

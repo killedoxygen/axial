@@ -297,12 +297,7 @@ impl LaunchCoordinator {
                     return None;
                 }
                 let mut targets = intents
-                    .recent_targets(
-                        &id,
-                        &version,
-                        &record.library_id,
-                        record.directory_receipt.as_deref()?,
-                    )
+                    .recent_targets(&id, &version, &record.library_id)
                     .ok()?;
                 targets.retain(|target| target.prepare(admitted.game_directory()).is_ok());
                 let current = admitted.validate_current().ok()?;

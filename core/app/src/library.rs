@@ -1250,10 +1250,14 @@ impl LibraryLifecycle {
         Ok(())
     }
 
-    // Restored before feature recovery. Dropping a request or status owner must
-    // never release this fence; only exact process settlement could clear it.
+    /// Set while a game of an earlier run may still use these files. Only
+    /// whoever knows that it ended may release it.
     pub(crate) fn fence_interrupted_launch(&self) {
         lock(&self.inner.state).interrupted_launch = true;
+    }
+
+    pub(crate) fn release_interrupted_launch(&self) {
+        lock(&self.inner.state).interrupted_launch = false;
     }
 
     pub fn ensure_no_interrupted_launch(&self) -> Result<(), LibraryError> {

@@ -650,7 +650,7 @@ async fn start_profile_inner(
                 let reports =
                     LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
                 let intents =
-                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories)
+                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories, &tasks)
                         .map_err(|error| error.to_string())?;
                 let runtime_cache = library
                     .runtime_cache()
