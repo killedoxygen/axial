@@ -33,7 +33,7 @@ impl Fixture {
         let classpath = [&library, &signed].map(|path| java_path(path).unwrap());
         let classpath = std::env::join_paths(classpath).unwrap();
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
-        storage.migrate(&[MIGRATION, USES]).unwrap();
+        storage.migrate(&[MIGRATION]).unwrap();
         let admitted = ManagedLibraryTestAuthority::open(&root).unwrap();
         Self {
             build: Build {

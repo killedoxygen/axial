@@ -138,20 +138,15 @@ impl SetupWork {
                 if self.admitted.record().instance.version_id != stored.version_id {
                     return Err(InstanceError::Conflict);
                 }
-                let installed = match &stored.artifacts {
-                    Some(artifacts) => {
-                        if artifact_fingerprint(artifacts)? != stored.fingerprint
-                            || artifact_selections(artifacts) != stored.selections
-                        {
-                            return Err(InstanceError::Conflict);
-                        }
-                        mutations
-                            .installed_content_admitted(&self.admitted, artifacts)
-                            .map_err(|_| InstanceError::Conflict)?
-                    }
-                    None => false,
-                };
-                if !installed {
+                if artifact_fingerprint(&stored.artifacts)? != stored.fingerprint
+                    || artifact_selections(&stored.artifacts) != stored.selections
+                {
+                    return Err(InstanceError::Conflict);
+                }
+                if !mutations
+                    .installed_content_admitted(&self.admitted, &stored.artifacts)
+                    .map_err(|_| InstanceError::Conflict)?
+                {
                     let plan = mutations
                         .plan_admitted(&content, &self.admitted, &stored.selections)
                         .await
@@ -170,7 +165,7 @@ impl SetupWork {
                 super::shaders::start_with_pack(
                     &self.instances,
                     self.admitted.game_directory(),
-                    stored.artifacts.as_deref().unwrap_or_default(),
+                    &stored.artifacts,
                 )?;
             }
             StoredSetupIntent::Modpack(stored) => {
@@ -288,7 +283,7 @@ impl SetupService {
                     // dependencies. A later provider release cannot change an
                     // accepted setup into a request for different artifacts.
                     selections: frozen_selections(&resolution),
-                    artifacts: Some(approved_artifacts(&resolution)?),
+                    artifacts: approved_artifacts(&resolution)?,
                     install,
                     fingerprint: content_fingerprint(&resolution)?,
                     expires_at_ms,
@@ -328,10 +323,10 @@ impl SetupService {
                     .optional()?)
             })?;
         if let Some((id, json)) = persisted {
-            let stored: StoredSetupPlan =
-                serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)?;
-            if stored.create.as_ref() != Some(&request.create) {
-                return Err(InstanceError::Conflict);
+            match serde_json::from_str(&json).map_err(|_| InstanceError::SettlementRequired)? {
+                StoredSetupIntent::Content(stored)
+                    if stored.create.as_ref() == Some(&request.create) => {}
+                _ => return Err(InstanceError::Conflict),
             }
             return self.resume_setup(&id.parse()?).await;
         }
@@ -372,7 +367,7 @@ impl SetupService {
         stored.create = Some(request.create.clone());
         let setup = SetupIntent {
             plan_id: request.plan_id,
-            request_json: serde_json::to_string(&stored)
+            request_json: serde_json::to_string(&StoredSetupIntent::Content(stored))
                 .map_err(|_| InstanceError::InvalidInput)?,
             archive: None,
         };
@@ -1139,6 +1134,8 @@ impl SetupService {
         use LaunchPrimaryAction::{Blocked, Install, Launch};
         let refusal = preflight.error.as_ref().map(|error| &error.code);
         let repair_install = refusal == Some(&LaunchError::InstallUnavailable);
+        // This passes by itself: something else still holds the instance or the library.
+        let busy = refusal == Some(&LaunchError::InstanceBusy);
         let (setup_pending, setup_available) =
             match has_pending(self.instances.registry().storage(), &instance.id) {
                 Ok(pending) => (pending, true),
@@ -1211,6 +1208,7 @@ impl SetupService {
                     _ if setup_pending => "setup_pending",
                     Launch => "ready",
                     Install => "install",
+                    Blocked if busy => "busy",
                     Blocked => "blocked",
                 }
                 .into(),
@@ -1896,10 +1894,6 @@ pub(super) fn release_setup_admissions(
     let mut unsafe_pending = false;
     pending.retain(|id, _| {
         let unsettled = crate::content::install::has_pending(instances.registry().storage(), id)
-            .and_then(|content| {
-                crate::composition::recovery::has_pending(instances.registry().storage(), id)
-                    .map(|performance| content || performance)
-            })
             .unwrap_or(true);
         unsafe_pending |= unsettled;
         unsettled
@@ -1911,11 +1905,8 @@ pub(super) fn release_setup_admissions(
     }
 }
 
-/// Content records predate the tagged modpack branch and retain their original
-/// JSON shape. Unknown fields must not let an unsupported tagged intent fall
-/// through to the older content workflow.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum StoredSetupIntent {
     Modpack(super::from_pack::StoredPackSetup),
     Content(StoredSetupPlan),
@@ -1928,8 +1919,7 @@ pub(super) struct StoredSetupPlan {
     version_id: String,
     target: ResolutionTarget,
     selections: Vec<ResolutionSelection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    artifacts: Option<Vec<PlannedFile>>,
+    artifacts: Vec<PlannedFile>,
     install: InstallQueueRequest,
     fingerprint: String,
     expires_at_ms: u64,
@@ -2204,7 +2194,7 @@ pub(crate) mod tests {
                     .transaction(|tx| {
                         let reserved =
                             registry.reserve(tx, loader_instance(component), "test-library")?;
-                        registry.commit_reserved(tx, &reserved, "owner-verified-test-receipt")
+                        registry.commit_reserved(tx, &reserved)
                     })
                     .unwrap();
             }
@@ -2334,7 +2324,7 @@ pub(crate) mod tests {
                 supports_mods: false,
             },
             selections: frozen_selections(&resolution),
-            artifacts: Some(approved_artifacts(&resolution).unwrap()),
+            artifacts: approved_artifacts(&resolution).unwrap(),
             install: InstallQueueRequest::Vanilla {
                 version_id: "1.21.4".into(),
             },
@@ -2402,7 +2392,7 @@ pub(crate) mod tests {
             let StoredSetupIntent::Content(stored) = &mut work.stored else {
                 unreachable!()
             };
-            let files = stored.artifacts.as_mut().unwrap();
+            let files = &mut stored.artifacts;
             let mut manifest = ContentManifest::default();
             for file in files.iter() {
                 let entry = ManifestEntry::managed(
@@ -2543,42 +2533,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn setup_resume_reads_original_content_records_and_tagged_modpack_records() {
-        let original = r#"{
-            "selection_id":"vanilla|1.21.4","version_id":"1.21.4",
-            "target":{"loader":"vanilla","game_version":"1.21.4","supports_mods":false},
-            "selections":[],"install":{"kind":"vanilla","version_id":"1.21.4"},
-            "fingerprint":"original-content-proof","expires_at_ms":123
-        }"#;
-        let StoredSetupIntent::Content(content) = serde_json::from_str(original).unwrap() else {
-            panic!("original untagged record must retain the content workflow");
-        };
-        assert_eq!(content.version_id, "1.21.4");
-        assert!(content.create.is_none());
-        assert!(content.artifacts.is_none());
-        let pack = r#"{
-            "kind":"modpack","canonical_id":"modrinth:fixture","version_id":"provider-v1",
-            "selection_id":"vanilla|1.21.4","installed_version_id":"1.21.4",
-            "minecraft_version":"1.21.4","loader_key":"vanilla",
-            "archive_fingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "install":{"kind":"vanilla","version_id":"1.21.4"}
-        }"#;
-        assert!(matches!(
-            serde_json::from_str::<StoredSetupIntent>(pack).unwrap(),
-            StoredSetupIntent::Modpack(_)
-        ));
-        let mut unknown: serde_json::Value = serde_json::from_str(original).unwrap();
-        unknown["kind"] = serde_json::json!("unsupported_setup");
-        assert!(serde_json::from_value::<StoredSetupIntent>(unknown).is_err());
-        assert!(
-            serde_json::from_str::<StoredSetupIntent>(
-                &pack.replace("\"modpack\"", "\"unsupported_setup\"")
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn accepted_setup_persists_the_exact_dependency_closure_and_base_install() {
         let resolution = approved_content();
         let stored = StoredSetupPlan {
@@ -2590,7 +2544,7 @@ pub(crate) mod tests {
                 supports_mods: true,
             },
             selections: frozen_selections(&resolution),
-            artifacts: Some(approved_artifacts(&resolution).unwrap()),
+            artifacts: approved_artifacts(&resolution).unwrap(),
             install: InstallQueueRequest::Loader {
                 component_id: LoaderComponentId::Fabric,
                 build_id: "1.21.4|0.16.14".into(),
@@ -2612,7 +2566,7 @@ pub(crate) mod tests {
             Some("dependency-v1")
         );
         assert_eq!(resumed.fingerprint, stored.fingerprint);
-        let artifacts = resumed.artifacts.as_ref().unwrap();
+        let artifacts = &resumed.artifacts;
         assert_eq!(
             artifact_fingerprint(artifacts).unwrap(),
             resumed.fingerprint

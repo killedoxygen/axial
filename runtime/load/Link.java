@@ -14,6 +14,9 @@ import java.util.zip.*;
 public final class Link {
     interface Transform { byte[] apply(String name) throws Throwable; }
 
+    /** What a loader finds out about the archive of a class. Classes of one archive get the same object. */
+    interface Origin { Object of(String name) throws Throwable; }
+
     /** Whether the loader gives a class with these final bytes any signers. */
     static final BiPredicate<String, byte[]> UNSIGNED = (name, bytes) -> false;
 
@@ -24,10 +27,19 @@ public final class Link {
     private static final List<Path> bound = new ArrayList<>();
     private final Set<String> names = new HashSet<>(), dropped = new HashSet<>(), absent = new HashSet<>();
     private final Map<String, Long> known = new HashMap<>();
+    private final Map<Object, Integer> origins = new IdentityHashMap<>();
+    Origin origin = name -> null;
     private final Deque<String> pending = new ArrayDeque<>();
     private final Path target = Paths.get(Table.RECORD), part = target.resolveSibling(target.getFileName() + ".part");
     private final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(part), 1 << 20));
     private int written;
+    /** Answers to questions about archives. A question with two answers has none. */
+    private static final Map<String, byte[]> facts = new TreeMap<>();
+
+    static synchronized void fact(String question, byte[] answer) {
+        byte[] prior = facts.putIfAbsent(question, answer);
+        if (prior != null && !Arrays.equals(prior, answer)) facts.put(question, new byte[0]);
+    }
 
     Link() throws IOException {}
 
@@ -131,10 +143,24 @@ public final class Link {
         out.writeShort(name.length());
         for (int i = 0; i < name.length(); i++) out.writeByte(name.charAt(i));
         out.writeByte(kind);
+        out.writeShort(origin(name));
         out.writeInt(bytes.length);
         out.write(bytes);
         written++;
         for (String used : references(bytes)) if (!names.contains(used)) pending.add(used);
+    }
+
+    /** A number for each archive, or zero for a class that has to ask during Play. */
+    private int origin(String name) {
+        try {
+            Object found = origin.of(name);
+            if (found == null || origins.size() == Character.MAX_VALUE) return 0;
+            Integer first = origins.putIfAbsent(found, origins.size() + 1);
+            return first == null ? origins.size() : first;
+        } catch (Throwable unknown) {
+            if (unknown instanceof OutOfMemoryError) throw (OutOfMemoryError) unknown;
+            return 0;
+        }
     }
 
     private static Set<String> references(byte[] bytes) {
@@ -186,7 +212,7 @@ public final class Link {
             for (int i = 0; i < written; i++) {
                 byte[] name = new byte[in.readUnsignedShort()];
                 in.readFully(name);
-                in.readByte();
+                in.skipBytes(3);
                 byte[] bytes = new byte[in.readInt()];
                 in.readFully(bytes);
                 Set<String> missing = references(bytes);
@@ -237,6 +263,13 @@ public final class Link {
         out.writeUTF(proofs(game));
         out.writeInt(Table.answers.length);
         out.write(Table.answers);
+        facts.values().removeIf(answer -> answer.length == 0);
+        out.writeInt(facts.entrySet().stream().mapToInt(fact -> fact.getKey().getBytes(StandardCharsets.UTF_8).length + fact.getValue().length + 8).sum());
+        for (Map.Entry<String, byte[]> fact : facts.entrySet()) {
+            Found.text(out, fact.getKey());
+            out.writeInt(fact.getValue().length);
+            out.write(fact.getValue());
+        }
         out.close();
         new File("axial-lookups:" + target + ".lookups").exists();
         Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);

@@ -29,7 +29,7 @@ pub(super) struct Mod {
     inner: BTreeSet<String>,
     configs: HashSet<String>,
     packages: HashSet<String>,
-    /// Each class that it brings or changes without a Mixin, one in a line.
+    /// Its archives, and each class that it brings or changes without a Mixin. One in a line.
     pub(super) classes: Arc<str>,
     /// It changes how the loader works, so no other start is like one without it.
     pub(super) is_deep: bool,
@@ -41,7 +41,7 @@ impl Mod {
             file,
             ..Self::default()
         };
-        let mut classes = BTreeSet::new();
+        let mut classes = BTreeSet::from([own_name(&found.file)]);
         if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
             describe(&mut found, &mut classes, &mut archive, loader, 0);
         }
@@ -228,6 +228,10 @@ fn changed(name: &str, text: &str, classes: &mut BTreeSet<String>) {
     classes.extend(enums.filter(|_| name.ends_with(".json")));
 }
 
+fn own_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
 fn describe(
     found: &mut Mod,
     classes: &mut BTreeSet<String>,
@@ -299,6 +303,7 @@ fn describe(
             if let Some(bytes) = read(archive, &name, MAX_NESTED)
                 && let Ok(mut inside) = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
             {
+                classes.insert(own_name(&name));
                 describe(found, classes, &mut inside, loader, depth + 1);
             }
         }
@@ -599,12 +604,14 @@ pub(crate) mod tests {
         assert_eq!(
             classes,
             [
+                "inner.jar",
                 "net.inner.Main",
                 "net.minecraft.Block",
                 "net.minecraft.Item",
                 "net.minecraft.Rarity",
                 "net.own.$Odd",
                 "net.own.Main",
+                "own.jar",
             ]
         );
         assert!(!own.is_deep);

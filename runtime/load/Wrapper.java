@@ -75,7 +75,10 @@ public final class Wrapper {
                 String stored = (String) original.invoke(loader, name);
                 return (byte[]) run.invoke(loader, stored, name, loader.getClassBytes(stored));
             };
-            for (String name : names) if (!starts(name, excluded) && !starts(name, untouched)) link.add((String) named.invoke(loader, name), bytes, false, Link.UNSIGNED);
+            // This loader takes one class at a time, under its own lock.
+            for (String name : names) if (!starts(name, excluded) && !starts(name, untouched)) synchronized (loader) {
+                link.add((String) named.invoke(loader, name), bytes, false, Link.UNSIGNED);
+            }
             link.finish(bytes, loader);
             Link.end(null);
         } catch (Throwable failure) {

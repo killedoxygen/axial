@@ -5,6 +5,7 @@ import java.nio.*;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Linked classes in one mapped file. They serve once the transformers of this launch prove unchanged. Where only
@@ -13,11 +14,13 @@ import java.util.Arrays;
 public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
-    public static final int MAGIC = 0x41584c54, HEADER = 24;
-    private static final int WAITING = 0, OPENING = 1, SERVING = 2, CLOSED = 3;
+    public static final int MAGIC = 0x41584c54, HEADER = 32, FACTS = 24;
+    private static final int WAITING = 0, OPENING = 1, SETTLING = 2, SERVING = 3, CLOSED = 4;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
     private static final int mask = data == null ? 0 : data.getInt(4) - 1;
+    /** What a loader knows about each archive. It asks once, and the table tells which classes share the answer. */
+    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(28));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
     /** What the transformers decided when they started with the first class, and what they made of it. */
@@ -55,15 +58,19 @@ public final class Table {
     public static boolean changes(boolean eligible, byte[] bytes) { return eligible && (bytes != null || state != SERVING || Decisions.prepared()); }
 
     private static boolean open(String name) {
+        if (!Decisions.ready()) return false;
+        boolean mine;
         synchronized (Table.class) {
-            if (state != WAITING) return state == SERVING;
-            first = name;
-            state = OPENING;
+            mine = state == WAITING;
+            if (mine) {
+                first = name;
+                state = OPENING;
+            }
         }
-        // Other threads take the loader's own path meanwhile.
         try {
-            if (linking()) Decisions.listen();
-            else if (!Configs.others() && Decisions.repeat(part(2))) serve();
+            if (!mine) Decisions.await();
+            else if (linking()) Decisions.listen();
+            else if (!Configs.others()) Decisions.repeat(part(2));
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }
         return state == SERVING;
     }
@@ -74,8 +81,12 @@ public final class Table {
         return bytes;
     }
 
-    private static synchronized void settle(byte[] bytes, String name) {
-        if (state != OPENING || !name.equals(first)) return;
+    private static void settle(byte[] bytes, String name) {
+        synchronized (Table.class) {
+            if (state != OPENING || !name.equals(first)) return;
+            state = SETTLING;
+        }
+        // A thread that holds the locks of Mixin can come here for its next class, so nothing asks Mixin while holding this one.
         try {
             byte[] seen = Decisions.choices();
             // This class started no transformer. The next one takes the same path.
@@ -95,8 +106,7 @@ public final class Table {
         }
     }
 
-    private static synchronized void serve() throws ReflectiveOperationException {
-        Decisions.follow();
+    static void serve() {
         System.setProperty("axial.proofs", new String(part(1), java.nio.charset.StandardCharsets.US_ASCII));
         state = SERVING;
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");
@@ -117,22 +127,43 @@ public final class Table {
         view.get(into);
     }
 
-    /** Slots hold an offset and a hash. An entry is a name, a flag for a plain class and the definition. */
-    private static byte[] find(String name, boolean plain) {
+    /** Slots hold an offset and a hash. An entry is a name, a flag for a plain class, its origin and the definition. */
+    private static int locate(String name) {
         int hash = name.hashCode(), length = name.length();
         for (int slot = hash ^ hash >>> 16; ; slot++) {
             int at = HEADER + (slot & mask) * 8, entry = data.getInt(at);
-            if (entry == 0) return null;
+            if (entry == 0) return 0;
             if (data.getInt(at + 4) != hash || data.getChar(entry) != length) continue;
             int i = 0;
             while (i < length && (data.get(entry + 2 + i) & 255) == name.charAt(i)) i++;
-            if (i < length) continue;
-            entry += 2 + length;
-            if (plain && data.get(entry) == 0) return null;
-            byte[] bytes = new byte[data.getInt(entry + 1)];
-            copy(entry + 5, bytes);
-            return bytes;
+            if (i == length) return entry + 2 + length;
         }
+    }
+
+    private static byte[] find(String name, boolean plain) {
+        int entry = locate(name);
+        if (entry == 0 || plain && data.get(entry) == 0) return null;
+        byte[] bytes = new byte[data.getInt(entry + 3)];
+        copy(entry + 7, bytes);
+        return bytes;
+    }
+
+    /** What the loader already found out about the archive of this class, or null. */
+    public static Object origin(String name) {
+        int archive = archive(name);
+        return archive == 0 ? null : origins.get(archive - 1);
+    }
+
+    /** Keeps what the loader found out for a class, for all classes of the same archive. */
+    public static void origin(Object found, String name) {
+        int archive = archive(name);
+        if (archive != 0) origins.set(archive - 1, found);
+    }
+
+    /** The number of its archive, or zero for a class that has to ask. */
+    private static int archive(String name) {
+        int entry = state == SERVING && !(Configs.others() && Configs.late(name)) ? locate(name) : 0;
+        return entry == 0 ? 0 : data.getChar(entry + 1);
     }
 
     /** The class whose archive describes this one. A generated class comes from no archive. */

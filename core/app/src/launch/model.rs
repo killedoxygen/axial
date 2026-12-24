@@ -111,6 +111,7 @@ pub(crate) struct LaunchPlanRequest {
 pub(crate) struct ValidatedLaunchCommand {
     pub(super) delivery: Option<super::delivery::Selection>,
     pub(super) linked: Option<super::linking::Linked>,
+    pub(super) start: Option<super::start::Start>,
     pub(super) quick_play: Option<super::quick_play::Target>,
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,

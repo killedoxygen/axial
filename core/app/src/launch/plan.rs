@@ -230,6 +230,7 @@ pub(crate) fn build(
     let command = ValidatedLaunchCommand {
         delivery,
         linked: None,
+        start: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,
@@ -533,7 +534,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn legacy_command_binds_applet_home_to_the_admitted_game_directory() {
-        let (_root, prepared, _application) = super::super::prepare::tests::legacy_fixture().await;
+        let (_root, prepared) = super::super::prepare::tests::legacy_fixture().await;
         super::super::prepare::tests::validate_before_spawn(&prepared)
             .await
             .unwrap();

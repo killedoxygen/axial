@@ -169,6 +169,23 @@ final class Members {
         return result;
     }
 
+    private static long reads(Collection<MethodNode> methods, String owner, FieldNode field) {
+        List<Object> read = Arrays.asList((field.access & ACC_STATIC) != 0 ? GETSTATIC : GETFIELD, owner, field.name, field.desc);
+        return methods.stream().flatMap(method -> code(method).stream()).filter(node -> node instanceof FieldInsnNode && key(node).equals(read)).count();
+    }
+
+    /**
+     * An edit can take over every read of a field. A mod that reads it as well, or lets other classes do so, would then
+     * see a value that nobody keeps.
+     */
+    private static boolean abandoned(FieldNode field, FieldNode current, ClassNode live, ClassNode source, ClassNode compiled, Set<String> original) {
+        long before = reads(source.methods, source.name, field);
+        List<MethodNode> after = new ArrayList<>(compiled.methods);
+        after.removeIf(method -> !original.contains(method.name + method.desc));
+        return before > 0 && reads(after, source.name, field) == 0
+            && (reads(live.methods, source.name, field) != before || visibility(current.access) > visibility(field.access));
+    }
+
     /** Movable changes only need their own code intact. Any other change needs its whole method and everything it calls here. */
     static String merge(ClassNode live, ClassNode source, ClassNode compiled, Map<String, int[][]> movable) {
         if (!live.name.equals(source.name) || !live.name.equals(compiled.name)
@@ -192,6 +209,8 @@ final class Members {
         }
         Map<String, MethodNode> original = methods(source);
         Map<String, MethodNode> current = methods(live);
+        for (FieldNode field : source.fields)
+            if (abandoned(field, fields.get(field.name), live, source, compiled, original.keySet())) return "used-field:" + field.name;
         Map<MethodNode, MethodNode> replacements = new IdentityHashMap<>();
         List<MethodNode> additions = new ArrayList<>();
         Set<String> required = new HashSet<>();

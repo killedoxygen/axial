@@ -19,5 +19,6 @@ pub(crate) mod bench;
 pub mod reports;
 pub(crate) mod resources;
 pub mod session;
+mod start;
 mod supervise;
 pub(crate) mod tool;

@@ -15,6 +15,8 @@ final class Decisions {
     /** Set where Mixin has yet to read its classes. */
     static volatile Object waiting;
 
+    interface Task<T> { T run() throws ReflectiveOperationException; }
+
     private Decisions() {}
 
     /**
@@ -22,10 +24,11 @@ final class Decisions {
      * while Mixin has not chosen yet.
      */
     static byte[] choices() throws ReflectiveOperationException {
-        Map<String, String> changes = new TreeMap<>();
-        if (mixins != null) {
-            Object processor = processor(environment());
-            if (processor == null || !Configs.prepared(processor)) return null;
+        if (mixins == null) return write(Collections.emptyMap());
+        Object environment = environment(), processor = processor(environment);
+        return processor == null ? null : locked(environment, processor, () -> {
+            if (!Configs.prepared(processor)) return null;
+            Map<String, String> changes = new TreeMap<>();
             Method name = Class.forName(MIXIN + "extensibility.IMixinInfo", false, mixins).getMethod("getClassName");
             for (Object config : (List<?>) field(processor, "configs")) for (Map.Entry<?, ?> target : ((Map<?, ?>) field(config, "mixinMapping")).entrySet()) {
                 StringBuilder all = new StringBuilder(changes.getOrDefault(target.getKey(), ""));
@@ -36,8 +39,9 @@ final class Decisions {
                 }
                 changes.put((String) target.getKey(), UUID.nameUUIDFromBytes(all.toString().getBytes(StandardCharsets.UTF_8)).toString());
             }
-        }
-        return write(changes);
+            Configs.follow(processor);
+            return write(changes);
+        });
     }
 
     static byte[] write(Map<String, String> changes) {
@@ -77,6 +81,31 @@ final class Decisions {
         return all;
     }
 
+    /** Keeps every other class out of Mixin. A class takes these locks in this order. In another one, two threads could wait for each other. */
+    static <T> T locked(Object environment, Object processor, Task<T> task) throws ReflectiveOperationException {
+        synchronized (handlers()) {
+            synchronized (transformer(environment)) {
+                synchronized (processor) {
+                    return task.run();
+                }
+            }
+        }
+    }
+
+    /** Nearly every config belongs to the last phase of Mixin, but a loader can already load classes of mods before it. */
+    static boolean last(Object environment) throws ReflectiveOperationException {
+        return environment.getClass().getMethod("getPhase").invoke(environment).toString().equals("DEFAULT");
+    }
+
+    /** Whether the transformers can decide for the whole game. */
+    static boolean ready() {
+        try {
+            return mixins == null || last(environment());
+        } catch (ReflectiveOperationException unsupported) {
+            return true;
+        }
+    }
+
     private static Object environment() throws ReflectiveOperationException {
         return Class.forName(MIXIN + "MixinEnvironment", true, mixins).getMethod("getCurrentEnvironment").invoke(null);
     }
@@ -102,7 +131,7 @@ final class Decisions {
         try {
             launcher = Class.forName("cpw.mods.modlauncher.Launcher", true, mixins).getField("INSTANCE").get(null);
         } catch (ClassNotFoundException other) {
-            return Collections.emptyList();
+            return new ArrayList<>();
         }
         Object known = launcher.getClass().getMethod("environment").invoke(launcher),
             plugin = ((Optional<?>) known.getClass().getMethod("findLaunchPlugin", String.class).invoke(known, "mixin")).get();
@@ -148,19 +177,26 @@ final class Decisions {
         if (processor != null) plugins.listen(environment, processor);
     }
 
-    /** Whether those plugins still answer the same, without the rest of Mixin's preparation. */
-    static boolean repeat(byte[] answers) throws ReflectiveOperationException {
-        if (mixins == null || answers.length == 0) return false;
+    /** Opens the table if those plugins still answer the same, without the rest of Mixin's preparation. */
+    static void repeat(byte[] answers) throws ReflectiveOperationException {
+        if (mixins == null || answers.length == 0) return;
         Object environment = started(), processor = processor(environment);
-        if (processor == null || !Plugins.repeat(environment, processor, answers)) return false;
-        spare(handlers());
-        waiting = processor;
-        return true;
+        if (processor != null) locked(environment, processor, () -> {
+            if (!Plugins.repeat(environment, processor, answers)) return null;
+            Configs.follow(processor);
+            spare(handlers());
+            waiting = processor;
+            // A class that waits for these locks must find the table open. Mixin would prepare for it otherwise.
+            Table.serve();
+            return null;
+        });
     }
 
-    /** The table serves from here on. */
-    static void follow() throws ReflectiveOperationException {
-        if (mixins != null) Configs.follow(processor(environment()));
+    /** Waits while another thread asks the plugins, as Mixin itself makes every class wait. */
+    static void await() throws ReflectiveOperationException {
+        if (mixins == null) return;
+        Object environment = environment(), processor = processor(environment);
+        if (processor != null) locked(environment, processor, () -> null);
     }
 
     static boolean prepared() {

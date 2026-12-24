@@ -1,9 +1,8 @@
 //! Host memory facts and the retained manual allocation recommendations.
 
 use serde::Serialize;
-#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
-use sysinfo::System;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use ts_rs::TS;
 
 const MIB: u64 = 1024 * 1024;
@@ -28,6 +27,29 @@ impl HostResources {
             cpu_threads: None,
         }
     }
+}
+
+/// Whether a process that this user can see works in `folder`.
+pub(crate) fn process_works_in(folder: &Path) -> bool {
+    let Ok(folder) = std::fs::canonicalize(folder) else {
+        return false;
+    };
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_cwd(UpdateKind::Always),
+    );
+    system
+        .processes()
+        .values()
+        .filter_map(|process| process.cwd())
+        .any(|cwd| {
+            cwd.file_name() == folder.file_name()
+                && std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == folder)
+        })
 }
 
 pub(crate) fn capture_host() -> HostResources {

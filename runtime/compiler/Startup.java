@@ -12,7 +12,6 @@ final class Startup {
     static final String MAIN = "net/minecraft/client/main/Main", ENTRY = "main([Ljava/lang/String;)V";
     /** The composed client carries its class order here. A loader defines classes itself and has none. */
     static final String CLASSES = "axial/runtime/startup";
-    private static final int SETTLED = 4;
     private static final String UNUSED = "Don't panic!";
 
     static final Pass DEFINITIONS = new Edges("startup", ONE, p -> entry(p).stream().map(method ->
@@ -23,15 +22,16 @@ final class Startup {
 
     /**
      * The game asks for this library first and gets it from a thread that started with the entry point. The
-     * call before the first request waits for it and reports its error.
+     * call before the first request waits for it and reports its error. No other library may load meanwhile.
      */
     static final Pass NATIVES = new Edges("native_access", EACH, Startup::natives, (site, e) -> {
         var point = site.points().get(0);
-        if (site.owner().equals(MAIN)) e.enter(point, Edit.tell("Startup", "natives", dotted(NATIVE)));
-        else {
-            e.before(point, Edit.helper("Startup", "loaded", "()V"));
-            e.movable(site.points());
-        }
+        if (site.owner().equals(MAIN)) {
+            e.enter(point, Edit.tell("Startup", "natives", dotted(NATIVE)));
+            point = site.points().get(1);
+            e.before(point, Edit.helper("Startup", "settle", "()V"));
+        } else e.before(point, Edit.helper("Startup", "loaded", "()V"));
+        e.movable(List.of(point));
     });
 
     /** Shape caches only live while the registries start. */
@@ -51,24 +51,18 @@ final class Startup {
         }));
     }
 
-    /** The original order returns wherever a loader cannot show that it runs the classes of the proof. */
-    static final Pass LIBRARIES = Edges.movable("libraries", ONE, p -> p.role(Libraries.class, Startup::libraries).sites(), (site, e) -> {
-        var points = site.points();
-        if (points.size() == 3) {
-            e.wrap(points.get(0), "Startup", "load", arguments(site, points.get(2)));
-            e.wrap(points.get(2), "Startup", "report");
-        } else e.wrap(points.get(0), "Startup", "load", arguments(site));
-        e.before(points.get(1), Edit.helper("Startup", "check", "()V"));
-    });
+    /** The game writes an unused crash report to have everything in memory for a real one. It asks the system about all its hardware for that. */
+    static final Pass REPORT = Edges.movable("crash_report", ONE, Startup::reports,
+        (site, e) -> e.wrap(site.points().get(0), "Startup", "report"));
 
-    /** Older clients load no library here. Only the report can run beside the fixers. */
-    static final Pass REPORT = Edges.movable("crash_report", ONE, Startup::reports, (site, e) -> {
-        e.before(site.points().get(0), Edit.tell("Startup", "fixers", arguments(site, site.points().get(1))));
-        e.wrap(site.points().get(1), "Startup", "report");
-    });
+    private static final String AUTHENTICATION = "com/mojang/authlib/yggdrasil/YggdrasilAuthenticationService";
+
+    /** Some releases ask Mojang what the account may do and wait for the answer before they load anything. Its first reader waits instead. */
+    static final Pass ACCOUNT = Edges.movable("account", ONE, Startup::accounts,
+        (site, e) -> e.wrap(site.points().get(0), "Startup", "account", Type.getReturnType(((MethodInsnNode) site.points().get(0).at()).desc)));
 
     /** The fixers warm up in idle time. A client that loads its resources in place is idle as soon as its start returns. */
-    static final Pass IDLE = new Edges("idle", ONE, p -> Edges.LAZY_DFU.match(p).isEmpty() || Reload.asynchronous(p) ? List.of() : started(p),
+    static final Pass IDLE = new Edges("idle", ONE, p -> Fixers.RULES.match(p).isEmpty() || Reload.asynchronous(p) ? List.of() : started(p),
         (site, e) -> e.after(site.points().get(0), Edit.helper("Fixers", "resume", "()V")));
 
     private static List<Pass.Site> started(Program p) {
@@ -83,15 +77,6 @@ final class Startup {
     }
 
     private static String dotted(String type) { return type.replace('/', '.'); }
-
-    /** The class whose loader finds the game, the proof, the types that both sides need, the types of the fixers and what runs beside them. */
-    private static Object[] arguments(Pass.Site site, Program.Point... beside) {
-        var types = site.symbols().stream().map(type -> dotted(type.owner())).toList();
-        var all = new ArrayList<Object>(List.of(Type.getObjectType(MAIN), site.proof().id(),
-            String.join(",", types.subList(2, types.size())), String.join(",", types.subList(0, 2))));
-        for (var point : beside) all.add(Edit.handle((MethodInsnNode) point.at()));
-        return all.toArray();
-    }
 
     private static Optional<MethodNode> entry(Program p) {
         return p.contains(MAIN) ? p.code(MAIN).methods.stream().filter(m -> (m.name + m.desc).equals(ENTRY)).findFirst() : Optional.empty();
@@ -150,96 +135,44 @@ final class Startup {
         return sites;
     }
 
-    /** What the entry method starts before it touches the registries. Only later clients load their native libraries here. */
-    private record Launch(MethodNode entry, MethodInsnNode load, FieldInsnNode types, MethodInsnNode optimize, MethodInsnNode report) {
-        Overlap.Method loading() { return Overlap.Method.of(load); }
-        Overlap.Method reporting() { return Overlap.Method.of(report); }
-        Overlap.Method[] fixers() { return new Overlap.Method[]{new Overlap.Method(types.owner, "<clinit>()V"), new Overlap.Method(optimize.owner, "<clinit>()V")}; }
-        Program.Point point(AbstractInsnNode at) { return new Program.Point(MAIN, entry, at); }
-    }
-
-    private static Launch launch(Program p) {
-        var entry = entry(p).orElse(null);
-        if (entry == null) return null;
-        var system = p.facts().users("org/lwjgl/system/Library", "initialize");
-        var reports = p.facts().literal(UNUSED);
-        var builders = p.facts().users("com/mojang/datafixers/DataFixerBuilder", "<init>");
-        var flow = p.flow(MAIN, entry);
-        MethodInsnNode load = null, optimize = null, report = null;
-        FieldInsnNode types = null;
-        for (var node : entry.instructions) {
-            if (!(node instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC) continue;
-            if (load == null && call.desc.equals("()V") && system.contains(call.owner)) load = call;
-            if (builders.contains(call.owner) && call.desc.startsWith("(Ljava/util/Set;)")
-                    && flow.definition(call, 0) instanceof FieldInsnNode field && field.getOpcode() == GETSTATIC) {
-                optimize = call;
-                types = field;
-            }
-            if (report == null && call.desc.equals("()V") && reports.contains(call.owner)
-                    && p.code(call.owner).methods.stream().anyMatch(m -> m.name.equals(call.name) && m.desc.equals(call.desc)
-                        && (m.access & ACC_PUBLIC) != 0 && Facts.mentions(m, UNUSED))) report = call;
-        }
-        if (types == null || load != null && !flow.dominates(load, types)) return null;
-        return new Launch(entry, load, types, optimize, report != null && flow.dominates(load == null ? types : load, report) ? report : null);
-    }
-
-    /** The types that both sides need start first when the fixers certainly begin with them. Null when the two can still meet. */
-    private static List<Symbol> apart(Overlap overlap, Overlap.Method other, Overlap.Method... fixers) {
-        var symbols = new ArrayList<Symbol>();
-        for (var fixer : fixers) symbols.add(new Symbol(fixer.owner(), "<clinit>", "()V"));
-        for (int left = SETTLED;; left--) {
-            var conflict = overlap.conflict(other, fixers);
-            if (conflict.isEmpty()) return symbols;
-            var shared = overlap.settle(conflict.get(), fixers);
-            if (left == 0 || shared.isEmpty()) return null;
-            symbols.add(new Symbol(shared.get(), "<clinit>", "()V"));
-        }
-    }
-
-    private record Libraries(List<Pass.Site> sites) {}
-
-    /**
-     * The client loads its native libraries before it first touches the data fixers. Their initializers
-     * move to another thread only when the two regions can neither block nor observe each other. The
-     * unused crash report that loads the reporting classes gets a third thread when it shares nothing with either.
-     */
-    private static Libraries libraries(Program p) {
-        var launch = p.role(Launch.class, Startup::launch);
-        if (launch == null || launch.load == null) return new Libraries(List.of());
-        var overlap = new Overlap(p);
-        overlap.after(MAIN, launch.entry, launch.load);
-        var symbols = apart(overlap, launch.loading(), launch.fixers());
-        if (symbols == null) return new Libraries(List.of());
-        var points = new ArrayList<>(List.of(launch.point(launch.load), launch.point(launch.types)));
-        if (launch.report != null && overlap.conflict(launch.loading(), launch.reporting()).isEmpty()
-                && overlap.conflict(launch.reporting(), launch.fixers()).isEmpty()) points.add(launch.point(launch.report));
-        return new Libraries(List.of(new Pass.Site(MAIN, points, symbols, null, new Pass.Proof("libraries", overlap.types))));
-    }
-
     private static List<Pass.Site> reports(Program p) {
-        var launch = p.role(Launch.class, Startup::launch);
-        if (launch == null || launch.load != null || launch.report == null) return List.of();
-        var overlap = new Overlap(p);
-        overlap.after(MAIN, launch.entry, launch.types);
-        var symbols = apart(overlap, launch.reporting(), launch.fixers());
-        return symbols == null ? List.of() : List.of(new Pass.Site(MAIN, List.of(launch.point(launch.types), launch.point(launch.report)),
-            symbols, null, new Pass.Proof("crash_report", overlap.types)));
+        var sites = new ArrayList<Pass.Site>();
+        for (String type : p.facts().literal(UNUSED)) for (var method : p.code(type).methods)
+            if (method.desc.equals("()V") && Facts.mentions(method, UNUSED)) for (var call : p.facts().calls(type, method.name, method.desc))
+                if (call.owner().equals(MAIN)) sites.add(new Pass.Site(MAIN, List.of(call), List.of()));
+        return sites;
     }
 
-    /**
-     * Only a client whose native load certainly starts this library can wait for it there. The other libraries
-     * must not load meanwhile, so the wrapped call has to end this work first.
-     */
+    // Later releases ask in the background themselves. Nothing can fail in this method then.
+    private static List<Pass.Site> accounts(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var method : p.facts().declared("(L" + AUTHENTICATION + ";L")) {
+            var api = Type.getReturnType(method.descriptor());
+            if (Type.getArgumentTypes(method.descriptor()).length != 2 || api.getSort() != Type.OBJECT || !p.type(api.getInternalName()).isInterface()
+                    || p.method(method).tryCatchBlocks.stream().noneMatch(block -> "com/mojang/authlib/exceptions/AuthenticationException".equals(block.type))) continue;
+            for (var call : p.facts().calls(method.owner(), method.name(), method.descriptor()))
+                if (call.method().name.equals("<init>") && call.at().getOpcode() != INVOKESTATIC) sites.add(new Pass.Site(call.owner(), List.of(call), List.of(method)));
+        }
+        return sites;
+    }
+
+    /** Only a client whose native load certainly starts this library can wait for it there. */
     private static List<Pass.Site> natives(Program p) {
-        var launch = p.role(Launch.class, Startup::launch);
-        if (launch == null || launch.load == null) return List.of();
-        var requests = p.facts().calls(NATIVE, "getLastError", "()I").stream().filter(call -> call.owner().equals(launch.load.owner)).toList();
-        if (requests.size() != 1 || p.role(Libraries.class, Startup::libraries).sites().isEmpty()
-                || new Overlap(p).settle(List.of(NATIVE), launch.loading()).isEmpty()) return List.of();
-        var overlap = new Overlap(p);
-        overlap.until(MAIN, launch.entry, launch.load);
-        if (!overlap.apart(NATIVE, new Overlap.Method(MAIN, ENTRY))) return List.of();
-        return List.of(new Pass.Site(MAIN, List.of(launch.point(Flow.entry(launch.entry))), List.of()),
-            new Pass.Site(launch.load.owner, requests, List.of()));
+        var entry = entry(p).orElse(null);
+        if (entry == null) return List.of();
+        var system = p.facts().users("org/lwjgl/system/Library", "initialize");
+        for (var node : entry.instructions) {
+            // Only later clients load their native libraries here.
+            if (!(node instanceof MethodInsnNode load) || load.getOpcode() != INVOKESTATIC || !load.desc.equals("()V") || !system.contains(load.owner)) continue;
+            var requests = p.facts().calls(NATIVE, "getLastError", "()I").stream().filter(call -> call.owner().equals(load.owner)).toList();
+            var overlap = new Overlap(p);
+            if (requests.size() != 1 || overlap.settle(List.of(NATIVE), Overlap.Method.of(load)).isEmpty()) return List.of();
+            overlap = new Overlap(p);
+            overlap.until(MAIN, entry, load);
+            if (!overlap.apart(NATIVE, new Overlap.Method(MAIN, ENTRY))) return List.of();
+            return List.of(new Pass.Site(MAIN, List.of(new Program.Point(MAIN, entry, Flow.entry(entry)), new Program.Point(MAIN, entry, load)), List.of()),
+                new Pass.Site(load.owner, requests, List.of()));
+        }
+        return List.of();
     }
 }

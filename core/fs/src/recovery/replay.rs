@@ -149,7 +149,6 @@ struct ReplayAdmission {
     partial_carriers: Vec<RetainedCarrier>,
     pending_removals: Vec<PendingRemoval>,
     retired: Vec<ObservedFile>,
-    applied: Vec<RecoveryRegistration>,
 }
 
 #[must_use = "failed recovery admission retains every partially opened carrier"]
@@ -1787,44 +1786,24 @@ fn settle_replay_rename(
     refresh_parent_after_effect(root, plans, &plan.parent)
 }
 
-/// `Startup` replays a journal inherited from a previous process. `Live` completes a
-/// replacement this process committed and retires its record on every platform.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ReplayMode {
-    Startup,
-    Live,
-}
-
-fn settle_live_replay_parent(
-    root: &platform::RootGuard,
-    plans: &[ReplayPlan],
-    index: usize,
-    mode: ReplayMode,
-) -> io::Result<()> {
-    #[cfg(windows)]
-    if mode == ReplayMode::Startup {
-        return Ok(());
-    }
-    let _ = mode;
-    settle_replay_parent(root, plans, index)
-}
-
+/// Windows keeps the record: it has no receipt that the folder reached the disk.
 fn retire_replay_record(
+    root: &platform::RootGuard,
     lease: &platform::LeaseHandle,
     journal: &mut RecoveryJournal,
-    plan: &ReplayPlan,
-    mode: ReplayMode,
+    plans: &[ReplayPlan],
+    index: usize,
 ) -> io::Result<()> {
     #[cfg(unix)]
-    let retire = {
-        let _ = mode;
-        true
-    };
-    #[cfg(windows)]
-    let retire = mode == ReplayMode::Live;
-    if retire && journal.record(plan.registration).is_some() {
-        journal.clear(lease, plan.registration)?;
+    {
+        settle_replay_parent(root, plans, index)?;
+        let registration = plans[index].registration;
+        if journal.record(registration).is_some() {
+            journal.clear(lease, registration)?;
+        }
     }
+    #[cfg(windows)]
+    let _ = (root, lease, journal, plans, index);
     Ok(())
 }
 
@@ -1835,9 +1814,7 @@ fn replay_replacement(
     plans: &mut [ReplayPlan],
     pending_removals: &mut Vec<PendingRemoval>,
     retired: &mut Vec<ObservedFile>,
-    applied: &mut Vec<RecoveryRegistration>,
     index: usize,
-    mode: ReplayMode,
 ) -> io::Result<()> {
     for _ in 0..MAX_REPLACEMENT_REPLAY_ACTIONS {
         settle_pending_recovery_publication(root, &mut plans[index])?;
@@ -1969,16 +1946,11 @@ fn replay_replacement(
                     )?;
                     continue;
                 }
-                settle_live_replay_parent(root, plans, index, mode)?;
-                retire_replay_record(lease, journal, &plans[index], mode)?;
+                retire_replay_record(root, lease, journal, plans, index)?;
                 return Ok(());
             }
             ReplacementAction::Applied => {
-                if !applied.contains(&plans[index].registration) {
-                    applied.push(plans[index].registration);
-                }
-                settle_live_replay_parent(root, plans, index, mode)?;
-                retire_replay_record(lease, journal, &plans[index], mode)?;
+                retire_replay_record(root, lease, journal, plans, index)?;
                 return Ok(());
             }
         }
@@ -1991,9 +1963,7 @@ fn replay_publication(
     lease: &platform::LeaseHandle,
     journal: &mut RecoveryJournal,
     plans: &mut [ReplayPlan],
-    applied: &mut Vec<RecoveryRegistration>,
     index: usize,
-    mode: ReplayMode,
 ) -> io::Result<()> {
     if plans[index].record.phase == RecoveryPhase::StageSealed {
         advance_replay_phase(
@@ -2027,22 +1997,20 @@ fn replay_publication(
     } else {
         return Err(invalid("recovery publication topology changed"));
     }
-    if !applied.contains(&plans[index].registration) {
-        applied.push(plans[index].registration);
-    }
-    settle_replay_parent(root, plans, index)?;
-    retire_replay_record(lease, journal, &plans[index], mode)?;
     #[cfg(windows)]
-    if mode == ReplayMode::Startup && plans[index].record.phase != RecoveryPhase::RemoveCommitted {
-        advance_replay_phase(
-            root,
-            lease,
-            journal,
-            &mut plans[index],
-            RecoveryPhase::RemoveCommitted,
-        )?;
+    {
+        settle_replay_parent(root, plans, index)?;
+        if plans[index].record.phase != RecoveryPhase::RemoveCommitted {
+            advance_replay_phase(
+                root,
+                lease,
+                journal,
+                &mut plans[index],
+                RecoveryPhase::RemoveCommitted,
+            )?;
+        }
     }
-    Ok(())
+    retire_replay_record(root, lease, journal, plans, index)
 }
 
 fn replay_removal(
@@ -2053,7 +2021,6 @@ fn replay_removal(
     pending_removals: &mut Vec<PendingRemoval>,
     retired: &mut Vec<ObservedFile>,
     index: usize,
-    mode: ReplayMode,
 ) -> io::Result<()> {
     if plans[index].record.phase != RecoveryPhase::RemovePrepared {
         if plans[index]
@@ -2083,8 +2050,7 @@ fn replay_removal(
             expected,
         )?;
     }
-    settle_live_replay_parent(root, plans, index, mode)?;
-    retire_replay_record(lease, journal, &plans[index], mode)?;
+    retire_replay_record(root, lease, journal, plans, index)?;
     Ok(())
 }
 
@@ -2093,14 +2059,12 @@ fn replay(
     lease: &platform::LeaseHandle,
     journal: &mut RecoveryJournal,
     mut admission: ReplayAdmission,
-    mode: ReplayMode,
 ) -> Result<ReplayAdmission, (io::Error, ReplayAdmission)> {
     let result = (|| -> io::Result<()> {
-        let (plans, pending_removals, retired, applied) = (
+        let (plans, pending_removals, retired) = (
             &mut admission.plans,
             &mut admission.pending_removals,
             &mut admission.retired,
-            &mut admission.applied,
         );
         for index in 0..plans.len() {
             if plans[index].record.old.is_some() {
@@ -2111,9 +2075,7 @@ fn replay(
                     plans,
                     pending_removals,
                     retired,
-                    applied,
                     index,
-                    mode,
                 )?;
                 continue;
             }
@@ -2146,10 +2108,9 @@ fn replay(
                             pending_removals,
                             retired,
                             index,
-                            mode,
                         )?;
                     } else {
-                        replay_publication(root, lease, journal, plans, applied, index, mode)?;
+                        replay_publication(root, lease, journal, plans, index)?;
                     }
                 }
                 RecoveryPhase::PublishPrepared => {
@@ -2164,10 +2125,9 @@ fn replay(
                             pending_removals,
                             retired,
                             index,
-                            mode,
                         )?;
                     } else {
-                        replay_publication(root, lease, journal, plans, applied, index, mode)?;
+                        replay_publication(root, lease, journal, plans, index)?;
                     }
                 }
                 RecoveryPhase::RemovePrepared => {
@@ -2179,11 +2139,10 @@ fn replay(
                         pending_removals,
                         retired,
                         index,
-                        mode,
                     )?;
                 }
                 RecoveryPhase::RemoveCommitted => {
-                    replay_publication(root, lease, journal, plans, applied, index, mode)?;
+                    replay_publication(root, lease, journal, plans, index)?;
                 }
                 RecoveryPhase::ReplacePrepared => return Err(codec_error()),
             }
@@ -2237,7 +2196,6 @@ fn attempt_replay(
     planning_attempts: &mut u8,
     records: Vec<(RecoveryRegistration, RecoveryRecord)>,
     mut work: ReplayWork,
-    mode: ReplayMode,
     had_prior: bool,
 ) -> Result<ReplayWork, (io::Error, ReplayWork, bool)> {
     if let Err(error) = refresh_plan_exclusive(&mut work.retained)
@@ -2263,10 +2221,8 @@ fn attempt_replay(
     }
     work.partial.absorb(std::mem::take(&mut work.retained));
     #[cfg(test)]
-    if mode == ReplayMode::Startup {
-        run_replay_parent_validation_hook();
-    }
-    match replay(root, lease, journal, fresh, mode) {
+    run_replay_parent_validation_hook();
+    match replay(root, lease, journal, fresh) {
         Ok(retained) => {
             work.retained = retained;
             Ok(work)
@@ -2279,57 +2235,11 @@ fn attempt_replay(
 }
 
 impl RecoveryReplay {
-    /// Owns a replacement this process committed while its sealed stage is still open.
-    pub(crate) fn from_live_carrier(
-        journal: RecoveryJournal,
-        carrier: crate::LiveReplacementCarrier,
-    ) -> Self {
-        let mut partial = ReplayRetention::default();
-        partial.carriers.push(RetainedCarrier {
-            registration: carrier.registration,
-            coordinate: ReplayCoordinate::Stage,
-            file: Some(ObservedFile {
-                handle: carrier.handle,
-                identity: carrier.identity,
-                receipt: carrier.receipt,
-                proof: Some(carrier.proof),
-                exclusive: true,
-            }),
-        });
-        Self {
-            inner: Some(Box::new(RecoveryReplayInner {
-                journal,
-                state: Some(ReplayState::Admit(partial)),
-                planning_attempts: 0,
-            })),
-        }
-    }
-
     pub(crate) fn resume(
-        self,
-        root: &platform::RootGuard,
-        lease: &platform::LeaseHandle,
-    ) -> Result<ReplaySuccess, (io::Error, Self)> {
-        self.resume_in(root, lease, ReplayMode::Startup)
-            .map(|(journal, admission)| (journal, into_orphans(admission)))
-    }
-
-    /// Completes a live replacement and reports whether it was applied rather than rolled back.
-    pub(crate) fn resume_live(
-        self,
-        root: &platform::RootGuard,
-        lease: &platform::LeaseHandle,
-    ) -> Result<(RecoveryJournal, bool), (io::Error, Self)> {
-        self.resume_in(root, lease, ReplayMode::Live)
-            .map(|(journal, admission)| (journal, !admission.applied.is_empty()))
-    }
-
-    fn resume_in(
         mut self,
         root: &platform::RootGuard,
         lease: &platform::LeaseHandle,
-        mode: ReplayMode,
-    ) -> Result<(RecoveryJournal, ReplayAdmission), (io::Error, Self)> {
+    ) -> Result<ReplaySuccess, (io::Error, Self)> {
         if let Err(error) =
             platform::validate_lease(lease).and_then(|()| platform::validate_root(root))
         {
@@ -2359,7 +2269,7 @@ impl RecoveryReplay {
                 Some(ReplayState::Replan(work)) => work.retained,
                 _ => ReplayAdmission::default(),
             };
-            return Ok((inner.journal, admission));
+            return Ok((inner.journal, into_orphans(admission)));
         }
         let state = inner
             .state
@@ -2387,7 +2297,6 @@ impl RecoveryReplay {
             &mut inner.planning_attempts,
             records,
             work,
-            mode,
             had_prior,
         ) {
             Ok(work) => {
@@ -2395,7 +2304,7 @@ impl RecoveryReplay {
                     .inner
                     .take()
                     .expect("successful recovery replay remains armed");
-                Ok((inner.journal, work.retained))
+                Ok((inner.journal, into_orphans(work.retained)))
             }
             Err((error, work, had_prior)) => {
                 inner.state = Some(retained_replay_state(had_prior, work));

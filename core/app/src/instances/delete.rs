@@ -25,10 +25,7 @@ pub const MIGRATION: Migration = Migration {
         captured_revision INTEGER NOT NULL CHECK(captured_revision > 0),
         intent TEXT NOT NULL CHECK(intent IN ('keep_files', 'delete_files')),
         phase TEXT NOT NULL CHECK(phase IN ('prepared', 'committed', 'complete', 'aborted')),
-        record_json TEXT NOT NULL,
-        park_receipt TEXT,
-        CHECK(intent = 'delete_files' OR park_receipt IS NULL),
-        CHECK(intent = 'keep_files' OR park_receipt IS NOT NULL)
+        record_json TEXT NOT NULL
     );
     CREATE UNIQUE INDEX instance_deletion_unsettled
         ON instance_deletions(instance_id) WHERE phase IN ('prepared', 'committed');",
@@ -165,13 +162,8 @@ impl super::create::InstanceService {
         {
             return Err(InstanceError::Busy.into());
         }
-        if existing.is_none()
-            && crate::composition::recovery::has_pending(self.registry().storage(), id)?
-        {
-            return Err(InstanceError::Busy.into());
-        }
         // Explicit removal may abandon a setup intent, but never its active
-        // admission or the content/Performance effects fenced above.
+        // admission or the content effects fenced above.
         let service = self.for_operation(id.clone());
         let existing_pending = existing.as_ref().is_some_and(|record| {
             matches!(
@@ -323,22 +315,21 @@ impl super::create::InstanceService {
         let id = &admitted.record().instance.id;
         if admitted.validate_current().is_err()
             || crate::content::install::has_pending(self.registry().storage(), id)?
-            || crate::composition::recovery::has_pending(self.registry().storage(), id)?
         {
             return Ok(None);
         }
-        let creation: Option<(String, String)> = self.registry().storage().read(|db| {
+        let creation: Option<String> = self.registry().storage().read(|db| {
             db.query_row(
-                "SELECT c.record_json,c.directory_receipt FROM instance_creations c
+                "SELECT c.record_json FROM instance_creations c
                  JOIN instance_setups s ON s.instance_id=c.instance_id
                  WHERE c.instance_id=?1 AND c.phase='complete' AND s.phase='pending'",
                 [id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()
             .map_err(StorageError::from)
         })?;
-        let Some((json, receipt)) = creation else {
+        let Some(json) = creation else {
             return Ok(None);
         };
         if json.len() > 4 * 1024 * 1024 {
@@ -350,7 +341,6 @@ impl super::create::InstanceService {
         if original.lifecycle != InstanceLifecycle::Reserved
             || original.revision != 1
             || original.instance.revision != 1
-            || original.directory_receipt.is_some()
         {
             return Ok(None);
         }
@@ -358,7 +348,6 @@ impl super::create::InstanceService {
         original.lifecycle = InstanceLifecycle::Live;
         original.revision += 1;
         original.instance.revision = original.revision;
-        original.directory_receipt = Some(receipt);
         if &original != admitted.record() {
             return Ok(None);
         }
@@ -380,25 +369,15 @@ impl super::create::InstanceService {
         let parent = super::directory::instances_parent(&pin)?;
         let source_name = crate::files::PortableName::new_exact(&captured.directory_name)
             .map_err(|_| DeletionError::InvalidRecord)?;
-        let park_name = crate::files::PortableName::new_exact(&format!("deleted-{operation_id}"))
-            .map_err(|_| DeletionError::InvalidRecord)?;
         let plan = parent
-            .plan_park(&source_name, &park_name)
+            .plan_park(&source_name, &park_name(operation_id))
             .map_err(|_| DeletionError::FilesPreserved)?;
-        if !plan.receipt().matches_source_receipt(
-            captured
-                .directory_receipt
-                .as_deref()
-                .ok_or(DeletionError::InvalidRecord)?,
-        ) {
-            return Err(DeletionError::FilesPreserved);
-        }
         if let Some(proof) = &pristine {
             proof
                 .revalidate()
                 .map_err(|_| DeletionError::FilesPreserved)?;
         }
-        let mut record = journal.prepare_files(operation_id, captured, plan.receipt().encode())?;
+        let mut record = journal.prepare_files(operation_id, captured)?;
         let result = (|| {
             if cancel.is_cancelled() {
                 journal.restored(&mut record)?;
@@ -485,30 +464,14 @@ impl super::create::InstanceService {
         if record.instance.library_id != pin.library_id().to_string() {
             return Err(InstanceError::LibraryUnavailable.into());
         }
-        let receipt = crate::files::DirectoryParkReceipt::decode(
-            record
-                .park_receipt
-                .as_deref()
-                .ok_or(DeletionError::InvalidRecord)?,
-        )
-        .map_err(|_| DeletionError::InvalidRecord)?;
-        if receipt.source_name() != record.instance.directory_name
-            || !receipt.matches_source_receipt(
-                record
-                    .instance
-                    .directory_receipt
-                    .as_deref()
-                    .ok_or(DeletionError::InvalidRecord)?,
-            )
-        {
-            return Err(DeletionError::InvalidRecord);
-        }
+        let source_name = crate::files::PortableName::new_exact(&record.instance.directory_name)
+            .map_err(|_| DeletionError::InvalidRecord)?;
         let parent = super::directory::instances_parent(&pin)?;
         let recovered = parent
-            .recover_park(&receipt)
+            .recover_park(&source_name, &park_name(record.operation_id))
             .map_err(|_| DeletionError::FilesPreserved)?;
         let result = match recovered {
-            crate::files::RecoveredDirectoryPark::Original(_)
+            crate::files::RecoveredDirectoryPark::Original
                 if record.phase == DeletionPhase::Prepared =>
             {
                 journal.restored(&mut record)
@@ -602,8 +565,6 @@ struct DeletionRecord {
     instance: InstanceRecord,
     intent: DeleteIntent,
     phase: DeletionPhase,
-    /// Opaque file-owner receipt. Parsing this string never creates authority.
-    park_receipt: Option<String>,
 }
 
 impl DeletionRecord {
@@ -649,7 +610,7 @@ impl DeletionJournal {
         })
     }
 
-    /// Keep-files commits in one transaction and never accepts a file receipt.
+    /// Keep-files commits in one transaction.
     fn keep_files(
         &self,
         operation_id: uuid::Uuid,
@@ -670,19 +631,17 @@ impl DeletionJournal {
                 instance,
                 intent: DeleteIntent::KeepFiles,
                 phase: DeletionPhase::Complete,
-                park_receipt: None,
             };
             insert_record(transaction, &record)?;
             Ok(record)
         })
     }
 
-    /// Commit the exact recovery descriptor before the file owner can move data.
+    /// Commit the recovery record before the file owner can move data.
     fn prepare_files(
         &self,
         operation_id: uuid::Uuid,
         captured: &InstanceRecord,
-        receipt: String,
     ) -> DeletionResult<DeletionRecord> {
         self.registry.storage().transaction(|transaction| {
             let instance = self.registry.mark_deleting(
@@ -692,7 +651,6 @@ impl DeletionJournal {
             )?;
             if instance.library_id != captured.library_id
                 || instance.directory_name != captured.directory_name
-                || instance.directory_receipt != captured.directory_receipt
             {
                 return Err(DeletionError::Conflict);
             }
@@ -701,7 +659,6 @@ impl DeletionJournal {
                 instance,
                 intent: DeleteIntent::DeleteFiles,
                 phase: DeletionPhase::Prepared,
-                park_receipt: Some(receipt),
             };
             insert_record(transaction, &record)?;
             Ok(record)
@@ -741,6 +698,12 @@ impl DeletionJournal {
     }
 }
 
+/// Where the folder waits for its removal. Nothing else ever has this name.
+fn park_name(operation_id: uuid::Uuid) -> crate::files::PortableName {
+    crate::files::PortableName::new_exact(&format!("deleted-{operation_id}"))
+        .expect("an ID is a portable name")
+}
+
 fn insert_record(
     transaction: &rusqlite::Transaction<'_>,
     record: &DeletionRecord,
@@ -751,10 +714,10 @@ fn insert_record(
     let serialized =
         serde_json::to_string(&record.instance).map_err(|_| DeletionError::InvalidRecord)?;
     transaction.execute(
-        "INSERT INTO instance_deletions(operation_id, instance_id, captured_revision, intent, phase, record_json, park_receipt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO instance_deletions(operation_id, instance_id, captured_revision, intent, phase, record_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![record.operation_id.to_string(), record.instance.instance.id.as_str(), record.instance.revision,
             match record.intent { DeleteIntent::KeepFiles => "keep_files", DeleteIntent::DeleteFiles => "delete_files" },
-            record.phase.as_str(), serialized, record.park_receipt],
+            record.phase.as_str(), serialized],
     ).map_err(StorageError::from)?;
     Ok(())
 }
@@ -779,19 +742,14 @@ fn read_record(
     id: uuid::Uuid,
 ) -> DeletionResult<Option<DeletionRecord>> {
     let raw = connection.query_row(
-        "SELECT instance_id, captured_revision, intent, phase, record_json, park_receipt FROM instance_deletions WHERE operation_id = ?1",
+        "SELECT instance_id, captured_revision, intent, phase, record_json FROM instance_deletions WHERE operation_id = ?1",
         [id.to_string()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
     ).optional().map_err(StorageError::from)?;
-    let Some((instance_id, revision, intent, phase, json, receipt)) = raw else {
+    let Some((instance_id, revision, intent, phase, json)) = raw else {
         return Ok(None);
     };
-    if id.is_nil()
-        || json.len() > 64 * 1024
-        || receipt
-            .as_ref()
-            .is_some_and(|value| value.len() > 64 * 1024)
-    {
+    if id.is_nil() || json.len() > 64 * 1024 {
         return Err(DeletionError::InvalidRecord);
     }
     let instance: InstanceRecord =
@@ -803,8 +761,8 @@ fn read_record(
         return Err(DeletionError::InvalidRecord);
     }
     let intent = match intent.as_str() {
-        "keep_files" if receipt.is_none() => DeleteIntent::KeepFiles,
-        "delete_files" if receipt.is_some() => DeleteIntent::DeleteFiles,
+        "keep_files" => DeleteIntent::KeepFiles,
+        "delete_files" => DeleteIntent::DeleteFiles,
         _ => return Err(DeletionError::InvalidRecord),
     };
     let phase = match phase.as_str() {
@@ -822,7 +780,6 @@ fn read_record(
         instance,
         intent,
         phase,
-        park_receipt: receipt,
     }))
 }
 
@@ -833,7 +790,7 @@ mod tests {
         model::{Instance, InstanceLifecycle},
     };
     use super::*;
-    use crate::{files::PortableName, storage::MetadataStore};
+    use crate::storage::MetadataStore;
     use std::{path::PathBuf, sync::Arc};
 
     fn fixture() -> (DeletionJournal, InstanceRecord) {
@@ -853,23 +810,13 @@ mod tests {
             registry: service.registry().clone(),
         };
         let operation = uuid::Uuid::new_v4();
-        let parent = super::super::directory::instances_parent(admitted.generation()).unwrap();
-        let plan = parent
-            .plan_park(
-                &PortableName::new_exact(instance.id.as_str()).unwrap(),
-                &PortableName::new_exact(&format!("deleted-{operation}")).unwrap(),
-            )
-            .unwrap();
-        journal
-            .prepare_files(operation, admitted.record(), plan.receipt().encode())
-            .unwrap();
+        journal.prepare_files(operation, admitted.record()).unwrap();
         service.hold_admission(
             instance.id.clone(),
             admitted.generation().clone(),
             admitted.lease().clone(),
         );
         drop(admitted);
-        drop(plan);
         service
             .tasks
             .shutdown(std::time::Duration::from_secs(1))
@@ -928,7 +875,7 @@ mod tests {
             .transaction(|tx| -> Result<_, InstanceError> {
                 let record = registry.reserve(tx, instance, "isolated-fixture")?;
                 // This test exercises only metadata, never file-owner admission.
-                registry.commit_reserved(tx, &record, "opaque-fixture-receipt")
+                registry.commit_reserved(tx, &record)
             })
             .unwrap()
     }
@@ -942,7 +889,6 @@ mod tests {
             .keep_files(id, &instance.instance.id, instance.revision)
             .unwrap();
         assert_eq!(deleted.snapshot().status, DeletionStatus::Removed);
-        assert!(deleted.park_receipt.is_none());
         assert!(journal.registry.list().unwrap().is_empty());
         assert!(journal.registry.last_instance_id().unwrap().is_none());
         assert!(journal.pending().unwrap().is_empty());
@@ -975,9 +921,7 @@ mod tests {
     fn cleanup_failure_cannot_undo_committed_logical_removal() {
         let (journal, instance) = fixture();
         let id = uuid::Uuid::new_v4();
-        let mut record = journal
-            .prepare_files(id, &instance, "file-owner-plan".into())
-            .unwrap();
+        let mut record = journal.prepare_files(id, &instance).unwrap();
         assert!(matches!(
             journal.registry.get_live(&instance.instance.id),
             Err(InstanceError::Busy)
@@ -1004,12 +948,11 @@ mod tests {
     fn precommit_restore_reopens_only_the_exact_deleting_record() {
         let (journal, instance) = fixture();
         let mut record = journal
-            .prepare_files(uuid::Uuid::new_v4(), &instance, "file-owner-plan".into())
+            .prepare_files(uuid::Uuid::new_v4(), &instance)
             .unwrap();
         journal.restored(&mut record).unwrap();
         let restored = journal.registry.get_live(&instance.instance.id).unwrap();
         assert_eq!(restored.instance.name, instance.instance.name);
-        assert_eq!(restored.directory_receipt, instance.directory_receipt);
         assert_eq!(restored.lifecycle, InstanceLifecycle::Live);
         assert!(restored.revision > instance.revision);
         assert_eq!(record.snapshot().status, DeletionStatus::Aborted);
@@ -1024,9 +967,7 @@ mod tests {
         let instance = insert_instance(&registry);
         let journal = DeletionJournal { registry };
         let operation_id = uuid::Uuid::new_v4();
-        let record = journal
-            .prepare_files(operation_id, &instance, "file-owner-plan".into())
-            .unwrap();
+        let record = journal.prepare_files(operation_id, &instance).unwrap();
         drop(journal);
 
         let journal = DeletionJournal {
@@ -1034,7 +975,6 @@ mod tests {
         };
         let mut recovered = journal.get(operation_id).unwrap().unwrap();
         assert_eq!(recovered.instance, record.instance);
-        assert_eq!(recovered.park_receipt, record.park_receipt);
         assert_eq!(recovered.snapshot().status, DeletionStatus::PendingRestore);
         journal.commit(&mut recovered).unwrap();
         drop(journal);
@@ -1054,23 +994,12 @@ mod tests {
         let source = creation::payload_path(service, &instance.id);
         std::fs::write(source.join("options.txt"), b"user-owned settings").unwrap();
         let admitted = service.directories.admit(&instance.id).unwrap();
-        let parent = super::super::directory::instances_parent(admitted.generation()).unwrap();
         let operation = uuid::Uuid::new_v4();
-        let plan = parent
-            .plan_park(
-                &PortableName::new_exact(&admitted.record().directory_name).unwrap(),
-                &PortableName::new_exact(&format!("deleted-{operation}")).unwrap(),
-            )
-            .unwrap();
         let parked = source.with_file_name(format!("deleted-{operation}"));
         let journal = DeletionJournal {
             registry: service.registry().clone(),
         };
-        let record = journal
-            .prepare_files(operation, admitted.record(), plan.receipt().encode())
-            .unwrap();
-        // The tests arrange interrupted disk states after this real plan drops;
-        // recovery must reconstruct authority from its persisted native witness.
+        let record = journal.prepare_files(operation, admitted.record()).unwrap();
         (journal, record, source, parked)
     }
 
@@ -1374,51 +1303,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_setup_removal_never_discards_unverified_content_or_performance_effects() {
-        for content in [true, false] {
-            for intent in [DeleteIntent::KeepFiles, DeleteIntent::DeleteFiles] {
-                let (_root, service) = creation::fixture();
-                let admitted = queued_setup(&service).await;
-                let id = admitted.record().instance.id.clone();
-                let source = creation::payload_path(&service, &id);
-                std::fs::write(source.join("options.txt"), b"user data").unwrap();
-                drop(admitted);
-                // Unknown durable receipts must fence deletion, not be parsed
-                // as authority or discarded merely because setup is pending.
-                service.registry().storage().transaction(|tx| {
-                    if content {
-                        tx.execute("INSERT INTO content_batches(instance_id,operation_id,receipt_json) VALUES(?1,?2,'unverified')",
-                            params![id.as_str(), uuid::Uuid::new_v4().to_string()])?;
-                    } else {
-                        tx.execute("INSERT INTO performance_operations(instance_id,operation_id,payload) VALUES(?1,?2,?3)",
-                            params![id.as_str(), uuid::Uuid::new_v4().to_string(), b"unverified".as_slice()])?;
-                    }
+    async fn explicit_setup_removal_never_discards_unverified_content_effects() {
+        for intent in [DeleteIntent::KeepFiles, DeleteIntent::DeleteFiles] {
+            let (_root, service) = creation::fixture();
+            let admitted = queued_setup(&service).await;
+            let id = admitted.record().instance.id.clone();
+            let source = creation::payload_path(&service, &id);
+            std::fs::write(source.join("options.txt"), b"user data").unwrap();
+            drop(admitted);
+            // Unknown durable receipts must fence deletion, not be parsed
+            // as authority or discarded merely because setup is pending.
+            service.registry().storage().transaction(|tx| {
+                    tx.execute("INSERT INTO content_batches(instance_id,operation_id,receipt_json) VALUES(?1,?2,'unverified')",
+                        params![id.as_str(), uuid::Uuid::new_v4().to_string()])?;
                     Ok::<_, StorageError>(())
                 }).unwrap();
-                let operation = uuid::Uuid::new_v4();
-                assert!(matches!(
-                    service.delete(&id, intent, operation),
-                    Err(DeletionError::Instance(InstanceError::Busy))
-                ));
-                assert_eq!(
-                    std::fs::read(source.join("options.txt")).unwrap(),
-                    b"user data"
-                );
-                assert!(service.registry().get_live(&id).is_ok());
-                assert!(
-                    super::super::setup::has_pending(service.registry().storage(), &id).unwrap()
-                );
-                assert!(if content {
-                    crate::content::install::has_pending(service.registry().storage(), &id).unwrap()
-                } else {
-                    crate::composition::recovery::has_pending(service.registry().storage(), &id)
-                        .unwrap()
-                });
-                assert!(matches!(
-                    service.deletion_status(operation),
-                    Err(DeletionError::NotFound)
-                ));
-            }
+            let operation = uuid::Uuid::new_v4();
+            assert!(matches!(
+                service.delete(&id, intent, operation),
+                Err(DeletionError::Instance(InstanceError::Busy))
+            ));
+            assert_eq!(
+                std::fs::read(source.join("options.txt")).unwrap(),
+                b"user data"
+            );
+            assert!(service.registry().get_live(&id).is_ok());
+            assert!(super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
+            assert!(
+                crate::content::install::has_pending(service.registry().storage(), &id).unwrap()
+            );
+            assert!(matches!(
+                service.deletion_status(operation),
+                Err(DeletionError::NotFound)
+            ));
         }
     }
 
@@ -1526,10 +1443,6 @@ mod tests {
         assert!(!parked.exists());
         let admitted = service.directories.admit(id).unwrap();
         admitted.validate_current().unwrap();
-        assert_eq!(
-            admitted.record().directory_receipt,
-            record.instance.directory_receipt
-        );
         assert!(service.pending_deletions().unwrap().is_empty());
         assert!(!service.has_unsettled_effects());
     }
@@ -1566,13 +1479,12 @@ mod tests {
         assert!(!service.has_unsettled_effects());
     }
 
-    /// The user moved the parked payload away; a foreign directory may then
-    /// occupy the source or park name. Only a committed deletion with no
-    /// foreign occupant completes, and foreign bytes are never removed.
+    /// The user moved the parked payload away and may have put another folder
+    /// in the instance's place. Neither of the two is ever removed.
     #[tokio::test]
-    async fn displaced_park_preserves_foreign_bytes_and_completes_only_committed_cleanup() {
+    async fn displaced_park_preserves_what_the_user_moved() {
         for committed in [false, true] {
-            for occupant in [None, Some("source"), Some("park")] {
+            for occupied in [false, true] {
                 let (_root, service) = creation::fixture();
                 let (journal, mut record, source, parked) = prepared_deletion(&service).await;
                 std::fs::rename(&source, &parked).unwrap();
@@ -1581,11 +1493,9 @@ mod tests {
                 }
                 let displaced = source.with_file_name("moved-by-user");
                 std::fs::rename(&parked, &displaced).unwrap();
-                let occupant =
-                    occupant.map(|name| if name == "source" { &source } else { &parked });
-                if let Some(occupant) = occupant {
-                    std::fs::create_dir(occupant).unwrap();
-                    std::fs::write(occupant.join("canary"), b"foreign payload").unwrap();
+                if occupied {
+                    std::fs::create_dir(&source).unwrap();
+                    std::fs::write(source.join("canary"), b"foreign payload").unwrap();
                 }
                 let result = service
                     .delete(
@@ -1597,20 +1507,24 @@ mod tests {
                     .join()
                     .await
                     .unwrap();
-                if committed && occupant.is_none() {
-                    assert_eq!(result.unwrap().status, DeletionStatus::Removed);
-                    assert!(service.pending_deletions().unwrap().is_empty());
-                    assert!(!service.has_unsettled_effects());
-                } else {
+                if committed == occupied {
                     assert!(matches!(result, Err(DeletionError::FilesPreserved)));
                     assert_pending_deletion(&service, &record);
+                } else {
+                    let expected = if committed {
+                        DeletionStatus::Removed
+                    } else {
+                        DeletionStatus::Aborted
+                    };
+                    assert_eq!(result.unwrap().status, expected);
+                    assert!(service.pending_deletions().unwrap().is_empty());
+                    assert!(!service.has_unsettled_effects());
                 }
-                for path in [&source, &parked] {
-                    assert_eq!(path.exists(), occupant == Some(path));
-                }
-                if let Some(occupant) = occupant {
+                assert!(!parked.exists());
+                assert_eq!(source.exists(), occupied);
+                if occupied {
                     assert_eq!(
-                        std::fs::read(occupant.join("canary")).unwrap(),
+                        std::fs::read(source.join("canary")).unwrap(),
                         b"foreign payload"
                     );
                 }

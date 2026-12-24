@@ -12,8 +12,6 @@ import static org.objectweb.asm.Opcodes.*;
 /** Library calls anchor these edits. No game name or release number takes part in a match. */
 record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Site>> matcher,
              BiConsumer<Pass.Site, Edit> rewriter) implements Pass {
-    private static final String BUILDER = "com/mojang/datafixers/DataFixerBuilder";
-    private static final String RULES = "(Ljava/util/concurrent/Executor;)Lcom/mojang/datafixers/DataFixer;";
     private static final String ZIP = "java/util/zip/ZipFile";
     private static final String FILES = "java/nio/file/Files";
     private static final String LIST = "(Ljava/nio/file/Path;ILjava/util/function/BiPredicate;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
@@ -23,9 +21,6 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     private static final String DEVICE = "org/lwjgl/openal/ALC10", OPEN = "alcOpenDevice";
     private static final String UNNAMED = "(Ljava/nio/ByteBuffer;)J", NAMED = "(Ljava/lang/CharSequence;)J";
     private static final int DEFAULT_NAME = 0x1012;
-
-    static final Pass LAZY_DFU = movable("lazy_dfu", ONE, Edges::fixers,
-        (site, e) -> e.wrap(site.points().get(0), "Fixers", "build"));
 
     static final Pass ARCHIVE_INDEX = movable("archive_index", EACH, Edges::archives,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "PackArchive")));
@@ -77,15 +72,6 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
 
     @Override public List<Site> match(Program p) { return matcher.apply(p); }
     @Override public void rewrite(Site site, Edit e) { rewriter.accept(site, e); }
-
-    // Both entry points submit optional rewrites after the rule table is complete.
-    // Builders that select types never wait for this work and stay unchanged.
-    private static List<Site> fixers(Program p) {
-        var sites = new ArrayList<Site>();
-        for (String name : List.of("build", "buildOptimized"))
-            for (var call : p.facts().calls(BUILDER, name, RULES)) sites.add(new Site(call.owner(), List.of(call), List.of()));
-        return sites;
-    }
 
     private static List<Site> archives(Program p) {
         var sites = new ArrayList<Site>();
@@ -186,7 +172,7 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
     }
 
     /** One site per class. */
-    private static List<Site> grouped(List<Program.Point> points) {
+    static List<Site> grouped(List<Program.Point> points) {
         var owners = new LinkedHashMap<String, List<Program.Point>>();
         for (var point : points) owners.computeIfAbsent(point.owner(), n -> new ArrayList<>()).add(point);
         return owners.entrySet().stream().map(entry -> new Site(entry.getKey(), entry.getValue(), List.of())).toList();

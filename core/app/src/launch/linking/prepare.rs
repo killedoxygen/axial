@@ -91,6 +91,8 @@ pub(super) struct Dump {
     pub(super) options: Vec<String>,
     /// Every archive that the image can take a class from.
     pub(super) archives: String,
+    /// The class path before the loader took over its libraries.
+    pub(super) libraries: String,
 }
 
 impl Dump {
@@ -106,6 +108,7 @@ impl Dump {
                 .ok_or_else(refused)?,
         );
         let class_path = class_path(&args).ok_or_else(refused)?;
+        let libraries = args[class_path].clone();
         if let (Some(classes), Some(original)) = (classes, &launch.loader) {
             let patched = classes.loader.path(library, "jar")?;
             replace(&mut args, original, &patched)?;
@@ -181,6 +184,7 @@ impl Dump {
         Ok(Self {
             inputs: hex::encode(inputs.finalize()),
             archives: archives.join(PATH_SEPARATOR),
+            libraries,
             class_path,
             options,
         })
@@ -559,7 +563,13 @@ impl Preparation {
                 format!("-Daxial.java={}", launch.java),
             ],
         )?;
-        command.args(["image", &table, &java_path(&folder)?, &dump.archives]);
+        command.args([
+            "image",
+            &table,
+            &java_path(&folder)?,
+            &dump.archives,
+            &dump.libraries,
+        ]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
         let mut command = process::java(&launch.program);
         command

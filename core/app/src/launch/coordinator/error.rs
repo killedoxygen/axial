@@ -130,10 +130,6 @@ pub enum LaunchError {
     SettingsChanged,
     #[error("A mod in this instance looks dangerous, so Axial did not start the game.")]
     DangerousMods,
-    #[error("Performance changes require settlement before this instance can launch.")]
-    PerformanceUnsettled,
-    #[error("The selected Performance mode is not available for this launch.")]
-    PerformanceUnavailable,
     #[error(
         "The launch command could not be validated. Check the instance settings and installation."
     )]

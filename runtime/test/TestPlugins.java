@@ -17,13 +17,18 @@ public final class TestPlugins {
         public Lock pop() { held--; return this; }
     }
 
-    private static final class Environment {}
+    private static final class Environment {
+        final Object transformer = new Object();
+        String phase = "DEFAULT";
+        public Object getActiveTransformer() { return transformer; }
+        public String getPhase() { return phase; }
+    }
 
     private static class Config {
         final String name, mixinPackage;
         final Map<String, List<?>> mixinMapping = new HashMap<>();
         Object plugin;
-        Config(String name, IMixinConfigPlugin plugin) { this.name = name; this.plugin = plugin; mixinPackage = name + "."; }
+        Config(String name, IMixinConfigPlugin plugin) { this.name = name; this.plugin = plugin; mixinPackage = name == null ? null : name + "."; }
         IMixinConfigPlugin plugin() { return (IMixinConfigPlugin) plugin; }
         @Override public String toString() { return name; }
     }
@@ -49,6 +54,8 @@ public final class TestPlugins {
 
         private void selectConfigs(Environment environment) {
             assert lock.held == 1;
+            // The class of a plugin comes through Mixin as well.
+            synchronized (environment.transformer) {}
             pendingConfigs.addAll(waiting);
             waiting.clear();
         }
@@ -128,6 +135,7 @@ public final class TestPlugins {
         var config = new Config("late", null);
         config.mixinMapping.put("mod.Type", List.of());
         processor.configs.add(0, config);
+        processor.configs.add(new Config(null, null));
         assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
     }
 
@@ -138,6 +146,40 @@ public final class TestPlugins {
         Decisions.transformers.add("another");
         assert Decisions.differences(Decisions.write(Map.of()), there) == null;
         Decisions.transformers.remove("another");
+    }
+
+    /** A plugin can start threads. One that loads a class holds the first lock of Mixin and waits for the second. */
+    private static void order(Processor processor) throws Exception {
+        var environment = new Environment();
+        var listener = new Thread(() -> {
+            try {
+                new Plugins().listen(environment, processor);
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        var loader = new Thread(() -> {
+            synchronized (environment.transformer) {
+                listener.start();
+                while (listener.getState() != Thread.State.BLOCKED) Thread.onSpinWait();
+                synchronized (processor) {}
+            }
+        });
+        listener.setDaemon(true);
+        loader.setDaemon(true);
+        loader.start();
+        loader.join(10_000);
+        assert !loader.isAlive() : "a class waits for the plugins, and they wait for the class";
+        listener.join();
+    }
+
+    /** ModLauncher loads the connectors of mods before the last phase, in which most configs begin. */
+    private static void phases(Processor processor, byte[] answers) throws Exception {
+        var early = new Environment();
+        early.phase = "PREINIT";
+        processor.currentEnvironment = early;
+        assert !Decisions.last(early) && !Configs.prepared(processor);
+        assert Plugins.repeat(new Environment(), processor, answers);
     }
 
     /** Archives inside an archive have its folder, and a loader can name each of them in several ways. */
@@ -176,9 +218,13 @@ public final class TestPlugins {
         sources(folder);
         spares();
         others();
+        // Nothing here has the launcher of any loader.
+        Decisions.mixins = ClassLoader.getPlatformClassLoader();
         Consumer<Plugin> same = plugin -> {};
+        order(processor(same, same));
         byte[] answers = record(processor(same, same));
         assert answers.length > 0;
+        phases(processor(same, same), answers);
         var again = processor(same, same);
         assert Plugins.repeat(new Environment(), again, answers);
         // Mixin can still prepare by itself, and nothing of it ran.
@@ -202,7 +248,7 @@ public final class TestPlugins {
         for (int i : new int[]{1, 3}) assert record(processor(changes.get(i), same)).length == 0;
         assert !Plugins.repeat(new Environment(), new Processor(new Config("first", new Plugin())), answers);
         var prepared = processor(same, same);
-        prepared.currentEnvironment = new Object();
+        prepared.currentEnvironment = new Environment();
         assert !Plugins.repeat(new Environment(), prepared, answers) && record(prepared).length == 0;
         assert Decisions.prepared();
         Decisions.waiting = again;

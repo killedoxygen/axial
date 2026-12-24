@@ -16,7 +16,13 @@ use crate::tasks::TaskOwner;
 use super::credentials::{Credentials, MAX_CREDENTIAL_BYTES};
 
 pub const KEYRING_SERVICE: &str = "com.killedoxygen.axial.credentials";
-const CHUNK_BYTES: usize = 900;
+/// What one keyring entry holds. Windows refuses larger ones.
+const CHUNK_BYTES: usize = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    MAX_CREDENTIAL_BYTES
+} else {
+    900
+};
+const MAX_CHUNKS: usize = MAX_CREDENTIAL_BYTES.div_ceil(CHUNK_BYTES);
 const MAX_HEAD_BYTES: usize = 900;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -312,20 +318,10 @@ impl CredentialStore {
         self.run(move |store| {
             let bytes = credentials.encode_for_keyring()?;
             let mut head = store.fenced_head(&fence)?;
-            let layout = match &head.state {
-                HeadState::Live { blob }
-                | HeadState::Pending {
-                    candidate: Some(blob),
-                    ..
-                } => blob.layout,
-                _ if cfg!(any(target_os = "macos", target_os = "linux")) => BlobLayout::Single,
-                _ => BlobLayout::Chunks,
-            };
             let blob = Blob {
                 id: fence.operation,
-                chunks: bytes.len().div_ceil(layout.chunk_bytes()),
+                chunks: bytes.len().div_ceil(CHUNK_BYTES),
                 digest: hex::encode(Sha256::digest(&bytes)),
-                layout,
             };
             let previous = match &head.state {
                 HeadState::Live { blob: committed } if committed == &blob => {
@@ -354,7 +350,7 @@ impl CredentialStore {
                 candidate: Some(blob.clone()),
             };
             store.write_head(fence.account, &head)?;
-            for (index, chunk) in bytes.chunks(layout.chunk_bytes()).enumerate() {
+            for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
                 store.write_entry(&store.chunk_key(fence.account, blob.id, index), chunk)?;
             }
             if store.read_blob(fence.account, &blob)? != credentials {
@@ -531,16 +527,15 @@ impl CredentialStore {
 
     fn read_blob(&self, account: Uuid, blob: &Blob) -> Result<Credentials, CredentialError> {
         blob.validate()?;
-        let chunk_bytes = blob.layout.chunk_bytes();
-        let mut bytes = Vec::with_capacity(blob.chunks * chunk_bytes);
+        let mut bytes = Vec::with_capacity(blob.chunks * CHUNK_BYTES);
         for index in 0..blob.chunks {
             let chunk = self
                 .keyring
                 .get(&self.chunk_key(account, blob.id, index))?
                 .ok_or(CredentialError::Malformed)?;
             if chunk.is_empty()
-                || chunk.len() > chunk_bytes
-                || (index + 1 < blob.chunks && chunk.len() != chunk_bytes)
+                || chunk.len() > CHUNK_BYTES
+                || (index + 1 < blob.chunks && chunk.len() != CHUNK_BYTES)
             {
                 return Err(CredentialError::Malformed);
             }
@@ -603,25 +598,6 @@ struct Blob {
     id: Uuid,
     chunks: usize,
     digest: String,
-    #[serde(default)]
-    layout: BlobLayout,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BlobLayout {
-    #[default]
-    Chunks,
-    Single,
-}
-
-impl BlobLayout {
-    fn chunk_bytes(self) -> usize {
-        match self {
-            Self::Chunks => CHUNK_BYTES,
-            Self::Single => MAX_CREDENTIAL_BYTES,
-        }
-    }
 }
 
 impl Head {
@@ -681,7 +657,7 @@ impl Blob {
     fn validate(&self) -> Result<(), CredentialError> {
         if self.id.is_nil()
             || self.chunks == 0
-            || self.chunks > MAX_CREDENTIAL_BYTES.div_ceil(self.layout.chunk_bytes())
+            || self.chunks > MAX_CHUNKS
             || self.digest.len() != 64
             || !self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -1479,18 +1455,13 @@ mod tests {
         .unwrap();
         let fence = store.begin_change(ACCOUNT, 0).await.unwrap();
         store.save(&fence, secrets.clone()).await.unwrap();
-        let item_limit = if cfg!(any(target_os = "macos", target_os = "linux")) {
-            65_536
-        } else {
-            900
-        };
         assert!(
             keyring
                 .values
                 .lock()
                 .unwrap()
                 .values()
-                .all(|value| value.len() <= item_limit)
+                .all(|value| value.len() <= CHUNK_BYTES)
         );
         assert_eq!(
             store.load(ACCOUNT).await.unwrap().unwrap().credentials(),
@@ -1515,90 +1486,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_chunked_records_reopen_retry_and_retire_their_exact_items() {
-        for pending in [false, true] {
-            let (store, keyring) = fixture();
-            let account = parse_account(ACCOUNT).unwrap();
-            let operation = Uuid::new_v4();
-            let secrets = credentials(&"a".repeat(1_000));
-            let bytes = secrets.encode_for_keyring().unwrap();
-            let chunks = bytes.chunks(900).collect::<Vec<_>>();
-            let blob = serde_json::json!({
-                "id": operation,
-                "chunks": chunks.len(),
-                "digest": hex::encode(Sha256::digest(&bytes)),
-            });
-            let state = if pending {
-                serde_json::json!({ "kind": "pending", "previous": null, "candidate": blob })
-            } else {
-                serde_json::json!({ "kind": "live", "blob": blob })
-            };
-            let head = serde_json::to_vec(&serde_json::json!({
-                "schema": 1, "revision": 1, "operation": operation,
-                "state": state, "retired": [],
-            }))
-            .unwrap();
-            {
-                let mut entries = keyring.values.lock().unwrap();
-                entries.insert(store.head_key(account), head);
-                for (index, chunk) in chunks.iter().enumerate() {
-                    entries.insert(store.chunk_key(account, operation, index), chunk.to_vec());
-                }
-            }
-            let reopened = restart(&store);
-            if pending {
-                assert_eq!(
-                    reopened.load(ACCOUNT).await.unwrap_err(),
-                    CredentialError::Unresolved
-                );
-            } else {
-                assert_eq!(
-                    reopened.load(ACCOUNT).await.unwrap().unwrap().credentials(),
-                    &secrets
-                );
-            }
-            let fence = CredentialFence {
-                profile: store.profile,
-                account,
-                revision: 1,
-                operation,
-            };
-            assert_eq!(
-                reopened
-                    .save(&fence, secrets.clone())
-                    .await
-                    .unwrap()
-                    .revision(),
-                1
-            );
-            assert_eq!(keyring.values.lock().unwrap().len(), chunks.len() + 1);
-            let next = reopened.begin_change(ACCOUNT, 1).await.unwrap();
-            reopened.save(&next, credentials("next")).await.unwrap();
-            assert_eq!(keyring.values.lock().unwrap().len(), 2);
-            assert_eq!(
-                restart(&store)
-                    .load(ACCOUNT)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .credentials(),
-                &credentials("next")
-            );
-            reopened.delete(ACCOUNT, Some(2)).await.unwrap();
-            assert_eq!(keyring.values.lock().unwrap().len(), 1);
-        }
-    }
-
-    #[tokio::test]
-    async fn invalid_payload_layouts_refuse_before_reading_any_payload() {
+    async fn invalid_chunk_counts_refuse_before_reading_any_payload() {
         let (store, keyring) = fixture();
         save_first(&store, "first").await;
         let key = store.head_key(parse_account(ACCOUNT).unwrap());
         let original: serde_json::Value =
             serde_json::from_slice(keyring.values.lock().unwrap().get(&key).unwrap()).unwrap();
-        for (layout, chunks) in [("single", 2), ("future", 1)] {
+        for chunks in [0, MAX_CHUNKS + 1] {
             let mut value = original.clone();
-            value["state"]["blob"]["layout"] = layout.into();
             value["state"]["blob"]["chunks"] = chunks.into();
             let bytes = serde_json::to_vec(&value).unwrap();
             keyring

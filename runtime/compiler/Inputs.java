@@ -147,7 +147,7 @@ final class Inputs {
         byte[] source = read(root, item, 192 * MIB);
         int count = entryCount(source);
         if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
-        Set<String> entriesSeen = new HashSet<>();
+        Map<String, byte[]> seen = new HashMap<>();
         Map<String, Integer> releases = new HashMap<>();
         Map<String, Definition> versions = new HashMap<>();
         boolean multi = false;
@@ -168,7 +168,12 @@ final class Inputs {
                     multi = Boolean.parseBoolean(manifest.getMainAttributes().getValue("Multi-Release"));
                 }
                 if (!isClass || name.endsWith("module-info.class")) continue;
-                if (!entriesSeen.add(name)) throw new IOException("DUPLICATE_DEFINITION");
+                byte[] prior = seen.putIfAbsent(name, data);
+                if (prior != null) {
+                    // Some builds of Forge pack the same file twice.
+                    if (Arrays.equals(prior, data)) continue;
+                    throw new IOException("DUPLICATE_DEFINITION");
+                }
                 int release = 0;
                 if (name.startsWith("META-INF/versions/")) {
                     String[] parts = name.split("/", 4);

@@ -684,6 +684,8 @@ impl ArgumentTemplates {
             let argument = resolve_logging_arg(logging, &vars.assets_root);
             if !argument.is_empty() {
                 jvm.push(argument);
+                // Lets Java's monitoring tools change the log. Setting that up delays every start.
+                jvm.push("-Dlog4j2.disable.jmx=true".into());
             }
         }
         game.retain(|arg| arg != "--demo");

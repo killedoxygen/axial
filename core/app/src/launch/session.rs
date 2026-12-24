@@ -1374,7 +1374,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn metadata_loan_requires_current_live_running_preparation_and_open_owners() {
-        let (_root, prepared, _application) = super::super::prepare::tests::fixture().await;
+        let (_root, prepared) = super::super::prepare::tests::fixture().await;
         let prepared = Arc::new(prepared);
         let id = prepared.instance_id().clone();
         let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
@@ -1433,7 +1433,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn metadata_loan_survives_stop_without_terminal_history_retaining_preparation() {
-        let (_root, prepared, _application) = super::super::prepare::tests::fixture().await;
+        let (_root, prepared) = super::super::prepare::tests::fixture().await;
         let prepared = Arc::new(prepared);
         let id = prepared.instance_id().clone();
         let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());

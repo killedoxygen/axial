@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::{
-    composition::CompositionSettled,
     install::{
         artifacts::InstalledVersionReceipt,
         vanilla::{NativeUse, PreparedNatives},
@@ -30,7 +29,6 @@ pub(super) struct Preparing<'a> {
 }
 
 pub(super) struct Installation {
-    pub(super) composition: CompositionSettled,
     pub(super) installed: InstalledVersionReceipt,
     pub(super) installed_versions: crate::catalog::InstalledSnapshot,
     pub(super) java: Java,
@@ -110,13 +108,7 @@ impl LaunchCoordinator {
         // The search for Java only runs while every worker is free, so it goes first.
         let (early, installed) = tokio::join!(early, installed);
         let (installed, installed_versions, game_libraries) = installed?;
-        let (composition, files, java) = tokio::join!(
-            stages.time("composition", "Managed files", async {
-                self.compositions
-                    .settled_for_launch(admitted)
-                    .await
-                    .map_err(composition_error)
-            }),
+        let (files, java) = tokio::join!(
             stages.time("game_files", "Game libraries and assets", async {
                 let game_libraries = match game_libraries {
                     Some(inputs) => Some(
@@ -143,11 +135,9 @@ impl LaunchCoordinator {
             }),
             self.java(&launch, &installed, early),
         );
-        let composition = composition?;
         let java = java?;
         let (game_libraries, game_assets) = files?;
         Ok(Installation {
-            composition,
             installed,
             installed_versions,
             java,

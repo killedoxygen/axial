@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import os
 import subprocess
 import tempfile
@@ -117,18 +118,28 @@ def build(test):
         compile_sources("load", 16, classes, api, [layers])
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
         adapters = classes / "adapters"
-        plugin, processor = ROOT / "link/LaunchPlugin.java", ROOT / "link/Processor.java"
-        shared = [p for p in plugin.parent.glob("*.java") if p not in (plugin, processor)]
-        compile_sources("link", 8, adapters, api, shared)
-        compile_sources("link", 16, adapters, [*api, str(adapters)], [plugin])
+        modules, processor = ROOT / "link/Modules.java", ROOT / "link/Processor.java"
+        shared = [p for p in modules.parent.glob("*.java") if p not in (modules, processor)]
+        compile_sources("link", 16, adapters, api, [modules])
+        compile_sources("link", 8, adapters, [*api, str(adapters)], shared)
         compile_sources("link", 21, adapters, [*api, str(adapters)], [processor])
         compile_sources("template", 17, classes / "templates", [str(classes)])
+        first = Path(tmp) / "start"
+        compile_sources("start", 8, first, [], (ROOT / "start").rglob("*.java"))
+        # The launcher puts this one on the class path of the game.
+        start = io.BytesIO()
+        with ZipFile(start, "w") as archive:
+            for file in sorted(first.rglob("*.class"), key=lambda p: p.parts):
+                archive.writestr(
+                    entry(file.relative_to(first).as_posix()), file.read_bytes()
+                )
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
             archive.writestr(
                 entry("META-INF/MANIFEST.MF"),
                 b"Manifest-Version: 1.0\r\nMain-Class: axial.Compiler\r\n\r\n",
             )
+            archive.writestr(entry("start.jar"), start.getvalue())
             for lib in libs:
                 with ZipFile(lib) as source:
                     for name in sorted(source.namelist()):

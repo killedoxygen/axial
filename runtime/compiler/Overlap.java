@@ -8,8 +8,7 @@ import org.objectweb.asm.tree.*;
 import static org.objectweb.asm.Opcodes.*;
 
 /**
- * Whether two startup regions can run at once. Two threads deadlock only when each can start an
- * initializer that leads to one the other already runs. Reflection and native code are outside this model.
+ * Whether an initializer can run beside other startup work. Reflection and native code are outside this model.
  */
 final class Overlap {
     record Method(String owner, String key) {
@@ -45,12 +44,6 @@ final class Overlap {
     private final Map<String, Set<String>> supertypes = new HashMap<>();
 
     Overlap(Program program) { this.program = program; }
-
-    /** Mark every class that this method certainly initializes before it reaches an instruction. */
-    void after(String owner, MethodNode method, AbstractInsnNode end) {
-        start(owner);
-        run(owner, method, end);
-    }
 
     private void start(String type) {
         if (external(type) || !ready.add(type)) return;
@@ -105,15 +98,6 @@ final class Overlap {
         var found = candidates.stream().filter(type -> certain.ready.contains(type)).findFirst();
         found.ifPresent(this::start);
         return found;
-    }
-
-    /**
-     * What the two regions can meet in: the initializers of one cycle, or a field. Each side also has
-     * to stay clear of the other when it fails.
-     */
-    Optional<List<String>> conflict(Method first, Method... second) {
-        var found = region(Failures.GAME, first).conflict(region(Failures.NONE, second));
-        return found.isPresent() ? found : region(Failures.GAME, second).conflict(region(Failures.NONE, first));
     }
 
     /**
@@ -292,29 +276,6 @@ final class Overlap {
             return found;
         }
 
-        private Set<Object> from(Object node) {
-            var found = new HashSet<Object>();
-            var next = new ArrayDeque<Object>(List.of(node));
-            while (!next.isEmpty()) for (var target : edges.get(next.remove())) if (found.add(target)) next.add(target);
-            return found;
-        }
-
-        Optional<List<String>> conflict(Region other) {
-            for (var field : writes)
-                if (other.reads.contains(field) || other.writes.contains(field)) return Optional.of(List.of(field.toString()));
-            for (var field : other.writes) if (reads.contains(field)) return Optional.of(List.of(field.toString()));
-            var shared = initializers();
-            shared.retainAll(other.initializers());
-            var later = new HashMap<String, Set<Object>>();
-            for (String type : shared) {
-                later.put(type, other.from(type));
-                later.get(type).retainAll(shared);
-            }
-            for (String type : shared) for (var next : from(type))
-                if (!next.equals(type) && later.containsKey(next) && later.get(next).contains(type))
-                    return Optional.of(List.of(type, (String) next));
-            return Optional.empty();
-        }
     }
 
     // Logging starts through reflection and serves every thread from the first message on.

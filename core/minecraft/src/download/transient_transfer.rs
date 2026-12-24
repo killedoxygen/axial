@@ -307,13 +307,8 @@ impl RetryPolicy {
     }
 }
 
-pub trait ManagedTransferEffectAuthority: Send + Sync {
-    fn require_transfer_effects_settled(&self) -> io::Result<()>;
-}
-
 struct ManagedTransferAuthorityInner {
     _retained: Arc<dyn Send + Sync>,
-    settlement: Option<Arc<dyn ManagedTransferEffectAuthority>>,
 }
 
 pub struct ManagedTransferAuthority {
@@ -336,21 +331,6 @@ impl ManagedTransferAuthority {
         Self {
             inner: Arc::new(ManagedTransferAuthorityInner {
                 _retained: authority,
-                settlement: None,
-            }),
-        }
-    }
-
-    pub fn retain_with_effect_settlement<T>(authority: Arc<T>) -> Self
-    where
-        T: ManagedTransferEffectAuthority + 'static,
-    {
-        let retained: Arc<dyn Send + Sync> = authority.clone();
-        let settlement: Arc<dyn ManagedTransferEffectAuthority> = authority;
-        Self {
-            inner: Arc::new(ManagedTransferAuthorityInner {
-                _retained: retained,
-                settlement: Some(settlement),
             }),
         }
     }
@@ -1289,21 +1269,6 @@ impl TransferUnsettledObligation {
 
     pub fn report(&self) -> &TransferFailureReport {
         &self.report
-    }
-
-    pub fn reconcile_retained_effects(
-        self,
-    ) -> Result<(TransferFailureReport, ManagedTransferTerminalAuthority), Self> {
-        let Some(settlement) = self.authority.inner.settlement.as_ref() else {
-            return Err(self);
-        };
-        if settlement.require_transfer_effects_settled().is_err() {
-            return Err(self);
-        }
-        Ok((
-            self.report,
-            ManagedTransferTerminalAuthority::new(self.authority),
-        ))
     }
 
     pub(crate) fn shares_retained_authority(&self, authority: &ManagedTransferAuthority) -> bool {
@@ -3046,7 +3011,7 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use axial_fs::{LeafName, RootRevokeOutcome, RootSession, RootSessionAcquireOutcome};
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
 
     struct AuthorityDropProbe {
         drops: Arc<AtomicUsize>,
@@ -3073,46 +3038,6 @@ mod tests {
 
     fn test_authority() -> ManagedTransferAuthority {
         ManagedTransferAuthority::retain(Arc::new(()))
-    }
-
-    struct RetainedEffectSettlementProbe {
-        settled: AtomicBool,
-    }
-
-    impl ManagedTransferEffectAuthority for RetainedEffectSettlementProbe {
-        fn require_transfer_effects_settled(&self) -> io::Result<()> {
-            if self.settled.load(Ordering::Acquire) {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "retained test effect is not settled",
-                ))
-            }
-        }
-    }
-
-    #[test]
-    fn unsettled_transfer_reuses_its_retained_effect_authority_for_reconciliation() {
-        let owner = Arc::new(RetainedEffectSettlementProbe {
-            settled: AtomicBool::new(false),
-        });
-        let authority = ManagedTransferAuthority::retain_with_effect_settlement(Arc::clone(&owner));
-        let obligation = TransferUnsettledObligation::for_test(
-            TransferFailureReport::single(TransferFailureKind::WorkerStopped),
-            authority,
-        );
-
-        let obligation = obligation
-            .reconcile_retained_effects()
-            .expect_err("unsettled retained effect keeps exact authority");
-        owner.settled.store(true, Ordering::Release);
-        let (report, terminal) = obligation
-            .reconcile_retained_effects()
-            .expect("settled retained effect releases terminal authority");
-
-        assert_eq!(report.last(), TransferFailureKind::WorkerStopped);
-        drop(terminal);
     }
 
     #[test]

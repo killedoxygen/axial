@@ -913,7 +913,6 @@ impl Drop for RootSession {
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
             || !state.transients.is_empty()
-            || state.recovery.is_checked_out()
             || !state.active_effect_owners.is_empty()
             || matches!(state.phase, AUTHORITY_LIVE | AUTHORITY_QUIESCING)
         {

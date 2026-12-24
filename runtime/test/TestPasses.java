@@ -69,18 +69,28 @@ final class TestPasses {
         public boolean tick() { return narrates(); }
     }
 
-    public static class Fixer {}
-
-    public static class Rules {
-        public static int compiled;
-        public Fixer build(Executor executor) {
-            executor.execute(() -> compiled++);
-            return new Fixer();
-        }
+    public interface Fixer {
+        Object update(String type, Object data, int version, int newer);
+        Schema getSchema(int version);
     }
 
-    public static class Data {
-        public static Fixer create(Executor executor) { return new Rules().build(executor); }
+    public static class Schema {
+        public static int asked;
+        public Object getChoiceType(String type, String name) { return asked++; }
+    }
+
+    public static class Updater implements Fixer {
+        public Object update(String type, Object data, int version, int newer) { return version < newer ? "updated" : data; }
+        public Schema getSchema(int version) { return new Schema(); }
+    }
+
+    public static class Rules {
+        public static int started, compiled;
+        public Rules() { started++; }
+        public Fixer build(Executor executor) {
+            executor.execute(() -> compiled++);
+            return new Updater();
+        }
     }
 
     public static class Device {
@@ -156,9 +166,14 @@ final class TestPasses {
     }
 
     public static class Schemas {
-        public static final Thread started = Thread.currentThread();
-        private static final Rules rules = new Rules();
-        public static Object optimize(Set<String> kinds) { return kinds; }
+        public static Thread optimized;
+        private static final Fixer rules = create(Runnable::run);
+        public static Fixer create(Executor executor) { return new Rules().build(executor); }
+        public static Fixer get() { return rules; }
+        public static CompletableFuture<?> optimize(Set<String> kinds) {
+            optimized = Thread.currentThread();
+            return CompletableFuture.completedFuture(kinds);
+        }
     }
 
     public static class Reports {
@@ -167,7 +182,16 @@ final class TestPasses {
     }
 
     public static class Registries {
-        public static void start() { if ("Unable to load registries".isEmpty()) throw new IllegalStateException(); }
+        public static Object type;
+        public static void start() {
+            if ("Unable to load registries".isEmpty()) throw new IllegalStateException();
+            type = Schemas.get().getSchema(1).getChoiceType("entity", "pig");
+        }
+    }
+
+    public static class Game {
+        public static Fixer fixers;
+        public Game() { if (!"Stopping!".isEmpty()) fixers = Schemas.get(); }
     }
 
     public static class Messages { public static final List<Thread> INSTANCE = new ArrayList<>(); }
@@ -186,24 +210,27 @@ final class TestPasses {
     public static class Main {
         public static void main(String[] args) {
             Natives.load();
-            Schemas.optimize(Kinds.ALL);
+            var rules = Schemas.optimize(Kinds.ALL);
             Reports.preload();
             Registries.start();
+            rules.join();
+            new Game();
         }
     }
 
-    /** Older clients load no native library before the fixers. */
+    /** Older clients load no native library here. */
     public static class Early {
         public static void main(String[] args) {
-            Schemas.optimize(Kinds.ALL);
             Reports.preload();
             Registries.start();
+            new Game();
         }
     }
 
     private static final Map<Class<?>, String> LIBRARY = Map.ofEntries(Map.entry(Voice.class, "com/mojang/text2speech/Narrator"),
         Map.entry(Engine.class, "com/mojang/text2speech/Engine"), Map.entry(Rules.class, "com/mojang/datafixers/DataFixerBuilder"),
-        Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
+        Map.entry(Fixer.class, "com/mojang/datafixers/DataFixer"),
+        Map.entry(Updater.class, "com/mojang/datafixers/DataFixerUpper"), Map.entry(Schema.class, "com/mojang/datafixers/schemas/Schema"), Map.entry(Device.class, "org/lwjgl/openal/ALC10"),
         Map.entry(Access.class, "com/sun/jna/Native"), Map.entry(Library.class, "org/lwjgl/system/Library"), Map.entry(Messages.class, "ca/weblite/objc/Runtime"),
         Map.entry(Bridge.class, "ca/weblite/objc/RuntimeUtils"), Map.entry(Sender.class, "ca/weblite/objc/Client"));
 
@@ -251,8 +278,8 @@ final class TestPasses {
             var game = new TreeMap<String, byte[]>();
             var library = new TreeMap<String, byte[]>();
             game.put(Startup.MAIN, type(main, Startup.MAIN));
-            for (var type : List.of(Mode.class, Screen.class, Data.class, Kinds.class, Natives.class, Schemas.class,
-                    Reports.class, Registries.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
+            for (var type : List.of(Mode.class, Screen.class, Kinds.class, Natives.class, Schemas.class,
+                    Reports.class, Registries.class, Game.class, Icon.class, Resources.class, Condition.class, Property.class, Selector.class, Reload.class))
                 game.put("game/" + type.getSimpleName(), type(type, "game/" + type.getSimpleName()));
             game.put("game/Speaker", type(speaker, "game/Speaker"));
             game.put("game/Sound", type(sound, "game/Sound"));
@@ -300,15 +327,16 @@ final class TestPasses {
 
     private static void fixers(Client client) throws Exception {
         String rules = "com.mojang.datafixers.DataFixerBuilder";
-        client.loadClass("game.Data").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
+        client.loadClass("game.Schemas").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
         assert client.count(rules, "compiled") == 0;
         var transition = client.loadClass("axial.runtime.Presentation").getMethod("complete", boolean.class);
         assert !(boolean) transition.invoke(null, true) && client.count(rules, "compiled") == 0;
         assert (boolean) transition.invoke(null, false);
-        for (int i = 0; i < 1000 && client.count(rules, "compiled") == 0; i++) Thread.sleep(5);
-        assert client.count(rules, "compiled") == 1;
-        client.loadClass("game.Data").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
+        for (int i = 0; i < 1000 && client.count(rules, "compiled") < 2; i++) Thread.sleep(5);
         assert client.count(rules, "compiled") == 2;
+        client.loadClass("game.Schemas").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
+        for (int i = 0; i < 1000 && client.count(rules, "compiled") < 3; i++) Thread.sleep(5);
+        assert client.count(rules, "compiled") == 3;
     }
 
     private static void audio(Client client) throws Exception {
@@ -352,8 +380,7 @@ final class TestPasses {
     /** A loader that serves the classes of every proof, or changed ones. */
     private static Client loader(Client client, boolean unchanged) throws Exception {
         var expect = client.loadClass("axial.runtime.Startup").getMethod("expect", String.class, Callable.class);
-        for (String proof : List.of("window_bridge", "libraries", "crash_report"))
-            expect.invoke(null, proof, (Callable<Boolean>) () -> unchanged);
+        expect.invoke(null, "window_bridge", (Callable<Boolean>) () -> unchanged);
         return client;
     }
 
@@ -364,9 +391,20 @@ final class TestPasses {
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
         assert client.loadClass("game.Natives").getField("loaded").get(null) == (later ? entry : null);
         if (later) assert client.loadClass("com.sun.jna.Native").getField("started").get(null) == entry;
-        assert (client.loadClass("game.Schemas").getField("started").get(null) == entry) == !(proven && later);
+        // Nothing builds the fixers before old data arrives or the title is up.
+        String rules = "com.mojang.datafixers.DataFixerBuilder";
+        assert client.count("com.mojang.datafixers.schemas.Schema", "asked") == 0 && client.loadClass("game.Registries").getField("type").get(null) == null;
+        var fixers = client.loadClass("game.Game").getField("fixers").get(null);
+        var update = client.loadClass("com.mojang.datafixers.DataFixer").getMethod("update", String.class, Object.class, int.class, int.class);
+        assert update.invoke(fixers, "level", entry, 2, 2) == entry && client.count(rules, "started") == 0;
+        if (proven) assert update.invoke(fixers, "level", entry, 1, 2).equals("updated") && client.count(rules, "started") == 1;
         var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
-        assert written.size() == 1 && (written.get(0) == entry) == !proven;
+        assert written.isEmpty();
+        client.loadClass("axial.runtime.Fixers").getMethod("resume").invoke(null);
+        for (int i = 0; i < 1000 && client.count(rules, "compiled") == 0; i++) Thread.sleep(5);
+        assert written.size() == 1 && written.get(0) != entry && client.count(rules, "started") == 1;
+        var optimized = client.loadClass("game.Schemas").getField("optimized").get(null);
+        assert optimized != entry && (optimized != null) == later;
         assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
         var messages = (List<?>) client.loadClass("ca.weblite.objc.Runtime").getField("INSTANCE").get(null);
         var show = client.loadClass("game.Icon").getMethod("show", boolean.class);
@@ -394,7 +432,7 @@ final class TestPasses {
             "/axial/runtime/Presentation.class").readAllBytes());
         fixers(client);
         audio(client);
-        startup(client, true, false);
+        startup(new Client(root, Speaker.class), true, false);
         for (var main : List.of(Main.class, Early.class)) for (boolean unchanged : new boolean[]{false, true})
             startup(loader(new Client(root, main, Speaker.class, Sound.class), unchanged), main == Main.class, unchanged);
         files(client);
@@ -402,7 +440,7 @@ final class TestPasses {
         devices(root, "headphones");
         assert client.refusal("archive_index") == Reason.MISSING;
         speech(new Client(root, Counting.class), false);
-        var copies = new Client(root, Speaker.class, "Speaker", "Data", "Sound");
+        var copies = new Client(root, Speaker.class, "Speaker", "Schemas", "Sound");
         for (String id : List.of("speech", "lazy_dfu", "audio_init")) assert copies.refusal(id) == Reason.AMBIGUOUS;
         assert copies.refusal("screen_narration") == Reason.MISSING_PREREQUISITE;
     }

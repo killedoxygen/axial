@@ -11,24 +11,23 @@ import org.objectweb.asm.tree.*;
 /** Each region is ordinary code. The analysis reads its bytes and never runs it. */
 final class TestStartup {
     interface Task { int run(int input); }
+    interface Job { Object run(int input); }
 
     static class Shared { static int value = 1; }
     static class First { static int value = Second.value + 1; static void touch() {} }
     static class Second { static int value = First.value + 1; static void touch() {} }
     static class Late { static final Object KEY = new Object(); static int run(int input) { return First.value; } }
 
+    /** The platform side of these tests is one library. This class starts it. */
+    static class Far { static Object value = Type.INT_TYPE; static Object run(int input) { return value; } }
+
     static class Left { static void run() { First.touch(); } }
-    static class Right { static void run() { Second.touch(); } }
     static class Apart { static int run() { return Shared.value; } }
-    static class Writer { static void run() { Shared.value = 2; } }
-    static class Streams { static void run() { System.setErr(null); } }
-    static class Printer { static void run() { System.err.println(); } }
-    static class Idle { static Object run() { Task task = Late::run; return task; } }
-    static class Busy { static int run(Task other) { Task task = Late::run; return other.run(0); } }
-    static class Handed { static Object run() { Supplier<Object> task = () -> First.value; return task; } }
-    static class Named { static Object run() { return new Object() { @Override public String toString() { return "" + First.value; } }; } }
-    static class Careful { static void run() { if (Shared.value > 9) throw new IllegalStateException("" + First.value); } }
-    static class Careless { static void run() { if (Shared.value > 9) throw new IllegalStateException("" + Second.value); } }
+    static class Idle { static Object run() { Job task = Far::run; return task; } }
+    static class Busy { static Object run(Job other) { Job task = Far::run; return other.run(0); } }
+    static class Handed { static Object run() { Supplier<Object> task = () -> Far.value; return task; } }
+    static class Named { static Object run() { return new Object() { @Override public String toString() { return "" + Far.value; } }; } }
+    static class Careful { static void run() { if (Shared.value > 9) throw new IllegalStateException("" + Far.value); } }
 
     static class Known { static final Object KEY = new Object(); }
     static class Lone { static final Object KEY = Known.KEY; static { System.getProperty("lone"); } }
@@ -43,14 +42,14 @@ final class TestStartup {
     }
     static class Leaf implements Task { public int run(int input) { return Shared.value; } }
 
-    static class Straight { static void main() { if (Shared.value > 1) Apart.run(); Left.run(); Late.run(0); } }
-    static class Maybe { static void main() { if (Shared.value > 1) Left.run(); Late.run(0); } }
-    static class Caught { static void main() { try { Left.run(); } catch (IllegalStateException next) { Apart.run(); } Late.run(0); } }
-    static class Rethrown { static void main() { try { Left.run(); } catch (IllegalStateException last) { throw new Error(last); } Late.run(0); } }
+    static class Straight { static void main() { if (Shared.value > 1) Apart.run(); Left.run(); Far.run(0); } }
+    static class Maybe { static void main() { if (Shared.value > 1) Left.run(); } }
+    static class Caught { static void main() { try { Left.run(); } catch (IllegalStateException next) { Apart.run(); } } }
+    static class Rethrown { static void main() { try { Left.run(); } catch (IllegalStateException last) { throw new Error(last); } } }
 
-    static class Later implements Task { public int run(int input) { return First.value; } }
-    static class Registry { static final Task TASK = make(); private static Task make() { return new Later(); } }
-    static class User { static int run() { return Registry.TASK.run(0); } }
+    static class Later implements Job { public Object run(int input) { return Far.value; } }
+    static class Registry { static final Job TASK = make(); private static Job make() { return new Later(); } }
+    static class User { static Object run() { return Registry.TASK.run(0); } }
 
     static class Local { static final int VALUE = Shared.value; static { Shared.value = 4; } }
     static class Abroad { static final Object VALUE = Type.INT_TYPE; }
@@ -59,19 +58,6 @@ final class TestStartup {
     private static Overlap.Method method(Class<?> type) {
         var run = Arrays.stream(type.getDeclaredMethods()).filter(m -> m.getName().equals("run")).findFirst().orElseThrow();
         return new Overlap.Method(Type.getInternalName(type), "run" + Type.getMethodDescriptor(run));
-    }
-
-    private static Set<String> conflict(Overlap overlap, Class<?> first, Class<?> second) {
-        return new HashSet<>(overlap.conflict(method(first), method(second)).orElse(List.of()));
-    }
-
-    /** The analysis of what follows the part of an entry method that ends with this call. */
-    private static Overlap after(Program program, Class<?> type, String last) {
-        var overlap = new Overlap(program);
-        String owner = Type.getInternalName(type);
-        var entry = entry(program, owner);
-        overlap.after(owner, entry, call(entry, last));
-        return overlap;
     }
 
     private static MethodNode entry(Program program, String owner) {
@@ -104,54 +90,39 @@ final class TestStartup {
         var inputs = new Inputs(root, new Inputs.Request(21, jar(root, types), List.of(), List.of(), null));
         var program = new Program(inputs);
 
-        String first = Type.getInternalName(First.class), second = Type.getInternalName(Second.class);
-        var overlap = new Overlap(program);
-        assert conflict(overlap, Left.class, Right.class).equals(Set.of(first, second));
-        assert overlap.settle(List.of(first), method(Right.class)).isEmpty() == false;
-        assert conflict(overlap, Left.class, Right.class).isEmpty();
-        assert new Overlap(program).settle(List.of(first, second), method(Apart.class)).isEmpty();
+        // Only what certainly runs counts as started.
+        String first = Type.getInternalName(First.class), far = Type.getInternalName(Type.class);
+        for (var type : List.of(Straight.class, Rethrown.class, Maybe.class, Caught.class))
+            assert new Overlap(program).settle(List.of(first), new Overlap.Method(Type.getInternalName(type), "main()V")).isPresent()
+                == (type == Straight.class || type == Rethrown.class) : type;
 
-        overlap = new Overlap(program);
-        for (var pair : List.of(List.of(Left.class, Apart.class), List.of(Apart.class, Apart.class),
-                List.of(Idle.class, Right.class), List.of(Streams.class, Apart.class), List.of(Careless.class, Careful.class)))
-            assert conflict(overlap, pair.get(0), pair.get(1)).isEmpty() : pair;
-        for (var type : List.of(Busy.class, Handed.class, Named.class, Careful.class)) {
-            assert conflict(overlap, type, Right.class).equals(Set.of(first, second)) : type;
-            assert conflict(overlap, Right.class, type).equals(Set.of(first, second)) : type;
-        }
-        assert !conflict(overlap, Writer.class, Apart.class).isEmpty() && !conflict(overlap, Apart.class, Writer.class).isEmpty();
-        assert !conflict(overlap, Streams.class, Printer.class).isEmpty() && !conflict(overlap, Printer.class, Streams.class).isEmpty();
-
-        // Only what certainly ran before an instruction is out of the way there.
-        for (var type : List.of(Straight.class, Rethrown.class)) assert conflict(after(program, type, "Late"), Left.class, Right.class).isEmpty() : type;
-        for (var type : List.of(Maybe.class, Caught.class))
-            assert conflict(after(program, type, "Late"), Left.class, Right.class).equals(Set.of(first, second)) : type;
-        for (String end : List.of("Left", "Late")) {
+        // A package of its own is out of reach for a region that never enters it.
+        for (var region : List.of(Apart.class, Left.class, Idle.class)) assert new Overlap(program).apart(far, method(region)) : region;
+        for (var region : List.of(Busy.class, Handed.class, Named.class, Careful.class, Asking.class, User.class))
+            assert !new Overlap(program).apart(far, method(region)) : region;
+        for (String end : List.of("Left", "Far")) {
             var part = new Overlap(program);
             String owner = Type.getInternalName(Straight.class);
             var entry = entry(program, owner);
             part.until(owner, entry, call(entry, end));
-            assert part.conflict(Overlap.Method.of(owner, entry), method(Right.class)).isPresent() == end.equals("Late") : end;
+            assert part.apart(far, Overlap.Method.of(owner, entry)) : end;
         }
-
-        // An object keeps its behavior when the class that holds it started long ago.
-        overlap = new Overlap(program);
-        overlap.settle(List.of(Type.getInternalName(Registry.class)), method(User.class));
-        assert conflict(overlap, User.class, Right.class).equals(Set.of(first, second));
-
-        // An answer names every class that it depends on.
-        overlap = new Overlap(program);
-        assert !conflict(overlap, Left.class, Right.class).isEmpty();
-        assert overlap.types.equals(new TreeSet<>(List.of(Type.getInternalName(Left.class), Type.getInternalName(Right.class), first, second))) : overlap.types;
-
-        // A package of its own is out of reach for a region that never enters it.
-        String other = Type.getInternalName(Type.class), known = Type.getInternalName(Known.class);
-        for (var region : List.of(Apart.class, Asking.class))
-            assert new Overlap(program).apart(other, method(region)) == (region == Apart.class) : region;
-        var foreign = new Overlap.Method(other, "getType(Ljava/lang/String;)" + Type.getDescriptor(Type.class));
+        assert !new Overlap(program).apart(far, new Overlap.Method(Type.getInternalName(Straight.class), "main()V"));
+        var foreign = new Overlap.Method(far, "getType(Ljava/lang/String;)" + Type.getDescriptor(Type.class));
+        String known = Type.getInternalName(Known.class);
         assert new Overlap(program).apart(known, foreign) && !new Overlap(program).apart(known, method(Apart.class));
         assert new Overlap(program).apart(Type.getInternalName(Local.class), foreign);
         assert !new Overlap(program).apart(Type.getInternalName(Abroad.class), foreign);
+
+        // An object keeps its behavior when the class that holds it started long ago.
+        var overlap = new Overlap(program);
+        overlap.settle(List.of(Type.getInternalName(Registry.class)), method(User.class));
+        assert !overlap.apart(far, method(User.class));
+
+        // An answer names every class that it depends on.
+        overlap = new Overlap(program);
+        overlap.settle(List.of(first), method(Left.class));
+        assert overlap.types.equals(new TreeSet<>(List.of(Type.getInternalName(Left.class), Type.getInternalName(Second.class), first))) : overlap.types;
 
         // Nothing outside its own class may matter to an initializer that runs beside everything.
         var isolated = new Overlap(new Program(new Inputs(root, new Inputs.Request(21, jar(root, List.of(Entry.class)),

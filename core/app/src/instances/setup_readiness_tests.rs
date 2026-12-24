@@ -3,7 +3,6 @@ use crate::{
     accounts::{
         credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
     },
-    composition::CompositionService,
     launch::{
         coordinator::{LaunchCoordinator, LaunchError},
         session::SessionManager,
@@ -86,8 +85,6 @@ fn compose_fixture(
         Arc::new(CredentialStore::isolated_for_tests()),
         tasks.clone(),
     ));
-    let compositions =
-        CompositionService::new(storage.clone(), directories.clone(), tasks.clone()).unwrap();
     let root_pin = library.admit_application_root().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
@@ -107,7 +104,6 @@ fn compose_fixture(
         queue.as_ref().clone(),
         RuntimeDiscovery::new(runtime, tasks.clone())
             .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
-        compositions,
         auth,
         skins,
         SessionManager::new(tasks.clone()),
@@ -586,7 +582,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             let StoredSetupIntent::Content(stored) = &queued_work.stored else { unreachable!() };
             let mut manifest = crate::content::provenance::ContentManifest::default();
             let mut paths = Vec::new();
-            for artifact in stored.artifacts.as_ref().unwrap() {
+            for artifact in &stored.artifacts {
                 manifest.try_upsert(crate::content::provenance::ManifestEntry::managed(
                     artifact.canonical_id.clone(), artifact.provider, artifact.project_id.clone(),
                     artifact.version_id.clone(), artifact.kind, &artifact.file,
@@ -1242,8 +1238,6 @@ async fn instance_enrichment_leaves_resource_counts_to_detailed_reads_even_durin
     let (_root, service, _) = fixture();
     let instance = super::super::create::tests::create(&service.instances, "Resource counts").await;
     let game = super::super::create::tests::payload_path(&service.instances, &instance.id);
-    std::fs::write(game.join("mods/.axial-lock.json"), b"internal metadata").unwrap();
-    std::fs::create_dir(game.join("mods/.axial-performance")).unwrap();
     std::fs::write(game.join("mods/active.jar"), b"mod").unwrap();
     std::fs::write(game.join("mods/inactive.jar.disabled"), b"disabled mod").unwrap();
     std::fs::create_dir(game.join("saves/World")).unwrap();
@@ -4169,7 +4163,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
         unreachable!()
     };
     let mut manifest = ContentManifest::default();
-    for file in stored.artifacts.as_ref().unwrap() {
+    for file in &stored.artifacts {
         manifest
             .try_upsert(
                 ManifestEntry::managed(
@@ -5546,7 +5540,9 @@ printf 'java.version = %s.0.3\nos.arch = {}\njava.vendor = Eclipse Adoptium\n' "
                 let serialized = serde_json::to_value(row).unwrap();
                 assert_eq!(serialized["launchable"], false);
                 assert_eq!(serialized["launch_action"]["launchable"], false);
-                assert_eq!(serialized["launch_action"]["state_id"], "blocked");
+                let busy = row.status_detail == LaunchError::InstanceBusy.to_string();
+                let state = if busy { "busy" } else { "blocked" };
+                assert_eq!(serialized["launch_action"]["state_id"], state);
                 assert_eq!(serialized["launch_action"]["primary_action"], "blocked");
                 if later_refusal {
                     let expected = if bad_id.as_ref() == Some(&instance.id) {
@@ -5621,18 +5617,11 @@ fn grouped_readiness_final_target_refuses_an_active_writer() {
     check_grouped_target_change(TargetChange::Writer);
 }
 
-#[test]
-#[cfg(unix)]
-fn grouped_readiness_final_target_refuses_same_bytes_directory_replacement() {
-    check_grouped_target_change(TargetChange::Directory);
-}
-
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 enum TargetChange {
     Settings,
     Writer,
-    Directory,
 }
 
 #[cfg(unix)]
@@ -5729,7 +5718,6 @@ fn check_grouped_target_change(change: TargetChange) {
         let record = service.instances.registry().get_live(&first.id).unwrap();
         let original = root.path().join("instances").join(&record.directory_name);
         let displaced = root.path().join("displaced-target");
-        let replacement = root.path().join("replacement-target");
         std::fs::write(original.join("canary"), b"preserved instance bytes").unwrap();
         let contents = instance_contents(&original).unwrap();
         let identity = |path: &std::path::Path| {
@@ -5761,7 +5749,6 @@ fn check_grouped_target_change(change: TargetChange) {
         let pending = !waiter.as_ref().unwrap().is_finished();
         let mut updated = None;
         let mut rename_error = None;
-        let mut replacement_identity = None;
         if matches!(change, TargetChange::Settings) {
             updated = Some(
                 service
@@ -5776,42 +5763,22 @@ fn check_grouped_target_change(change: TargetChange) {
                     .unwrap(),
             );
         } else {
-            if matches!(change, TargetChange::Writer) {
-                writer = Some(
-                    service
-                        .instances
-                        .directories()
-                        .exclusions()
-                        .try_acquire([first.id.as_str()], [])
-                        .unwrap(),
-                );
-            }
-            match std::fs::rename(&original, &displaced) {
-                Ok(()) if matches!(change, TargetChange::Directory) => {
-                    std::fs::create_dir(&original).unwrap();
-                    for (relative, bytes) in &contents {
-                        match bytes {
-                            Some(bytes) => std::fs::write(original.join(relative), bytes).unwrap(),
-                            None => std::fs::create_dir(original.join(relative)).unwrap(),
-                        }
-                    }
-                    replacement_identity = Some(identity(&original));
-                }
-                Ok(()) => {}
-                Err(error) => rename_error = Some(error),
-            }
+            writer = Some(
+                service
+                    .instances
+                    .directories()
+                    .exclusions()
+                    .try_acquire([first.id.as_str()], [])
+                    .unwrap(),
+            );
+            rename_error = std::fs::rename(&original, &displaced).err();
         }
         std::fs::write(root.path().join("probe-release"), b"release").unwrap();
         let rows = serde_json::to_value(waiter.take().unwrap().await.unwrap()).unwrap();
         let moved = !matches!(change, TargetChange::Settings) && rename_error.is_none();
         let observed = instance_contents(if moved { &displaced } else { &original }).unwrap();
-        let replacement_contents =
-            replacement_identity.map(|_| instance_contents(&original).unwrap());
         let mut released_control = None;
         if moved {
-            if replacement_identity.is_some() {
-                std::fs::rename(&original, &replacement).unwrap();
-            }
             std::fs::rename(&displaced, &original).unwrap();
         }
         drop(writer.take());
@@ -5868,28 +5835,20 @@ fn check_grouped_target_change(change: TargetChange) {
             assert_eq!(restored_identity, original_identity);
             assert_eq!(rows[1], healthy[1]);
             let expected_error = match change {
-                TargetChange::Settings => Some(LaunchError::InstanceChanged),
-                TargetChange::Writer => Some(LaunchError::InstanceBusy),
-                TargetChange::Directory if moved => Some(LaunchError::InstanceChanged),
-                TargetChange::Directory => None,
+                TargetChange::Settings => LaunchError::InstanceChanged,
+                TargetChange::Writer => LaunchError::InstanceBusy,
             };
-            if let Some(error) = expected_error {
-                assert_eq!(
-                    rows[0]["launchable"], false,
-                    "earlier target retained stale Launch: {}",
-                    rows[0]
-                );
-                assert_eq!(rows[0]["launch_action"]["launchable"], false);
-                assert_eq!(rows[0]["launch_action"]["state_id"], "blocked");
-                assert_eq!(rows[0]["launch_action"]["primary_action"], "blocked");
-                assert_eq!(rows[0]["status_detail"], error.to_string());
-            } else {
-                assert_eq!(rows, healthy);
-            }
-            if let Some(replaced) = replacement_identity {
-                assert_ne!(replaced, original_identity);
-                assert_eq!(replacement_contents.unwrap(), contents);
-            }
+            assert_eq!(
+                rows[0]["launchable"], false,
+                "earlier target retained stale Launch: {}",
+                rows[0]
+            );
+            assert_eq!(rows[0]["launch_action"]["launchable"], false);
+            let busy = expected_error == LaunchError::InstanceBusy;
+            let state = if busy { "busy" } else { "blocked" };
+            assert_eq!(rows[0]["launch_action"]["state_id"], state);
+            assert_eq!(rows[0]["launch_action"]["primary_action"], "blocked");
+            assert_eq!(rows[0]["status_detail"], expected_error.to_string());
             if let Some(error) = rename_error {
                 eprintln!(
                     "Target fixture rename blocked: {error}; released control only, not post-mutation coverage"

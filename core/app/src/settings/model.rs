@@ -50,7 +50,6 @@ setting_enum!(ConfigJvmPreset {
 pub struct ConfigView {
     pub revision: u64,
     /// Projected by the account owner. Never used as persisted selection authority.
-    #[serde(default)]
     pub account_selection_revision: u64,
     pub username: String,
     pub launch_auth_mode: ConfigLaunchAuthMode,

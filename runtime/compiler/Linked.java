@@ -20,7 +20,8 @@ import static org.objectweb.asm.Opcodes.ASM9;
 final class Linked {
     private final TreeMap<String, byte[]> classes = new TreeMap<>();
     private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
-    private byte[] decisions, proofs, answers;
+    private final Map<String, Integer> origins = new HashMap<>();
+    private byte[] decisions, proofs, answers, facts;
 
     private Linked(Path record) throws IOException {
         var generated = new HashMap<String, String>();
@@ -31,6 +32,7 @@ final class Linked {
                 if ((kind & 1) != 0) plain.add(name);
                 if ((kind & 2) != 0) signed.add(name);
                 if ((kind & 4) != 0) generated.put(name, name + "$axial$linked");
+                origins.put(name, in.readUnsignedShort());
                 byte[] bytes = in.readNBytes(in.readInt());
                 // Some archives keep a class under another name. No loader can define it.
                 if (new ClassReader(bytes).getClassName().equals(name) && classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
@@ -39,6 +41,7 @@ final class Linked {
             decisions = in.readNBytes(in.readInt());
             proofs = in.readUTF().getBytes(StandardCharsets.US_ASCII);
             answers = in.readNBytes(in.readInt());
+            facts = in.readNBytes(in.readInt());
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
         if (!generated.isEmpty()) separate(generated);
@@ -60,6 +63,7 @@ final class Linked {
     static void table(Path record, Path output) throws IOException {
         var linked = new Linked(record);
         linked.classes.computeIfPresent(Sound.LIBRARY, (name, bytes) -> Sound.share(bytes));
+        linked.scanner();
         int java = Integer.getInteger("axial.java");
         if (java > 8) {
             var open = new TreeMap<>(linked.classes);
@@ -77,6 +81,24 @@ final class Linked {
         System.out.println(linked.classes.size());
     }
 
+    /** The scanner of mods gets its helpers in its own package. No other one is open to it. */
+    private void scanner() throws IOException {
+        for (String folder : List.of("net/neoforged/fml/loading/modscan/", "net/neoforged/fml/loading/moddiscovery/", "net/minecraftforge/fml/loading/moddiscovery/")) {
+            byte[] scanner = classes.get(folder + "Scanner"), edited = scanner == null ? null : Scan.edit(scanner, folder + Scan.HELPER);
+            if (edited == null) continue;
+            classes.put(folder + "Scanner", edited);
+            var names = new Remapper(ASM9) {
+                @Override public String map(String name) { return name.startsWith("axial/load/") ? folder + "Axial" + name.substring(11) : name; }
+            };
+            for (String helper : List.of("Scans", "Found")) try (var source = Linked.class.getResourceAsStream("/axial/load/" + helper + ".class")) {
+                var writer = new ClassWriter(0);
+                new ClassReader(source).accept(new ClassRemapper(writer, names), 0);
+                classes.put(folder + "Axial" + helper, writer.toByteArray());
+                plain.add(folder + "Axial" + helper);
+            }
+        }
+    }
+
     private void write(Path output) throws IOException {
         int capacity = Integer.highestOneBit(classes.size() * 2) * 2;
         var slots = ByteBuffer.allocate(capacity * 8);
@@ -86,22 +108,25 @@ final class Linked {
             int hash = name.hashCode(), slot = (hash ^ hash >>> 16) & capacity - 1;
             while (slots.getInt(slot * 8) != 0) slot = slot + 1 & capacity - 1;
             slots.putInt(slot * 8, (int) offset).putInt(slot * 8 + 4, hash);
-            offset += 7 + name.length() + entry.getValue().length;
+            offset += 9 + name.length() + entry.getValue().length;
             if (offset > Integer.MAX_VALUE - (1 << 20)) throw new IOException("TABLE_LIMIT");
         }
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(output, CREATE_NEW), 1 << 20))) {
-            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length}) out.writeInt(value);
+            int most = origins.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length, facts.length, most}) out.writeInt(value);
             out.write(slots.array());
             for (var entry : classes.entrySet()) {
                 out.writeShort(entry.getKey().length());
                 out.write(entry.getKey().replace('/', '.').getBytes(StandardCharsets.ISO_8859_1));
                 out.writeByte(plain.contains(entry.getKey()) ? 1 : 0);
+                out.writeShort(origins.getOrDefault(source(entry.getKey()), 0));
                 out.writeInt(entry.getValue().length);
                 out.write(entry.getValue());
             }
             out.write(decisions);
             out.write(proofs);
             out.write(answers);
+            out.write(facts);
         }
     }
 
@@ -114,7 +139,7 @@ final class Linked {
             data.position(HEADER + data.getInt(4) * 8);
             while (data.position() < data.getInt(8)) {
                 byte[] name = new byte[data.getChar()];
-                data.get(name).get();
+                data.get(name).position(data.position() + 3);
                 byte[] bytes = new byte[data.getInt()];
                 data.get(bytes);
                 found.put(new String(name, StandardCharsets.ISO_8859_1).replace('.', '/'), bytes);
@@ -127,7 +152,7 @@ final class Linked {
      * What the platform needs to parse these classes ahead of time: their archive and their names, supertypes first.
      * Names come from class files alone, so nothing has to run.
      */
-    static void image(Path table, Path folder, String[] path, boolean sources) throws IOException {
+    static void image(Path table, Path folder, List<String> archives, List<String> libraries, boolean sources) throws IOException {
         var classes = Files.isRegularFile(table) ? read(table) : Map.<String, byte[]>of();
         Path archive = folder.resolve(ARCHIVE), list = folder.resolve("classes.lst");
         try (var zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(archive, CREATE_NEW), 1 << 20))) {
@@ -137,7 +162,7 @@ final class Linked {
              var platform = FileSystems.newFileSystem(URI.create("jrt:/"), Map.of("java.home", System.getProperty("axial.home")))) {
             var names = new Names(classes, platform, out);
             var directives = names.defaults(Path.of(System.getProperty("axial.home"), "lib", "classlist"));
-            names.path.addAll(used(path));
+            names.used.addAll(used(archives, libraries, classes));
             names.all(sources);
             directives.forEach(out::println);
         }
@@ -154,23 +179,36 @@ final class Linked {
     private static final Set<String> WINDOWS = Set.of("org/lwjgl/glfw/GLFW", "org/lwjgl/sdl/SDLVideo");
 
     /**
-     * The classes of a class path. A game uses few of the thousands in its largest library, and Java 17 writes no
-     * image at all for a list that gets too long. That library only adds what others reach.
+     * What a game can ask for, out of the archives that the image can read and the classes that a loader serves. A
+     * game uses few of the thousands of classes in its largest library, and Java 17 writes no image at all for a list
+     * that gets too long, so that library only adds what others reach. Nobody asks for the original client when a
+     * loader serves its own.
      */
-    static Set<String> used(String[] path) throws IOException {
+    static Set<String> used(List<String> archives, List<String> libraries, Map<String, byte[]> linked) throws IOException {
         var used = new TreeSet<String>();
         var large = new HashMap<String, byte[]>();
         var pending = new ArrayDeque<byte[]>();
-        for (String file : path) try (var zip = new ZipFile(file)) {
+        var all = new LinkedHashSet<>(archives);
+        all.addAll(libraries);
+        for (String file : all) try (var zip = new ZipFile(file)) {
+            boolean game = zip.getEntry(GAME + ".class") != null, readable = archives.contains(file);
+            if (game && linked.containsKey(GAME)) continue;
             var own = Collections.list(zip.entries()).stream().filter(entry -> Link.code(entry.getName())).toList();
-            boolean whole = own.size() < LARGE || zip.getEntry(GAME + ".class") != null;
+            boolean whole = own.size() < LARGE || game;
+            if (whole && !readable) continue;
             for (var entry : own) {
-                byte[] bytes = zip.getInputStream(entry).readAllBytes();
                 String name = entry.getName().substring(0, entry.getName().length() - 6);
+                if (!readable && !linked.containsKey(name)) continue;
+                byte[] bytes = zip.getInputStream(entry).readAllBytes();
                 if (!whole) large.putIfAbsent(name, bytes);
                 else if (used.add(name)) pending.add(bytes);
             }
         }
+        linked.forEach((name, bytes) -> {
+            int generated = name.indexOf("$axial$");
+            if (large.containsKey(generated < 0 ? name : name.substring(0, generated))) large.put(name, bytes);
+            else if (used.add(name)) pending.add(bytes);
+        });
         if (large.isEmpty()) return used;
         for (byte[] bytes; (bytes = pending.poll()) != null;) for (String name : Facts.named(new ClassReader(bytes)))
             if (large.containsKey(name) && used.add(name)) pending.add(large.get(name));
@@ -182,7 +220,7 @@ final class Linked {
         private final FileSystem platform;
         private final PrintWriter out;
         private final Map<String, Integer> ids = new HashMap<>();
-        private final Set<String> refused = new HashSet<>(), path = new TreeSet<>(), system = new TreeSet<>();
+        private final Set<String> refused = new HashSet<>(), used = new TreeSet<>(), system = new TreeSet<>();
 
         Names(Map<String, byte[]> linked, FileSystem platform, PrintWriter out) throws IOException {
             this.linked = linked;
@@ -211,8 +249,7 @@ final class Linked {
         }
 
         void all(boolean sources) {
-            for (String name : path) if (!linked.containsKey(name)) add(name);
-            if (sources) for (String name : linked.keySet()) if (!WINDOWS.contains(name)) add(name);
+            for (String name : used) if (!linked.containsKey(name) || sources && !WINDOWS.contains(name)) add(name);
             for (String name : system) if (name.startsWith("java/") || name.startsWith("sun/") || name.startsWith("com/sun/")
                 || name.startsWith("jdk/internal/") || name.startsWith("jdk/nio/")) add(name);
         }
@@ -231,7 +268,7 @@ final class Linked {
                 if (reader.getInterfaces().length > 0) line += " interfaces:";
                 for (String api : reader.getInterfaces()) line += " " + ids.get(api);
                 line += " source: " + ARCHIVE;
-            } else if (path.contains(name) || system.contains(name) || platform(name)) line += ids.size();
+            } else if (used.contains(name) || system.contains(name) || platform(name)) line += ids.size();
             else return false;
             refused.remove(name);
             ids.put(name, ids.size());

@@ -640,11 +640,7 @@ pub(crate) fn recovery_leaf(name: &RecoveryName) -> io::Result<LeafName> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid recovery name"))
 }
 
-pub(crate) fn preflight_recovery_create(
-    parent: &Directory,
-    stage: &LeafName,
-    park: Option<&LeafName>,
-) -> io::Result<()> {
+pub(crate) fn preflight_recovery_create(parent: &Directory, stage: &LeafName) -> io::Result<()> {
     let listing = platform::entries(parent.inner.handle(), MAX_DIRECTORY_LIST_ENTRIES)?;
     if !listing.complete {
         return Err(io::Error::new(
@@ -652,10 +648,11 @@ pub(crate) fn preflight_recovery_create(
             "recoverable publication preflight exceeded its bound",
         ));
     }
-    if listing.entries.iter().any(|(candidate, _)| {
-        leaf_names_equivalent(candidate, stage.as_os_str())
-            || park.is_some_and(|park| leaf_names_equivalent(candidate, park.as_os_str()))
-    }) {
+    if listing
+        .entries
+        .iter()
+        .any(|(candidate, _)| leaf_names_equivalent(candidate, stage.as_os_str()))
+    {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "recoverable publication footprint is occupied",
@@ -685,12 +682,7 @@ pub(crate) fn reconcile_recovery_stage_create(
         )
     };
     if state.recovery.record(registration) != Some(&intent) {
-        let park = intent
-            .old
-            .is_some()
-            .then(|| recovery_leaf(&recovery_park_leaf(intent.operation_id)))
-            .transpose()?;
-        preflight_recovery_create(&parent, &stage, park.as_ref())?;
+        preflight_recovery_create(&parent, &stage)?;
         state
             .recovery
             .create_reserved(&authority.lease, registration, intent.clone())?;

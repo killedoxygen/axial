@@ -3,7 +3,6 @@
 
 use axial_app::{
     accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
-    composition::CompositionError,
     content::install::MutationError,
     content::packs::PackError,
     install::queue::InstallError,
@@ -280,7 +279,6 @@ impl PublicError for InstanceError {
             | Self::NameConflict
             | Self::Busy
             | Self::Cancelled
-            | Self::ManagedDuplicateUnavailable
             | Self::DirectoryUnavailable
             | Self::SettlementRequired
             | Self::Storage(_) => StatusCode::CONFLICT,
@@ -360,16 +358,6 @@ impl PublicError for LaunchError {
 
     fn into_api(self) -> ApiError {
         ApiError::body(self.status(), LaunchErrorResponse::from(self))
-    }
-}
-
-impl PublicError for CompositionError {
-    fn status(&self) -> StatusCode {
-        match self {
-            Self::InstanceNotFound | Self::SnapshotNotFound => StatusCode::NOT_FOUND,
-            Self::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
-            _ => StatusCode::CONFLICT,
-        }
     }
 }
 

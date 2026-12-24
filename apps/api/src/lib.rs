@@ -17,7 +17,6 @@ use axial_app::{
         credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
     },
     catalog::Catalog,
-    composition::CompositionService,
     content::{catalog::ContentService, install::ContentMutations},
     faults::finder::Finder,
     guard::Guard,
@@ -174,7 +173,6 @@ pub struct DesktopServices {
     pub installs: Arc<InstallQueue>,
     pub sessions: SessionManager,
     pub skins: Arc<ProfileMedia>,
-    pub compositions: CompositionService,
     pub launch: Arc<LaunchCoordinator>,
     pub reports: LaunchReportStore,
     pub content_mutations: Arc<ContentMutations>,
@@ -196,7 +194,6 @@ pub struct ServerHandle {
     installs: Arc<InstallQueue>,
     sessions: SessionManager,
     skins: Arc<ProfileMedia>,
-    compositions: CompositionService,
     content_mutations: Arc<ContentMutations>,
     resources: Arc<ResourceService>,
     music: Arc<MusicService>,
@@ -223,7 +220,6 @@ impl ServerHandle {
             library: self.library.clone(),
             instances: self.instances.clone(),
             installs: self.installs.clone(),
-            compositions: self.compositions.clone(),
             content: self.content_mutations.clone(),
             resources: self.resources.clone(),
         }
@@ -328,7 +324,6 @@ impl ServerHandle {
             })?;
             let instances = self.instances.clone();
             let setup = self.setup.clone();
-            let compositions = self.compositions.clone();
             let content = self.content_mutations.clone();
             let resources = self.resources.clone();
             let installs = self.installs.clone();
@@ -336,9 +331,7 @@ impl ServerHandle {
             let music = self.music.clone();
             let library = self.library.clone();
             *pending = Some(tokio::task::spawn_blocking(move || {
-                if instances.settle_shutdown(&receipt).is_err()
-                    || compositions.has_unsettled_effects()
-                    || resources.has_unsettled_effects()
+                if instances.settle_shutdown(&receipt).is_err() || resources.has_unsettled_effects()
                 {
                     return Err(
                         "Filesystem changes have not settled. The local API remains available."
@@ -580,7 +573,13 @@ async fn start_profile_inner(
                 _ => "Could not open profile metadata. Existing data has been preserved.",
             }.to_string())?);
         metadata.migrate(axial_app::storage::SCHEMA)
-            .map_err(|_| "Could not migrate profile metadata. Existing data has been preserved.".to_string())?;
+            .map_err(|error| match error {
+                StorageError::InvalidMigration(_) => format!(
+                    "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
+                    profile.root().display(),
+                ),
+                _ => "Could not set up profile metadata. Existing data has been preserved.".to_string(),
+            })?;
         let settings = Arc::new(SettingsStore::new_with_telemetry_identity(metadata.clone(), telemetry_for_init.export_configured())
             .map_err(|error| error.to_string())?);
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).map_err(|error| error.to_string())?);
@@ -621,7 +620,6 @@ async fn start_profile_inner(
         installs,
         runtimes,
         catalog,
-        compositions,
         skins,
         reports,
         sessions,
@@ -653,7 +651,7 @@ async fn start_profile_inner(
                 let reports =
                     LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
                 let intents =
-                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories)
+                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories, &tasks)
                         .map_err(|error| error.to_string())?;
                 let runtime_cache = library
                     .runtime_cache()
@@ -699,21 +697,17 @@ async fn start_profile_inner(
                         let origins =
                             axial_app::network::OriginPolicy::loopback_for_tests([origin], 0)
                                 .map_err(|error| error.to_string())?;
-                        let content =
-                            ContentService::with_base_url(client.clone(), base_url, origins)
-                                .map_err(|error| error.to_string())?;
-                        content
+                        ContentService::with_base_url(client.clone(), base_url, origins)
+                            .map_err(|error| error.to_string())?
                     }
                     None => content,
                 };
                 let content = Arc::new(content);
-                let compositions =
-                    CompositionService::new(metadata.clone(), directories.clone(), tasks.clone())
-                        .map_err(|error| error.to_string())?;
-                let content_mutations = Arc::new(
-                    ContentMutations::new(directories.clone(), client.clone(), tasks.clone())
-                        .with_compositions(compositions.clone()),
-                );
+                let content_mutations = Arc::new(ContentMutations::new(
+                    directories.clone(),
+                    client.clone(),
+                    tasks.clone(),
+                ));
                 let installs =
                     Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
                 let resources = Arc::new(ResourceService::new(
@@ -753,7 +747,6 @@ async fn start_profile_inner(
                         settings.clone(),
                         installs.as_ref().clone(),
                         runtimes.clone(),
-                        compositions.clone(),
                         auth.clone(),
                         skins.clone(),
                         sessions.clone(),
@@ -788,7 +781,6 @@ async fn start_profile_inner(
                     installs,
                     runtimes,
                     catalog,
-                    compositions,
                     skins,
                     reports,
                     sessions,
@@ -838,21 +830,6 @@ async fn start_profile_inner(
         Ok(Ok(_))
     ) {
         tracing::warn!("leftover native libraries could not all be settled; they stay preserved");
-    }
-    let recovering = compositions.clone();
-    match tasks.try_spawn(compositions.clone(), move |_| async move {
-        recovering.recover_pending().await
-    }) {
-        Ok(recovery) => {
-            if !matches!(recovery.join().await, Ok(Ok(_))) {
-                tracing::warn!(
-                    "Performance startup settlement remains unresolved; affected instances stay unavailable"
-                );
-            }
-        }
-        Err(_) => tracing::warn!(
-            "Performance startup settlement could not begin; affected instances stay unavailable"
-        ),
     }
     let updates = UpdateService::new(
         env!("CARGO_PKG_VERSION"),
@@ -931,7 +908,6 @@ async fn start_profile_inner(
         installs: installs.clone(),
         sessions: sessions.clone(),
         skins: skins.clone(),
-        compositions: compositions.clone(),
         shutdown,
         runtime_cache: installs.runtime_cache().clone(),
         content_mutations: content_mutations.clone(),
@@ -963,7 +939,6 @@ async fn start_profile_inner(
         installs,
         sessions,
         skins,
-        compositions,
         launch,
         reports,
         content_mutations,

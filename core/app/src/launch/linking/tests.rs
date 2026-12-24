@@ -40,9 +40,7 @@ fn image(name: &str, size: u64) -> Record {
 
 fn store() -> Store {
     let storage = MetadataStore::in_memory().unwrap();
-    storage
-        .migrate(&[MIGRATION, delivery::MIGRATION, delivery::USES])
-        .unwrap();
+    storage.migrate(&[MIGRATION, delivery::MIGRATION]).unwrap();
     Store {
         db: Arc::new(storage),
         instance: String::new(),
@@ -288,7 +286,7 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         loader: Some(("loader.jar".into(), "patched.jar".into())),
         properties: vec!["-Daxial.table=t".into()],
         mods: Some(ModSet::observe(&game).unwrap()),
-        files: vec![file],
+        files: Arc::new(vec![file]),
         _published: op.use_published([]).unwrap(),
     };
     let expected = strings(&["-Daxial.table=t", "-Xmx4G", "-cp", "patched.jar", "Main"]);

@@ -208,6 +208,7 @@ final class TestLoading {
                 out.writeShort(name.length());
                 out.writeBytes(name);
                 out.writeByte(kinds.get(i));
+                out.writeShort(0);
                 out.writeInt(bytes.length);
                 out.write(bytes);
             }
@@ -215,6 +216,7 @@ final class TestLoading {
             out.writeInt(0);
             out.writeInt(0);
             out.writeUTF("");
+            out.writeInt(0);
             out.writeInt(0);
         }
         return record;
@@ -330,8 +332,17 @@ final class TestLoading {
         var small = Map.of("small/Type.class", type(V17, "small/Type", node -> node.superName = "large/Type9"), "META-INF/versions/9/small/Type.class", new byte[0]);
         String[] path = {"small-library", "large-library", "whole-game"};
         for (int i = 0; i < 3; i++) Files.write(folder.resolve(path[i]), zip(List.of(small, large, game).get(i)));
-        var used = Linked.used(Arrays.stream(path).map(name -> folder.resolve(name).toString()).toArray(String[]::new));
+        var archives = Arrays.stream(path).map(name -> folder.resolve(name).toString()).toList();
+        var used = Linked.used(archives, archives, Map.of());
         assert used.equals(Set.of("net/minecraft/client/main/Main", "Uses", "large/Used", "large/Type7", "large/Type9", "small/Type")) : used;
+        // A loader that serves the game leaves the original alone. Its copy of the library follows the same rule.
+        var served = new HashMap<>(Map.of("net/minecraft/client/main/Main", game.get("net/minecraft/client/main/Main.class")));
+        for (var link : List.of(List.of("mod/Type", "large/Type3"), List.of("large/Type3", "large/Type4$axial$1"),
+                List.of("large/Type4", "large/Type5"), List.of("large/Type4$axial$1", "java/lang/Object"),
+                List.of("large/Type5", "java/lang/Object"), List.of("large/Type5$axial$1", "java/lang/Object")))
+            served.put(link.get(0), type(V17, link.get(0), node -> node.superName = link.get(1)));
+        used = Linked.used(archives.subList(0, 1), archives, served);
+        assert used.equals(Set.of("net/minecraft/client/main/Main", "mod/Type", "large/Type3", "large/Type4$axial$1", "small/Type")) : used;
     }
 
     /** The platform takes the classes of a table into its image, wherever the library is. */
@@ -340,12 +351,12 @@ final class TestLoading {
         table(record("image-record", List.of(0, 0), type(V17, "linked/Parent", node -> {}), type(V17, "linked/Child", node -> node.superName = "linked/Parent")), table);
         Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
         System.setProperty("axial.home", System.getProperty("java.home"));
-        String[] path = {library.toString()};
+        var path = List.of(library.toString());
         Path other = Files.createDirectory(folder.resolve("without-sources"));
-        Linked.image(table, other, path, false);
+        Linked.image(table, other, path, path, false);
         var list = Files.readString(other.resolve("classes.lst"));
         assert list.contains("library/Type id: ") && !list.contains("linked/") && !list.contains("source:");
-        Linked.image(table, image, path, true);
+        Linked.image(table, image, path, path, true);
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:dump", "-Xlog:cds",
             "-XX:SharedClassListFile=" + image.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image.resolve("image"), "-cp", library.toString())
             .directory(image.toFile()).redirectErrorStream(true).start();
@@ -362,7 +373,7 @@ final class TestLoading {
         Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
         Files.write(compiler, archive(Origins.class));
         System.setProperty("axial.home", System.getProperty("java.home"));
-        Linked.image(own.resolve("no-table"), own, new String[] {library.toString()}, false);
+        Linked.image(own.resolve("no-table"), own, List.of(library.toString()), List.of(library.toString()), false);
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         for (var command : List.of(
                 List.of(java, "-Xshare:dump", "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED", "-Djava.system.class.loader=axial.Origins",

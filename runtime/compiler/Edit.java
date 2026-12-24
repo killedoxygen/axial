@@ -273,6 +273,7 @@ final class Edit {
             case INVOKESTATIC -> H_INVOKESTATIC;
             case INVOKEINTERFACE -> H_INVOKEINTERFACE;
             case INVOKEVIRTUAL -> H_INVOKEVIRTUAL;
+            case INVOKESPECIAL -> H_INVOKESPECIAL;
             default -> throw new IllegalArgumentException("UNSUPPORTED_CALL");
         };
         return new Handle(kind, call.owner, call.name, call.desc, call.itf);

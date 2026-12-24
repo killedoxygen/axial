@@ -2,7 +2,6 @@
 
 pub mod accounts;
 pub mod catalog;
-pub mod composition;
 pub mod content;
 pub mod developer;
 pub mod faults;

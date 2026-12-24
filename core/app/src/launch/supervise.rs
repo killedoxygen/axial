@@ -65,7 +65,7 @@ pub(super) async fn run(
         sentinel.settled = true;
         return;
     }
-    // The composition and command proofs share this admission beside spawn.
+    // The command proof has this admission beside spawn.
     let work = axial_resource::process_physical_work();
     let mut stopping = stop.clone();
     let admission = tokio::select! {
@@ -117,7 +117,7 @@ pub(super) async fn run(
         let validated = prepared.validated_command();
         let super::delivery::Execution { backend, args } =
             super::delivery::select(validated.delivery.as_ref(), validated.args());
-        let args = match &validated.linked {
+        let mut args = match &validated.linked {
             Some(candidate) => {
                 let (applied, args) = candidate.apply(args);
                 linked = applied;
@@ -125,6 +125,9 @@ pub(super) async fn run(
             }
             None => args,
         };
+        if let Some(start) = &validated.start {
+            start.apply(args.to_mut());
+        }
         selected = backend;
         tracing::info!(runtime = backend, linked, "Selected launch runtime");
         let mut command = java(validated.program());
