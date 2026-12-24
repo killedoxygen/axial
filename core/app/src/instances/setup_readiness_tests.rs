@@ -3,7 +3,6 @@ use crate::{
     accounts::{
         credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
     },
-    composition::CompositionService,
     launch::{
         coordinator::{LaunchCoordinator, LaunchError},
         session::SessionManager,
@@ -86,8 +85,6 @@ fn compose_fixture(
         Arc::new(CredentialStore::isolated_for_tests()),
         tasks.clone(),
     ));
-    let compositions =
-        CompositionService::new(storage.clone(), directories.clone(), tasks.clone()).unwrap();
     let root_pin = library.admit_application_root().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
@@ -107,7 +104,6 @@ fn compose_fixture(
         queue.as_ref().clone(),
         RuntimeDiscovery::new(runtime, tasks.clone())
             .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
-        compositions,
         auth,
         skins,
         SessionManager::new(tasks.clone()),
@@ -586,7 +582,7 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
             let StoredSetupIntent::Content(stored) = &queued_work.stored else { unreachable!() };
             let mut manifest = crate::content::provenance::ContentManifest::default();
             let mut paths = Vec::new();
-            for artifact in stored.artifacts.as_ref().unwrap() {
+            for artifact in &stored.artifacts {
                 manifest.try_upsert(crate::content::provenance::ManifestEntry::managed(
                     artifact.canonical_id.clone(), artifact.provider, artifact.project_id.clone(),
                     artifact.version_id.clone(), artifact.kind, &artifact.file,
@@ -1242,8 +1238,6 @@ async fn instance_enrichment_leaves_resource_counts_to_detailed_reads_even_durin
     let (_root, service, _) = fixture();
     let instance = super::super::create::tests::create(&service.instances, "Resource counts").await;
     let game = super::super::create::tests::payload_path(&service.instances, &instance.id);
-    std::fs::write(game.join("mods/.axial-lock.json"), b"internal metadata").unwrap();
-    std::fs::create_dir(game.join("mods/.axial-performance")).unwrap();
     std::fs::write(game.join("mods/active.jar"), b"mod").unwrap();
     std::fs::write(game.join("mods/inactive.jar.disabled"), b"disabled mod").unwrap();
     std::fs::create_dir(game.join("saves/World")).unwrap();
@@ -4169,7 +4163,7 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
         unreachable!()
     };
     let mut manifest = ContentManifest::default();
-    for file in stored.artifacts.as_ref().unwrap() {
+    for file in &stored.artifacts {
         manifest
             .try_upsert(
                 ManifestEntry::managed(

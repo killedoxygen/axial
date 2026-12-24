@@ -88,8 +88,6 @@ async fn preflight_fixture_with_credentials(
         credentials,
         tasks.clone(),
     ));
-    let compositions =
-        CompositionService::new(storage.clone(), directories.clone(), tasks.clone()).unwrap();
     let root_pin = directories.library().admit_application_root().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
@@ -109,7 +107,6 @@ async fn preflight_fixture_with_credentials(
         installs,
         RuntimeDiscovery::new(cache, tasks.clone())
             .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
-        compositions,
         auth,
         skins,
         SessionManager::new(tasks.clone()),
@@ -251,7 +248,7 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool, launch: bool) {
     let pending: i64 = storage
         .read(|db| -> Result<_, StorageError> {
             Ok(db.query_row(
-                "SELECT (SELECT count(*) FROM performance_operations) + (SELECT count(*) FROM performance_commands) + (SELECT count(*) FROM content_batches) + (SELECT count(*) FROM launch_intents WHERE state != 'rejected')",
+                "SELECT (SELECT count(*) FROM content_batches) + (SELECT count(*) FROM launch_intents WHERE state != 'rejected')",
                 [],
                 |row| row.get(0),
             )?)
@@ -2165,7 +2162,7 @@ async fn replaced_game_library_settles_accepted_session_without_spawning() {
 async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
     use super::super::{
         libraries,
-        prepare::tests::{attach_game_libraries, fixture, managed_fixture},
+        prepare::tests::{attach_game_libraries, fixture},
         session::{SessionPhase, SessionSnapshot},
     };
     use axial_minecraft::portable_path::PortableRelativePath;
@@ -2183,18 +2180,8 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
     let idle = work.snapshot(PhysicalWorkClass::Foreground);
     let mut outcomes = Vec::new();
     let mut fixtures = Vec::new();
-    for (release, change_managed) in [(false, false), (true, false), (true, true)] {
-        let (root, mut prepared) = if change_managed {
-            managed_fixture().await
-        } else {
-            fixture().await
-        };
-        let managed = prepared
-            .instance()
-            .game_directory()
-            .read_projection()
-            .unwrap()
-            .join("mods/current.jar");
+    for release in [false, true] {
+        let (root, mut prepared) = fixture().await;
         let source_path = root.path().join("libraries/fml/source.jar");
         std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
         std::fs::write(&source_path, b"abc").unwrap();
@@ -2225,8 +2212,7 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
         let acceptance = intents
             .accept(&key, prepared.intent_binding().unwrap())
             .unwrap();
-        // The command's library proof needs scratch that is held elsewhere;
-        // composition proofs request none.
+        // The command's library proof needs scratch that is held elsewhere.
         let available = work
             .snapshot(PhysicalWorkClass::Foreground)
             .available_scratch_bytes;
@@ -2269,11 +2255,6 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
         )
         .await;
         let current = sessions.snapshot_by_session_id(&session_id).unwrap();
-        let managed_change = if change_managed {
-            std::fs::write(&managed, b"changed while spawn admission waited")
-        } else {
-            Ok(())
-        };
         let spawned = if release {
             drop(scratch.take());
             until(
@@ -2323,7 +2304,6 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
             observation["process"]["stopped"].clone(),
             session_shutdown.is_ok() && task_shutdown.is_ok(),
             terminal_ack(&storage, &key),
-            managed_change,
         ));
         fixtures.push(root.keep());
     }
@@ -2333,7 +2313,7 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
     // Held scratch keeps the accepted session waiting with no process: Stop
     // settles it without a child, and releasing the scratch spawns the game,
     // whose owner then stops it and joins its tree and output.
-    let (stopped, released, changed) = (&outcomes[0], &outcomes[1], &outcomes[2]);
+    let (stopped, released) = (&outcomes[0], &outcomes[1]);
     assert!(stopped.1, "no process appears while proof scratch is held");
     assert_eq!(stopped.2, (SessionPhase::Starting, None));
     assert_eq!(stopped.4, Some((false, false, true, true)));
@@ -2346,14 +2326,6 @@ async fn pre_spawn_proof_waits_for_library_scratch_without_spawning() {
     assert_eq!(released.4, Some((true, false, true, true)));
     assert_ne!(released.5, serde_json::json!("no_child"));
     assert!(released.7 && released.8);
-    assert!(changed.1, "the managed fixture reaches the admission wait");
-    assert_eq!(changed.2, (SessionPhase::Starting, None));
-    assert_eq!(changed.3, Some(false));
-    assert_eq!(changed.4, Some((false, false, true, true)));
-    assert_eq!(changed.5, serde_json::json!("no_child"));
-    assert_eq!(changed.6, serde_json::json!(false));
-    assert!(changed.7 && changed.8);
-    assert!(changed.9.is_ok());
     assert_eq!(settled, idle);
     for fixture in fixtures {
         std::fs::remove_dir_all(fixture).unwrap();
@@ -3663,76 +3635,4 @@ fn transport_cannot_supply_command_authority() {
     invalid.intent_key = None;
     invalid.max_memory_mb = Some(-1);
     assert_eq!(invalid.validate(), Err(LaunchError::InvalidMemory));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn play_admits_settled_managed_files_and_refuses_changed_ones_through_the_owner() {
-    let (root, coordinator, id) = preflight_fixture().await;
-    std::fs::write(root.path().join("probe-release"), b"release").unwrap();
-    let admitted = coordinator.admit(&id).unwrap();
-    crate::composition::duplicate::seed_managed(&admitted).await;
-    let mods = admitted
-        .game_directory()
-        .read_projection()
-        .unwrap()
-        .join("mods");
-    let prepare = |admitted: RegisteredInstance| {
-        let coordinator = coordinator.clone();
-        let id = id.clone();
-        async move {
-            let native_retention = Mutex::new(None);
-            let libraries = Arc::new(super::super::libraries::Retention::new(
-                admitted.game_directory().clone(),
-            ));
-            let mut request = request();
-            request.instance_id = id;
-            request.username = None;
-            let prepared = coordinator
-                .prepare(
-                    admitted,
-                    &request,
-                    &CancellationToken::new(),
-                    &native_retention,
-                    libraries.clone(),
-                    super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
-                )
-                .await;
-            let composition = match &prepared {
-                Ok(prepared) => Some(
-                    axial_resource::process_physical_work()
-                        .admit(prepared.validated_command().revalidation_request())
-                        .await
-                        .unwrap()
-                        .run_inline(|workers| prepared.revalidate_composition(workers)),
-                ),
-                Err(_) => None,
-            };
-            if let Ok(prepared) = prepared.as_ref() {
-                super::super::prepare::settle_natives(prepared.natives()).await;
-            }
-            super::super::libraries::settle(libraries).await;
-            (prepared.map(drop), composition)
-        }
-    };
-    let (settled, composition) = prepare(admitted).await;
-    let original = std::fs::read(mods.join("current.jar")).unwrap();
-    std::fs::write(mods.join("current.jar"), b"externally changed").unwrap();
-    let (changed, _) = prepare(coordinator.admit(&id).unwrap()).await;
-    std::fs::write(mods.join("current.jar"), original).unwrap();
-    let retained = coordinator.compositions.has_unsettled_effects();
-    let recovered = coordinator.compositions.recover_pending().await;
-    coordinator
-        .tasks
-        .shutdown(std::time::Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert_eq!(settled, Ok(()));
-    assert!(matches!(composition, Some(Ok(()))));
-    assert_eq!(changed, Err(LaunchError::PerformanceUnsettled));
-    assert!(
-        retained,
-        "the changed composition stays owned until recovery settles it"
-    );
-    assert_eq!(recovered.unwrap(), 1);
 }

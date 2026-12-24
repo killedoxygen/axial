@@ -24,7 +24,6 @@ pub(super) struct PreparedSession {
     settings_revision: u64,
     secrets: Vec<String>,
     instance: RegisteredInstance,
-    composition: crate::composition::CompositionSettled,
     scenario: super::reports::LaunchProofScenario,
     resource_budget: super::reports::LaunchProofResourceBudget,
     credential_expires_at: Option<u64>,
@@ -37,7 +36,7 @@ pub(super) struct PreparedSession {
 
 impl PreparedSession {
     /// Called only after the coordinator has completed account/profile,
-    /// composition, runtime and installation preparation under retained
+    /// runtime and installation preparation under retained
     /// instance authority. No caller-authored command can reach this point.
     pub(super) fn new(
         instance_id: InstanceId,
@@ -50,7 +49,6 @@ impl PreparedSession {
         settings_revision: u64,
         secrets: Vec<String>,
         instance: RegisteredInstance,
-        composition: crate::composition::CompositionSettled,
         scenario: super::reports::LaunchProofScenario,
         resource_budget: super::reports::LaunchProofResourceBudget,
         credential_expires_at: Option<u64>,
@@ -69,7 +67,6 @@ impl PreparedSession {
             settings_revision,
             secrets,
             instance,
-            composition,
             scenario,
             resource_budget,
             credential_expires_at,
@@ -140,23 +137,6 @@ impl PreparedSession {
         std::mem::take(&mut self.secrets)
     }
 
-    /// Repeats the complete composition proof inside the spawn admission.
-    pub(super) fn revalidate_composition(
-        &self,
-        workers: &axial_resource::PhysicalWorkParallelism,
-    ) -> Result<(), PrepareError> {
-        self.composition
-            .revalidate_admitted(workers)
-            .map_err(|error| {
-                tracing::warn!(
-                    stage = "composition_revalidate",
-                    cause = error.diagnostic_code(),
-                    "Launch plan rejected."
-                );
-                LaunchError::PerformanceUnsettled
-            })
-    }
-
     /// Repeated by the process actor immediately before spawning, under the
     /// command's `revalidation_request` admission. Refreshes, profile changes
     /// and account switches cannot substitute a new identity into an already
@@ -166,7 +146,6 @@ impl PreparedSession {
         workers: &axial_resource::PhysicalWorkParallelism,
     ) -> Result<(), PrepareError> {
         self.validate_context()?;
-        self.revalidate_composition(workers)?;
         self.command.revalidate(workers).map_err(|error| {
             tracing::warn!(
                 ?error,
@@ -200,9 +179,6 @@ impl PreparedSession {
         self.instance
             .validate_current()
             .map_err(|_| LaunchError::InstanceChanged)?;
-        self.composition
-            .validate_current()
-            .map_err(|_| LaunchError::PerformanceUnsettled)?;
         self.account
             .validate(&self.accounts)
             .map_err(|_| LaunchError::AccountChanged)?;
@@ -252,7 +228,6 @@ impl std::fmt::Debug for PreparedSession {
 pub(super) mod tests {
     use super::*;
     use crate::{
-        composition::CompositionService,
         install::artifacts::{ActivatedFile, ActivatedVersion},
         instances::create::{CreateInstanceRequest, CreateTarget, InstanceService},
     };
@@ -290,22 +265,15 @@ pub(super) mod tests {
     }
 
     pub(in crate::launch) async fn fixture() -> (tempfile::TempDir, PreparedSession) {
-        fixture_with_options(false, false).await
+        fixture_with_options(false).await
     }
 
     pub(in crate::launch) async fn legacy_fixture() -> (tempfile::TempDir, PreparedSession) {
-        fixture_with_options(true, false).await
+        fixture_with_options(true).await
     }
 
-    pub(in crate::launch) async fn managed_fixture() -> (tempfile::TempDir, PreparedSession) {
-        fixture_with_options(false, true).await
-    }
-
-    async fn fixture_with_options(
-        legacy: bool,
-        managed: bool,
-    ) -> (tempfile::TempDir, PreparedSession) {
-        let (root, prepared) = fixture_with_plan(legacy, managed, async |request| {
+    async fn fixture_with_options(legacy: bool) -> (tempfile::TempDir, PreparedSession) {
+        let (root, prepared) = fixture_with_plan(legacy, async |request| {
             super::super::plan::build_admitted(
                 request,
                 &axial_resource::process_physical_work(),
@@ -321,7 +289,6 @@ pub(super) mod tests {
     /// verified request.
     async fn fixture_with_plan(
         legacy: bool,
-        managed: bool,
         plan: impl AsyncFnOnce(
             super::super::model::LaunchPlanRequest,
         ) -> Result<ValidatedLaunchCommand, LaunchError>,
@@ -371,11 +338,6 @@ pub(super) mod tests {
             .unwrap()
             .unwrap();
         let instance = directories.admit(&instance.id).unwrap();
-        if managed {
-            crate::composition::duplicate::seed_managed(&instance).await;
-        }
-        let compositions = CompositionService::new(storage.clone(), directories, tasks).unwrap();
-        let composition = compositions.settled_for_launch(&instance).await.unwrap();
         let mut files = Vec::new();
         let object = hex::encode(Sha1::digest(b"step"));
         let index = format!(
@@ -492,7 +454,6 @@ pub(super) mod tests {
             settings,
             secrets: vec![],
             instance,
-            composition,
             scenario: super::super::reports::LaunchProofScenario {
                 version_id: Some(version_id.into()),
                 ..Default::default()
@@ -526,7 +487,6 @@ pub(super) mod tests {
             prepared.settings_revision,
             prepared.secrets,
             prepared.instance,
-            prepared.composition,
             prepared.scenario,
             prepared.resource_budget,
             prepared.credential_expires_at,
@@ -558,7 +518,7 @@ pub(super) mod tests {
             idle.available_workers,
         );
         let cancellation = crate::tasks::CancellationToken::new();
-        let (_cancelled_root, cancelled) = fixture_with_plan(false, false, async |request| {
+        let (_cancelled_root, cancelled) = fixture_with_plan(false, async |request| {
             let held = work.admit(saturated).await.unwrap();
             let build = super::super::plan::build_admitted(request, &work, &cancellation);
             tokio::pin!(build);
@@ -572,7 +532,7 @@ pub(super) mod tests {
         let after_cancel = work.snapshot(PhysicalWorkClass::Foreground);
 
         let mut waited = None;
-        let (root, prepared) = fixture_with_plan(false, false, async |request| {
+        let (root, prepared) = fixture_with_plan(false, async |request| {
             let held = work.admit(saturated).await.unwrap();
             let uncancelled = crate::tasks::CancellationToken::new();
             let build = super::super::plan::build_admitted(request, &work, &uncancelled);

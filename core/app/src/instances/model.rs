@@ -282,10 +282,6 @@ pub enum InstanceError {
     VersionUnavailable,
     #[error("Could not verify installed versions. Check the library folder and try again.")]
     InstalledVersionsDegraded,
-    #[error(
-        "Managed Performance state could not be verified for duplication. The source was preserved."
-    )]
-    ManagedDuplicateUnavailable,
     #[error("Instance content setup is unavailable. Refresh the plan and try again.")]
     SetupUnavailable,
     #[error("Instance metadata could not be read or saved.")]

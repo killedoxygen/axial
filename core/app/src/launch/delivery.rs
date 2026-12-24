@@ -21,8 +21,8 @@ use axial_minecraft::{
     rules::Environment,
 };
 use build::Build;
+pub(crate) use receipts::MIGRATION;
 pub(super) use receipts::{Answer, Slot, forget, forget_unclaimed, needed};
-pub(crate) use receipts::{MIGRATION, USES};
 use std::{borrow::Cow, io, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

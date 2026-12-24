@@ -33,21 +33,6 @@ pub(crate) fn copy_tree(
     budget: &mut CopyBudget,
     depth: usize,
 ) -> InstanceResult<()> {
-    copy_tree_excluding(service, source, destination, cancel, budget, depth, |_| {
-        false
-    })
-}
-
-/// Exclusions apply only to this directory, not to nested user directories.
-pub(crate) fn copy_tree_excluding(
-    service: &InstanceService,
-    source: &axial_fs::Directory,
-    destination: &ScopedDirectory,
-    cancel: &CancellationToken,
-    budget: &mut CopyBudget,
-    depth: usize,
-    excluded: fn(&str) -> bool,
-) -> InstanceResult<()> {
     if depth > 64 {
         return Err(InstanceError::InvalidInput);
     }
@@ -71,9 +56,6 @@ pub(crate) fn copy_tree_excluding(
             .map_err(|_| InstanceError::InvalidInput)?;
         if !portable.insert(name.key()) {
             return Err(InstanceError::InvalidInput);
-        }
-        if excluded(name.as_str()) {
-            continue;
         }
         match entry.kind() {
             axial_fs::EntryKind::Directory => {

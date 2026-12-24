@@ -287,10 +287,10 @@ mod tests {
         let library_id = services.library.admit().unwrap().library_id().to_string();
         let registry = services.instances.registry();
         let stored = json!({
-            "selection_id":"vanilla|1.21.4", "version_id":"1.21.4",
+            "kind":"content", "selection_id":"vanilla|1.21.4", "version_id":"1.21.4",
             "target":{"loader":"vanilla", "game_version":"1.21.4", "supports_mods":false},
             "selections":[{"canonical_id":"modrinth:accepted", "kind":"resource_pack", "version_id":"v1"}],
-            "install":{"kind":"vanilla", "version_id":"1.21.4"},
+            "artifacts":[], "install":{"kind":"vanilla", "version_id":"1.21.4"},
             "fingerprint":"fixture", "expires_at_ms":0, "create":null
         });
         registry.storage().transaction(|tx| {

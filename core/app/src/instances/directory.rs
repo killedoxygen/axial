@@ -45,7 +45,7 @@ impl InstanceDirectories {
     }
 
     pub fn admit(&self, id: &InstanceId) -> InstanceResult<RegisteredInstance> {
-        self.admit_checked(id, true, true, true)
+        self.admit_checked(id, true, true)
     }
 
     pub(crate) fn admit_read(&self, id: &InstanceId) -> InstanceResult<ReadInstance> {
@@ -85,28 +85,20 @@ impl InstanceDirectories {
         &self,
         id: &InstanceId,
     ) -> InstanceResult<RegisteredInstance> {
-        self.admit_checked(id, false, true, false)
-    }
-
-    pub(crate) fn admit_for_performance_settlement(
-        &self,
-        id: &InstanceId,
-    ) -> InstanceResult<RegisteredInstance> {
-        self.admit_checked(id, true, false, true)
+        self.admit_checked(id, false, false)
     }
 
     pub(crate) fn admit_for_setup_settlement(
         &self,
         id: &InstanceId,
     ) -> InstanceResult<RegisteredInstance> {
-        self.admit_checked(id, true, true, false)
+        self.admit_checked(id, true, false)
     }
 
     fn admit_checked(
         &self,
         id: &InstanceId,
         check_content: bool,
-        check_performance: bool,
         check_setup: bool,
     ) -> InstanceResult<RegisteredInstance> {
         let pin = self
@@ -118,11 +110,6 @@ impl InstanceDirectories {
             .try_acquire([id.as_str()], [])
             .map_err(|_| InstanceError::Busy)?;
         if check_content && crate::content::install::has_pending(self.registry.storage(), id)? {
-            return Err(InstanceError::Busy);
-        }
-        if check_performance
-            && crate::composition::recovery::has_pending(self.registry.storage(), id)?
-        {
             return Err(InstanceError::Busy);
         }
         if check_setup && super::setup::has_pending(self.registry.storage(), id)? {
@@ -209,7 +196,6 @@ fn validate_live_binding(
         return Err(InstanceError::Conflict);
     }
     if crate::content::install::has_pending(registry.storage(), id)?
-        || crate::composition::recovery::has_pending(registry.storage(), id)?
         || super::setup::has_pending(registry.storage(), id)?
     {
         return Err(InstanceError::Busy);

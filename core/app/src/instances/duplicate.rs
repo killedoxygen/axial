@@ -6,13 +6,12 @@
 use std::collections::HashSet;
 
 use super::{
-    copy::{CopyBudget, check_cancel, copy_file, copy_tree, copy_tree_excluding},
-    create::{DuplicateSource, InstanceService},
+    copy::{CopyBudget, check_cancel, copy_file, copy_tree},
+    create::InstanceService,
     directory::{InstanceDirectories, RegisteredInstance},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{
-    composition::duplicate::{PreparedDuplicate, is_reserved_mod_entry},
     files::{PortableName, ScopedDirectory},
     tasks::{CancellationToken, TaskHandle},
 };
@@ -43,9 +42,6 @@ impl InstanceService {
         if crate::content::install::has_pending(self.registry().storage(), id)? {
             return Err(InstanceError::Busy);
         }
-        if crate::composition::recovery::has_pending(self.registry().storage(), id)? {
-            return Err(InstanceError::Busy);
-        }
         if super::setup::has_pending(self.registry().storage(), id)? {
             return Err(InstanceError::Busy);
         }
@@ -72,20 +68,7 @@ impl InstanceService {
                 (pin.clone(), lease.clone(), source.clone()),
                 move |cancel| async move {
                     tokio::task::spawn_blocking(move || {
-                        check_cancel(&cancel)?;
-                        let performance = PreparedDuplicate::admit(&source)
-                            .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-                        service.publish_instance(
-                            instance,
-                            pin,
-                            lease,
-                            Some(DuplicateSource {
-                                source,
-                                performance,
-                            }),
-                            None,
-                            cancel,
-                        )
+                        service.publish_instance(instance, pin, lease, Some(source), None, cancel)
                     })
                     .await
                     .unwrap_or_else(|error| {
@@ -105,7 +88,6 @@ impl InstanceService {
 pub(crate) fn copy_payload(
     service: &InstanceService,
     source: &RegisteredInstance,
-    performance: &PreparedDuplicate,
     destination: &ScopedDirectory,
     cancel: &CancellationToken,
 ) -> InstanceResult<()> {
@@ -119,15 +101,6 @@ pub(crate) fn copy_payload(
         let name = PortableName::new_exact(name).expect("fixed portable name");
         let target = service.fresh_directory(destination, &name)?;
         match source.directory().open_directory(&name) {
-            Ok(directory) if name.as_str() == "mods" => copy_tree_excluding(
-                service,
-                directory.capability(),
-                &target,
-                cancel,
-                &mut budget,
-                0,
-                is_reserved_mod_entry,
-            )?,
             Ok(directory) => copy_tree(
                 service,
                 directory.capability(),
@@ -156,40 +129,6 @@ pub(crate) fn copy_payload(
         service.fresh_directory(
             destination,
             &PortableName::new_exact(name).expect("fixed portable name"),
-        )?;
-    }
-    for file in performance.files() {
-        check_cancel(cancel)?;
-        budget.entries = budget
-            .entries
-            .checked_sub(1)
-            .ok_or(InstanceError::InvalidInput)?;
-        let (_, parents) = file
-            .relative_components()
-            .split_last()
-            .ok_or(InstanceError::ManagedDuplicateUnavailable)?;
-        let mut parent = destination.clone();
-        for component in parents {
-            let name = PortableName::new_exact(component)
-                .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-            parent = match parent.open_directory(&name) {
-                Ok(directory) => directory,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    service.fresh_directory(&parent, &name)?
-                }
-                Err(_) => return Err(InstanceError::DirectoryUnavailable),
-            };
-        }
-        let name = PortableName::new_exact(file.filename())
-            .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-        copy_file(
-            service,
-            file.source_directory(),
-            &parent,
-            &name,
-            cancel,
-            &mut budget,
-            false,
         )?;
     }
     Ok(())
@@ -246,7 +185,6 @@ pub(crate) fn choose_duplicate_name(
 mod tests {
     use super::*;
     use crate::{
-        composition::duplicate::seed_managed,
         instances::create::tests::{create, fixture, payload_path},
         storage::rusqlite::params,
         testing::Fixture,
@@ -278,7 +216,6 @@ mod tests {
 
     fn interrupted(service: &InstanceService, source: &InstanceId, phase: &str) -> InstanceId {
         let source = service.directories.admit(source).unwrap();
-        let performance = PreparedDuplicate::admit(&source).unwrap();
         let pin = service.directories.library().admit().unwrap();
         let id = InstanceId::new();
         let stage_name = format!("stage-{id}");
@@ -300,24 +237,15 @@ mod tests {
         let stage = service
             .fresh_directory(&parent, &PortableName::new_exact(&stage_name).unwrap())
             .unwrap();
-        copy_payload(
-            service,
-            &source,
-            &performance,
-            &stage,
-            &CancellationToken::new(),
-        )
-        .unwrap();
-        performance.verify_staged(&stage).unwrap();
-        let witness = (phase != "building").then(|| performance.witness());
+        copy_payload(service, &source, &stage, &CancellationToken::new()).unwrap();
         service
             .registry()
             .storage()
             .transaction(|tx| -> InstanceResult<()> {
                 tx.execute(
-                "UPDATE instance_creations SET phase=?2,performance_witness=?3 WHERE instance_id=?1",
-                params![id.as_str(), phase, witness],
-            )?;
+                    "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
+                    params![id.as_str(), phase],
+                )?;
                 Ok(())
             })
             .unwrap();
@@ -337,13 +265,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_managed_duplicate_cancellation_preserves_source_and_releases_admission() {
+    async fn accepted_duplicate_cancellation_preserves_source_and_releases_admission() {
         let (_root, service) = fixture();
-        let source = create(&service, "Managed source").await;
-        let admitted = service.directories.admit(&source.id).unwrap();
-        seed_managed(&admitted).await;
-        drop(admitted);
+        let source = create(&service, "Source").await;
         let source_path = payload_path(&service, &source.id);
+        std::fs::write(source_path.join("mods/mod.jar"), b"mod").unwrap();
         let before = tree_bytes(&source_path);
         let task = service
             .duplicate(&source.id, DuplicateRequest::default())
@@ -367,15 +293,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn managed_duplicate_restart_cancels_building_and_finishes_verified_publication() {
+    async fn duplicate_restart_cancels_building_and_finishes_publication() {
         for phase in ["building", "ready", "published"] {
             let fixture = Fixture::new();
             let service = fixture.instances();
-            let source = create(&service, "Managed source").await;
-            let admitted = service.directories.admit(&source.id).unwrap();
-            seed_managed(&admitted).await;
-            drop(admitted);
+            let source = create(&service, "Source").await;
             let source_path = payload_path(&service, &source.id);
+            std::fs::write(source_path.join("mods/mod.jar"), b"mod").unwrap();
             let before = tree_bytes(&source_path);
             let id = interrupted(&service, &source.id, phase);
             assert_eq!(service.registry().list().unwrap().len(), 1);
@@ -403,155 +327,12 @@ mod tests {
                 assert_eq!(service.registry().list().unwrap().len(), 1);
             } else {
                 assert_eq!(recovered.unwrap().id, id);
-                let source = service.directories.admit(&source.id).unwrap();
-                let copied = service.directories.admit(&id).unwrap();
-                PreparedDuplicate::admit(&source)
-                    .unwrap()
-                    .verify_staged(copied.directory())
-                    .unwrap();
-                let (authority, identity) = crate::composition::ManagedCompositionAuthority::bind(
-                    id.as_str(),
-                    copied.directory().capability().clone(),
-                )
-                .unwrap();
-                let effects = authority
-                    .bind_instance_effect_authority(&identity)
-                    .await
-                    .unwrap();
-                authority.remove_managed(&identity, &effects).await.unwrap();
-                assert!(matches!(
-                    authority
-                        .rollback_managed(&identity, &effects)
-                        .await
-                        .unwrap(),
-                    crate::composition::ManagedRollbackOutcome::ManagedComposition(_)
-                ));
+                assert_eq!(tree_bytes(&payload_path(&service, &id)), before);
                 assert_eq!(service.registry().list().unwrap().len(), 2);
             }
             assert_eq!(tree_bytes(&source_path), before);
             assert!(service.pending().unwrap().is_empty());
             assert!(!service.has_unsettled_effects());
-        }
-    }
-
-    #[tokio::test]
-    async fn changed_managed_payload_after_ready_stays_preserved_and_unavailable_on_restart() {
-        for phase in ["ready", "published"] {
-            for change in [
-                "lock changed",
-                "lock missing",
-                "history changed",
-                "history missing",
-                "history artifact changed",
-                "history artifact missing",
-                "artifact changed",
-                "artifact missing",
-                "witness missing",
-                "witness malformed",
-            ] {
-                let fixture = Fixture::new();
-                let service = fixture.instances();
-                let source = create(&service, "Managed source").await;
-                let admitted = service.directories.admit(&source.id).unwrap();
-                let state = seed_managed(&admitted).await;
-                drop(admitted);
-                let source_path = payload_path(&service, &source.id);
-                let source_before = tree_bytes(&source_path);
-                let id = interrupted(&service, &source.id, phase);
-                let destination = if phase == "ready" {
-                    source_path.parent().unwrap().join(format!("stage-{id}"))
-                } else {
-                    payload_path(&service, &id)
-                };
-                if change.starts_with("witness") {
-                    service.registry().storage().transaction(|tx| -> InstanceResult<()> {
-                        tx.execute(
-                            "UPDATE instance_creations SET performance_witness=?2 WHERE instance_id=?1",
-                            params![id.as_str(), (change == "witness malformed").then_some("not-a-proof")],
-                        )?;
-                        Ok(())
-                    }).unwrap();
-                } else {
-                    let file = if change.starts_with("lock") {
-                        destination.join("mods/.axial-lock.json")
-                    } else if change.starts_with("history") {
-                        destination.join(
-                            tree_bytes(&destination)
-                                .keys()
-                                .find(|path| {
-                                    path.starts_with("mods/.axial-performance/rollback/history")
-                                        && path.file_name().is_some_and(|name| {
-                                            if change.starts_with("history artifact") {
-                                                name != "snapshot.json"
-                                            } else {
-                                                name == "snapshot.json"
-                                            }
-                                        })
-                                })
-                                .unwrap(),
-                        )
-                    } else {
-                        destination
-                            .join("mods")
-                            .join(&state.installed_mods[0].filename)
-                    };
-                    if change.ends_with("missing") {
-                        std::fs::remove_file(&file).unwrap();
-                    } else if change.contains("artifact") {
-                        std::fs::write(&file, b"foreign managed-file bytes").unwrap();
-                    } else {
-                        let mut metadata: serde_json::Value =
-                            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-                        if change.starts_with("lock") {
-                            metadata["state"]["installed_at"] = "2030-01-01T00:00:00Z".into();
-                        } else {
-                            metadata["created_at"] = "2030-01-01T00:00:00Z".into();
-                        }
-                        std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
-                    }
-                }
-                if matches!(change, "lock changed" | "history changed") {
-                    let pin = service.directories.library().admit().unwrap();
-                    let directory = service
-                        .ensure_parent(&pin)
-                        .unwrap()
-                        .open_directory(
-                            &PortableName::new_exact(
-                                destination.file_name().unwrap().to_str().unwrap(),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                    assert!(
-                        crate::composition::ManagedDuplicatePayload::admit(directory.capability())
-                            .is_ok()
-                    );
-                }
-                let destination_before = tree_bytes(&destination);
-                drop(service);
-
-                let fixture = Fixture::builder().reopen(fixture);
-                let service = fixture.instances();
-                assert!(
-                    matches!(
-                        service.recover_creation(&id).unwrap().join().await.unwrap(),
-                        Err(InstanceError::ManagedDuplicateUnavailable)
-                    ),
-                    "{phase}: {change}"
-                );
-                assert_eq!(service.registry().list().unwrap().len(), 1);
-                assert!(service.registry().get_live(&id).is_err());
-                assert_eq!(service.pending().unwrap()[0].instance_id, id);
-                assert_eq!(
-                    tree_bytes(&destination),
-                    destination_before,
-                    "{phase}: {change}"
-                );
-                assert_eq!(tree_bytes(&source_path), source_before, "{phase}: {change}");
-                if phase == "ready" {
-                    assert!(!payload_path(&service, &id).exists());
-                }
-            }
         }
     }
 

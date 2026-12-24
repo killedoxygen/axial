@@ -42,7 +42,6 @@ pub const MIGRATION: Migration = Migration {
         instance_id TEXT PRIMARY KEY NOT NULL,
         record_json TEXT NOT NULL,
         stage_name TEXT NOT NULL,
-        performance_witness TEXT CHECK(performance_witness IS NULL OR length(performance_witness) <= 256),
         phase TEXT NOT NULL CHECK(phase IN ('building','ready','published','cancelling','complete','cancelled'))
     );
     CREATE TABLE instance_setups (
@@ -186,11 +185,6 @@ pub(crate) struct SetupIntent {
     /// A file-imported pack archive, stored in the instance before it becomes
     /// visible so an interrupted setup can resume from the same bytes.
     pub archive: Option<Arc<[u8]>>,
-}
-
-pub(crate) struct DuplicateSource {
-    pub source: super::directory::RegisteredInstance,
-    pub performance: crate::composition::duplicate::PreparedDuplicate,
 }
 
 #[derive(Clone)]
@@ -643,10 +637,10 @@ impl InstanceService {
         pin: &GenerationPin,
     ) -> InstanceResult<Option<Instance>> {
         self.settle_effects()?;
-        let (json, stage_name, phase, performance_witness) = self.registry().storage().read(|db| -> InstanceResult<_> {
-            db.query_row("SELECT record_json,stage_name,phase,performance_witness FROM instance_creations WHERE instance_id=?1",
+        let (json, stage_name, phase) = self.registry().storage().read(|db| -> InstanceResult<_> {
+            db.query_row("SELECT record_json,stage_name,phase FROM instance_creations WHERE instance_id=?1",
                 [id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?))).optional()?.ok_or(InstanceError::NotFound)
+                    row.get::<_, String>(2)?))).optional()?.ok_or(InstanceError::NotFound)
         })?;
         if phase == "complete" {
             let record = self.registry().get_live(id)?;
@@ -701,20 +695,13 @@ impl InstanceService {
             }
             return Ok(None);
         }
-        let canonical = match (stage, canonical) {
+        match (stage, canonical) {
             (Some(stage), None) if phase == "ready" => {
-                crate::composition::duplicate::verify_recovered(
-                    &stage,
-                    performance_witness.as_deref(),
-                )
-                .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-                self.promote(stage, &parent, &record)?
+                self.promote(stage, &parent, &record)?;
             }
-            (None, Some(canonical)) if matches!(phase.as_str(), "ready" | "published") => canonical,
+            (None, Some(_)) if matches!(phase.as_str(), "ready" | "published") => {}
             _ => return Err(InstanceError::SettlementRequired),
-        };
-        crate::composition::duplicate::verify_recovered(&canonical, performance_witness.as_deref())
-            .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
+        }
         self.commit_creation(&record).map(Some)
     }
 
@@ -863,7 +850,7 @@ impl InstanceService {
         instance: Instance,
         pin: GenerationPin,
         lease: ExclusionLease,
-        source: Option<DuplicateSource>,
+        source: Option<super::directory::RegisteredInstance>,
         setup: Option<SetupIntent>,
         cancel: CancellationToken,
     ) -> InstanceResult<Instance> {
@@ -874,11 +861,11 @@ impl InstanceService {
         let stage_name = own_name("stage", &instance.id);
         let record = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
             let record = match &source {
-                Some(DuplicateSource { source, .. }) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
+                Some(source) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
                 None => self.registry().reserve(tx, instance, &pin.library_id().to_string())?,
             };
             let changed = tx.execute("INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')
-                ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,performance_witness=NULL,phase='building'
+                ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,phase='building'
                 WHERE instance_creations.phase='cancelled'",
                 params![record.instance.id.as_str(), serde_json::to_string(&record).map_err(|_| InstanceError::InvalidInput)?, stage_name.as_str()])?;
             if changed != 1 { return Err(InstanceError::Conflict); }
@@ -921,18 +908,10 @@ impl InstanceService {
                 return Err(error);
             }
         };
-        let performance_witness = source.as_ref().map(|source| source.performance.witness());
         let mut ready = false;
         let result = (|| -> InstanceResult<Instance> {
-            if let Some(DuplicateSource {
-                source,
-                performance,
-            }) = &source
-            {
-                super::duplicate::copy_payload(self, source, performance, &stage, &cancel)?;
-                performance
-                    .verify_staged(&stage)
-                    .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
+            if let Some(source) = &source {
+                super::duplicate::copy_payload(self, source, &stage, &cancel)?;
                 source.validate_current()?;
             } else {
                 for name in INITIAL_DIRECTORIES {
@@ -967,14 +946,10 @@ impl InstanceService {
                 .map_err(|_| InstanceError::DirectoryUnavailable)?;
             // Record that the stage is ready before promotion. Once ready wins,
             // complete publication even if cancellation arrives afterwards.
-            self.creation_phase(&record, "ready", performance_witness.as_deref())?;
+            self.creation_phase(&record, "ready")?;
             ready = true;
-            let canonical = self.promote(stage.clone(), &parent, &record)?;
-            if let Some(witness) = &performance_witness {
-                crate::composition::duplicate::verify_recovered(&canonical, Some(witness))
-                    .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-            }
-            self.creation_phase(&record, "published", None)?;
+            self.promote(stage, &parent, &record)?;
+            self.creation_phase(&record, "published")?;
             self.commit_creation(&record)
         })();
         if result.is_err() && !ready && self.settle_effects().is_ok() {
@@ -1089,16 +1064,15 @@ impl InstanceService {
         }
     }
 
-    fn creation_phase(
-        &self,
-        record: &InstanceRecord,
-        phase: &str,
-        performance_witness: Option<&str>,
-    ) -> InstanceResult<()> {
+    fn creation_phase(&self, record: &InstanceRecord, phase: &str) -> InstanceResult<()> {
         self.registry().storage().transaction(|tx| {
-            let changed = tx.execute("UPDATE instance_creations SET phase=?2,performance_witness=CASE WHEN ?2='ready' THEN ?3 ELSE performance_witness END WHERE instance_id=?1",
-                params![record.instance.id.as_str(), phase, performance_witness])?;
-            if changed != 1 { return Err(InstanceError::Conflict); }
+            let changed = tx.execute(
+                "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
+                params![record.instance.id.as_str(), phase],
+            )?;
+            if changed != 1 {
+                return Err(InstanceError::Conflict);
+            }
             Ok(())
         })
     }
@@ -1708,10 +1682,6 @@ pub(crate) mod tests {
             (
                 "INSERT INTO content_batches VALUES(?1,'pending','{}')",
                 "DELETE FROM content_batches WHERE instance_id=?1",
-            ),
-            (
-                "INSERT INTO performance_operations VALUES(?1,'pending',X'7b7d')",
-                "DELETE FROM performance_operations WHERE instance_id=?1",
             ),
             (
                 "INSERT INTO instance_setups VALUES(?1,'pending','{}','pending')",

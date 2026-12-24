@@ -49,7 +49,6 @@ use crate::{
         selection::{CapturedAccount, CapturedSelection},
         session::AuthService,
     },
-    composition::{CompositionError, CompositionService},
     install::{
         artifacts::{Inspection, InventoryBudget, InventoryEvidence, VersionInspection},
         queue::{InstallError, InstallQueue},
@@ -74,7 +73,6 @@ pub struct LaunchCoordinator {
     pub(super) settings: Arc<SettingsStore>,
     pub(super) installs: InstallQueue,
     pub(super) runtimes: RuntimeDiscovery,
-    compositions: CompositionService,
     auth: Arc<AuthService>,
     skins: Arc<crate::skins::ProfileMedia>,
     sessions: SessionManager,
@@ -95,7 +93,6 @@ impl LaunchCoordinator {
         settings: Arc<SettingsStore>,
         installs: InstallQueue,
         runtimes: RuntimeDiscovery,
-        compositions: CompositionService,
         auth: Arc<AuthService>,
         skins: Arc<crate::skins::ProfileMedia>,
         sessions: SessionManager,
@@ -107,7 +104,6 @@ impl LaunchCoordinator {
             settings,
             installs,
             runtimes,
-            compositions,
             auth,
             skins,
             sessions,
@@ -460,7 +456,6 @@ impl LaunchCoordinator {
         };
         let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
         let Installation {
-            composition,
             installed,
             installed_versions,
             java,
@@ -572,7 +567,6 @@ impl LaunchCoordinator {
             effective.global_config_revision,
             secrets,
             admitted,
-            composition,
             scenario,
             resource_budget,
             credential_expires_at,
@@ -743,16 +737,4 @@ pub(super) fn launch_options(
         performance_mode: effective.performance_mode,
         ..Default::default()
     })
-}
-
-fn composition_error(error: CompositionError) -> LaunchError {
-    tracing::warn!(
-        stage = "composition",
-        cause = error.diagnostic_code(),
-        "Launch preparation rejected."
-    );
-    match error {
-        CompositionError::InstanceUnavailable => LaunchError::InstanceBusy,
-        _ => LaunchError::PerformanceUnsettled,
-    }
 }

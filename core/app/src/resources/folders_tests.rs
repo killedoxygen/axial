@@ -82,7 +82,6 @@ impl Fixture {
                 crate::instances::create::MIGRATION,
                 crate::instances::delete::MIGRATION,
                 crate::content::install::MIGRATION,
-                crate::composition::recovery::MIGRATION,
             ])
             .unwrap();
         let tasks = TaskOwner::new(16).unwrap();

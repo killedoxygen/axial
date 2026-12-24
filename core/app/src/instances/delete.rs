@@ -162,13 +162,8 @@ impl super::create::InstanceService {
         {
             return Err(InstanceError::Busy.into());
         }
-        if existing.is_none()
-            && crate::composition::recovery::has_pending(self.registry().storage(), id)?
-        {
-            return Err(InstanceError::Busy.into());
-        }
         // Explicit removal may abandon a setup intent, but never its active
-        // admission or the content/Performance effects fenced above.
+        // admission or the content effects fenced above.
         let service = self.for_operation(id.clone());
         let existing_pending = existing.as_ref().is_some_and(|record| {
             matches!(
@@ -320,7 +315,6 @@ impl super::create::InstanceService {
         let id = &admitted.record().instance.id;
         if admitted.validate_current().is_err()
             || crate::content::install::has_pending(self.registry().storage(), id)?
-            || crate::composition::recovery::has_pending(self.registry().storage(), id)?
         {
             return Ok(None);
         }
@@ -1309,51 +1303,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_setup_removal_never_discards_unverified_content_or_performance_effects() {
-        for content in [true, false] {
-            for intent in [DeleteIntent::KeepFiles, DeleteIntent::DeleteFiles] {
-                let (_root, service) = creation::fixture();
-                let admitted = queued_setup(&service).await;
-                let id = admitted.record().instance.id.clone();
-                let source = creation::payload_path(&service, &id);
-                std::fs::write(source.join("options.txt"), b"user data").unwrap();
-                drop(admitted);
-                // Unknown durable receipts must fence deletion, not be parsed
-                // as authority or discarded merely because setup is pending.
-                service.registry().storage().transaction(|tx| {
-                    if content {
-                        tx.execute("INSERT INTO content_batches(instance_id,operation_id,receipt_json) VALUES(?1,?2,'unverified')",
-                            params![id.as_str(), uuid::Uuid::new_v4().to_string()])?;
-                    } else {
-                        tx.execute("INSERT INTO performance_operations(instance_id,operation_id,payload) VALUES(?1,?2,?3)",
-                            params![id.as_str(), uuid::Uuid::new_v4().to_string(), b"unverified".as_slice()])?;
-                    }
+    async fn explicit_setup_removal_never_discards_unverified_content_effects() {
+        for intent in [DeleteIntent::KeepFiles, DeleteIntent::DeleteFiles] {
+            let (_root, service) = creation::fixture();
+            let admitted = queued_setup(&service).await;
+            let id = admitted.record().instance.id.clone();
+            let source = creation::payload_path(&service, &id);
+            std::fs::write(source.join("options.txt"), b"user data").unwrap();
+            drop(admitted);
+            // Unknown durable receipts must fence deletion, not be parsed
+            // as authority or discarded merely because setup is pending.
+            service.registry().storage().transaction(|tx| {
+                    tx.execute("INSERT INTO content_batches(instance_id,operation_id,receipt_json) VALUES(?1,?2,'unverified')",
+                        params![id.as_str(), uuid::Uuid::new_v4().to_string()])?;
                     Ok::<_, StorageError>(())
                 }).unwrap();
-                let operation = uuid::Uuid::new_v4();
-                assert!(matches!(
-                    service.delete(&id, intent, operation),
-                    Err(DeletionError::Instance(InstanceError::Busy))
-                ));
-                assert_eq!(
-                    std::fs::read(source.join("options.txt")).unwrap(),
-                    b"user data"
-                );
-                assert!(service.registry().get_live(&id).is_ok());
-                assert!(
-                    super::super::setup::has_pending(service.registry().storage(), &id).unwrap()
-                );
-                assert!(if content {
-                    crate::content::install::has_pending(service.registry().storage(), &id).unwrap()
-                } else {
-                    crate::composition::recovery::has_pending(service.registry().storage(), &id)
-                        .unwrap()
-                });
-                assert!(matches!(
-                    service.deletion_status(operation),
-                    Err(DeletionError::NotFound)
-                ));
-            }
+            let operation = uuid::Uuid::new_v4();
+            assert!(matches!(
+                service.delete(&id, intent, operation),
+                Err(DeletionError::Instance(InstanceError::Busy))
+            ));
+            assert_eq!(
+                std::fs::read(source.join("options.txt")).unwrap(),
+                b"user data"
+            );
+            assert!(service.registry().get_live(&id).is_ok());
+            assert!(super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
+            assert!(
+                crate::content::install::has_pending(service.registry().storage(), &id).unwrap()
+            );
+            assert!(matches!(
+                service.deletion_status(operation),
+                Err(DeletionError::NotFound)
+            ));
         }
     }
 

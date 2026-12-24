@@ -1,7 +1,6 @@
 //! The application profile: path admission, its identity marker and
 //! the recovery obligations that refuse an update.
 use crate::{
-    composition::CompositionService,
     content::install::ContentMutations,
     install::queue::InstallQueue,
     instances::create::InstanceService,
@@ -183,7 +182,6 @@ pub struct Recovery {
     pub library: LibraryLifecycle,
     pub instances: Arc<InstanceService>,
     pub installs: Arc<InstallQueue>,
-    pub compositions: CompositionService,
     pub content: Arc<ContentMutations>,
     pub resources: Arc<ResourceService>,
 }
@@ -200,11 +198,6 @@ impl Recovery {
         self.ensure_no_interrupted_launch()?;
         if self.instances.has_pending_intents()
             || self.instances.has_unsettled_effects()
-            || self.compositions.has_unsettled_effects()
-            || !self
-                .compositions
-                .pending_count()
-                .is_ok_and(|count| count == 0)
             || self.content.has_unsettled_effects()
             || self.resources.has_unsettled_effects()
             || self.installs.has_unsettled_effects()
