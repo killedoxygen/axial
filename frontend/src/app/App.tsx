@@ -1,7 +1,10 @@
 import { h } from 'preact';
 import { computed } from '@preact/signals';
 import { launchSessions, launchState } from '../launch/state';
-import { restDuringGameplay } from '../ui/use-now';
+import { restDuringGameplay, whileVisible } from '../ui/use-now';
+import { activeDownload, installedStateSettling } from '../install/queue';
+import { instances } from '../instances/state';
+import { refreshInstanceReadiness } from '../instances/readiness';
 import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/hooks';
 import { AppFrame } from './shell/AppFrame';
@@ -237,10 +240,23 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
 
 const playing = computed(() => Object.values(launchSessions.value).some((session) => session.viewModel.playing));
 
+/** An instance waits for something that nothing here announces, such as a game left over from an earlier run. */
+const waiting = computed(
+  () =>
+    !activeDownload.value &&
+    !installedStateSettling.value &&
+    instances.value.some((inst) => inst.launch_action.state_id === 'busy' && !launchSessions.value[inst.id]),
+);
+
 function AppContent(): JSX.Element {
   useShortcuts();
   const active = playing.value;
   useEffect(() => (active ? restDuringGameplay() : undefined), [active]);
+  const recheck = waiting.value;
+  useEffect(() => {
+    if (!recheck) return;
+    return whileVisible(() => void refreshInstanceReadiness(undefined, { retry: false }).catch(() => {}), 5000);
+  }, [recheck]);
   return (
     <>
       {bootstrapState.value === 'ready' && (

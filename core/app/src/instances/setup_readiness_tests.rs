@@ -5540,7 +5540,9 @@ printf 'java.version = %s.0.3\nos.arch = {}\njava.vendor = Eclipse Adoptium\n' "
                 let serialized = serde_json::to_value(row).unwrap();
                 assert_eq!(serialized["launchable"], false);
                 assert_eq!(serialized["launch_action"]["launchable"], false);
-                assert_eq!(serialized["launch_action"]["state_id"], "blocked");
+                let busy = row.status_detail == LaunchError::InstanceBusy.to_string();
+                let state = if busy { "busy" } else { "blocked" };
+                assert_eq!(serialized["launch_action"]["state_id"], state);
                 assert_eq!(serialized["launch_action"]["primary_action"], "blocked");
                 if later_refusal {
                     let expected = if bad_id.as_ref() == Some(&instance.id) {
@@ -5842,7 +5844,9 @@ fn check_grouped_target_change(change: TargetChange) {
                 rows[0]
             );
             assert_eq!(rows[0]["launch_action"]["launchable"], false);
-            assert_eq!(rows[0]["launch_action"]["state_id"], "blocked");
+            let busy = expected_error == LaunchError::InstanceBusy;
+            let state = if busy { "busy" } else { "blocked" };
+            assert_eq!(rows[0]["launch_action"]["state_id"], state);
             assert_eq!(rows[0]["launch_action"]["primary_action"], "blocked");
             assert_eq!(rows[0]["status_detail"], expected_error.to_string());
             if let Some(error) = rename_error {
