@@ -482,7 +482,7 @@ pub(super) fn prepare_file<S: Borrow<ManagedLibraryFile>>(
             });
         }
         TransferOutcome::Unsettled(effect) => {
-            retention.retain(Effect::Unsettled(effect));
+            retention.retain(Effect::Unsettled { _effect: effect });
             return Err(LaunchError::PreparationFailed);
         }
     }
@@ -497,7 +497,10 @@ enum Effect {
     Cleanup(TransferCleanupObligation),
     Publication(TransferPublicationObligation),
     Discard(VerifiedTransferDiscardObligation),
-    Unsettled(TransferUnsettledObligation),
+    /// Nothing can settle this one. It keeps what it holds until the application ends.
+    Unsettled {
+        _effect: TransferUnsettledObligation,
+    },
 }
 
 fn discard(outcome: VerifiedTransferDiscardOutcome) -> Option<Effect> {
@@ -532,10 +535,7 @@ impl Effect {
                 TransferPublicationOutcome::Pending(effect) => Some(Self::Publication(effect)),
             },
             Self::Discard(effect) => discard(effect.reconcile()),
-            Self::Unsettled(effect) => effect
-                .reconcile_retained_effects()
-                .err()
-                .map(Self::Unsettled),
+            effect @ Self::Unsettled { .. } => Some(effect),
         }
     }
 }

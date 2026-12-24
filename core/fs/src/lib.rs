@@ -22,7 +22,6 @@ macro_rules! impl_redacted_debug {
 
 mod authority;
 mod directory;
-mod durable;
 mod file;
 mod moves;
 mod names;
@@ -39,7 +38,6 @@ mod transient;
 
 use authority::*;
 pub use directory::*;
-pub use durable::*;
 pub use file::*;
 pub use moves::*;
 pub use names::*;
@@ -86,7 +84,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use recovery::{
     RecoveryJournal, RecoveryName, RecoveryPhase, RecoveryRecord, RecoveryRegistration,
-    recovery_park_leaf, recovery_stage_leaf,
+    recovery_stage_leaf,
 };
 
 pub const ROOT_LEASE_NAME: &str = ".axial-root.lease";

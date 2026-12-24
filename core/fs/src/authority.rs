@@ -2264,34 +2264,6 @@ impl CapabilityAuthority {
         })
     }
 
-    pub(crate) fn rollback_file_park_registration(
-        self: &Arc<Self>,
-        operation: &CapabilityOperation,
-        token: &mut FileParkRegistryToken,
-    ) -> io::Result<()> {
-        if !token.armed
-            || !Arc::ptr_eq(self, &operation.authority)
-            || token.authority.as_ptr() != Arc::as_ptr(self)
-        {
-            return Err(stale_capability());
-        }
-        let mut state = self.state()?;
-        let record = state
-            .file_parks
-            .remove(&token.id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file park record is absent"))?;
-        if record.linked_effect.is_some() || record.cleanup.is_none() {
-            state.file_parks.insert(token.id, record);
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "file park authority is not available for rollback",
-            ));
-        }
-        state.release_effect(operation);
-        token.armed = false;
-        Ok(())
-    }
-
     pub(crate) fn reserve_directory_park(
         self: &Arc<Self>,
         operation: &CapabilityOperation,
@@ -3355,7 +3327,6 @@ impl CapabilityAuthority {
             })
             || transient_cleanup_blocked
             || !state.transients.is_empty()
-            || state.recovery.is_checked_out()
         {
             return Ok(SessionDrainSettlement::Pending);
         }
@@ -3487,7 +3458,6 @@ impl CapabilityAuthority {
         if !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
             || !state.transients.is_empty()
-            || state.recovery.is_checked_out()
             || state.outstanding_effects != expected_outstanding
         {
             return Ok(SessionDrainSettlement::Pending);
@@ -3521,7 +3491,6 @@ impl CapabilityAuthority {
             || !state.file_parks.is_empty()
             || !state.directory_parks.is_empty()
             || !state.transients.is_empty()
-            || state.recovery.is_checked_out()
         {
             return Ok(SessionDrainSettlement::Pending);
         }

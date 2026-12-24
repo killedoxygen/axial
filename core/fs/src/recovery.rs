@@ -429,7 +429,6 @@ pub(crate) struct RecoveryJournal {
     slots: [Option<RecoveryFrame>; RECOVERY_SLOT_COUNT],
     physical: [[Option<RecoveryFrameReceipt>; RECOVERY_FRAMES_PER_SLOT]; RECOVERY_SLOT_COUNT],
     pending: Option<PendingWrite>,
-    checked_out: bool,
 }
 
 impl RecoveryJournal {
@@ -476,46 +475,14 @@ impl RecoveryJournal {
     }
 
     pub(crate) fn has_live_or_uncertain(&self) -> bool {
-        self.checked_out || self.pending.is_some() || self.records().next().is_some()
+        self.pending.is_some() || self.records().next().is_some()
     }
 
     pub(crate) fn is_uncertain(&self) -> bool {
-        self.checked_out || self.pending.is_some()
-    }
-
-    pub(crate) fn is_checked_out(&self) -> bool {
-        self.checked_out
-    }
-
-    pub(crate) fn take_for_replay(&mut self) -> io::Result<Self> {
-        if self.checked_out || self.pending.is_some() {
-            return Err(codec_io_error());
-        }
-        let lane_nonce = self.lane_nonce;
-        Ok(std::mem::replace(
-            self,
-            Self {
-                lane_nonce,
-                slots: std::array::from_fn(|_| None),
-                physical: std::array::from_fn(|_| std::array::from_fn(|_| None)),
-                pending: None,
-                checked_out: true,
-            },
-        ))
-    }
-
-    pub(crate) fn restore_after_replay(&mut self, replayed: Self) {
-        assert!(self.checked_out && !replayed.checked_out && replayed.pending.is_none());
-        *self = replayed;
+        self.pending.is_some()
     }
 
     pub(crate) fn reconcile_uncertain(&mut self, lease: &platform::LeaseHandle) -> io::Result<()> {
-        if self.checked_out {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "recovery journal is checked out for replay",
-            ));
-        }
         if self.pending.is_none() {
             return Ok(());
         }
@@ -540,7 +507,6 @@ impl RecoveryJournal {
     }
 
     pub(crate) fn reserve(&self, record: &RecoveryRecord) -> io::Result<RecoveryRegistration> {
-        ensure(!self.checked_out)?;
         let mut available = None;
         for (slot, frame) in self.slots.iter().enumerate() {
             let slot = u8::try_from(slot).map_err(|_| codec_io_error())?;
@@ -621,9 +587,6 @@ impl RecoveryJournal {
             || {
                 #[cfg(test)]
                 if sync_test_support::take_pre_barrier_sync_failure() {
-                    if sync_test_support::exits_at_failure() {
-                        std::process::exit(sync_test_support::CRASH_EXIT_CODE);
-                    }
                     return Err((io::Error::other("injected recovery sync failure"), false));
                 }
                 platform::recovery_control_sync(lease)
@@ -712,7 +675,7 @@ impl RecoveryJournal {
         registration: RecoveryRegistration,
         frame: &RecoveryFrame,
     ) -> io::Result<()> {
-        if self.checked_out || self.pending.is_some() {
+        if self.pending.is_some() {
             return Err(codec_io_error());
         }
         self.validate_recovery_transition(registration, frame)
@@ -811,7 +774,6 @@ fn decode_control(
         slots,
         physical,
         pending: None,
-        checked_out: false,
     };
     let intended = if let Some(cached) = retained {
         cached.validate_pending()?;
@@ -1465,7 +1427,6 @@ mod tests {
             slots: std::array::from_fn(|_| None),
             physical: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             pending: None,
-            checked_out: false,
         }
     }
 
@@ -2316,18 +2277,12 @@ mod tests {
 }
 
 #[cfg(test)]
-pub(crate) use sync_test_support::{
-    CRASH_EXIT_CODE, install_pre_barrier_crash_after, install_pre_barrier_sync_failure,
-    install_pre_barrier_sync_failure_after,
-};
+pub(crate) use sync_test_support::install_pre_barrier_sync_failure;
 
 #[cfg(test)]
 mod sync_test_support {
-    pub(crate) const CRASH_EXIT_CODE: i32 = 86;
-
     thread_local! {
-        static FAIL_SYNC_BEFORE_BARRIER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-        static EXIT_AT_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FAIL_SYNC_BEFORE_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     pub(crate) struct RecoverySyncFailureTestGuard {
@@ -2338,50 +2293,19 @@ mod sync_test_support {
     impl Drop for RecoverySyncFailureTestGuard {
         fn drop(&mut self) {
             assert_eq!(self.thread, std::thread::current().id());
-            FAIL_SYNC_BEFORE_BARRIER.set(None);
-            EXIT_AT_FAILURE.set(false);
+            FAIL_SYNC_BEFORE_BARRIER.set(false);
         }
     }
 
     pub(crate) fn install_pre_barrier_sync_failure() -> RecoverySyncFailureTestGuard {
-        install_pre_barrier_sync_failure_after(0)
-    }
-
-    pub(crate) fn install_pre_barrier_sync_failure_after(
-        successful_syncs: usize,
-    ) -> RecoverySyncFailureTestGuard {
-        FAIL_SYNC_BEFORE_BARRIER
-            .with(|slot| assert!(slot.replace(Some(successful_syncs)).is_none()));
+        FAIL_SYNC_BEFORE_BARRIER.with(|slot| assert!(!slot.replace(true)));
         RecoverySyncFailureTestGuard {
             thread: std::thread::current().id(),
             _not_send: std::marker::PhantomData,
         }
     }
 
-    /// Ends the process after the given number of synced journal writes, once the next
-    /// frame is written but before its barrier, so the test observes a real crash.
-    pub(crate) fn install_pre_barrier_crash_after(
-        successful_syncs: usize,
-    ) -> RecoverySyncFailureTestGuard {
-        EXIT_AT_FAILURE.set(true);
-        install_pre_barrier_sync_failure_after(successful_syncs)
-    }
-
-    pub(super) fn exits_at_failure() -> bool {
-        EXIT_AT_FAILURE.get()
-    }
-
     pub(super) fn take_pre_barrier_sync_failure() -> bool {
-        FAIL_SYNC_BEFORE_BARRIER.with(|slot| match slot.get() {
-            Some(0) => {
-                slot.set(None);
-                true
-            }
-            Some(remaining) => {
-                slot.set(Some(remaining - 1));
-                false
-            }
-            None => false,
-        })
+        FAIL_SYNC_BEFORE_BARRIER.take()
     }
 }

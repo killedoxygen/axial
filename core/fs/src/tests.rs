@@ -675,6 +675,7 @@ fn hardlink_aliases_cannot_hold_independent_file_parks() {
     let second_file = match root.park_file_as(
         request,
         LeafName::new("second.park").expect("second park leaf"),
+        SyncMode::Full,
     ) {
         FileParkOutcome::NoEffect { error, request } => {
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -777,6 +778,7 @@ fn unsettled_file_move_blocks_hardlink_alias_park_ownership() {
     let outcome = root.park_file_as(
         request,
         LeafName::new("alias.park").expect("alias park leaf"),
+        SyncMode::Full,
     );
     let error = match outcome {
         FileParkOutcome::NoEffect { error, request } => {
@@ -883,7 +885,7 @@ fn replacement_handoff_link_survives_indeterminate_cleanup_until_no_effect() {
     std::fs::write(temporary.path().join("target.bin"), b"old payload").expect("target file");
     let session = acquire_test_root(temporary.path());
     let root = session.root().expect("root capability");
-    let mut parked = park_test_file(&root, "target.bin", "target.park", b"old payload");
+    let parked = park_test_file(&root, "target.bin", "target.park", b"old payload");
     let mut staged = test_sealed_stage(&root, b"new payload");
     let source_name = staged.file.name.clone();
     let destination_name = LeafName::new("target.bin").expect("target leaf");
@@ -921,17 +923,6 @@ fn replacement_handoff_link_survives_indeterminate_cleanup_until_no_effect() {
             .kind(),
         io::ErrorKind::WouldBlock,
     );
-    let authority = parked.authority().expect("park authority");
-    let operation = authority.enter().expect("park rollback operation");
-    assert_eq!(
-        authority
-            .rollback_file_park_registration(&operation, &mut parked.token)
-            .expect_err("linked park rollback")
-            .kind(),
-        io::ErrorKind::WouldBlock,
-    );
-    drop(operation);
-
     staged
         .token
         .update(StageRegistryPhase::Unresolved)
@@ -978,7 +969,7 @@ fn replacement_handoff_link_survives_indeterminate_cleanup_until_no_effect() {
         }
     };
 
-    drop((restored, authority, root));
+    drop((restored, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
@@ -1231,6 +1222,7 @@ fn directory_subtree_reservations_reject_nested_owners_in_both_orders() {
     let nested_file = match parked_child.park_file_as(
         request,
         LeafName::new("owned.second-park").expect("second nested park"),
+        SyncMode::Full,
     ) {
         FileParkOutcome::NoEffect { error, request } => {
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -2394,7 +2386,11 @@ fn park_test_file(root: &Directory, name: &str, park_name: &str, payload: &[u8])
     let revision = file.revision().expect("record revision");
     let digest: [u8; 32] = Sha256::digest(payload).into();
     let request = file.park_request(ExpectedFileContent::new(revision, digest));
-    match root.park_file_as(request, LeafName::new(park_name).expect("preserved leaf")) {
+    match root.park_file_as(
+        request,
+        LeafName::new(park_name).expect("preserved leaf"),
+        SyncMode::Full,
+    ) {
         FileParkOutcome::Parked(parked) => parked,
         FileParkOutcome::NoEffect { error, .. } => {
             panic!("preservation park had no effect: {error}")
@@ -2782,7 +2778,7 @@ fn persist_test_replacement_fixture(
     carriers: [Option<&[u8]>; 3],
 ) -> (RecoveryRegistration, RecoveryName, RecoveryName) {
     let stage = recovery_stage_leaf(operation_id);
-    let park = recovery_park_leaf(operation_id);
+    let park = recovery::recovery_park_leaf(operation_id);
     let old = recovery::RecoveryFileProof {
         size: old_payload.len() as u64,
         sha256: Sha256::digest(old_payload).into(),
@@ -3988,6 +3984,7 @@ fn retained_replacement_restores_during_terminal_settlement() {
     let parked = match root.park_file_as(
         request,
         LeafName::new("destination.parked").expect("park leaf"),
+        SyncMode::Full,
     ) {
         FileParkOutcome::Parked(parked) => parked,
         FileParkOutcome::NoEffect { error, .. } => {
@@ -5233,276 +5230,6 @@ fn recoverable_state_stages_are_serialized_from_reservation_to_retirement() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
-fn require_test_durable_replace(mut outcome: DurableReplaceOutcome) {
-    for _ in 0..8 {
-        outcome = match outcome {
-            DurableReplaceOutcome::Replaced => return,
-            DurableReplaceOutcome::NoEffect(error) => {
-                panic!("durable replacement had no effect: {error}")
-            }
-            DurableReplaceOutcome::AppliedUnverified(obligation) => obligation.reconcile(),
-        };
-    }
-    panic!("durable replacement remained unsettled")
-}
-
-fn require_test_durable_replace_no_effect(mut outcome: DurableReplaceOutcome) -> io::Error {
-    for _ in 0..8 {
-        outcome = match outcome {
-            DurableReplaceOutcome::NoEffect(error) => return error,
-            DurableReplaceOutcome::Replaced => {
-                panic!("durable replacement unexpectedly replaced its destination")
-            }
-            DurableReplaceOutcome::AppliedUnverified(obligation) => obligation.reconcile(),
-        };
-    }
-    panic!("durable replacement rollback remained unsettled")
-}
-
-fn test_existing_destination(root: &Directory, name: &str) -> ReplaceDestination {
-    let file = root
-        .open_file(&LeafName::new(name).expect("destination leaf"))
-        .expect("open replacement destination");
-    let revision = file.revision().expect("destination revision");
-    let digest = Sha256::digest(file.read_bounded(1 << 20).expect("destination bytes"));
-    ReplaceDestination::Existing(
-        file.park_request(ExpectedFileContent::new(revision, digest.into())),
-    )
-}
-
-fn assert_test_recovery_settled(session: &RootSession, root_path: &Path) {
-    let state = session
-        .authority
-        .operations
-        .lock()
-        .expect("operation state");
-    let settled = !state.recovery.has_live_or_uncertain() && state.stages.is_empty();
-    drop(state);
-    assert!(settled);
-    for entry in std::fs::read_dir(root_path).expect("list root") {
-        let name = entry.expect("root entry").file_name();
-        let name = name.to_string_lossy();
-        assert!(
-            !name.starts_with(".axial-rstage-") && !name.starts_with(".axial-rpark-"),
-            "recovery carrier {name} survived settlement"
-        );
-    }
-}
-
-#[test]
-fn durable_replace_replaces_existing_and_creates_vacant_destinations() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("state.json"), b"old state").expect("old state");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    require_test_durable_replace(
-        root.replace_durable(test_existing_destination(&root, "state.json"), b"new state"),
-    );
-    require_test_durable_replace(root.replace_durable(
-        ReplaceDestination::Vacant {
-            parent: root.clone(),
-            name: LeafName::new("vacant.json").expect("vacant leaf"),
-        },
-        b"vacant state",
-    ));
-    assert_eq!(
-        std::fs::read(temporary.path().join("state.json")).expect("replaced state"),
-        b"new state"
-    );
-    assert_eq!(
-        std::fs::read(temporary.path().join("vacant.json")).expect("created state"),
-        b"vacant state"
-    );
-    assert_test_recovery_settled(&session, temporary.path());
-    drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn durable_replace_rolls_back_an_uncertain_commit_before_any_rename() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("state.json"), b"old state").expect("old state");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let failure = recovery::install_pre_barrier_sync_failure_after(1);
-    let outcome =
-        root.replace_durable(test_existing_destination(&root, "state.json"), b"new state");
-    drop(failure);
-    require_test_durable_replace_no_effect(outcome);
-    assert_eq!(
-        std::fs::read(temporary.path().join("state.json")).expect("retained state"),
-        b"old state"
-    );
-    assert_test_recovery_settled(&session, temporary.path());
-    require_test_durable_replace(
-        root.replace_durable(test_existing_destination(&root, "state.json"), b"new state"),
-    );
-    assert_eq!(
-        std::fs::read(temporary.path().join("state.json")).expect("replaced state"),
-        b"new state"
-    );
-    drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn durable_replace_retains_an_interrupted_live_replay_until_reconciled() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("state.json"), b"old state").expect("old state");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let failure = recovery::install_pre_barrier_sync_failure_after(3);
-    let obligation =
-        match root.replace_durable(test_existing_destination(&root, "state.json"), b"new state") {
-            DurableReplaceOutcome::AppliedUnverified(obligation) => obligation,
-            outcome => panic!("interrupted live replay was not retained: {outcome:?}"),
-        };
-    drop(failure);
-    let competing = root.replace_durable(
-        ReplaceDestination::Vacant {
-            parent: root.clone(),
-            name: LeafName::new("competing.json").expect("competing leaf"),
-        },
-        b"competing",
-    );
-    assert!(matches!(competing, DurableReplaceOutcome::NoEffect(_)));
-    require_test_durable_replace(obligation.reconcile());
-    assert_eq!(
-        std::fs::read(temporary.path().join("state.json")).expect("replaced state"),
-        b"new state"
-    );
-    assert!(!temporary.path().join("competing.json").exists());
-    assert_test_recovery_settled(&session, temporary.path());
-    drop(root);
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn durable_replace_rejects_bounds_and_aliases_before_io() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("existing.json"), b"existing").expect("existing");
-    std::fs::create_dir(temporary.path().join("nested")).expect("nested directory");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let vacant = |parent: &Directory, name: &str| ReplaceDestination::Vacant {
-        parent: parent.clone(),
-        name: LeafName::new(name).expect("destination leaf"),
-    };
-    let nested = root
-        .open_directory(&LeafName::new("nested").expect("nested leaf"))
-        .expect("nested capability");
-    for (destination, contents) in [
-        (vacant(&root, "EXISTING.json"), Vec::new()),
-        (vacant(&root, "existing.json"), Vec::new()),
-        (vacant(&nested, "foreign.json"), Vec::new()),
-        (
-            vacant(&root, "oversized.json"),
-            vec![0_u8; recovery::MAX_RECOVERABLE_FILE_BYTES as usize + 1],
-        ),
-    ] {
-        assert!(matches!(
-            root.replace_durable(destination, &contents),
-            DurableReplaceOutcome::NoEffect(_)
-        ));
-    }
-    assert_test_recovery_settled(&session, temporary.path());
-    assert!(!temporary.path().join("oversized.json").exists());
-    drop((nested, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-/// Crashes a child process immediately after each journal write of a live replacement,
-/// before its barrier, then proves the next acquisition settles it to old or new bytes.
-#[test]
-fn durable_replace_recovers_from_a_crash_after_every_journal_write() {
-    const CHILD: &str = "AXIAL_TEST_DURABLE_REPLACE_CRASH";
-    if let Some(request) = std::env::var_os(CHILD) {
-        let request = request.into_string().expect("child request");
-        let (writes, path) = request.split_once(':').expect("child request shape");
-        let session = acquire_test_root(Path::new(path));
-        let root = session.root().expect("child root capability");
-        let destination = test_existing_destination(&root, "state.json");
-        let _crash =
-            recovery::install_pre_barrier_crash_after(writes.parse().expect("child crash point"));
-        require_test_durable_replace(root.replace_durable(destination, b"new state"));
-        std::process::exit(0);
-    }
-    let mut observed = Vec::new();
-    for writes in 0..16 {
-        let temporary = crate::test_tempdir().expect("temporary root");
-        std::fs::write(temporary.path().join("state.json"), b"old state").expect("old state");
-        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "tests::durable_replace_recovers_from_a_crash_after_every_journal_write",
-                "--exact",
-                "--nocapture",
-            ])
-            .env(
-                CHILD,
-                format!(
-                    "{writes}:{}",
-                    temporary.path().to_str().expect("UTF-8 root")
-                ),
-            )
-            .status()
-            .expect("run crashing child");
-        let crashed = match status.code() {
-            Some(recovery::CRASH_EXIT_CODE) => true,
-            Some(0) => false,
-            _ => panic!("crash child failed at write {writes}: {status:?}"),
-        };
-        let session = match RootSession::acquire(temporary.path()) {
-            RootSessionAcquireOutcome::Acquired(session) => session,
-            outcome => panic!("acquisition did not recover write {writes}: {outcome:?}"),
-        };
-        let contents = std::fs::read(temporary.path().join("state.json")).expect("recovered state");
-        assert!(
-            contents == b"old state" || contents == b"new state",
-            "write {writes} recovered foreign bytes"
-        );
-        let root = session.root().expect("recovered root");
-        let inherited = {
-            let state = session.authority.operations.lock().unwrap();
-            state
-                .recovery
-                .records()
-                .map(|(key, record)| (key, record.phase))
-                .collect::<Vec<_>>()
-        };
-        let retry = root.replace_durable(test_existing_destination(&root, "state.json"), b"retry");
-        if let [(key, phase)] = inherited.as_slice() {
-            // Windows retains startup replay authority without a directory flush receipt.
-            let error = require_test_durable_replace_no_effect(retry);
-            let target = temporary.path().join("state.json");
-            let identities = phase.owns_target().then(|| test_file_identity(&target));
-            assert_test_recovery_terminal(&session, *key, *phase, identities.as_slice());
-            assert!(cfg!(windows) && crashed);
-            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-            assert_eq!(std::fs::read(target).unwrap(), contents);
-        } else {
-            require_test_durable_replace(retry);
-            assert_test_recovery_settled(&session, temporary.path());
-        }
-        drop(root);
-        assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-        observed.push(contents == b"new state");
-        if !crashed {
-            break;
-        }
-    }
-    assert_eq!(observed.last(), Some(&true), "replacement never completed");
-    assert!(observed.len() >= 6, "too few crash points: {observed:?}");
-    assert!(
-        !observed[0],
-        "a crash before the commit published new bytes"
-    );
-    let first_new = observed.iter().position(|new| *new).expect("new bytes");
-    assert!(
-        observed[first_new..].iter().all(|new| *new),
-        "recovery regressed after the commit point: {observed:?}"
-    );
-}
-
 #[test]
 fn uncertain_recovery_seal_becomes_read_only_and_reseals_idempotently() {
     let temporary = crate::test_tempdir().expect("temporary root");
@@ -5630,7 +5357,7 @@ fn prepared_recovery_replay_ignores_user_target_and_create_only_park() {
         b"unsealed stage",
         true,
     );
-    let park = recovery_park_leaf(operation_id);
+    let park = recovery::recovery_park_leaf(operation_id);
     std::fs::write(temporary.path().join("user-target.bin"), b"user target").expect("user target");
     std::fs::write(temporary.path().join(park.as_str()), b"user park").expect("user park");
     assert!(matches!(first.revoke(), RootRevokeOutcome::Revoked));
@@ -7101,20 +6828,23 @@ fn named_parks_reject_the_same_native_binding_without_registry_effects() {
         .expect("file capability");
     let revision = file.revision().expect("file revision");
     let request = file.park_request(ExpectedFileContent::new(revision, [0_u8; 32]));
-    let file_error =
-        match root.park_file_as(request, LeafName::new("STATE.BIN").expect("file alias")) {
-            FileParkOutcome::NoEffect { error, request } => {
-                drop(request);
-                error
-            }
-            FileParkOutcome::Parked(_) => panic!("same-binding file park applied"),
-            FileParkOutcome::Preserved { .. } => {
-                panic!("same-binding file park preserved changed content")
-            }
-            FileParkOutcome::AppliedUnverified(_) => {
-                panic!("same-binding file park became indeterminate")
-            }
-        };
+    let file_error = match root.park_file_as(
+        request,
+        LeafName::new("STATE.BIN").expect("file alias"),
+        SyncMode::Full,
+    ) {
+        FileParkOutcome::NoEffect { error, request } => {
+            drop(request);
+            error
+        }
+        FileParkOutcome::Parked(_) => panic!("same-binding file park applied"),
+        FileParkOutcome::Preserved { .. } => {
+            panic!("same-binding file park preserved changed content")
+        }
+        FileParkOutcome::AppliedUnverified(_) => {
+            panic!("same-binding file park became indeterminate")
+        }
+    };
 
     let state = session
         .authority
@@ -8130,23 +7860,12 @@ fn revision_reader_finish_failure_retains_the_reader() {
 #[test]
 fn stable_park_header_reserves_names_during_file_record_checkout() {
     let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("file.parked"), b"payload").expect("parked file");
+    std::fs::write(temporary.path().join("file.original"), b"payload").expect("file");
     std::fs::create_dir(temporary.path().join("directory.parked")).expect("parked directory");
     let session = acquire_test_root(temporary.path());
     let root = session.root().expect("root capability");
 
-    let file = root
-        .open_file(&LeafName::new("file.parked").expect("file park leaf"))
-        .expect("parked file capability");
-    let revision = file.revision().expect("file revision");
-    let digest: [u8; 32] = Sha256::digest(b"payload").into();
-    let request = file.park_request(ExpectedFileContent::new(revision, digest));
-    let mut parked_file = root
-        .admit_existing_file_park(
-            &LeafName::new("file.original").expect("file original leaf"),
-            request,
-        )
-        .expect("existing file park admission");
+    let mut parked_file = park_test_file(&root, "file.original", "file.parked", b"payload");
 
     let directory = root
         .open_directory(&LeafName::new("directory.parked").expect("directory park leaf"))

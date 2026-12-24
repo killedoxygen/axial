@@ -163,7 +163,7 @@ pub(super) fn finish(
             }
         },
         TransferOutcome::Unsettled(effect) => {
-            service.retain_effect(pin.clone(), Effect::Unsettled(effect));
+            service.retain_effect(pin.clone(), Effect::Unsettled { _effect: effect });
             Err(MusicError::Unavailable)
         }
     }
@@ -204,7 +204,10 @@ pub(super) enum Effect {
     Cleanup(TransferCleanupObligation),
     Publication(TransferPublicationObligation),
     Discard(VerifiedTransferDiscardObligation),
-    Unsettled(TransferUnsettledObligation),
+    /// Nothing can settle this one. It keeps what it holds until the application ends.
+    Unsettled {
+        _effect: TransferUnsettledObligation,
+    },
 }
 
 impl RetainedEffect {
@@ -233,10 +236,7 @@ impl RetainedEffect {
                 VerifiedTransferDiscardOutcome::Discarded { .. } => None,
                 VerifiedTransferDiscardOutcome::Pending(effect) => Some(Effect::Discard(effect)),
             },
-            Effect::Unsettled(effect) => effect
-                .reconcile_retained_effects()
-                .err()
-                .map(Effect::Unsettled),
+            effect @ Effect::Unsettled { .. } => Some(effect),
         };
         pending.map(|effect| Self {
             pin: self.pin,

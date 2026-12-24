@@ -384,99 +384,7 @@ impl Directory {
         platform::available_bytes(self.inner.handle())
     }
 
-    /// Replaces one child file through a journaled replacement record. A crash at any point
-    /// leaves either the old or the new contents, and the next root acquisition completes it.
-    pub fn replace_durable(
-        &self,
-        destination: ReplaceDestination,
-        contents: &[u8],
-    ) -> DurableReplaceOutcome {
-        let admitted = (|| -> io::Result<_> {
-            let size = u64::try_from(contents.len())
-                .ok()
-                .filter(|size| *size <= recovery::MAX_RECOVERABLE_FILE_BYTES)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "durable replacement exceeds the recovery bound",
-                    )
-                })?;
-            let authority = self.authority()?;
-            let operation = authority.enter()?;
-            self.validate(&operation)?;
-            let (parent, name, old) = admit_durable_destination(&destination, &operation)?;
-            if parent.inner.identity != self.inner.identity {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "durable replacement destination is not a child of this directory",
-                ));
-            }
-            if old.is_some_and(|old| {
-                old.size > recovery::MAX_RECOVERABLE_FILE_BYTES
-                    || old.size + size > recovery::MAX_LIVE_PROOF_BYTES
-            }) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "durable replacement prior content exceeds the recovery bound",
-                ));
-            }
-            Ok((name, old))
-        })();
-        let (name, old) = match admitted {
-            Ok(admitted) => admitted,
-            Err(error) => return DurableReplaceOutcome::NoEffect(error),
-        };
-        let mut staged = match self.create_recoverable_stage_with_old(&name, old) {
-            FileCreateOutcome::Created(staged) => staged,
-            FileCreateOutcome::NoEffect(error) => return DurableReplaceOutcome::NoEffect(error),
-            FileCreateOutcome::AppliedUnverified(obligation) => {
-                return settle_durable_replace(DurableReplaceState::Creating {
-                    cause: copy_io_error(obligation.error()),
-                    obligation,
-                });
-            }
-        };
-        let prepared = staged.write_all(contents).and_then(|()| {
-            let authority = self.authority()?;
-            let operation = authority.enter()?;
-            let (parent, current, proof) = admit_durable_destination(&destination, &operation)?;
-            if parent.inner.identity != self.inner.identity || current != name || proof != old {
-                return Err(identity_changed(
-                    "durable replacement destination changed before commit",
-                ));
-            }
-            Ok(())
-        });
-        if let Err(error) = prepared {
-            return discard_durable_stage(error, staged.discard());
-        }
-        // Sealing journals the new proof beside the old one; from here replay rolls forward.
-        let sealed = match staged.seal() {
-            Ok(sealed) => sealed,
-            Err(failure) => {
-                let error = copy_io_error(failure.error());
-                return discard_durable_stage(error, failure.into_staged().discard());
-            }
-        };
-        drop(destination);
-        match begin_live_replacement(self, sealed) {
-            Ok(replay) => settle_durable_replace(DurableReplaceState::Replaying {
-                parent: self.clone(),
-                replay,
-            }),
-            Err((error, sealed)) => discard_durable_stage(error, sealed.discard()),
-        }
-    }
-
     pub fn create_recoverable_stage(&self, destination: &LeafName) -> FileCreateOutcome {
-        self.create_recoverable_stage_with_old(destination, None)
-    }
-
-    pub(crate) fn create_recoverable_stage_with_old(
-        &self,
-        destination: &LeafName,
-        old: Option<recovery::RecoveryFileProof>,
-    ) -> FileCreateOutcome {
         use rand::RngCore as _;
 
         let authority = match self.authority() {
@@ -515,14 +423,12 @@ impl Directory {
             }
             let stage = recovery_leaf(&recovery_stage_leaf(operation_id))
                 .expect("derived recovery stage is valid");
-            let park = recovery_leaf(&recovery_park_leaf(operation_id))
-                .expect("derived recovery park is valid");
             let record = RecoveryRecord {
                 operation_id,
                 phase: RecoveryPhase::StagePrepared,
                 destination_parent: parent.clone(),
                 destination_leaf: destination.clone(),
-                old,
+                old: None,
                 new: None,
             };
             let mut state = match authority.state() {
@@ -538,17 +444,10 @@ impl Directory {
                     "another recoverable publication is active",
                 ));
             }
-            let leaves = if old.is_some() {
-                vec![(self, &stage), (self, &park)]
-            } else {
-                vec![(self, &stage)]
-            };
-            if state.namespace_footprint_is_reserved(FootprintQuery::leaves(&leaves)) {
+            if state.namespace_footprint_is_reserved(FootprintQuery::leaves(&[(self, &stage)])) {
                 continue;
             }
-            if let Err(error) =
-                preflight_recovery_create(self, &stage, old.is_some().then_some(&park))
-            {
+            if let Err(error) = preflight_recovery_create(self, &stage) {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     continue;
                 }
@@ -2057,112 +1956,6 @@ impl Directory {
         Ok(opened)
     }
 
-    pub fn admit_existing_file_park(
-        &self,
-        original_name: &LeafName,
-        parked: FileParkRequest,
-    ) -> io::Result<ParkedFile> {
-        let authority = self.authority()?;
-        let operation = authority.enter()?;
-        self.validate(&operation)?;
-        parked.file.validate_bound_to(self, &operation)?;
-        if platform::leaf_names_equal(original_name.as_os_str(), parked.file.name.as_os_str()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file park original and parked leaves must differ",
-            ));
-        }
-        parked.validate_revision(&operation)?;
-        if platform::file_binding_state(
-            self.inner.handle(),
-            original_name.as_os_str(),
-            parked.file.identity,
-        )? != platform::BindingState::Absent
-            || platform::file_binding_state(
-                self.inner.handle(),
-                parked.file.name.as_os_str(),
-                parked.file.identity,
-            )? != platform::BindingState::Exact
-        {
-            return Err(identity_changed("existing file park topology is not exact"));
-        }
-        authority.ensure_park_available(
-            &operation,
-            self,
-            original_name,
-            &parked.file.name,
-            None,
-        )?;
-        let cleanup = platform::open_parked_file(
-            self.inner.handle(),
-            parked.file.name.as_os_str(),
-            parked.file.identity,
-        )?;
-        verify_parked_file(self, &parked.file.name, &cleanup, &parked.expected)?;
-        self.validate(&operation)?;
-
-        let park_name = parked.file.name.clone();
-        let identity = parked.file.identity;
-        let size = parked.expected.revision.size;
-        let stamp = parked.expected.revision.stamp;
-        let parked_authority = parked.file.authority.clone();
-        let mut token = authority.register_file_park(
-            &operation,
-            self,
-            original_name.clone(),
-            park_name.clone(),
-            identity,
-            size,
-            stamp,
-            None,
-            cleanup,
-            FileParkRegistryPhase::Live,
-        )?;
-
-        let post_registration = (|| {
-            self.validate(&operation)?;
-            parked.validate_revision(&operation)?;
-            if platform::file_binding_state(
-                self.inner.handle(),
-                original_name.as_os_str(),
-                identity,
-            )? != platform::BindingState::Absent
-                || platform::file_binding_state(
-                    self.inner.handle(),
-                    park_name.as_os_str(),
-                    identity,
-                )? != platform::BindingState::Exact
-            {
-                return Err(identity_changed(
-                    "existing file park topology changed after registration",
-                ));
-            }
-            let guard = authority.take_file_park(&operation, &token)?;
-            let proof =
-                verify_parked_file(self, &park_name, &guard.record().cleanup, &parked.expected);
-            drop(guard);
-            proof?;
-            parked.validate_revision(&operation)?;
-            self.validate(&operation)
-        })();
-        if let Err(error) = post_registration {
-            authority.rollback_file_park_registration(&operation, &mut token)?;
-            return Err(error);
-        }
-
-        Ok(ParkedFile {
-            parent: self.clone(),
-            original_name: original_name.clone(),
-            park_name,
-            identity,
-            size,
-            stamp,
-            verified: true,
-            token,
-            authority: parked_authority,
-        })
-    }
-
     pub fn admit_existing_directory_park(
         &self,
         original_name: &LeafName,
@@ -2290,7 +2083,7 @@ impl Directory {
         let mut last_collision = None;
         for _ in 0..MAX_STAGE_ATTEMPTS {
             let park_name = random_leaf(".axial-park-");
-            match self.park_file_as_with_sync(request, park_name, sync) {
+            match self.park_file_as(request, park_name, sync) {
                 FileParkOutcome::NoEffect {
                     error,
                     request: returned,
@@ -2312,11 +2105,7 @@ impl Directory {
         }
     }
 
-    pub fn park_file_as(&self, request: FileParkRequest, park_name: LeafName) -> FileParkOutcome {
-        self.park_file_as_with_sync(request, park_name, SyncMode::Full)
-    }
-
-    fn park_file_as_with_sync(
+    pub(crate) fn park_file_as(
         &self,
         request: FileParkRequest,
         park_name: LeafName,
