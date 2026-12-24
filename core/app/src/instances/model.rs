@@ -155,8 +155,9 @@ impl InstanceLifecycle {
     }
 }
 
-/// Private persisted metadata. A receipt locates an ownership witness for
-/// verification; deserializing this record does not create a file capability.
+/// Private persisted metadata. The folder is found by its name, which is the ID
+/// of the instance. What else identifies a folder on a disk changes when a player
+/// copies it, restores a backup or only starts the computer again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceRecord {
     pub instance: Instance,
@@ -164,7 +165,6 @@ pub struct InstanceRecord {
     pub lifecycle: InstanceLifecycle,
     pub library_id: String,
     pub directory_name: String,
-    pub directory_receipt: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

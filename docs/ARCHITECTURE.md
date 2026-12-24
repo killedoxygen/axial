@@ -19,6 +19,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 - Each behaviour, piece of state and wire contract has one owner module. HTTP routes do not contain product logic.
 - All game-file writes go through `core/fs` capabilities: stage, verify, then promote. Interrupted operations are settled on the next start from their durable records.
+- A durable record names an instance's folder by its ID. It never holds a disk or file number: a copy, a restored backup and sometimes a restart change those. Only caches may compare them, because they are rebuilt.
 - Wire types are generated from Rust; the frontend never hand-mirrors backend state.
 
 ## Game integration

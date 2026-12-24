@@ -159,18 +159,9 @@ fn open_registered_directory(
     let parent = instances_parent(pin)?;
     let name = PortableName::new_exact(&record.directory_name)
         .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    let directory = parent
+    parent
         .open_directory(&name)
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    directory
-        .verify_receipt(
-            record
-                .directory_receipt
-                .as_deref()
-                .ok_or(InstanceError::DirectoryUnavailable)?,
-        )
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    Ok(directory)
+        .map_err(|_| InstanceError::DirectoryUnavailable)
 }
 
 /// Bounded resource reads retain the directory's generation pin, not a mutation
@@ -205,18 +196,12 @@ fn validate_live_binding(
         .revalidate()
         .map_err(|_| InstanceError::LibraryUnavailable)?;
     directory
-        .verify_receipt(
-            captured
-                .directory_receipt
-                .as_deref()
-                .ok_or(InstanceError::DirectoryUnavailable)?,
-        )
+        .revalidate()
         .map_err(|_| InstanceError::DirectoryUnavailable)?;
     let id = &captured.instance.id;
     let current = registry.get_live(id)?;
     if current.library_id != captured.library_id
         || current.directory_name != captured.directory_name
-        || current.directory_receipt != captured.directory_receipt
         || current.instance.version_id != captured.instance.version_id
         || current.instance.loader_key != captured.instance.loader_key
         || current.instance.minecraft_version != captured.instance.minecraft_version
@@ -268,12 +253,7 @@ impl RegisteredInstance {
             .revalidate()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
         self.directory
-            .verify_receipt(
-                self.record
-                    .directory_receipt
-                    .as_deref()
-                    .ok_or(InstanceError::DirectoryUnavailable)?,
-            )
+            .revalidate()
             .map_err(|_| InstanceError::DirectoryUnavailable)?;
         let current = self.registry.get_live(&self.record.instance.id)?;
         if current != self.record {
@@ -311,7 +291,6 @@ pub const MIGRATION: Migration = Migration {
         lifecycle TEXT NOT NULL CHECK(lifecycle IN ('reserved','live','deleting')),
         library_id TEXT NOT NULL,
         directory_name TEXT NOT NULL,
-        directory_receipt TEXT,
         record_json TEXT NOT NULL,
         UNIQUE(library_id, directory_name)
     );
@@ -516,10 +495,9 @@ impl Registry {
             revision: 1,
             lifecycle: InstanceLifecycle::Reserved,
             library_id: library_id.to_owned(),
-            directory_receipt: None,
         };
-        tx.execute("INSERT INTO instances(id,name,revision,lifecycle,library_id,directory_name,directory_receipt,record_json)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", record_params(&record)?)?;
+        tx.execute("INSERT INTO instances(id,name,revision,lifecycle,library_id,directory_name,record_json)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)", record_params(&record)?)?;
         Ok(record)
     }
 
@@ -555,21 +533,15 @@ impl Registry {
         self.reserve(tx, instance, library_id)
     }
 
-    /// Files must be verified by their owner before this registry command. A
-    /// receipt string alone is deliberately insufficient to admit a directory.
+    /// Files must be verified by their owner before this registry command.
     pub fn commit_reserved(
         &self,
         tx: &Transaction<'_>,
         expected: &InstanceRecord,
-        receipt: &str,
     ) -> InstanceResult<InstanceRecord> {
-        if receipt.is_empty() || receipt.len() > 4096 {
-            return Err(InstanceError::InvalidInput);
-        }
         let mut record = get_in(tx, &expected.instance.id)?;
         require_exact(&record, expected, InstanceLifecycle::Reserved)?;
         record.lifecycle = InstanceLifecycle::Live;
-        record.directory_receipt = Some(receipt.to_owned());
         advance(&mut record)?;
         write(tx, &record)?;
         Ok(record)
@@ -679,8 +651,7 @@ fn name_taken(
     )?)
 }
 
-fn record_params(record: &InstanceRecord) -> InstanceResult<[rusqlite::types::Value; 8]> {
-    use rusqlite::types::Value;
+fn record_params(record: &InstanceRecord) -> InstanceResult<[rusqlite::types::Value; 7]> {
     let mut private = record.clone();
     private.instance.java_selection = None;
     let json = serde_json::to_string(&private).map_err(|_| InstanceError::InvalidInput)?;
@@ -692,11 +663,6 @@ fn record_params(record: &InstanceRecord) -> InstanceResult<[rusqlite::types::Va
         record.lifecycle.as_str().to_owned().into(),
         record.library_id.clone().into(),
         record.directory_name.clone().into(),
-        record
-            .directory_receipt
-            .clone()
-            .map(Value::Text)
-            .unwrap_or(Value::Null),
         json.into(),
     ])
 }
@@ -704,7 +670,7 @@ fn record_params(record: &InstanceRecord) -> InstanceResult<[rusqlite::types::Va
 fn write(tx: &Transaction<'_>, record: &InstanceRecord) -> InstanceResult<()> {
     let affected = tx.execute(
         "UPDATE instances SET name=?2,revision=?3,lifecycle=?4,library_id=?5,
-        directory_name=?6,directory_receipt=?7,record_json=?8 WHERE id=?1",
+        directory_name=?6,record_json=?7 WHERE id=?1",
         record_params(record)?,
     )?;
     if affected != 1 {
@@ -784,7 +750,7 @@ mod tests {
             .storage()
             .transaction(|tx| {
                 let reserved = registry.reserve(tx, instance(name), "test-library")?;
-                registry.commit_reserved(tx, &reserved, "owner-verified-test-receipt")
+                registry.commit_reserved(tx, &reserved)
             })
             .unwrap()
     }
@@ -800,7 +766,7 @@ mod tests {
             .storage()
             .transaction(|tx| {
                 let reserved = registry.reserve(tx, input, "test-library")?;
-                registry.commit_reserved(tx, &reserved, "owner-verified-test-receipt")
+                registry.commit_reserved(tx, &reserved)
             })
             .unwrap();
         assert!(private.instance.java_selection.is_none());
@@ -810,7 +776,7 @@ mod tests {
             component: "jre-legacy".to_string(),
         });
         let encoded = record_params(&projected).unwrap();
-        let rusqlite::types::Value::Text(raw) = &encoded[7] else {
+        let rusqlite::types::Value::Text(raw) = &encoded[6] else {
             panic!("registry JSON parameter");
         };
         let stored: serde_json::Value = serde_json::from_str(raw).unwrap();

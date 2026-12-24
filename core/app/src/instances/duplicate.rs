@@ -315,8 +315,8 @@ mod tests {
             .storage()
             .transaction(|tx| -> InstanceResult<()> {
                 tx.execute(
-                "UPDATE instance_creations SET phase=?2,directory_receipt=?3,performance_witness=?4 WHERE instance_id=?1",
-                params![id.as_str(), phase, stage.receipt().unwrap(), witness],
+                "UPDATE instance_creations SET phase=?2,performance_witness=?3 WHERE instance_id=?1",
+                params![id.as_str(), phase, witness],
             )?;
                 Ok(())
             })

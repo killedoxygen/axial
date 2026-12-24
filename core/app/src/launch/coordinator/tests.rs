@@ -3286,6 +3286,7 @@ async fn an_interrupted_launch_keeps_its_instance_only_while_the_game_runs() {
         crate::tasks::Exclusions::new(),
     );
     let in_copy = restore(&copied, &copied_directories);
+    copied_directories.admit(&request.instance_id).unwrap();
     copied_directories
         .library()
         .ensure_no_interrupted_launch()

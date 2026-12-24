@@ -42,8 +42,6 @@ pub const MIGRATION: Migration = Migration {
         instance_id TEXT PRIMARY KEY NOT NULL,
         record_json TEXT NOT NULL,
         stage_name TEXT NOT NULL,
-        directory_receipt TEXT,
-        park_receipt TEXT,
         performance_witness TEXT CHECK(performance_witness IS NULL OR length(performance_witness) <= 256),
         phase TEXT NOT NULL CHECK(phase IN ('building','ready','published','cancelling','complete','cancelled'))
     );
@@ -214,11 +212,7 @@ pub(crate) struct PendingAdmission {
 }
 
 pub(crate) enum NativeEffect {
-    DirectoryCreate(
-        axial_fs::DirectoryCreateOutcome,
-        GenerationPin,
-        PortableName,
-    ),
+    DirectoryCreate(axial_fs::DirectoryCreateOutcome, GenerationPin),
     DirectoryMove(axial_fs::DirectoryMoveOutcome, GenerationPin),
     DirectoryPark(axial_fs::DirectoryParkOutcome, GenerationPin),
     DirectoryRestore(axial_fs::DirectoryRestoreOutcome, GenerationPin),
@@ -364,17 +358,14 @@ impl InstanceService {
         use NativeEffect::*;
         use axial_fs::{Outcome, Resolution};
         match effect {
-            DirectoryCreate(outcome, pin, name) => match outcome {
+            DirectoryCreate(outcome, pin) => match outcome {
                 axial_fs::DirectoryCreateOutcome::AppliedUnverified(obligation) => {
                     match obligation.reconcile() {
-                        axial_fs::DirectoryCreateResolution::Created(directory) => {
-                            self.retain_created_witness(directory, pin, name)
-                        }
+                        axial_fs::DirectoryCreateResolution::Created(_) => None,
                         axial_fs::DirectoryCreateResolution::Indeterminate(obligation) => {
                             Some(DirectoryCreate(
                                 axial_fs::DirectoryCreateOutcome::AppliedUnverified(obligation),
                                 pin,
-                                name,
                             ))
                         }
                     }
@@ -392,13 +383,10 @@ impl InstanceService {
                                 preservation,
                             },
                             pin,
-                            name,
                         )
                     }),
-                axial_fs::DirectoryCreateOutcome::Created(directory) => {
-                    self.retain_created_witness(directory, pin, name)
-                }
-                axial_fs::DirectoryCreateOutcome::NoEffect(_) => None,
+                axial_fs::DirectoryCreateOutcome::Created(_)
+                | axial_fs::DirectoryCreateOutcome::NoEffect(_) => None,
             },
             DirectoryMove(outcome, pin) => match outcome.reconcile() {
                 Resolution::Indeterminate(obligation) => {
@@ -543,42 +531,6 @@ impl InstanceService {
         }
     }
 
-    fn retain_created_witness(
-        &self,
-        directory: axial_fs::Directory,
-        pin: GenerationPin,
-        name: PortableName,
-    ) -> Option<NativeEffect> {
-        let Some(id) = &self.operation else {
-            return None;
-        };
-        if name.as_str() != format!("stage-{id}") {
-            return None;
-        }
-        let persisted = (|| -> InstanceResult<()> {
-            let scoped = ScopedDirectory::from_admitted(directory.clone(), pin.clone())
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            let record = self.registry().get_record(id)?;
-            self.creation_phase(
-                &record,
-                "building",
-                Some(
-                    &scoped
-                        .receipt()
-                        .map_err(|_| InstanceError::DirectoryUnavailable)?,
-                ),
-                None,
-            )
-        })();
-        persisted.err().map(|_| {
-            NativeEffect::DirectoryCreate(
-                axial_fs::DirectoryCreateOutcome::Created(directory),
-                pin,
-                name,
-            )
-        })
-    }
-
     pub fn pending(&self) -> InstanceResult<Vec<PendingCreation>> {
         self.registry().storage().read(|db| {
             let mut query = db.prepare("SELECT instance_id,phase FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
@@ -622,8 +574,7 @@ impl InstanceService {
         }
     }
 
-    /// Startup or explicit retry settles only the captured physical witness.
-    /// A stage created before its receipt was durably saved stays preserved.
+    /// Startup or explicit retry finishes or undoes what the record describes.
     pub fn recover_creation(
         &self,
         id: &InstanceId,
@@ -692,10 +643,10 @@ impl InstanceService {
         pin: &GenerationPin,
     ) -> InstanceResult<Option<Instance>> {
         self.settle_effects()?;
-        let (json, stage_name, receipt, park_receipt, phase, performance_witness) = self.registry().storage().read(|db| -> InstanceResult<_> {
-            db.query_row("SELECT record_json,stage_name,directory_receipt,park_receipt,phase,performance_witness FROM instance_creations WHERE instance_id=?1",
-                [id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?))).optional()?.ok_or(InstanceError::NotFound)
+        let (json, stage_name, phase, performance_witness) = self.registry().storage().read(|db| -> InstanceResult<_> {
+            db.query_row("SELECT record_json,stage_name,phase,performance_witness FROM instance_creations WHERE instance_id=?1",
+                [id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?))).optional()?.ok_or(InstanceError::NotFound)
         })?;
         if phase == "complete" {
             let record = self.registry().get_live(id)?;
@@ -719,27 +670,12 @@ impl InstanceService {
         }
         let parent = self.ensure_parent(pin)?;
         if phase == "cancelling" {
-            let plan = crate::files::DirectoryParkReceipt::decode(
-                park_receipt
-                    .as_deref()
-                    .ok_or(InstanceError::SettlementRequired)?,
-            )
-            .map_err(|_| InstanceError::SettlementRequired)?;
-            if plan.source_name() != stage_name
-                || !plan.matches_source_receipt(
-                    receipt
-                        .as_deref()
-                        .ok_or(InstanceError::SettlementRequired)?,
-                )
-            {
-                return Err(InstanceError::SettlementRequired);
-            }
             match parent
-                .recover_park(&plan)
+                .recover_park(&own_name("stage", id), &own_name("cancelled", id))
                 .map_err(|_| InstanceError::SettlementRequired)?
             {
-                crate::files::RecoveredDirectoryPark::Original(stage) => {
-                    self.cancel_reserved(&record, &parent, stage)?
+                crate::files::RecoveredDirectoryPark::Original => {
+                    self.cancel_reserved(&record, &parent)?
                 }
                 crate::files::RecoveredDirectoryPark::Parked(retained) => {
                     let (parked, pin) = retained.into_parts();
@@ -760,26 +696,13 @@ impl InstanceService {
                 return Err(InstanceError::SettlementRequired);
             }
             match stage {
-                Some(stage) => {
-                    stage
-                        .verify_receipt(
-                            receipt
-                                .as_deref()
-                                .ok_or(InstanceError::SettlementRequired)?,
-                        )
-                        .map_err(|_| InstanceError::SettlementRequired)?;
-                    self.cancel_reserved(&record, &parent, stage)?;
-                }
+                Some(_) => self.cancel_reserved(&record, &parent)?,
                 None => self.abandon(&record)?,
             }
             return Ok(None);
         }
-        let receipt = receipt.ok_or(InstanceError::SettlementRequired)?;
         let canonical = match (stage, canonical) {
             (Some(stage), None) if phase == "ready" => {
-                stage
-                    .verify_receipt(&receipt)
-                    .map_err(|_| InstanceError::SettlementRequired)?;
                 crate::composition::duplicate::verify_recovered(
                     &stage,
                     performance_witness.as_deref(),
@@ -790,17 +713,14 @@ impl InstanceService {
             (None, Some(canonical)) if matches!(phase.as_str(), "ready" | "published") => canonical,
             _ => return Err(InstanceError::SettlementRequired),
         };
-        canonical
-            .verify_receipt(&receipt)
-            .map_err(|_| InstanceError::SettlementRequired)?;
         crate::composition::duplicate::verify_recovered(&canonical, performance_witness.as_deref())
             .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
-        self.commit_creation(&record, &receipt).map(Some)
+        self.commit_creation(&record).map(Some)
     }
 
-    fn commit_creation(&self, record: &InstanceRecord, receipt: &str) -> InstanceResult<Instance> {
+    fn commit_creation(&self, record: &InstanceRecord) -> InstanceResult<Instance> {
         let committed = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            let committed = self.registry().commit_reserved(tx, record, receipt)?;
+            let committed = self.registry().commit_reserved(tx, record)?;
             let changed = tx.execute(
                 "UPDATE instance_creations SET phase='complete' WHERE instance_id=?1 AND phase IN ('ready','published')",
                 [record.instance.id.as_str()],
@@ -951,15 +871,14 @@ impl InstanceService {
             return Err(InstanceError::Cancelled);
         }
         let parent = self.ensure_parent(&pin)?;
-        let stage_name = PortableName::new_exact(&format!("stage-{}", instance.id))
-            .map_err(|_| InstanceError::InvalidId)?;
+        let stage_name = own_name("stage", &instance.id);
         let record = self.registry().storage().transaction(|tx| -> InstanceResult<_> {
             let record = match &source {
                 Some(DuplicateSource { source, .. }) => self.registry().reserve_duplicate(tx, source.record(), instance.id.clone(), Some(&instance.name), &pin.library_id().to_string())?,
                 None => self.registry().reserve(tx, instance, &pin.library_id().to_string())?,
             };
             let changed = tx.execute("INSERT INTO instance_creations(instance_id,record_json,stage_name,phase) VALUES(?1,?2,?3,'building')
-                ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,directory_receipt=NULL,park_receipt=NULL,performance_witness=NULL,phase='building'
+                ON CONFLICT(instance_id) DO UPDATE SET record_json=excluded.record_json,stage_name=excluded.stage_name,performance_witness=NULL,phase='building'
                 WHERE instance_creations.phase='cancelled'",
                 params![record.instance.id.as_str(), serde_json::to_string(&record).map_err(|_| InstanceError::InvalidInput)?, stage_name.as_str()])?;
             if changed != 1 { return Err(InstanceError::Conflict); }
@@ -1002,14 +921,9 @@ impl InstanceService {
                 return Err(error);
             }
         };
-        let receipt = stage
-            .receipt()
-            .map_err(|_| InstanceError::DirectoryUnavailable);
         let performance_witness = source.as_ref().map(|source| source.performance.witness());
         let mut ready = false;
         let result = (|| -> InstanceResult<Instance> {
-            let receipt = receipt?;
-            self.creation_phase(&record, "building", Some(&receipt), None)?;
             if let Some(DuplicateSource {
                 source,
                 performance,
@@ -1049,25 +963,22 @@ impl InstanceService {
                 return Err(InstanceError::Cancelled);
             }
             stage
-                .verify_receipt(&receipt)
+                .revalidate()
                 .map_err(|_| InstanceError::DirectoryUnavailable)?;
-            // Persist the ready witness before promotion. Once ready wins,
+            // Record that the stage is ready before promotion. Once ready wins,
             // complete publication even if cancellation arrives afterwards.
-            self.creation_phase(&record, "ready", None, performance_witness.as_deref())?;
+            self.creation_phase(&record, "ready", performance_witness.as_deref())?;
             ready = true;
             let canonical = self.promote(stage.clone(), &parent, &record)?;
-            canonical
-                .verify_receipt(&receipt)
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
             if let Some(witness) = &performance_witness {
                 crate::composition::duplicate::verify_recovered(&canonical, Some(witness))
                     .map_err(|_| InstanceError::ManagedDuplicateUnavailable)?;
             }
-            self.creation_phase(&record, "published", None, None)?;
-            self.commit_creation(&record, &receipt)
+            self.creation_phase(&record, "published", None)?;
+            self.commit_creation(&record)
         })();
         if result.is_err() && !ready && self.settle_effects().is_ok() {
-            if let Err(error) = self.cancel_reserved(&record, &parent, stage.clone()) {
+            if let Err(error) = self.cancel_reserved(&record, &parent) {
                 self.hold_admission(record.instance.id.clone(), pin, lease);
                 return Err(error);
             }
@@ -1104,7 +1015,7 @@ impl InstanceService {
                 Err(InstanceError::DirectoryUnavailable)
             }
             unresolved => {
-                self.retain(NativeEffect::DirectoryCreate(unresolved, pin, name.clone()));
+                self.retain(NativeEffect::DirectoryCreate(unresolved, pin));
                 Err(InstanceError::SettlementRequired)
             }
         }
@@ -1138,25 +1049,14 @@ impl InstanceService {
         &self,
         record: &InstanceRecord,
         parent: &ScopedDirectory,
-        stage: ScopedDirectory,
     ) -> InstanceResult<()> {
-        let name = PortableName::new_exact(&format!("stage-{}", record.instance.id))
-            .map_err(|_| InstanceError::InvalidId)?;
-        let park_name = PortableName::new_exact(&format!("cancelled-{}", record.instance.id))
-            .map_err(|_| InstanceError::InvalidId)?;
+        let id = &record.instance.id;
         let plan = parent
-            .plan_park(&name, &park_name)
+            .plan_park(&own_name("stage", id), &own_name("cancelled", id))
             .map_err(|_| InstanceError::DirectoryUnavailable)?;
-        if !plan.receipt().matches_source_receipt(
-            &stage
-                .receipt()
-                .map_err(|_| InstanceError::DirectoryUnavailable)?,
-        ) {
-            return Err(InstanceError::SettlementRequired);
-        }
         self.registry().storage().transaction(|tx| -> InstanceResult<()> {
-            if tx.execute("UPDATE instance_creations SET phase='cancelling',park_receipt=?2 WHERE instance_id=?1 AND phase IN ('building','cancelling')",
-                params![record.instance.id.as_str(), plan.receipt().encode()])? != 1 {
+            if tx.execute("UPDATE instance_creations SET phase='cancelling' WHERE instance_id=?1 AND phase IN ('building','cancelling')",
+                [id.as_str()])? != 1 {
                 return Err(InstanceError::Conflict);
             }
             Ok(())
@@ -1193,12 +1093,11 @@ impl InstanceService {
         &self,
         record: &InstanceRecord,
         phase: &str,
-        receipt: Option<&str>,
         performance_witness: Option<&str>,
     ) -> InstanceResult<()> {
         self.registry().storage().transaction(|tx| {
-            let changed = tx.execute("UPDATE instance_creations SET phase=?2,directory_receipt=COALESCE(?3,directory_receipt),performance_witness=CASE WHEN ?2='ready' THEN ?4 ELSE performance_witness END WHERE instance_id=?1",
-                params![record.instance.id.as_str(), phase, receipt, performance_witness])?;
+            let changed = tx.execute("UPDATE instance_creations SET phase=?2,performance_witness=CASE WHEN ?2='ready' THEN ?3 ELSE performance_witness END WHERE instance_id=?1",
+                params![record.instance.id.as_str(), phase, performance_witness])?;
             if changed != 1 { return Err(InstanceError::Conflict); }
             Ok(())
         })
@@ -1218,6 +1117,11 @@ impl InstanceService {
             (changed == 1).then_some(()).ok_or(InstanceError::Conflict)
         })
     }
+}
+
+/// A folder that only the creation of this instance uses.
+fn own_name(what: &str, id: &InstanceId) -> PortableName {
+    PortableName::new_exact(&format!("{what}-{id}")).expect("an ID is a portable name")
 }
 
 fn optional_directory(
@@ -2090,16 +1994,15 @@ pub(crate) mod tests {
         }).unwrap();
         let id = record.instance.id;
         let name = PortableName::new_exact(&stage_name).unwrap();
-        let stage = service.fresh_directory(&parent, &name).unwrap();
-        let parked = (phase == "cancelling").then(|| {
-            let target = PortableName::new_exact(&format!("cancelled-{id}")).unwrap();
-            parent.plan_park(&name, &target).unwrap().receipt().encode()
-        });
-        service.registry().storage().transaction(|tx| -> InstanceResult<_> {
-            tx.execute("UPDATE instance_creations SET phase=?2,directory_receipt=?3,park_receipt=?4 WHERE instance_id=?1",
-                params![id.as_str(), phase, stage.receipt().unwrap(), parked])?;
-            Ok(())
-        }).unwrap();
+        service.fresh_directory(&parent, &name).unwrap();
+        service
+            .registry()
+            .storage()
+            .execute(
+                "UPDATE instance_creations SET phase=?2 WHERE instance_id=?1",
+                params![id.as_str(), phase],
+            )
+            .unwrap();
         let lease = service
             .directories
             .exclusions()
@@ -2110,7 +2013,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_ready_publication_replays_only_the_saved_directory_witness() {
+    async fn interrupted_ready_publication_is_finished() {
         let (_root, service) = fixture();
         let id = interrupted_creation(&service, "ready");
         assert!(service.registry().list().unwrap().is_empty());

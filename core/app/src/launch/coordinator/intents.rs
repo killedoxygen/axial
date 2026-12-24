@@ -266,6 +266,7 @@ pub(super) fn decode_settlement(
 
 /// The instance and library that a launch was accepted for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::launch) struct IntentBinding {
     pub(super) version: u8,
     pub(super) library_id: String,

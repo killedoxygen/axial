@@ -2204,7 +2204,7 @@ pub(crate) mod tests {
                     .transaction(|tx| {
                         let reserved =
                             registry.reserve(tx, loader_instance(component), "test-library")?;
-                        registry.commit_reserved(tx, &reserved, "owner-verified-test-receipt")
+                        registry.commit_reserved(tx, &reserved)
                     })
                     .unwrap();
             }

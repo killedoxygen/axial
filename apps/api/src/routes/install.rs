@@ -302,7 +302,7 @@ mod tests {
             }, &library_id)?;
             // This rejection fixture intentionally has no filesystem authority.
             // Changed retry intent must fail before directory admission.
-            registry.commit_reserved(tx, &reserved, "unadmitted-retry-fixture")?;
+            registry.commit_reserved(tx, &reserved)?;
             tx.execute("INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')", params![
                 id.as_str(), uuid::Uuid::new_v4().to_string(), stored.to_string(),
             ])?;

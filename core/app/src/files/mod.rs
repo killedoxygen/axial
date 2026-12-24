@@ -10,7 +10,7 @@ mod park;
 pub(crate) use axial_minecraft::portable_path::{
     PortableFileName as PortableName, PortableRelativePath as ScopedPath,
 };
-pub(crate) use park::{DirectoryParkReceipt, RecoveredDirectoryPark};
+pub(crate) use park::RecoveredDirectoryPark;
 
 use crate::library::GenerationPin;
 use axial_fs::{Directory, DirectoryRevision, FileCapability, FileRevision, LeafName};
@@ -88,37 +88,6 @@ impl ScopedDirectory {
     }
     pub(crate) fn validate_revision(&self, revision: &DirectoryRevision) -> io::Result<()> {
         self.directory.validate_revision(revision)
-    }
-
-    /// A bounded equality witness, not a serialized filesystem capability.
-    /// The directory witness is rename-stable; the root witness binds its scope.
-    pub(crate) fn receipt(&self) -> io::Result<String> {
-        self.revalidate()?;
-        let root = self.pin.files()?.directory.identity()?.filesystem_witness();
-        let directory = self.directory.identity()?.filesystem_witness();
-        Ok(format!(
-            "axial-dir-v1:{}:{}",
-            hex::encode(root),
-            hex::encode(directory)
-        ))
-    }
-
-    pub(crate) fn matches_receipt(&self, expected: &str) -> io::Result<bool> {
-        if expected.len() != 142 || !expected.starts_with("axial-dir-v1:") {
-            return Err(invalid("directory receipt is invalid"));
-        }
-        Ok(self.receipt()? == expected)
-    }
-
-    pub(crate) fn verify_receipt(&self, expected: &str) -> io::Result<()> {
-        if self.matches_receipt(expected)? {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "directory receipt no longer matches",
-            ))
-        }
     }
 
     pub(crate) fn entries(&self, limit: usize) -> io::Result<axial_fs::DirectoryListing> {

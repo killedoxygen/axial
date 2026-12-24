@@ -105,7 +105,6 @@ impl From<rusqlite::Error> for CompositionError {
 struct PendingOperation {
     operation_id: String,
     instance_id: InstanceId,
-    directory_receipt: String,
     before: Option<CompositionState>,
     expected: ExpectedComposition,
     target_effect_started: bool,
@@ -438,10 +437,6 @@ impl CompositionService {
                 .instances
                 .admit_for_performance_settlement(&pending.instance_id)
                 .map_err(|_| CompositionError::Unsettled)?;
-            instance
-                .directory()
-                .verify_receipt(&pending.directory_receipt)
-                .map_err(|_| CompositionError::Unsettled)?;
             service.retain(instance, None);
         }
         service.storage.transaction(|tx| {
@@ -485,10 +480,6 @@ impl CompositionService {
         &self,
         id: &InstanceId,
     ) -> Result<String, CompositionError> {
-        let instance = self
-            .instances
-            .admit(id)
-            .map_err(|_| CompositionError::InstanceUnavailable)?;
         let now = crate::timestamp::now();
         let command = PerformanceOperationStatus {
             id: uuid::Uuid::new_v4().to_string(),
@@ -502,10 +493,6 @@ impl CompositionService {
         let pending = PendingOperation {
             operation_id: command.id.clone(),
             instance_id: id.clone(),
-            directory_receipt: instance
-                .directory()
-                .receipt()
-                .map_err(|_| CompositionError::Unsettled)?,
             before: None,
             expected: ExpectedComposition::Absent,
             target_effect_started: false,
@@ -659,10 +646,6 @@ impl CompositionService {
                 }
             };
             let result = async {
-                instance
-                    .directory()
-                    .verify_receipt(&pending.directory_receipt)
-                    .map_err(|_| CompositionError::Unsettled)?;
                 let bound = self.bind(instance).await?;
                 let inspection = self.recover_bound(&bound).await?;
                 if inspection.health == BundleHealth::Invalid {
@@ -772,11 +755,6 @@ impl CompositionService {
             let checkpoint = PendingOperation {
                 operation_id: uuid::Uuid::new_v4().to_string(),
                 instance_id: bound.instance.record().instance.id.clone(),
-                directory_receipt: bound
-                    .instance
-                    .directory()
-                    .receipt()
-                    .map_err(|_| CompositionError::Unsettled)?,
                 before: None,
                 expected: ExpectedComposition::Inspection,
                 target_effect_started: false,
@@ -944,11 +922,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let admitted = service.instances.admit(&instance.id).unwrap();
         PendingOperation {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.id,
-            directory_receipt: admitted.directory().receipt().unwrap(),
             before: None,
             expected: ExpectedComposition::Inspection,
             target_effect_started: false,
@@ -1384,7 +1360,6 @@ mod tests {
         let pending = PendingOperation {
             operation_id: command.id.clone(),
             instance_id: admitted.record().instance.id.clone(),
-            directory_receipt: admitted.directory().receipt().unwrap(),
             before,
             expected,
             target_effect_started: result.is_some(),
@@ -1728,7 +1703,6 @@ mod tests {
         let record = PendingOperation {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: InstanceId::new(),
-            directory_receipt: "exact-receipt".into(),
             before: None,
             expected: ExpectedComposition::Snapshot {
                 snapshot_id: "snapshot".into(),

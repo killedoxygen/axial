@@ -1598,7 +1598,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_admission_never_follows_a_replacement_instance_directory() {
+    async fn an_admitted_read_never_follows_a_replacement_instance_directory() {
         let (root, service, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
         std::fs::write(game.join("screenshots/shot.png"), b"original").unwrap();
@@ -1609,11 +1609,11 @@ mod tests {
         std::fs::create_dir_all(game.join("screenshots")).unwrap();
         std::fs::write(game.join("screenshots/shot.png"), b"replacement").unwrap();
         assert!(read.validate_current().is_err());
-        assert!(matches!(
-            service.screenshot(&id, "shot.png"),
-            Err(ResourceError::Busy)
-        ));
         assert_eq!(observed.bytes, b"original");
+        assert_eq!(
+            service.screenshot(&id, "shot.png").unwrap().bytes,
+            b"replacement"
+        );
         assert_eq!(
             std::fs::read(preserved.join("screenshots/shot.png")).unwrap(),
             b"original"

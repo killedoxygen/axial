@@ -21,7 +21,7 @@ fn finish(owner: LibraryLifecycle) {
 }
 
 #[test]
-fn scoped_projection_and_receipt_follow_exact_directory_identity() {
+fn scoped_projection_follows_exact_directory_identity() {
     let temp = temporary();
     std::fs::create_dir(temp.path().join("instance")).unwrap();
     let owner = fixture(temp.path());
@@ -29,8 +29,6 @@ fn scoped_projection_and_receipt_follow_exact_directory_identity() {
     let child = root
         .open_directory(&PortableName::new_exact("instance").unwrap())
         .unwrap();
-    let receipt = child.receipt().unwrap();
-    assert!(child.matches_receipt(&receipt).unwrap());
     assert_eq!(
         child.read_projection().unwrap(),
         temp.path().join("instance")
@@ -38,38 +36,7 @@ fn scoped_projection_and_receipt_follow_exact_directory_identity() {
     std::fs::rename(temp.path().join("instance"), temp.path().join("original")).unwrap();
     std::fs::create_dir(temp.path().join("instance")).unwrap();
     assert!(child.read_projection().is_err());
-    let replacement = root
-        .open_directory(&PortableName::new_exact("instance").unwrap())
-        .unwrap();
-    assert!(!replacement.matches_receipt(&receipt).unwrap());
-    drop((replacement, child, root));
-    finish(owner);
-}
-
-#[test]
-fn directory_park_receipt_roundtrip_and_malformed_unicode_are_bounded() {
-    let temp = temporary();
-    std::fs::create_dir(temp.path().join("instance")).unwrap();
-    let owner = fixture(temp.path());
-    let root = owner.admit().unwrap().files().unwrap();
-    let plan = root
-        .plan_park(
-            &PortableName::new_exact("instance").unwrap(),
-            &PortableName::new_exact("parked").unwrap(),
-        )
-        .unwrap();
-    let receipt = DirectoryParkReceipt::decode(&plan.receipt().encode()).unwrap();
-    assert!(matches!(
-        root.recover_park(&receipt).unwrap(),
-        RecoveredDirectoryPark::Original(_)
-    ));
-    let malformed = format!("axial-dir-v1:{}é:{}", "0".repeat(63), "0".repeat(63));
-    assert_eq!(malformed.len(), 142);
-    let raw = serde_json::json!({"schema":1,"parent":malformed,"source":malformed,
-        "source_name":"instance","park_name":"parked"})
-    .to_string();
-    assert!(DirectoryParkReceipt::decode(&raw).is_err());
-    drop((plan, root));
+    drop((child, root));
     finish(owner);
 }
 

@@ -263,7 +263,6 @@ impl ContentPlanState {
             live_entries,
             &record.library_id,
             &record.directory_name,
-            &record.directory_receipt,
         ))
         .map_err(|_| {
             ContentError::Invalid("content preconditions could not be represented".into())

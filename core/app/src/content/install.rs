@@ -280,7 +280,6 @@ struct Receipt {
     operation_id: String,
     instance_id: InstanceId,
     instance_revision: u64,
-    directory_receipt: String,
     before_manifest: Option<Vec<u8>>,
     before_observed_manifest: Vec<u8>,
     after_manifest: Vec<u8>,
@@ -321,7 +320,6 @@ struct EncodedReceipt {
     operation_id: String,
     instance_id: InstanceId,
     instance_revision: u64,
-    directory_receipt: String,
     before_manifest: Option<Vec<u8>>,
     before_observed_manifest: Vec<u8>,
     after_manifest: Vec<u8>,
@@ -359,7 +357,6 @@ impl From<Receipt> for EncodedReceipt {
             operation_id: receipt.operation_id,
             instance_id: receipt.instance_id,
             instance_revision: receipt.instance_revision,
-            directory_receipt: receipt.directory_receipt,
             before_manifest: receipt.before_manifest,
             before_observed_manifest: receipt.before_observed_manifest,
             after_manifest: receipt.after_manifest,
@@ -395,7 +392,6 @@ impl TryFrom<EncodedReceipt> for Receipt {
             operation_id: encoded.operation_id,
             instance_id: encoded.instance_id,
             instance_revision: encoded.instance_revision,
-            directory_receipt: encoded.directory_receipt,
             before_manifest: encoded.before_manifest,
             before_observed_manifest: encoded.before_observed_manifest,
             after_manifest: encoded.after_manifest,
@@ -886,10 +882,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: target.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
@@ -1443,10 +1435,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             after_manifest: raw.clone().ok_or(MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
@@ -1543,7 +1531,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: game.receipt().map_err(|_| MutationError::Changed)?,
             after_manifest: raw.clone().unwrap_or_else(|| encoded.clone()),
             before_manifest: raw,
             before_observed_manifest: encoded,
@@ -1645,10 +1632,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
@@ -2333,10 +2316,7 @@ fn validate_instance(
     {
         return Err(MutationError::Changed);
     }
-    instance
-        .game_directory()
-        .verify_receipt(&receipt.directory_receipt)
-        .map_err(|_| MutationError::Changed)
+    Ok(())
 }
 
 fn validate_receipt(receipt: &Receipt) -> Result<(), MutationError> {
@@ -3569,7 +3549,6 @@ pub(crate) mod tests {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance.game_directory().receipt().unwrap(),
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
@@ -3671,7 +3650,6 @@ pub(crate) mod tests {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance.game_directory().receipt().unwrap(),
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
@@ -3874,7 +3852,6 @@ pub(crate) mod tests {
                 operation_id: uuid::Uuid::new_v4().to_string(),
                 instance_id: InstanceId::new(),
                 instance_revision: 1,
-                directory_receipt: "receipt".into(),
                 before_manifest: None,
                 before_observed_manifest: Vec::new(),
                 after_manifest: Vec::new(),
@@ -4106,7 +4083,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn content_reads_reject_pending_effects_and_replaced_directory_binding() {
+    async fn content_reads_reject_pending_effects_and_a_replaced_directory() {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
         let read = owner.directories.admit_read(&id).unwrap();
@@ -4132,8 +4109,6 @@ pub(crate) mod tests {
         std::fs::rename(&game, &preserved).unwrap();
         std::fs::create_dir(&game).unwrap();
         assert!(read.validate_current().is_err());
-        assert!(owner.installed(&id).is_err());
-        assert!(owner.instance_context(&id).is_err());
         assert!(preserved.join("resourcepacks").is_dir());
         assert!(!game.join(MANIFEST_FILE).exists());
     }
