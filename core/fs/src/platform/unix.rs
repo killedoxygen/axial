@@ -54,7 +54,6 @@ pub(crate) struct AbsoluteDirectoryGuard {
     handle: DirectoryHandle,
     identity: Identity,
     bindings: Vec<AbsoluteDirectoryBinding>,
-    ancestry_complete: bool,
 }
 
 struct AbsoluteDirectoryBinding {
@@ -439,7 +438,6 @@ pub(crate) fn open_absolute_directory_guard(path: &Path) -> io::Result<AbsoluteD
         handle: current,
         identity,
         bindings,
-        ancestry_complete: true,
     };
     validate_absolute_directory_guard(&guard)?;
     Ok(guard)
@@ -470,41 +468,6 @@ pub(crate) fn root_construction_from_absolute_directory_guard(
 
 pub(crate) fn absolute_directory_identity(guard: &AbsoluteDirectoryGuard) -> Identity {
     guard.identity
-}
-
-pub(crate) fn absolute_directory_anchor_is_ancestor(
-    guard: &AbsoluteDirectoryGuard,
-    ancestor: Identity,
-) -> io::Result<bool> {
-    let identity = match guard.bindings.first() {
-        Some(binding) => directory_identity(&binding.parent)?,
-        None => guard.identity,
-    };
-    if identity == ancestor {
-        return Ok(true);
-    }
-    if !guard.ancestry_complete {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "directory capability has incomplete retained ancestry",
-        ));
-    }
-    Ok(false)
-}
-
-pub(crate) fn root_has_physical_ancestor(root: &RootGuard, ancestor: Identity) -> io::Result<bool> {
-    let first = root.bindings.first().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "root capability has no retained ancestry",
-        )
-    })?;
-    Ok(root.identity == ancestor
-        || root
-            .bindings
-            .iter()
-            .any(|binding| binding.identity == ancestor)
-        || directory_identity(&first.parent)? == ancestor)
 }
 
 pub(crate) fn absolute_directory_has_ancestor(

@@ -469,56 +469,6 @@ impl Directory {
         Ok(())
     }
 
-    /// Compare retained physical ancestry across independently admitted directories.
-    /// Missing ancestry or changed bindings fail closed.
-    pub fn overlaps(&self, other: &Directory) -> io::Result<bool> {
-        let authority = self.authority()?;
-        let other_authority = other.authority()?;
-        let operation = authority.enter()?;
-        let other_operation = other_authority.enter()?;
-        self.validate(&operation)?;
-        other.validate(&other_operation)?;
-        let overlaps = if directory_has_physical_ancestor(self, other.inner.identity.physical)
-            || directory_has_physical_ancestor(other, self.inner.identity.physical)
-        {
-            true
-        } else {
-            let first = self.has_outer_physical_ancestor(&authority, other.inner.identity.physical);
-            let second =
-                other.has_outer_physical_ancestor(&other_authority, self.inner.identity.physical);
-            match (first, second) {
-                (Ok(true), _) | (_, Ok(true)) => true,
-                (first, second) => {
-                    first?;
-                    second?;
-                    false
-                }
-            }
-        };
-        platform::validate_root(&authority.root)?;
-        platform::validate_root(&other_authority.root)?;
-        self.validate(&operation)?;
-        other.validate(&other_operation)?;
-        Ok(overlaps)
-    }
-
-    pub(crate) fn has_outer_physical_ancestor(
-        &self,
-        authority: &CapabilityAuthority,
-        ancestor: platform::Identity,
-    ) -> io::Result<bool> {
-        let mut current = self;
-        loop {
-            if let Some(ancestry) = current.inner.absolute_ancestry() {
-                return platform::absolute_directory_anchor_is_ancestor(ancestry, ancestor);
-            }
-            let Some(parent) = &current.inner.parent else {
-                return platform::root_has_physical_ancestor(&authority.root, ancestor);
-            };
-            current = &parent.directory;
-        }
-    }
-
     pub fn move_no_replace(
         self,
         destination: &Directory,
