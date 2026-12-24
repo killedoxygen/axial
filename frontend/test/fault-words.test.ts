@@ -98,5 +98,5 @@ test('what a search found is told with what was tried', () => {
 test('a mod that looks dangerous is told by what it can do', () => {
   const [title, first] = say({ kind: 'dangerous', mods: [mod('Free Capes')], signs: ['logins', 'reports', 'hides'] });
   assert.equal(title, 'Free Capes looks dangerous');
-  assert.match(first!, /^It knows where other programs keep your logins and reports to a private address\./);
+  assert.match(first!, /^It knows where your logins are kept and reports to a private address\./);
 });

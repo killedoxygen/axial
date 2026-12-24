@@ -317,12 +317,12 @@ impl Look {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::faults::pack::tests::jar;
 
     /// A class with these texts that uses these methods. It has no code that could run.
-    fn class(texts: &[&str], uses: &[&str], code: &[u8]) -> Vec<u8> {
+    pub(in crate::guard) fn class(texts: &[&str], uses: &[&str], code: &[u8]) -> Vec<u8> {
         let mut pool = Vec::new();
         let mut count: u16 = 0;
         let mut put = |tag: u8, parts: &[&[u8]]| {

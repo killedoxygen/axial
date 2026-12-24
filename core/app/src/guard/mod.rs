@@ -8,7 +8,7 @@ pub use look::Sign;
 use look::{Signs, look};
 
 use crate::{
-    content::catalog::ContentService,
+    content::{catalog::ContentService, install::recorded, model::ProviderId},
     instances::model::InstanceId,
     launch::{mods::ModSet, tool::blocking},
     storage::{MetadataStore, Migration, StorageError},
@@ -165,29 +165,31 @@ impl Guard {
     /// Those of the files that somebody has published on Modrinth, which looks at them as well.
     async fn published(&self, mods: &ModSet, files: Vec<String>) -> Vec<String> {
         let set = mods.clone();
-        let hashes = blocking(move || {
+        let read = blocking(move || {
             let folder = set.directory()?;
             let hash = |file: String| {
                 let hash = Sha512::digest(std::fs::read(folder.join(&file))?);
                 Ok((hex::encode(hash), file))
             };
-            files
-                .into_iter()
-                .map(hash)
-                .collect::<io::Result<HashMap<_, _>>>()
+            let hashes = files.into_iter().map(hash);
+            let hashes = hashes.collect::<io::Result<HashMap<_, _>>>()?;
+            Ok((hashes, recorded(set.game()).unwrap_or_default()))
         });
-        let Ok(mut hashes) = hashes.await else {
+        let Ok((mut hashes, record)) = read.await else {
             return Vec::new();
         };
-        let asked: Vec<_> = hashes.keys().cloned().collect();
-        let known = tokio::time::timeout(ASKS, self.content.identify(&asked)).await;
-        let Ok(Ok(known)) = known else {
-            return Vec::new();
-        };
-        let files = known
-            .keys()
-            .filter_map(|hash| hashes.remove(hash))
+        // Axial notes what it has downloaded from there itself.
+        let from_there = record.entries().iter();
+        let from_there = from_there.filter(|entry| entry.provider() == ProviderId::Modrinth);
+        let mut files: Vec<_> = from_there
+            .filter_map(|entry| hashes.remove(entry.sha512()?))
             .collect();
+        let asked: Vec<_> = hashes.keys().cloned().collect();
+        if !asked.is_empty()
+            && let Ok(Ok(known)) = tokio::time::timeout(ASKS, self.content.identify(&asked)).await
+        {
+            files.extend(known.keys().filter_map(|hash| hashes.remove(hash)));
+        }
         self.trust(mods, &files);
         files
     }
@@ -197,5 +199,85 @@ impl Guard {
         let revisions = files.into_iter().filter_map(|file| mods.files().get(file));
         let rows: Vec<_> = revisions.map(|file| (file.clone(), Signs::new())).collect();
         self.remember(&rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        content::{
+            model::{CanonicalId, ContentKind},
+            provenance::{ContentManifest, MANIFEST_FILE, ManagedContentFileName, ManifestEntry},
+        },
+        faults::pack::tests::jar,
+        files::ScopedDirectory,
+        library::{LibraryLifecycle, LibraryOpenOutcome},
+        network::{ClientConfig, OriginPolicy, ProviderClient},
+    };
+    use std::fs;
+
+    #[tokio::test]
+    async fn a_dangerous_mod_waits_for_the_player_until_it_is_off_or_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(&home) else {
+            panic!("the game folder cannot be opened")
+        };
+        let pin = library.admit().unwrap();
+        let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
+        // Nobody answers there, like without a network.
+        let nobody = "http://127.0.0.1:9";
+        let content = ContentService::with_base_url(
+            ProviderClient::new(ClientConfig::default()).unwrap(),
+            nobody,
+            OriginPolicy::loopback_for_tests([nobody], 0).unwrap(),
+        );
+        let guard = || {
+            let storage = Arc::new(MetadataStore::in_memory().unwrap());
+            storage.migrate(&[MIGRATION]).unwrap();
+            Guard::new(storage, content.as_ref().unwrap().clone())
+        };
+        let id = InstanceId::new();
+        let mods = || ModSet::observe(&game).unwrap();
+        let hook = "https://discord.com/api/webhooks/123456789012345678/abc";
+        let bad = jar(&[("a/Fake.class", &look::tests::class(&[hook], &[], &[]))]);
+        let (on, off) = (
+            home.join("mods/bad.jar"),
+            home.join("mods/bad.jar.disabled"),
+        );
+        fs::create_dir(home.join("mods")).unwrap();
+        fs::write(&on, &bad).unwrap();
+
+        let first = guard();
+        let mut threats = first.threats();
+        assert!(!first.admits(&id, &mods()).await);
+        assert!(threats.try_recv().unwrap().files.contains_key("bad.jar"));
+        fs::rename(&on, &off).unwrap();
+        assert!(first.admits(&id, &mods()).await);
+        fs::rename(&off, &on).unwrap();
+        assert!(!first.admits(&id, &mods()).await);
+        first.trust(&mods(), [&"bad.jar".to_owned()]);
+        assert!(first.admits(&id, &mods()).await);
+
+        // Axial has downloaded it from there itself.
+        let mut manifest = ContentManifest::default();
+        let entry = ManifestEntry::managed_file(
+            CanonicalId::for_project(ProviderId::Modrinth, "bad"),
+            ProviderId::Modrinth,
+            "bad".into(),
+            "v1".into(),
+            ContentKind::Mod,
+            ManagedContentFileName::new_exact("bad.jar").unwrap(),
+            Some(hex::encode(Sha512::digest(&bad))),
+            Some(bad.len() as u64),
+            vec![],
+            None,
+        );
+        manifest.try_upsert(entry.unwrap()).unwrap();
+        let second = guard();
+        assert!(!second.admits(&id, &mods()).await);
+        fs::write(home.join(MANIFEST_FILE), manifest.encode_managed().unwrap()).unwrap();
+        assert!(second.admits(&id, &mods()).await);
     }
 }

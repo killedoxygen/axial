@@ -1,4 +1,5 @@
-//! The mods of one game folder, each named by what tells its file from any other.
+//! The mods of one game folder that are switched on, each named by what tells its
+//! file from any other.
 
 use crate::{
     files::{PortableName, ScopedDirectory},
@@ -31,6 +32,9 @@ impl ModSet {
         let mut files = BTreeMap::new();
         match game.open_directory(&name) {
             Ok(dir) => dir.walk(4096, &mut |path, dir, name| {
+                if path.ends_with(".disabled") {
+                    return Ok(());
+                }
                 let revision = dir.open_file(name)?.revision()?;
                 files.insert(path.into(), hex::encode(revision.observation().witness()?));
                 Ok(())
@@ -57,6 +61,10 @@ impl ModSet {
 
     pub(crate) fn files(&self) -> &BTreeMap<String, String> {
         &self.files
+    }
+
+    pub(crate) fn game(&self) -> &ScopedDirectory {
+        &self.game
     }
 
     pub(crate) fn directory(&self) -> io::Result<PathBuf> {

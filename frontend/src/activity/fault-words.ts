@@ -30,7 +30,7 @@ const LOADERS = new Set(['fabricloader', 'quilt_loader', 'neoforge', 'forge']);
 const NUMBERS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
 const LINES = 4;
 const SIGNS: Record<Sign, string> = {
-  logins: 'knows where other programs keep your logins',
+  logins: 'knows where your logins are kept',
   session: 'can give your Minecraft login away',
   reports: 'reports to a private address',
   loads: 'loads more code from the internet',

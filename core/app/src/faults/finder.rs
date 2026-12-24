@@ -361,7 +361,11 @@ impl Finder {
 
     /// Mods that must not start before the player has decided.
     fn warn(&self, threat: Threat) {
-        self.put(&threat.instance, self.danger(&threat));
+        let record = self.danger(&threat);
+        if !threat.mods.valid() {
+            return;
+        }
+        self.put(&threat.instance, record);
         // The player can have decided while this was read.
         let guard = self.launch.guard.as_ref();
         if guard.is_none_or(|guard| guard.trusts(&threat.mods)) {
