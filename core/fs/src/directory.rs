@@ -59,12 +59,6 @@ impl_redacted_debug!(DirectoryRevision);
 impl_redacted_debug!(DirectoryIdentity);
 
 impl DirectoryIdentity {
-    /// Stable comparison evidence only. This never reconstructs a capability.
-    /// Reopen through retained authority before comparing a persisted witness.
-    pub fn filesystem_witness(self) -> [u8; 32] {
-        platform::identity_witness(self.physical)
-    }
-
     pub fn same_filesystem_object(self, other: Self) -> bool {
         self.physical == other.physical
     }
