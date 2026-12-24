@@ -7,7 +7,7 @@ mod build;
 mod discover;
 mod receipts;
 
-use super::{compiler::Output, mods::ModSet};
+use super::{compiler::Output, libraries::REVALIDATION, mods::ModSet};
 use crate::{
     install::artifacts::InstalledVersionReceipt,
     instances::model::{Instance, InstanceId},
@@ -20,6 +20,7 @@ use axial_minecraft::{
     },
     rules::Environment,
 };
+use axial_resource::{PhysicalWorkParallelism, process_physical_work};
 use build::Build;
 pub(crate) use receipts::MIGRATION;
 pub(super) use receipts::{Answer, Slot, forget, forget_unclaimed, needed};
@@ -92,16 +93,20 @@ impl Offer {
             return None;
         }
         let build = Build::discover(storage, instance, mods, installed, root, env, op).ok()?;
-        tokio::task::spawn_blocking(move || Self::of(build).ok())
-            .await
-            .ok()?
+        // The other checks of the same Play may hold every worker for a moment.
+        let work = process_physical_work().admit(REVALIDATION).await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            work.run_inline(|workers| Self::of(build, workers).ok())
+        })
+        .await
+        .ok()?
     }
 
-    fn of(build: Build) -> io::Result<Self> {
+    fn of(build: Build, workers: &PhysicalWorkParallelism) -> io::Result<Self> {
         let answer = build.slot.get()?;
         let has_answer = answer.is_some();
         let ready = match answer {
-            Some(Answer::Receipt(receipt)) => build.reopen(receipt).ok().map(Arc::new),
+            Some(Answer::Receipt(receipt)) => build.reopen(receipt, workers).ok().map(Arc::new),
             _ => None,
         };
         if build.failure.get()?.is_some() {

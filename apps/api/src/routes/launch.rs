@@ -35,7 +35,6 @@ pub fn router(coordinator: LaunchCoordinator, sessions: SessionManager) -> Route
         .route("/api/v1/launch/{id}/kill", post(kill))
         .route("/api/v1/launch/{id}/events", get(events))
         .route("/api/v1/launch/{id}/logs", get(logs))
-        .route("/api/v1/launch/{id}/command", get(command))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(LaunchState {
             coordinator,
@@ -137,28 +136,6 @@ async fn logs(
         .logs_by_session_id(&id)
         .ok_or(LaunchError::InstanceNotFound)?;
     Ok(Json(SessionLogsResponse { entries }))
-}
-
-#[cfg(debug_assertions)]
-async fn command(
-    State(state): State<LaunchState>,
-    Path(id): Path<String>,
-) -> ApiResult<axial_app::developer::command::LaunchCommandInspection> {
-    session_id(&id)?;
-    let command = state
-        .sessions
-        .command_inspection(&id)
-        .ok_or(LaunchError::InstanceNotFound)?;
-    Ok(Json(axial_app::developer::command::inspect_launch_command(
-        &command.session_id,
-        command.command_arg_count,
-        command.java_path_present,
-    )))
-}
-
-#[cfg(not(debug_assertions))]
-async fn command(_state: State<LaunchState>, _id: Path<String>) -> Result<(), ApiError> {
-    Err(LaunchError::InstanceNotFound.into())
 }
 
 struct EventState {
