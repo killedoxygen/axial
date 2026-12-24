@@ -751,9 +751,10 @@ Linking replaces no adapter of the [loader pipeline](#two-delivery-backends-from
 The [search for a broken mod](../core/app/src/faults/search.rs) starts private copies of the game with some of its mods, each of them once. Linking such a set first would take longer than the start.
 
 - **Classes of another set.** A [test start](../core/app/src/launch/bench.rs) reads the table that shares the most mods with it. `axial.others` names a file with every class that a differing mod brings or changes. The loader makes those itself. When Mixin has chosen, [Decisions](../runtime/load/Decisions.java) compares its choices target by target instead of as a whole, and every target with another choice joins them. If the table knew mods that are not there, a class without an archive takes the loader's own path as well, which ends as if the table had never had it.
-- **Trust.** A failure that only a start with linked classes shows is repeated without them before it counts. If it was theirs, the search goes on without them.
+- **Small starts first.** The time of a start grows with its mods. In a large pack the mod that the crash points at starts first with only what it needs. If it fails there in the same way, that is the answer. The start without it follows and still has to prove it.
+- **Trust.** A new failure that only a start with linked classes shows does not count until one without them shows it too. If the failure names a mod, a small start is enough. If it was theirs, the search goes on without them.
 - **Companion.** An [agent](../runtime/libraries/Trial.java) hides the window, reports a call that ends the game with its stack, and writes one empty line for every picture that the game draws. For this, the class image leaves out the two classes that open windows (`GLFW` and `SDLVideo`), which costs 1–2 ms in a normal Play.
-- **Short lives.** These starts run with the first compiler only (`-XX:TieredStopAtLevel=1`), which made them 6–20 % faster. A start that only shows how far the game comes needs no peak speed.
+- **Short lives.** Starts with fewer than 100 mods run with the first compiler only (`-XX:TieredStopAtLevel=1`), which made them 6–20 % faster. A large pack needs the second one: Java orders its modules in a loop that took 8 s without it and 2 s with it (268 mods).
 
 #### Repairs on the way
 
