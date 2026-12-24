@@ -5,6 +5,7 @@ import java.nio.*;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Linked classes in one mapped file. They serve once the transformers of this launch prove unchanged. Where only
@@ -13,11 +14,13 @@ import java.util.Arrays;
 public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
-    public static final int MAGIC = 0x41584c54, HEADER = 24;
+    public static final int MAGIC = 0x41584c54, HEADER = 28;
     private static final int WAITING = 0, OPENING = 1, SERVING = 2, CLOSED = 3;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
     private static final int mask = data == null ? 0 : data.getInt(4) - 1;
+    /** What a loader knows about each archive. It asks once, and the table tells which classes share the answer. */
+    private static final AtomicReferenceArray<Object> origins = new AtomicReferenceArray<>(data == null ? 0 : data.getInt(24));
     private static volatile int state = data == null && RECORD == null ? CLOSED : WAITING;
     static String first;
     /** What the transformers decided when they started with the first class, and what they made of it. */
@@ -117,22 +120,37 @@ public final class Table {
         view.get(into);
     }
 
-    /** Slots hold an offset and a hash. An entry is a name, a flag for a plain class and the definition. */
-    private static byte[] find(String name, boolean plain) {
+    /** Slots hold an offset and a hash. An entry is a name, a flag for a plain class, its origin and the definition. */
+    private static int locate(String name) {
         int hash = name.hashCode(), length = name.length();
         for (int slot = hash ^ hash >>> 16; ; slot++) {
             int at = HEADER + (slot & mask) * 8, entry = data.getInt(at);
-            if (entry == 0) return null;
+            if (entry == 0) return 0;
             if (data.getInt(at + 4) != hash || data.getChar(entry) != length) continue;
             int i = 0;
             while (i < length && (data.get(entry + 2 + i) & 255) == name.charAt(i)) i++;
-            if (i < length) continue;
-            entry += 2 + length;
-            if (plain && data.get(entry) == 0) return null;
-            byte[] bytes = new byte[data.getInt(entry + 1)];
-            copy(entry + 5, bytes);
-            return bytes;
+            if (i == length) return entry + 2 + length;
         }
+    }
+
+    private static byte[] find(String name, boolean plain) {
+        int entry = locate(name);
+        if (entry == 0 || plain && data.get(entry) == 0) return null;
+        byte[] bytes = new byte[data.getInt(entry + 3)];
+        copy(entry + 7, bytes);
+        return bytes;
+    }
+
+    /** What the loader already found out about the archive of this class, or null. */
+    public static Object origin(String name) {
+        int entry = state == SERVING ? locate(name) : 0, origin = entry == 0 ? 0 : data.getChar(entry + 1);
+        return origin == 0 ? null : origins.get(origin - 1);
+    }
+
+    /** Keeps what the loader found out for a class, for all classes of the same archive. */
+    public static void origin(Object found, String name) {
+        int entry = state == SERVING ? locate(name) : 0, origin = entry == 0 ? 0 : data.getChar(entry + 1);
+        if (origin != 0) origins.set(origin - 1, found);
     }
 
     /** The class whose archive describes this one. A generated class comes from no archive. */

@@ -18,5 +18,6 @@ pub use quick_play::QuickPlay;
 pub mod reports;
 pub(crate) mod resources;
 pub mod session;
+mod start;
 mod supervise;
 mod tool;

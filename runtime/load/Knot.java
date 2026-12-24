@@ -24,6 +24,7 @@ public final class Knot {
             mods(names);
             for (String path : System.getProperty("java.class.path").split(File.pathSeparator)) Link.archive(new File(path), names);
             Link link = new Link();
+            link.origin = origin(delegate, game);
             Link.Transform bytes = name -> {
                 try {
                     return (byte[]) (alone ? transform.invoke(delegate, name) : transform.invoke(delegate, name, false));
@@ -37,6 +38,16 @@ public final class Knot {
         } catch (Throwable failure) {
             Link.end(failure);
         }
+    }
+
+    /** Quilt has the address of a class already when it asks. */
+    private static Link.Origin origin(Object delegate, ClassLoader game) throws ReflectiveOperationException {
+        for (Method method : delegate.getClass().getDeclaredMethods()) if (method.getName().equals("getMetadata") && method.getParameterTypes()[0] == String.class) {
+            method.setAccessible(true);
+            if (method.getParameterTypes().length == 1) return name -> method.invoke(delegate, name);
+            return name -> method.invoke(delegate, name, game.getResource(name.replace('.', '/') + ".class"));
+        }
+        throw new NoSuchMethodException("getMetadata");
     }
 
     private static Object delegate(ClassLoader game) throws ReflectiveOperationException {

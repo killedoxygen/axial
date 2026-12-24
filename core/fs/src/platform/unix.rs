@@ -2017,6 +2017,27 @@ pub(crate) fn file_identity(file: &File) -> io::Result<Identity> {
     Ok(identity_from_stat(stat))
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn read_ahead(file: &File) -> io::Result<()> {
+    // The kernel shortens a longer request to about this much.
+    const REQUEST: u64 = 128 << 10;
+    for start in (0..file.metadata()?.len()).step_by(REQUEST as usize) {
+        rfs::fadvise(
+            file,
+            start,
+            std::num::NonZeroU64::new(REQUEST),
+            rfs::Advice::WillNeed,
+        )?;
+    }
+    Ok(())
+}
+
+/// No Mac that runs these games starts from a disk with moving parts.
+#[cfg(target_os = "macos")]
+pub(crate) fn read_ahead(_: &File) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn make_file_executable(file: &File) -> io::Result<()> {
     require_regular_file(file)?;
     rfs::fchmod(file, Mode::from_bits_truncate(0o755))?;

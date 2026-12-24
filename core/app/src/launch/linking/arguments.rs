@@ -70,7 +70,7 @@ pub(super) fn layout(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn class_path(args: &[String]) -> Option<usize> {
+pub(in crate::launch) fn class_path(args: &[String]) -> Option<usize> {
     args.iter()
         .position(|arg| matches!(arg.as_str(), "-cp" | "-classpath" | "--class-path"))
         .map(|flag| flag + 1)

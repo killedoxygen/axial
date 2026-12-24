@@ -230,6 +230,7 @@ pub(crate) fn build(
     let command = ValidatedLaunchCommand {
         delivery,
         linked: None,
+        start: None,
         quick_play: request.quick_play,
         program: request.runtime.executable().to_owned(),
         args,

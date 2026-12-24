@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 use tokio::process::Command;
 
-const JAR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compiler.jar"));
+pub(super) const JAR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compiler.jar"));
 const DIGEST: &str = include_str!("../../../../runtime/compiler.sha256");
 
 /// Ordinary development builds carry none.

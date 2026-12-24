@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import os
 import subprocess
 import tempfile
@@ -123,12 +124,22 @@ def build(test):
         compile_sources("link", 16, adapters, [*api, str(adapters)], [plugin])
         compile_sources("link", 21, adapters, [*api, str(adapters)], [processor])
         compile_sources("template", 17, classes / "templates", [str(classes)])
+        first = Path(tmp) / "start"
+        compile_sources("start", 8, first, [], (ROOT / "start").rglob("*.java"))
+        # The launcher puts this one on the class path of the game.
+        start = io.BytesIO()
+        with ZipFile(start, "w") as archive:
+            for file in sorted(first.rglob("*.class"), key=lambda p: p.parts):
+                archive.writestr(
+                    entry(file.relative_to(first).as_posix()), file.read_bytes()
+                )
         jar = Path(tmp) / "compiler.jar"
         with ZipFile(jar, "w") as archive:
             archive.writestr(
                 entry("META-INF/MANIFEST.MF"),
                 b"Manifest-Version: 1.0\r\nMain-Class: axial.Compiler\r\n\r\n",
             )
+            archive.writestr(entry("start.jar"), start.getvalue())
             for lib in libs:
                 with ZipFile(lib) as source:
                     for name in sorted(source.namelist()):

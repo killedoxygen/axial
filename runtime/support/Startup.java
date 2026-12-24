@@ -2,15 +2,13 @@ package axial.runtime;
 
 import java.io.*;
 import java.lang.invoke.MethodHandle;
-import java.lang.reflect.Method;
+import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 
 /** Startup work that leaves the entry thread. Every window and graphics call stays on it. */
 public final class Startup {
-    private static final ThreadLocal<Worker[]> prepared = new ThreadLocal<>();
-
     /** The first call of the entry point. Everything it starts is optional and stays off the entry thread. */
     public static void begin() {
         define();
@@ -76,22 +74,17 @@ public final class Startup {
     private static final class Worker extends Thread {
         private final Class<?> game;
         private final String types;
-        private final MethodHandle report;
-        private boolean ran;
         private Throwable failure;
 
-        Worker(String name, Class<?> game, String types, MethodHandle report) {
+        Worker(String name, Class<?> game, String types) {
             super(name);
             this.game = game;
             this.types = types;
-            this.report = report;
         }
 
         @Override public void run() {
-            ran = true;
             try {
-                if (report == null) initialize(game, types);
-                else report.invokeExact();
+                initialize(game, types);
             } catch (Throwable failed) {
                 failure = failed;
             }
@@ -104,7 +97,7 @@ public final class Startup {
     public static void natives(String type) {
         // The game first tests a folder that was set for this library.
         if (!stock() || Runtime.getRuntime().availableProcessors() < 2 || !System.getProperty("jna.tmpdir", "").isEmpty()) return;
-        Worker worker = new Worker("Prepare native access", Startup.class, type, null);
+        Worker worker = new Worker("Prepare native access", Startup.class, type);
         worker.setDaemon(true);
         try {
             worker.start();
@@ -114,6 +107,9 @@ public final class Startup {
         natives = worker;
     }
 
+    /** Another library is about to load. */
+    public static void settle() { join(natives); }
+
     /** The game asks for that library here, so an error appears here. */
     public static void loaded() throws Throwable {
         Worker worker = natives;
@@ -122,60 +118,12 @@ public final class Startup {
         if (worker != null && worker.failure != null) throw worker.failure;
     }
 
-    /** Run some initializers beside the original call. Those that both sides need come first. */
-    public static void load(Class<?> game, String proof, String shared, String types, MethodHandle original) throws Throwable {
-        load(game, proof, shared, types, null, original);
-    }
-
-    /** The report shares nothing with either side, so it gets a thread of its own. Both end before the game goes on. */
-    public static void load(Class<?> game, String proof, String shared, String types, MethodHandle report, MethodHandle original) throws Throwable {
-        join(natives);
-        if (!proven(proof)) {
-            original.invokeExact();
-            return;
-        }
-        Worker fixers = new Worker("Prepare data fixers", game, types, null);
-        Worker reports = report == null ? null : new Worker("Prepare crash reports", game, null, report);
-        try {
-            initialize(game, shared);
-            fixers.start();
-            if (reports != null) reports.start();
-        } catch (LinkageError failed) {
-            fixers.failure = failed;
-        } catch (SecurityException | OutOfMemoryError unavailable) { /* The game runs the rest itself. */ }
-        try {
-            original.invokeExact();
-        } finally {
-            join(fixers);
-            join(reports);
-        }
-        prepared.set(new Worker[]{fixers, reports});
-    }
-
-    /** Run the report beside the initializers that the game needs next. Their error still comes before any error of the report. */
-    public static void fixers(Class<?> game, String proof, String shared, String types, MethodHandle report) throws Throwable {
-        if (!proven(proof)) return;
-        Worker reports = new Worker("Prepare crash reports", game, null, report);
-        initialize(game, shared);
-        try {
-            reports.start();
-        } catch (SecurityException | OutOfMemoryError unavailable) {
-            return;
-        }
-        try {
-            initialize(game, types);
-        } finally {
-            join(reports);
-        }
-        prepared.set(new Worker[]{null, reports});
-    }
-
     private static Worker bridge;
 
     /** Load the library behind the window bridge while the game starts. The entry thread sends every message itself. */
     public static void bridge(Class<?> game, String proof, String shared, String type) {
         if (!proven(proof)) return;
-        Worker worker = new Worker("Prepare window bridge", game, type, null);
+        Worker worker = new Worker("Prepare window bridge", game, type);
         worker.setDaemon(true);
         try {
             initialize(game, shared);
@@ -226,19 +174,28 @@ public final class Startup {
         }
     }
 
-    /** Report an initializer's error where the game would first have met it, before any error of the report. */
-    public static void check() throws Throwable {
-        Worker[] workers = prepared.get();
-        if (workers == null || workers[0].failure == null) return;
-        prepared.remove();
-        throw workers[0].failure;
+    /** What the account may do. The answer comes from the network, and whoever asks first waits for it. */
+    public static Object account(Object game, Object service, Object settings, Class<?> api, MethodHandle original) throws Throwable {
+        FutureTask<Object> answer = new FutureTask<>(() -> {
+            try { return original.invoke(game, service, settings); }
+            catch (Exception | Error failed) { throw failed; }
+            catch (Throwable failed) { throw new UndeclaredThrowableException(failed); }
+        });
+        Thread worker = new Thread(answer, "Ask for account settings");
+        worker.setDaemon(true);
+        try {
+            worker.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) {
+            answer.run();
+        }
+        return Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api}, (self, method, arguments) -> {
+            try { return method.invoke(answer.get(), arguments); }
+            catch (ExecutionException | InvocationTargetException failed) { throw failed.getCause(); }
+        });
     }
 
-    /** The report that already ran, with its error, or the original call. */
-    public static void report(MethodHandle original) throws Throwable {
-        Worker[] workers = prepared.get();
-        prepared.remove();
-        if (workers == null || workers[1] == null || !workers[1].ran) original.invokeExact();
-        else if (workers[1].failure != null) throw workers[1].failure;
+    /** A crash before that writes its own report, which asks for everything again. */
+    public static void report(MethodHandle original) {
+        Fixers.idle(original::invokeExact);
     }
 }

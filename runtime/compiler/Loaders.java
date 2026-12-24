@@ -168,6 +168,40 @@ final class Loaders {
         type.methods.add(method);
     }
 
+    /**
+     * The loader searches all archives for each class to find out where it came from. Once per archive is enough.
+     * Generated classes carry the metadata of the class that uses them.
+     */
+    private static void origin(ClassNode type, MethodNode original) {
+        var method = new MethodNode(original.access, original.name, original.desc, null, original.exceptions.toArray(String[]::new));
+        original.name = "axial$" + original.name;
+        String result = Type.getReturnType(method.desc).getInternalName();
+        int last = Type.getArgumentTypes(method.desc).length, found = last + 1;
+        var own = new Label();
+        method.visitVarInsn(ALOAD, 1);
+        method.visitMethodInsn(INVOKESTATIC, TABLE, "origin", "(Ljava/lang/String;)Ljava/lang/Object;", false);
+        method.visitTypeInsn(CHECKCAST, result);
+        method.visitVarInsn(ASTORE, found);
+        method.visitVarInsn(ALOAD, found);
+        method.visitJumpInsn(IFNULL, own);
+        method.visitVarInsn(ALOAD, found);
+        method.visitInsn(ARETURN);
+        method.visitLabel(own);
+        method.visitFrame(F_APPEND, 1, new Object[]{result}, 0, null);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitVarInsn(ALOAD, 1);
+        method.visitMethodInsn(INVOKESTATIC, TABLE, "source", "(Ljava/lang/String;)Ljava/lang/String;", false);
+        if (last == 2) method.visitVarInsn(ALOAD, 2);
+        method.visitMethodInsn(INVOKESPECIAL, type.name, original.name, original.desc, false);
+        method.visitVarInsn(ASTORE, found);
+        method.visitVarInsn(ALOAD, found);
+        method.visitVarInsn(ALOAD, 1);
+        method.visitMethodInsn(INVOKESTATIC, TABLE, "origin", "(Ljava/lang/Object;Ljava/lang/String;)V", false);
+        method.visitVarInsn(ALOAD, found);
+        method.visitInsn(ARETURN);
+        type.methods.add(method);
+    }
+
     private static boolean delegate(ClassNode type) {
         int edited = 0;
         if (type.fields.stream().noneMatch(field -> field.name.equals("transformInitialized") && field.desc.equals("Z"))) return false;
@@ -185,13 +219,8 @@ final class Loaders {
                 serve(type, method, TABLE, name, new VarInsnNode(ALOAD, 0), new FieldInsnNode(GETFIELD, type.name, "transformInitialized", "Z"));
                 edited++;
             }
-            // Generated classes carry the metadata of the class that uses them.
             if (method.name.equals("getMetadata") && parameters[0].getClassName().equals("java.lang.String")) {
-                var code = new InsnList();
-                code.add(new VarInsnNode(ALOAD, 1));
-                code.add(table("source", "(Ljava/lang/String;)Ljava/lang/String;"));
-                code.add(new VarInsnNode(ASTORE, 1));
-                method.instructions.insert(code);
+                origin(type, method);
                 edited++;
             }
         }

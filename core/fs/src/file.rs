@@ -311,6 +311,12 @@ impl FileCapability {
         self.validate_revision(revision)
     }
 
+    /// Asks the system for the whole file at once. A program that reads it soon
+    /// after then rarely waits for the disk.
+    pub fn read_ahead(&self) -> io::Result<()> {
+        platform::read_ahead(&self.handle)
+    }
+
     pub fn validate_within(&self, anchor: &Directory) -> io::Result<()> {
         self.parent.validate_within(anchor)?;
         self.revision().map(|_| ())

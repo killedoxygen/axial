@@ -525,6 +525,14 @@ impl LaunchCoordinator {
                 cancellation,
             )
             .await?;
+            if linkable {
+                command.start = super::start::Start::of(
+                    &command.library_operation,
+                    &command.library_dir,
+                    command.runtime.info().major,
+                    &command.installed.version().main_class,
+                );
+            }
             if let Some(storage) = self.intents.storage.as_ref().filter(|_| linkable) {
                 command.linked = super::linking::lookup(
                     storage,

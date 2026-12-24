@@ -6278,6 +6278,12 @@ impl ManagedLibraryFile {
         self.operation.revalidate()
     }
 
+    /// Asks the system for the whole file before a program reads it.
+    pub fn read_ahead(&self) -> io::Result<()> {
+        let guard = &self.guard;
+        guard.directory.open_file(&guard.name)?.read_ahead()
+    }
+
     pub fn read_bounded(&self, max_size: u64) -> io::Result<Vec<u8>> {
         self.revalidate()?;
         let bytes = self

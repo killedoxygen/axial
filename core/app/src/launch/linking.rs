@@ -20,6 +20,7 @@ use crate::{
     instances::model::InstanceId,
     storage::{MetadataStore, Migration, StorageError},
 };
+pub(super) use arguments::class_path;
 use arguments::{SHARED_LIBRARIES, archives, arguments, layout, loader, replace};
 use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse};
 pub(super) use prepare::{Preparation, folder, has_other_java};
@@ -39,7 +40,7 @@ pub(crate) const MIGRATION: Migration = Migration {
 };
 
 /// The last Java whose diagnostic options were checked.
-const LAST_KNOWN_JAVA: u32 = 25;
+pub(super) const LAST_KNOWN_JAVA: u32 = 25;
 
 fn refused() -> io::Error {
     io::Error::other("the launch cannot be linked")
@@ -122,7 +123,7 @@ pub(crate) struct Linked {
     properties: Vec<String>,
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
-    files: Vec<ManagedLibraryFile>,
+    files: Arc<Vec<ManagedLibraryFile>>,
     /// The game reads these files for as long as it runs.
     _published: PublishedUse,
 }
@@ -147,7 +148,7 @@ pub(super) async fn lookup(
         let record = store.get(&launch.inputs)?.1?;
         let names = record.outputs().map(|(output, kind)| output.name(kind));
         let published = op.use_published(names).ok()?;
-        let files = record.open(&op, &game).ok()?;
+        let files = Arc::new(record.open(&op, &game).ok()?);
         let image = record.image(&launch, &library);
         let mut properties = Vec::new();
         let mut loader = None;
@@ -166,7 +167,18 @@ pub(super) async fn lookup(
                 properties.push("-XX:ArchiveRelocationMode=0".into());
             }
         }
-        (!properties.is_empty()).then_some(Linked {
+        if properties.is_empty() {
+            return None;
+        }
+        // The game asks for most of both in small pieces, which takes a disk with
+        // moving parts half a minute. The image comes last and is needed first.
+        let ahead = files.clone();
+        tokio::task::spawn_blocking(move || {
+            for file in ahead.iter().rev() {
+                let _ = file.read_ahead();
+            }
+        });
+        Some(Linked {
             store,
             inputs: launch.inputs,
             main: launch.main,

@@ -16,6 +16,16 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileIdBothDirectoryRestartInfo, FileIdInfo, FileNameInfo, FileStandardInfo,
     GetFileInformationByHandleEx, GetVolumeInformationByHandleW, SetFileInformationByHandle,
 };
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::{
+        Memory::{
+            CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY, PrefetchVirtualMemory,
+            UnmapViewOfFile, WIN32_MEMORY_RANGE_ENTRY,
+        },
+        Threading::GetCurrentProcess,
+    },
+};
 
 const DELETE_ACCESS: u32 = 0x0001_0000;
 const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
@@ -4036,6 +4046,40 @@ fn query_id(handle: &File) -> io::Result<FILE_ID_INFO> {
     } else {
         // The API initializes the complete fixed structure on success.
         Ok(unsafe { value.assume_init() })
+    }
+}
+
+pub(crate) fn read_ahead(file: &File) -> io::Result<()> {
+    let size = file.metadata()?.len() as usize;
+    // SAFETY: The file is open for reading. The mapping and its view are read
+    // only, nothing looks into the view, and both are closed on every path.
+    unsafe {
+        let mapping = CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null(),
+            PAGE_READONLY,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        if mapping.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        let range = WIN32_MEMORY_RANGE_ENTRY {
+            VirtualAddress: view.Value,
+            NumberOfBytes: size,
+        };
+        let done =
+            !view.Value.is_null() && PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0) != 0;
+        let result = if done {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        UnmapViewOfFile(view);
+        CloseHandle(mapping);
+        result
     }
 }
 

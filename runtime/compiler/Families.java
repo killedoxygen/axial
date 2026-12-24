@@ -26,7 +26,7 @@ final class Families {
     private static Family shared(Pass... passes) { return new Family(passes[0].id(), List.of(), List.of(passes)); }
 
     static final List<Family> ALL = List.of(
-        edge(Edges.LAZY_DFU),
+        edge(Fixers.RULES),
         edge(Speech.DEVICE),
         edge(Speech.SCREEN, "speech"),
         edge(Edges.ARCHIVE_INDEX),
@@ -34,7 +34,8 @@ final class Families {
         shared(Edges.TEXTURE_IO, Edges.MIPMAP_GAMMA),
         edge(Edges.AUDIO_INIT),
         edge(Atlas.UPLOAD),
-        shared(Startup.DEFINITIONS, Startup.NATIVES, Startup.BRIDGE, Startup.REGISTRIES, Startup.LIBRARIES, Startup.REPORT, Startup.IDLE),
+        shared(Startup.DEFINITIONS, Startup.NATIVES, Startup.BRIDGE, Startup.REGISTRIES, Startup.REPORT, Startup.ACCOUNT,
+            Fixers.TYPES, Fixers.CLIENT, Startup.IDLE),
         edge(Geometry.STATES),
         edge(Geometry.WALLS, "startup"),
         edge(Geometry.FACES, "startup"),
