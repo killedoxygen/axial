@@ -98,7 +98,7 @@ impl Slot {
                 tx.execute(
                     "DELETE FROM runtime_receipts WHERE rowid NOT IN (
                          SELECT rowid FROM runtime_receipts ORDER BY rowid DESC LIMIT 128
-                     )",
+                     ) AND inputs NOT IN (SELECT inputs FROM runtime_uses)",
                     [],
                 )?;
                 Ok(())

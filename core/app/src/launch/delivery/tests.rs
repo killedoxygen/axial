@@ -275,6 +275,13 @@ fn a_delivery_leaves_with_the_last_instance_that_used_it() {
         fixture.ready().claim(user).unwrap();
     }
     forget(storage, &users[0]).unwrap();
+    // Every crash leaves an answer. None of them costs what is in use.
+    for number in 0..150 {
+        let mut inputs = [7; 32];
+        inputs[0] = number;
+        Slot::new(storage, inputs).put(Answer::No).unwrap();
+    }
+    checked.put(Answer::Yes).unwrap();
     sweep();
     assert_eq!(fixture.compiled(), all);
 
