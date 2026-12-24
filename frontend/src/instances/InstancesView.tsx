@@ -10,9 +10,8 @@ import { RowLead, RowMenu } from '../ui/Rows';
 import { SelectionActionTray } from '../ui/SelectionActionTray';
 import { selectionMenuItem, useSelection } from '../ui/selection';
 import { instances } from './state';
-import { launchSessions, launchState } from '../launch/state';
-import { launchGame } from '../launch/controller';
-import { instanceInstallStatus } from '../install/status';
+import { launchSessions } from '../launch/state';
+import { InstanceAction, pendingInstall } from './InstanceAction';
 import { navigate, openCreate } from '../app/route';
 import { instanceMenuItems } from './detail/instance-menu';
 import { deleteInstancesFlow } from './detail/instance-actions';
@@ -33,20 +32,14 @@ function ListRow({
   onContextMenu: (e: MouseEvent) => void;
 }): JSX.Element {
   const session = launchSessions.value[inst.id];
-  const install = instanceInstallStatus(inst);
-  // Just after an install the row is still as it was before it; it stays busy until it is re-read.
-  const installing = install.installing || (install.settling && !inst.launch_action.launchable);
-  const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
-  const launchAction = inst.launch_action;
-  const canPlay = launchAction.primary_action === 'launch' && !session && !installing;
-  const icons = { launch: session ? undefined : 'play', install: 'download', blocked: 'alert' } as const;
+  const pending = pendingInstall(inst);
   const open = (): void => navigate({ name: 'instance', id: inst.id });
   return (
     <div
       class="cp-tr"
       role="button"
       tabIndex={0}
-      aria-label={installing ? `Open ${inst.name}. ${installLabel}` : `Open ${inst.name}`}
+      aria-label={pending ? `Open ${inst.name}. ${pending}` : `Open ${inst.name}`}
       data-selected={selected}
       onClick={open}
       onKeyDown={(e) => openOnKey(e, open)}
@@ -69,20 +62,7 @@ function ListRow({
       </span>
       <span class="cp-library-cell">{inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</span>
       <span class="cp-library-acts">
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={install.queuedItem ? 'clock' : installing ? 'download' : icons[launchAction.primary_action]}
-          disabled={installing || (canPlay && launchState.value.status === 'preparing')}
-          title={launchAction.primary_action === 'blocked' ? launchAction.disabled_reason : undefined}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (canPlay) void launchGame(inst.id);
-            else open();
-          }}
-        >
-          {session ? 'Open' : installing ? installLabel : canPlay ? 'Play' : launchAction.label}
-        </Button>
+        <InstanceAction inst={inst} />
         <RowMenu label={`Actions for ${inst.name}`} onOpen={onContextMenu} />
       </span>
     </div>

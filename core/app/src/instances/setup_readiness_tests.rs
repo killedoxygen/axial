@@ -3783,7 +3783,7 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
         blocked.launch_action.primary_action,
         LaunchPrimaryAction::Blocked
     );
-    assert_eq!(blocked.launch_action.label, "Unavailable");
+    assert_eq!(blocked.launch_action.label, "Waiting");
     assert!(blocked.needs_install.is_empty());
     drop(publication);
     let runtime_block = service.enrich(instance.clone(), &versions).await;
@@ -3973,7 +3973,7 @@ async fn absent_or_unready_catalog_does_not_turn_launch_blocks_into_install_perm
             blocked.launch_action.primary_action,
             LaunchPrimaryAction::Blocked
         );
-        assert_eq!(blocked.launch_action.label, "Unavailable");
+        assert_eq!(blocked.launch_action.label, "Waiting");
         assert_eq!(blocked.status_detail, LaunchError::InstanceBusy.to_string());
         assert!(blocked.needs_install.is_empty());
     }
@@ -5556,7 +5556,9 @@ printf 'java.version = %s.0.3\nos.arch = {}\njava.vendor = Eclipse Adoptium\n' "
                 let serialized = serde_json::to_value(row).unwrap();
                 assert_eq!(serialized["launchable"], false);
                 assert_eq!(serialized["launch_action"]["launchable"], false);
-                assert_eq!(serialized["launch_action"]["state_id"], "blocked");
+                let busy = row.status_detail == LaunchError::InstanceBusy.to_string();
+                let state = if busy { "busy" } else { "blocked" };
+                assert_eq!(serialized["launch_action"]["state_id"], state);
                 assert_eq!(serialized["launch_action"]["primary_action"], "blocked");
                 if later_refusal {
                     let expected = if bad_id.as_ref() == Some(&instance.id) {
@@ -5890,7 +5892,9 @@ fn check_grouped_target_change(change: TargetChange) {
                     rows[0]
                 );
                 assert_eq!(rows[0]["launch_action"]["launchable"], false);
-                assert_eq!(rows[0]["launch_action"]["state_id"], "blocked");
+                let busy = error == LaunchError::InstanceBusy;
+                let state = if busy { "busy" } else { "blocked" };
+                assert_eq!(rows[0]["launch_action"]["state_id"], state);
                 assert_eq!(rows[0]["launch_action"]["primary_action"], "blocked");
                 assert_eq!(rows[0]["status_detail"], error.to_string());
             } else {

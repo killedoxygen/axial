@@ -1256,6 +1256,8 @@ impl SetupService {
         use LaunchPrimaryAction::{Blocked, Install, Launch};
         let refusal = preflight.error.as_ref().map(|error| &error.code);
         let repair_install = refusal == Some(&LaunchError::InstallUnavailable);
+        // Another installation holds the library, so this passes by itself.
+        let busy = refusal == Some(&LaunchError::InstanceBusy);
         let (setup_pending, setup_available) =
             match has_pending(self.instances.registry().storage(), &instance.id) {
                 Ok(pending) => (pending, true),
@@ -1328,6 +1330,7 @@ impl SetupService {
                     _ if setup_pending => "setup_pending",
                     Launch => "ready",
                     Install => "install",
+                    Blocked if busy => "busy",
                     Blocked => "blocked",
                 }
                 .into(),
@@ -1335,6 +1338,7 @@ impl SetupService {
                     Launch => "Launch",
                     Install if setup_pending && !setup_attached => "Resume setup",
                     Install => "Install",
+                    Blocked if busy => "Waiting",
                     Blocked => "Unavailable",
                 }
                 .into(),
