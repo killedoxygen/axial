@@ -17,7 +17,6 @@ import test from 'node:test';
  * @property {Record<string, unknown>} Icon
  * @property {InstanceCardProps} InstanceCard
  * @property {Record<string, unknown>} InstanceTile
- * @property {Record<string, unknown>} InstanceGlyph
  * @property {{ onChange: (value: string) => void }} Segmented
  * @property {Record<string, unknown>} SelectionActionTray
  * @property {{ onToggle: (event: TestEvent) => void }} SelectionCheckbox
@@ -50,7 +49,6 @@ const parts = /** @type {Parts} */ (
         'Icon',
         'InstanceCard',
         'InstanceTile',
-        'InstanceGlyph',
         'Segmented',
         'SelectionActionTray',
         'SelectionCheckbox',

@@ -46,28 +46,16 @@ function loaderKeyForInstance(inst: VisualInstance, version: VersionEntry | unde
   return loaderKeyFromVersion(version);
 }
 
-function GlyphMark({ loader, className }: { loader: LoaderKey; className: string }): JSX.Element {
-  const src = loaderLogoSrc(loader);
-  return (
-    <span aria-hidden="true" class={`${className} ${className}--mask`} style={{ '--cp-loader-src': `url("${src}")` }} />
-  );
-}
-
-export function InstanceGlyph({ inst, className }: { inst: VisualInstance; className: string }): JSX.Element {
-  const version = versionById(inst.version_id);
-  return <GlyphMark loader={loaderKeyForInstance(inst, version)} className={className} />;
-}
-
 export function InstanceTile({ inst, className }: { inst: VisualInstance; className?: string }): JSX.Element {
   const theme = useTheme();
-  const loader = loaderKeyForInstance(inst, versionById(inst.version_id));
+  const logo = loaderLogoSrc(loaderKeyForInstance(inst, versionById(inst.version_id)));
   return (
     <div
       class={className ? `cp-tile ${className}` : 'cp-tile'}
       style={{ '--cp-tile-h': tileHue(inst, theme) }}
       aria-hidden="true"
     >
-      <GlyphMark loader={loader} className="cp-tile-glyph" />
+      <span class="cp-tile-glyph" style={{ '--cp-loader-src': `url("${logo}")` }} />
     </div>
   );
 }

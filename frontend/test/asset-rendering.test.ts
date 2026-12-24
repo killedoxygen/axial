@@ -10,7 +10,7 @@ import { loadSource } from './source';
 import brandMark from '../../assets/brand-mark.json';
 import { Sound } from '../src/app/sound';
 import { playAccent, playCue, playKey } from '../src/onboarding/feedback';
-import { InstanceGlyph, InstanceTile, type VisualInstance } from '../src/ui/InstanceVisual';
+import { InstanceTile, type VisualInstance } from '../src/ui/InstanceVisual';
 import { Logo } from '../src/ui/Logo';
 import { MicrosoftMark } from '../src/ui/MicrosoftMark';
 import * as skinThree from '../src/accounts/three';
@@ -18,11 +18,6 @@ import { LOADER_LABELS, type LoaderKey } from '../src/create/defaults';
 import { LoaderLogo, loaderLogoSrc } from '../src/create/loader-logos';
 
 type LooseProps = Record<string, any>;
-
-function functionalResult(vnode: VNode): VNode<LooseProps> {
-  assert.equal(typeof vnode.type, 'function');
-  return (vnode.type as (props: LooseProps) => VNode<LooseProps>)(vnode.props);
-}
 
 test('concurrent skin renderer loads share one promise and a failed load permits retry', async () => {
   const filename = resolve('src/accounts/skin-three-loader.ts');
@@ -103,13 +98,8 @@ test('all LoaderKey values retain their assets in create and instance glyphs', (
       art_seed: 1,
       version_display: { loader_key: loader },
     };
-    const glyph = functionalResult(InstanceGlyph({ inst: instance, className: 'fixture-glyph' }));
-    assert.equal(glyph.type, 'span');
-    assert.equal((glyph.props as LooseProps).class, 'fixture-glyph fixture-glyph--mask');
-    assert.equal((glyph.props as LooseProps).style['--cp-loader-src'], `url("${expected[loader]}")`);
-    const tile = InstanceTile({ inst: instance });
-    const mark = functionalResult(tile.props.children as VNode);
-    assert.equal(mark.props.style['--cp-loader-src'], glyph.props.style['--cp-loader-src']);
+    const mark = InstanceTile({ inst: instance }).props.children as VNode<LooseProps>;
+    assert.equal(mark.props.style['--cp-loader-src'], `url("${expected[loader]}")`);
   }
 });
 

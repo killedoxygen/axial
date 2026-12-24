@@ -20,10 +20,7 @@
 .cp-tile-glyph {
   width: clamp(min(20px, 56cqmin), 46cqmin, 80px);
   aspect-ratio: 1;
-  color: var(--cp-tile-ink);
-}
-.cp-tile-glyph--mask {
-  background-color: currentColor;
+  background-color: var(--cp-tile-ink);
   -webkit-mask: var(--cp-loader-src) center / contain no-repeat;
   mask: var(--cp-loader-src) center / contain no-repeat;
 }
