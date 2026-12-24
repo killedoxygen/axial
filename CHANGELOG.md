@@ -8,6 +8,52 @@ bullets. `## [Unreleased]` collects work that has not shipped yet.
 
 ## [Unreleased]
 
+## [0.4.0-rc.8] - 2026-12-24
+
+This candidate covers everything since rc.6. The rc.7 build was never published. Profiles of earlier candidates don't open in this one: Axial leaves the files as they are and names the folder to move away for a fresh start
+
+### Launch speed
+- Minecraft starts two to three times as fast on most versions, also on slow computers, from the first Play on. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result
+- Measured on Windows and Linux with two processor cores and no graphics card: vanilla in 2.2 to 2.8 s instead of 6.5 to 8.8 s, Fabric 1.21.1 with 13 mods in 3.2 to 4.5 s instead of 9.6 to 15.1 s, NeoForge 1.21.1 with 12 mods in 3.2 to 8.6 s instead of 10.0 to 25.4 s, and Forge 1.20.1 with 12 mods in 4.0 to 8.6 s instead of 13.0 to 25.5 s
+- On an M4 Mac, Fabric 1.21.1 with 13 mods starts in 2.0 s instead of 5.0 s and NeoForge 1.21.1 with 12 mods in 2.6 s instead of 5.9 s
+- Forge for 1.14 to 1.16.5 now gets everything that newer versions get. With 8 mods, 1.16.5 needs about a fifth of the processor time
+- Forge for 1.12.2 and older gains less, and a pack with 268 mods still takes about 21 s instead of 27 s
+- Axial itself needs less time before the game opens: about a quarter to a third less on Windows, and a quarter less on the Mac
+- Changing mods, settings or files that matter prepares the game again; until that is done, or if a prepared start fails, Play starts the game the ordinary way
+- Large packs start reliably once prepared, also with mods like C2ME that use many threads while the game loads
+- The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
+- Files prepared for older launches are removed when nothing uses them any more
+
+### Java and versions
+- Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
+- Java 8 comes from Azul Zulu on every system. Vanilla, Fabric, Quilt and late Forge builds for 1.13 to 1.16.5 use Java 17 where all mods allow it
+- 86 of 87 checked Forge and NeoForge installers now work, up from 36, including early Forge without an installer
+- Forge for 1.7 and 1.16.1 to 1.16.4 starts again with current updates of Java 8
+- Versions that this changes show Install once. A Java that you picked for another processor is refused, and mods that bring an Intel library of their own can't load it on Apple silicon
+
+### Onboarding
+- Setup ends with a first game: plain, shaders, mods, an older version or a modpack. Turn the dial inside a picture to choose the version and loader
+- The welcome moves to its music, and sign-in, skins, accent color and privacy choices have a new flow
+
+### Look
+- Each instance has its own landscape, one of 50, lit by your theme, on Home and on its page
+- Up to three notifications show at once, wait while you point at them, and join when they repeat
+- The player has an ambient piece that Axial makes itself
+
+### Accounts and updates
+- Microsoft sign-in survives launcher updates on the Mac. If you used an earlier build, sign in once after this update
+- Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
+
+### Fixes
+- Games install on the first try on Windows, Linux and the Mac, also when a download server is slow or a file is listed twice
+- Prepared starts work when the game folder's path contains a space, which is the default on the Mac
+- Forge for 1.6.2 to 1.7.10 has sound again
+- Failed downloads and instance actions show what to do next
+- Changed settings and saved skins are confirmed only when they are really on disk
+- Shader packs that arrive with a new instance start switched on
+- Instances still play, change and delete after you copy the data folder, restore it from a backup or move it to another disk
+- Home offers Play again when a game that outlived Axial has ended
+
 ## [0.4.0-rc.7] - 2026-12-17
 
 ### Accounts

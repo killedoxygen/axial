@@ -814,24 +814,20 @@ Existing worlds opened on linked profiles and ran for a minute with the same log
 
 #### Windows and Linux
 
-Release builds on GitHub's hosted x64 machines (4 processors, 16 GB, graphics in software) on 23 December 2026. Each profile was new and installed at the first try, 21 of them on Windows. Times run from the request to the last texture atlas, with one start each. The machines differ in speed, so only times in the same row and on the same system compare.
+Release builds of 24 December 2026 on GitHub's hosted x64 machines: 2 cores with 4 threads, 16 GB, graphics in software. Times run from the start of Java to the last texture atlas, as medians of six starts, with the processor time of the game in brackets. Both kinds took turns on the same machine. The machines differ in speed, and the three slowest had Forge and NeoForge on Windows, so only times in the same row and on the same system compare.
 
-| Installation | Windows: first Play | Next Play | Optimization off | Linux: first Play | Next Play | Optimization off |
-| --- | --- | --- | --- | --- | --- | --- |
-| Vanilla 1.20.1 | 4.6 s | 4.4 s | 7.5 s | 5.0 s | 4.6 s | 7.6 s |
-| Vanilla 26.4.1 | 9.3 s | 8.8 s | 15.3 s | 4.8 s | 4.6 s | 8.6 s |
-| Fabric 1.21.1, mods | 8.3 s | 8.2 s | 15.3 s | 6.6 s | 6.6 s | 12.7 s |
-| Quilt 1.20.1, mods | 13.1 s | 13.0 s | 20.4 s | 7.9 s | 7.0 s | 12.5 s |
-| Forge 1.16.5, mods | 22.2 s | 23.0 s | 26.7 s | 14.0 s | 13.3 s | 19.1 s |
-| Forge 1.20.1, mods | 18.2 s | 18.0 s | 25.3 s | 13.5 s | 12.6 s | 20.3 s |
-| NeoForge 1.21.1, mods | 10.3 s | 10.0 s | 18.7 s | 7.0 s | 6.7 s | 12.2 s |
-| Vanilla 1.16.5, `Game Files` | 5.9 s | 5.7 s | 13.4 s | 5.7 s | 5.7 s | 15.3 s |
-| Vanilla 1.20.1, `Game Files` | 7.8 s | 7.4 s | 12.4 s | 4.2 s | 3.8 s | 6.4 s |
-| Fabric 1.21.1, mods, `Größe Spiele` | 11.8 s | 11.6 s | 21.1 s | 5.3 s | 5.2 s | 9.6 s |
-| Forge 1.20.1, mods, `Größe Spiele` | 13.8 s | 13.9 s | 19.9 s | 9.5 s | 9.2 s | 14.8 s |
-| NeoForge 1.21.1, mods, `Größe Spiele` | 17.5 s | 12.9 s | 23.1 s | 8.0 s | 7.4 s | 12.7 s |
+| Installation | Windows: optimization off | On | Linux: optimization off | On |
+| --- | --- | --- | --- | --- |
+| Vanilla 1.20.1 | 6.8 s (20) | 2.4 s (5) | 6.5 s (20) | 2.2 s (5) |
+| Vanilla 26.4.1 | 8.4 s (25) | 2.7 s (7) | 8.8 s (26) | 2.8 s (8) |
+| Fabric 1.21.1, 13 mods | 15.1 s (46) | 4.5 s (9) | 9.6 s (30) | 3.2 s (6) |
+| NeoForge 1.21.1, 12 mods | 25.4 s (81) | 8.6 s (18) | 10.0 s (33) | 3.2 s (6) |
+| Forge 1.20.1, 12 mods | 25.5 s (80) | 8.6 s (18) | 13.0 s (44) | 4.0 s (8) |
+| Forge 1.16.5, 8 mods | 26.5 s (99) | 9.3 s (19) | 16.0 s (59) | 4.9 s (10) |
 
-The last five rows name the profile folder. Minecraft 26.4.1 asks for an sRGB screen format, which the software graphics of these machines offer to X11 only through EGL. It ran there with `SDL_VIDEO_FORCE_EGL=1`, and also on Wayland, both with the libraries that Axial installs.
+The first Play of each new installation used the preparation and was as fast as the next one. In a vanilla 1.20.1 world, frame rates and tick times stayed within noise of the build before the compiler was kept back. Before the launcher read files ahead, an empty file cache cost vanilla 1.7 s on Windows and Fabric 3.6 s. No machine with a hard disk was measured. Forge 1.12.2 with 12 mods gets no compiled game code and gained little.
+
+An earlier build also installed and started from the folders `Game Files` and `Größe Spiele`, with Quilt as well. Minecraft 26.4.1 asks for an sRGB screen format, which the software graphics of these machines offer to X11 only through EGL. It ran there with `SDL_VIDEO_FORCE_EGL=1`, and also on Wayland, both with the libraries that Axial installs.
 
 #### A folder with a space
 
