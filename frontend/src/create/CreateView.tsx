@@ -6,7 +6,7 @@ import { InstanceTile } from '../ui/InstanceVisual';
 import { Icon } from '../ui/Icons';
 import { Modal, ModalContent } from '../ui/Modal';
 import { SelectField } from '../ui/Select';
-import { closeCreate, createModpack, createOpen, createQuick } from '../app/route';
+import { closeCreate, createModpack, createOpen, createQuick, navigate } from '../app/route';
 import { LoaderTiles } from './LoaderTiles';
 import { Options } from './Options';
 import { StagedPicks } from './StagedPicks';
@@ -216,16 +216,29 @@ function CreateCard(): JSX.Element {
 
       <footer class="cp-cr-foot">
         {!pack && !draft && (
-          <Button
-            variant="ghost"
-            icon="folder"
-            title="Set up an instance from a .mrpack file"
-            busy={packFile.busy}
-            disabled={packFile.busy}
-            onClick={packFile.pick}
-          >
-            Import modpack file
-          </Button>
+          <>
+            <Button
+              variant="ghost"
+              icon="folder"
+              title="Set up an instance from a .mrpack file"
+              busy={packFile.busy}
+              disabled={packFile.busy}
+              onClick={packFile.pick}
+            >
+              From a file
+            </Button>
+            <Button
+              variant="ghost"
+              icon="copy"
+              title="Bring instances over from the launcher you use now"
+              onClick={() => {
+                closeCreate();
+                navigate({ name: 'import' });
+              }}
+            >
+              From another launcher
+            </Button>
+          </>
         )}
         <span class="cp-head-fill" />
         <Button

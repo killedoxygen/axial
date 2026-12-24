@@ -1,0 +1,115 @@
+.cp-im {
+  gap: 16px;
+}
+/* Nothing found: the mascot takes the middle of what is left of the page. */
+.cp-im:has(> .cp-empty) {
+  min-height: 100%;
+}
+.cp-im > .cp-empty {
+  flex: 1;
+}
+.cp-im-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--h-lg);
+}
+.cp-im-note {
+  margin: -14px 0 0;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.cp-launcher {
+  flex: none;
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  mask: var(--src) center / contain no-repeat;
+}
+.cp-im-table {
+  grid-template-columns:
+    minmax(230px, 3fr) minmax(112px, 1.2fr) minmax(64px, 0.7fr) minmax(40px, 0.5fr) minmax(48px, 0.5fr)
+    minmax(68px, 0.7fr) minmax(88px, 0.9fr);
+}
+.cp-im-table .cp-library-name {
+  gap: 12px;
+}
+.cp-im-table > .cp-tr:not(.cp-th) {
+  min-height: 52px;
+  cursor: pointer;
+}
+/* Choosing is what this list is for, so its marks stand in a column of their own and never hide. */
+.cp-im-pick {
+  flex: none;
+  display: grid;
+  width: 16px;
+}
+.cp-im-pick > .cp-check {
+  position: relative;
+}
+.cp-im-pick > .cp-check::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+.cp-im-table > .cp-tr[data-off='true'] {
+  cursor: default;
+}
+.cp-im-table > .cp-tr[data-off='true'] :is(.cp-lead, .cp-row-title, .cp-library-cell, .cp-library-num) {
+  opacity: 0.5;
+}
+.cp-im-art {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--hold-sm);
+  object-fit: cover;
+}
+.cp-im .cp-lead > .cp-ring {
+  color: var(--accent);
+}
+.cp-im-by {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cp-im-by > .cp-launcher {
+  width: 12px;
+  height: 12px;
+}
+.cp-im-by > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-tr[data-off='true'] .cp-im-by {
+  color: var(--warn);
+}
+.cp-im-tray > .cp-chips {
+  margin-right: 4px;
+}
+.cp-im-run {
+  width: 150px;
+  margin: 0 8px 0 4px;
+}
+/* With or without a note a row is as high, so nothing moves when one comes over. */
+.cp-im-row {
+  gap: 12px;
+  min-height: 56px;
+  margin: 0 -10px;
+  padding: 8px 10px;
+}
+.cp-im-row[role='button'] {
+  cursor: pointer;
+}
+.cp-im-row[data-state='waiting'] {
+  opacity: 0.5;
+}
+.cp-im-line {
+  color: var(--text-dim);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.cp-im-row[data-state='failed'] .cp-im-line {
+  color: var(--warn);
+}

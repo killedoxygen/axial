@@ -288,11 +288,11 @@ export function DialogHost(): JSX.Element | null {
             </Button>
           )}
           {spec.kind === 'choice' ? (
-            spec.choices?.map((choice, index) => (
+            spec.choices?.map((choice) => (
               <Button
                 key={choice.value}
-                buttonRef={index === 0 ? choicePrimaryRef : undefined}
-                variant={choice.variant || 'secondary'}
+                buttonRef={choice.variant === 'primary' ? choicePrimaryRef : undefined}
+                variant={choice.variant || 'ghost'}
                 onClick={() => resolveChoice(choice.value)}
               >
                 {choice.label}

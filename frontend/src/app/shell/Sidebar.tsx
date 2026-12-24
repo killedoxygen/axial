@@ -87,7 +87,7 @@ function RailButton({
   const current = route.value;
   const active =
     isRouteActive(target, current) ||
-    (target.name === 'instances' && current.name === 'instance') ||
+    (target.name === 'instances' && (current.name === 'instance' || current.name === 'import')) ||
     (target.name === 'discover' && current.name === 'content');
   return (
     <button

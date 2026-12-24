@@ -92,6 +92,17 @@ glyph or a generic drawing of the subject. They are Axial's drawings, not the
 projects' official artwork, and are used only to name the loader an instance
 runs. The loaders' names and logos remain their owners'.
 
+## Launcher marks
+
+The import names other launchers with `launcher_prism.svg`,
+`launcher_multimc.svg`, `launcher_modrinth.svg` and `launcher_curseforge.svg`
+under `frontend/static/`, rendered as CSS masks like the loader marks; the
+official launcher has the vanilla mark. The Modrinth and CurseForge files are
+byte-exact from Simple Icons. Prism's hexagon around its cube and MultiMC's
+grass block with the infinity sign are Axial's own drawings on the same 24 by 24
+view box, because MultiMC's licence leaves its logo out. The names and logos
+remain their owners'.
+
 ## Interface icons
 
 The interface icon registry in `frontend/src/ui/Icons.tsx` exposes 52 semantic
@@ -135,7 +146,7 @@ the mod authors', under the Minecraft Usage Guidelines.
 `assets/provenance.json` is the strict source, rights, revision, mode, refresh,
 generator, and exact-hash inventory for retained delivery assets. It covers the
 tracked desktop icons, frontend font files and notices, SND kit files, loader
-marks, Worlds empty-state masks, interface icon notice, favicon, default
+and launcher marks, Worlds empty-state masks, interface icon notice, favicon, default
 skins, first game photos, and Microsoft authentication symbol.
 
 The Microsoft symbol is the byte-exact asset published with Microsoft identity

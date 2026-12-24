@@ -131,6 +131,7 @@ export function parseRoutePreference(value: unknown): InterfaceRoute {
     case 'home':
     case 'instances':
     case 'dev-lab':
+    case 'import':
     case 'downloads':
     case 'accounts':
     case 'settings':

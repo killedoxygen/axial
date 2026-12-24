@@ -114,13 +114,18 @@ export function InstancesView(): JSX.Element {
           title={q ? 'No matches' : 'No instances yet'}
           actions={
             !q && (
-              <Button icon="plus" onClick={openCreate}>
-                New instance
-              </Button>
+              <>
+                <Button icon="plus" onClick={openCreate}>
+                  New instance
+                </Button>
+                <Button variant="secondary" icon="copy" onClick={() => navigate({ name: 'import' })}>
+                  Bring instances over
+                </Button>
+              </>
             )
           }
         >
-          {q ? 'Try a different search term.' : 'Create your first Minecraft instance to get started.'}
+          {q ? 'Try a different search term.' : 'Create one, or bring yours over from another launcher.'}
         </Empty>
       ) : view === 'grid' ? (
         <div class="cp-covers" data-settles ref={(list) => settleChildren(list)}>

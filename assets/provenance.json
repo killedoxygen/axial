@@ -262,6 +262,78 @@
       ]
     },
     {
+      "id": "launcher-marks",
+      "source": {
+        "kind": "repository-owned",
+        "locator": "repository://frontend/static/launcher_*.svg",
+        "revision": "launcher-marks-v1"
+      },
+      "rights": {
+        "basis": "repository-owned",
+        "evidence": {
+          "locator": "docs/ICON-ASSETS.md",
+          "sha256": null
+        },
+        "current_policy": null,
+        "reviewed_at": "2026-12-24"
+      },
+      "refresh": "Redraw a mark when its launcher changes its logo; keep it recognisable and keep the monochrome CSS mask rendering.",
+      "files": [
+        {
+          "path": "frontend/static/launcher_multimc.svg",
+          "mode": "100644",
+          "sha256": "9bb544eb08cbc9a083e2c9a40e1585e0d3c400f1f295f824043628f66a363524",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        },
+        {
+          "path": "frontend/static/launcher_prism.svg",
+          "mode": "100644",
+          "sha256": "d4cf2d83e4029691cd9f000ca5223b9f747ab7361d61d4b07db0c4f6f22808c5",
+          "generator": null,
+          "locator": null,
+          "upstream_sha256": null
+        }
+      ]
+    },
+    {
+      "id": "simple-icons-launcher-marks",
+      "source": {
+        "kind": "upstream",
+        "locator": "https://github.com/simple-icons/simple-icons/tree/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480",
+        "revision": "8bfa5320cbdd23ae5160ec5bb74e8464d1f48480"
+      },
+      "rights": {
+        "basis": "cc0-1.0",
+        "evidence": {
+          "locator": "https://raw.githubusercontent.com/simple-icons/simple-icons/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480/LICENSE.md",
+          "sha256": "9046848b63a5c92bff14e4accca80bd987e0623b74adf9226ce5198d312b79d5"
+        },
+        "current_policy": null,
+        "reviewed_at": "2026-12-24"
+      },
+      "refresh": "Take both files unchanged from one Simple Icons revision and update the hashes together.",
+      "files": [
+        {
+          "path": "frontend/static/launcher_curseforge.svg",
+          "mode": "100644",
+          "sha256": "55463c98fe43b9768a636c162eac13150168f959b6c4c5553a01676e0baba1ba",
+          "generator": null,
+          "locator": "https://raw.githubusercontent.com/simple-icons/simple-icons/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480/icons/curseforge.svg",
+          "upstream_sha256": "55463c98fe43b9768a636c162eac13150168f959b6c4c5553a01676e0baba1ba"
+        },
+        {
+          "path": "frontend/static/launcher_modrinth.svg",
+          "mode": "100644",
+          "sha256": "e6f41f76d4c11dc32ba1b89ec6f3338c2a8d06599dc28a88fb4ed93955e2d96f",
+          "generator": null,
+          "locator": "https://raw.githubusercontent.com/simple-icons/simple-icons/8bfa5320cbdd23ae5160ec5bb74e8464d1f48480/icons/modrinth.svg",
+          "upstream_sha256": "e6f41f76d4c11dc32ba1b89ec6f3338c2a8d06599dc28a88fb4ed93955e2d96f"
+        }
+      ]
+    },
+    {
       "id": "lucide-icons",
       "source": {
         "kind": "upstream",

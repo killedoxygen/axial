@@ -153,6 +153,7 @@ pub enum InterfaceRoute {
     },
     DevLab {},
     Downloads {},
+    Import {},
     Accounts {},
     Settings {},
 }

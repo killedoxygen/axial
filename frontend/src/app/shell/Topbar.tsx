@@ -15,6 +15,7 @@ import { instanceInstallStatus } from '../../install/status';
 import { hasVisibleUpdate, updateFlow, updateFlowActive } from '../../update/updater';
 import { minecraftVersionLabel } from '../../instances/version-display';
 import { launchSessionActivityLabel, launchSessionIsPlaying } from '../../launch/presenters';
+import { brought, current, importing } from '../../import/state';
 import type { LaunchSession } from '../../launch/state';
 
 function assertUnreachable(value: never): never {
@@ -60,6 +61,8 @@ function crumbsFor(): { label: string; onClick?: () => void }[] {
         { label: inst?.name || 'Instance' },
       ];
     }
+    case 'import':
+      return [{ label: 'Instances', onClick: () => navigate({ name: 'instances' }) }, { label: 'Bring over' }];
     case 'dev-lab':
       return [{ label: 'Settings', onClick: () => navigate({ name: 'settings' }) }, { label: 'Dev lab' }];
     case 'downloads':
@@ -77,7 +80,7 @@ function versionTag(versionId: string | undefined): string | null {
   return minecraftVersionLabel(versionById(versionId), '') || null;
 }
 
-type GlyphState = 'preparing' | 'monitoring' | 'playing' | 'stopping' | 'downloading' | 'queued' | 'failed';
+type GlyphState = 'preparing' | 'copying' | 'monitoring' | 'playing' | 'stopping' | 'downloading' | 'queued' | 'failed';
 
 /** The face for how it stands, the ring while it is still going. */
 function StatusGlyph({ state, progress }: { state: GlyphState; progress?: number }): JSX.Element {
@@ -136,6 +139,7 @@ function StatusPill(): JSX.Element | null {
   let ariaLabel: string | undefined;
   let content: JSX.Element | null = null;
 
+  const moving = importing.value;
   const launch = launchState.value;
   const queueState = downloadQueue.value;
   const failures =
@@ -166,6 +170,20 @@ function StatusPill(): JSX.Element | null {
       <>
         <span class="cp-status-pill-label">{label}</span>
         {tag && <Chip>{tag}</Chip>}
+      </>
+    );
+  } else if (moving?.copying && page.name !== 'import') {
+    const all = brought(moving);
+    glyph = 'copying';
+    onClick = () => navigate({ name: 'import' });
+    title = 'Bringing instances over';
+    ariaLabel = 'Open the import. Bringing instances over';
+    content = (
+      <>
+        <span class="cp-status-pill-label">Bringing over</span>
+        <Chip>
+          {current(all)} of {all.length}
+        </Chip>
       </>
     );
   } else if (install) {
