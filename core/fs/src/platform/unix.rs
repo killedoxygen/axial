@@ -2438,7 +2438,6 @@ pub(crate) fn settle_publication(
         source_name,
         destination_parent,
         destination_name,
-        false,
         ordered,
     )
 }
@@ -2465,7 +2464,6 @@ pub(crate) fn settle_parked_publication(
         destination_parent,
         destination_name,
         false,
-        false,
     )
 }
 
@@ -2479,7 +2477,6 @@ fn settle_publication_observation(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    retry_poisoned: bool,
     ordered: bool,
 ) -> io::Result<()> {
     PublicationReceipt::validate_content_observation(receipt.binding(), staged_size, staged_stamp)?;
@@ -2499,7 +2496,7 @@ fn settle_publication_observation(
         destination_parent,
         destination_name,
     )?;
-    if matches!(receipt.state, PublicationReceiptState::Poisoned) && !retry_poisoned {
+    if matches!(receipt.state, PublicationReceiptState::Poisoned) {
         return Err(io::Error::other(
             "named publication parent barrier previously failed",
         ));

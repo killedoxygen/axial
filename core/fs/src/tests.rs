@@ -1470,9 +1470,7 @@ fn identity_pending_directory_create_blocks_nested_reservations() {
     let guard = authority
         .take_stage_create(&operation, &stage)
         .expect("nested stage checkout");
-    guard
-        .disarm(&mut stage, &operation)
-        .expect("nested stage reservation settles");
+    guard.disarm(&mut stage, &operation);
 
     drop((operation, directory, admitted, authority, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
@@ -5979,9 +5977,7 @@ fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     )
     .expect("checked-out stage create must not block a sibling");
     unrelated.settle(&operation).expect("settle sibling move");
-    stage_guard
-        .disarm(&mut stage_create, &operation)
-        .expect("checked-out stage create settles");
+    stage_guard.disarm(&mut stage_create, &operation);
 
     let directory_name = LeafName::new("directory-create").expect("directory create leaf");
     let mut directory_create = authority

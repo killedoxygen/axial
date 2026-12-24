@@ -101,14 +101,7 @@ pub(crate) fn execute_stage_create(
         Err(platform::CreateFileError::NoEffect(error)) => {
             match authority.take_stage_create(operation, &reservation) {
                 Ok(guard) => {
-                    if let Err(settlement) = guard.disarm(&mut reservation, operation) {
-                        return FileCreateOutcome::AppliedUnverified(FileCreateObligation {
-                            error: io::Error::other(format!(
-                                "stage create had no native effect but its reservation did not settle: {error}; {settlement}"
-                            )),
-                            token: reservation,
-                        });
-                    }
+                    guard.disarm(&mut reservation, operation);
                 }
                 Err(settlement) => {
                     return FileCreateOutcome::AppliedUnverified(FileCreateObligation {

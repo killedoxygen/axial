@@ -591,11 +591,7 @@ impl StageCreateRecordGuard {
             .expect("stage create guard retains record")
     }
 
-    pub(crate) fn disarm(
-        mut self,
-        token: &mut StageCreateToken,
-        operation: &CapabilityOperation,
-    ) -> io::Result<()> {
+    pub(crate) fn disarm(mut self, token: &mut StageCreateToken, operation: &CapabilityOperation) {
         assert!(Arc::ptr_eq(&self.authority, &operation.authority));
         let mut state = self
             .authority
@@ -612,7 +608,6 @@ impl StageCreateRecordGuard {
         assert!(removed.checked_out);
         state.release_effect(operation);
         token.armed = false;
-        Ok(())
     }
 
     pub(crate) fn finish_transfer(mut self, token: &StageCreateToken) {
