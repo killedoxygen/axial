@@ -49,7 +49,6 @@ use crate::{
         selection::{CapturedAccount, CapturedSelection},
         session::AuthService,
     },
-    composition::{CompositionError, CompositionService},
     install::{
         artifacts::{Inspection, InventoryBudget, InventoryEvidence, VersionInspection},
         queue::{InstallError, InstallQueue},
@@ -58,7 +57,7 @@ use crate::{
         directory::{InstanceDirectories, ReadInstance, RegisteredInstance},
         model::InstanceError,
     },
-    library::{ApplicationRootPin, GenerationPin},
+    library::GenerationPin,
     runtime::{
         discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
         model::JavaDiscoveryError,
@@ -74,7 +73,6 @@ pub struct LaunchCoordinator {
     pub(super) settings: Arc<SettingsStore>,
     pub(super) installs: InstallQueue,
     pub(super) runtimes: RuntimeDiscovery,
-    compositions: CompositionService,
     auth: Arc<AuthService>,
     skins: Arc<crate::skins::ProfileMedia>,
     sessions: SessionManager,
@@ -95,7 +93,6 @@ impl LaunchCoordinator {
         settings: Arc<SettingsStore>,
         installs: InstallQueue,
         runtimes: RuntimeDiscovery,
-        compositions: CompositionService,
         auth: Arc<AuthService>,
         skins: Arc<crate::skins::ProfileMedia>,
         sessions: SessionManager,
@@ -107,7 +104,6 @@ impl LaunchCoordinator {
             settings,
             installs,
             runtimes,
-            compositions,
             auth,
             skins,
             sessions,
@@ -237,12 +233,8 @@ impl LaunchCoordinator {
                             // process instruction. An interrupted acceptance
                             // can never be retried as a new spawn.
                             let began = std::time::Instant::now();
-                            let accepted = coordinator
-                                .instances
-                                .library()
-                                .admit_application_root()
-                                .map_err(|_| LaunchError::LibraryUnavailable)
-                                .and_then(|application| prepared.intent_binding(&application))
+                            let accepted = prepared
+                                .intent_binding()
                                 .and_then(|binding| coordinator.intents.accept(&key, binding));
                             prepared.record(super::reports::since(
                                 "acceptance",
@@ -464,7 +456,6 @@ impl LaunchCoordinator {
         };
         let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
         let Installation {
-            composition,
             installed,
             installed_versions,
             java,
@@ -584,7 +575,6 @@ impl LaunchCoordinator {
             effective.global_config_revision,
             secrets,
             admitted,
-            composition,
             scenario,
             resource_budget,
             credential_expires_at,
@@ -755,16 +745,4 @@ pub(super) fn launch_options(
         performance_mode: effective.performance_mode,
         ..Default::default()
     })
-}
-
-fn composition_error(error: CompositionError) -> LaunchError {
-    tracing::warn!(
-        stage = "composition",
-        cause = error.diagnostic_code(),
-        "Launch preparation rejected."
-    );
-    match error {
-        CompositionError::InstanceUnavailable => LaunchError::InstanceBusy,
-        _ => LaunchError::PerformanceUnsettled,
-    }
 }

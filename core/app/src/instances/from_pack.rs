@@ -5,7 +5,7 @@ use super::{
     create::{CreateInstanceRequest, CreateTarget, InstanceService, NativeEffect, SetupIntent},
     directory::RegisteredInstance,
     model::{Instance, InstanceError, InstanceResult},
-    setup::{CreateInstanceResponse, CreateResultView, SetupService},
+    setup::{CreateInstanceResponse, CreateResultView, SetupService, StoredSetupIntent},
 };
 use crate::content::catalog::ContentService;
 use crate::content::install::{ContentMutations, MutationError};
@@ -235,18 +235,11 @@ impl<'de> Deserialize<'de> for CreateFromModpackRequest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum PackSetupKind {
-    Modpack,
-}
-
 /// The existing setup intent owns the handoff to content and installation.
 /// Archive bytes and filesystem recovery remain with those feature owners.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredPackSetup {
-    kind: PackSetupKind,
     canonical_id: CanonicalId,
     version_id: String,
     selection_id: String,
@@ -288,7 +281,6 @@ impl StoredPackSetup {
             return Err(InstanceError::Conflict);
         }
         Ok(Self {
-            kind: PackSetupKind::Modpack,
             canonical_id: prepared.target().canonical_id.clone(),
             version_id: prepared.target().version_id.clone(),
             selection_id: prepared.target().selection_id.clone(),
@@ -351,7 +343,7 @@ impl SetupService {
         let stored = StoredPackSetup::new(&prepared, &target, install)?;
         let setup = SetupIntent {
             plan_id: uuid::Uuid::new_v4().to_string(),
-            request_json: serde_json::to_string(&stored)
+            request_json: serde_json::to_string(&StoredSetupIntent::Modpack(stored))
                 .map_err(|_| InstanceError::InvalidInput)?,
             archive,
         };
@@ -709,7 +701,10 @@ mod tests {
                 service.creation_admission_for_tests().await.unwrap(),
                 SetupIntent {
                     plan_id: "03b50763-6b11-4b43-9a17-4a2bd61a006b".into(),
-                    request_json: serde_json::to_string(&stored).unwrap(),
+                    request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
+                        stored.clone(),
+                    ))
+                    .unwrap(),
                     archive: None,
                 },
             )
@@ -743,7 +738,9 @@ mod tests {
                 .map_err(crate::storage::StorageError::from)
             })
             .unwrap();
-        let resumed: StoredPackSetup = serde_json::from_str(&json).unwrap();
+        let StoredSetupIntent::Modpack(resumed) = serde_json::from_str(&json).unwrap() else {
+            panic!("a pack setup stays a pack setup");
+        };
         assert_eq!(resumed.archive_fingerprint, stored.archive_fingerprint);
         assert_eq!(resumed.install, stored.install);
         assert_eq!(service.registry().list().unwrap().len(), 1);
@@ -814,7 +811,10 @@ mod tests {
                 service.creation_admission_for_tests().await.unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: serde_json::to_string(&stored).unwrap(),
+                    request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
+                        stored.clone(),
+                    ))
+                    .unwrap(),
                     archive: Some(pack.archive.bytes().clone()),
                 },
             )

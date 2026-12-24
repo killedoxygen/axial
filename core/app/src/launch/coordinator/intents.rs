@@ -264,49 +264,23 @@ pub(super) fn decode_settlement(
     Ok(settlement.observation)
 }
 
-/// Equality evidence from admitted capabilities, never authority to open a path.
+/// The instance and library that a launch was accepted for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::launch) struct IntentBinding {
     pub(super) version: u8,
     pub(super) library_id: String,
-    pub(super) library_root: [u8; 32],
-    pub(super) application_root: [u8; 32],
     pub(super) directory_name: String,
-    pub(super) directory_receipt: String,
 }
 
 impl IntentBinding {
-    pub(in crate::launch) fn capture(
-        instance: &RegisteredInstance,
-        application: &ApplicationRootPin,
-    ) -> Result<Self, LaunchError> {
+    pub(in crate::launch) fn capture(instance: &RegisteredInstance) -> Result<Self, LaunchError> {
         instance.validate_current().map_err(instance_error)?;
-        let binding = Self {
+        Ok(Self {
             version: 1,
             library_id: instance.generation().library_id().to_string(),
-            library_root: instance
-                .generation()
-                .directory()
-                .and_then(|directory| directory.identity())
-                .map_err(|_| LaunchError::LibraryUnavailable)?
-                .filesystem_witness(),
-            application_root: application
-                .directory()
-                .and_then(|directory| directory.identity())
-                .map_err(|_| LaunchError::LibraryUnavailable)?
-                .filesystem_witness(),
             directory_name: instance.record().directory_name.clone(),
-            directory_receipt: instance
-                .directory()
-                .receipt()
-                .map_err(|_| LaunchError::InstanceChanged)?,
-        };
-        instance.validate_current().map_err(instance_error)?;
-        application
-            .revalidate()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        Ok(binding)
+        })
     }
 }
 
@@ -324,9 +298,48 @@ pub struct LaunchIntents {
     pub(super) capacity: usize,
     pub(in crate::launch) storage: Option<Arc<MetadataStore>>,
     pub(super) reports: Option<crate::launch::reports::LaunchReportStore>,
-    pub(super) restored: Arc<Vec<(RegisteredInstance, ApplicationRootPin)>>,
 }
 
+/// A game whose launcher is gone. Holding this value reserves its instance.
+struct InterruptedGame {
+    key: String,
+    folder: Option<std::path::PathBuf>,
+    _reserved: ExclusionLease,
+}
+
+impl InterruptedGame {
+    fn new(record: IntentRecord, directories: &InstanceDirectories) -> Result<Self, LaunchError> {
+        let (Some(key), Some(binding)) = (record.request.intent_key, record.binding) else {
+            return Err(LaunchError::IntentUnavailable);
+        };
+        // A library that is not there runs no games.
+        let library = directories
+            .library()
+            .admit()
+            .and_then(|pin| Ok(pin.read_projection()?));
+        Ok(Self {
+            key,
+            folder: library
+                .ok()
+                .map(|path| path.join("instances").join(&binding.directory_name)),
+            _reserved: directories
+                .exclusions()
+                .try_acquire_read_artifacts(
+                    [record.request.instance_id.as_str()],
+                    [crate::install::queue::library_artifact(&binding.library_id)],
+                )
+                .map_err(|_| LaunchError::InstanceBusy)?,
+        })
+    }
+
+    fn runs(&self) -> bool {
+        self.folder
+            .as_deref()
+            .is_some_and(crate::system::process_works_in)
+    }
+}
+
+const INTERRUPTED_GAME_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 pub(super) const MAX_RECOVERY_INTENTS: usize = 4096;
 pub(super) const MAX_RECOVERY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -361,7 +374,6 @@ impl LaunchIntents {
             capacity,
             storage: None,
             reports: None,
-            restored: Arc::new(Vec::new()),
         }
     }
 
@@ -387,94 +399,64 @@ impl LaunchIntents {
             .is_empty())
     }
 
-    /// Restore before constructing effect-producing services. No process is
-    /// adopted, signalled or declared settled by restoring these reservations.
+    /// Settles the games that an earlier run of the launcher left behind. Only
+    /// the system knows which of them still run: those keep their instance until
+    /// they end, and all others are over.
     pub fn restore(
         storage: Arc<MetadataStore>,
         reports: crate::launch::reports::LaunchReportStore,
         directories: &InstanceDirectories,
+        tasks: &TaskOwner,
     ) -> Result<Self, LaunchError> {
-        let mut intents = Self::with_storage(storage, reports, MAX_RECOVERY_INTENTS)?;
-        let records = match intents.interrupted_records() {
-            Ok(records) => records,
-            Err(error) => {
-                directories.library().fence_interrupted_launch();
-                return Err(error);
-            }
-        };
-        if records.is_empty() {
+        let library = directories.library().clone();
+        library.fence_interrupted_launch();
+        let intents = Self::with_storage(storage, reports, MAX_RECOVERY_INTENTS)?;
+        let mut games = Vec::new();
+        for record in intents.interrupted_records()? {
+            games.push(InterruptedGame::new(record, directories)?);
+        }
+        intents.settle_ended(&mut games);
+        if games.is_empty() {
+            library.release_interrupted_launch();
             return Ok(intents);
         }
-        // The lifecycle fence deliberately outlives this owner or a failed
-        // constructor. Only a future exact process-settlement owner may clear it.
-        directories.library().fence_interrupted_launch();
-        let application = directories
-            .library()
-            .admit_application_root()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let mut restored = Vec::with_capacity(records.len());
-        for record in records {
-            let binding = record
-                .binding
-                .as_ref()
-                .ok_or(LaunchError::IntentUnavailable)?;
-            let pin = directories
-                .library()
-                .admit()
-                .map_err(|_| LaunchError::LibraryUnavailable)?;
-            let library_root = pin
-                .directory()
-                .and_then(|directory| directory.identity())
-                .map_err(|_| LaunchError::LibraryUnavailable)?
-                .filesystem_witness();
-            let application_root = application
-                .directory()
-                .and_then(|directory| directory.identity())
-                .map_err(|_| LaunchError::LibraryUnavailable)?
-                .filesystem_witness();
-            if binding.version != 1
-                || binding.library_id != pin.library_id().to_string()
-                || binding.library_root != library_root
-                || binding.application_root != application_root
-            {
-                return Err(LaunchError::IntentUnavailable);
-            }
-            let captured = directories
-                .registry()
-                .get_live(&record.request.instance_id)
-                .map_err(|_| LaunchError::IntentUnavailable)?;
-            if captured.library_id != binding.library_id
-                || captured.directory_name != binding.directory_name
-                || captured.directory_receipt.as_deref() != Some(binding.directory_receipt.as_str())
-            {
-                return Err(LaunchError::IntentUnavailable);
-            }
-            let lease = directories
-                .exclusions()
-                .try_acquire_read_artifacts(
-                    [record.request.instance_id.as_str()],
-                    [crate::install::queue::library_artifact(&binding.library_id)],
-                )
-                .map_err(|_| LaunchError::InstanceBusy)?;
-            let instance = InstanceDirectories::admit_record(
-                directories.registry().clone(),
-                captured,
-                pin,
-                lease,
-            )
-            .map_err(|_| LaunchError::IntentUnavailable)?;
-            if IntentBinding::capture(&instance, &application)? != *binding {
-                return Err(LaunchError::IntentUnavailable);
-            }
-            restored.push((instance, application.clone()));
-        }
-        intents.restored = Arc::new(restored);
+        let owner = intents.clone();
+        tasks
+            .try_observe((), move |cancel| async move {
+                while !games.is_empty() {
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = tokio::time::sleep(INTERRUPTED_GAME_CHECK) => {}
+                    }
+                    let owner = owner.clone();
+                    games = tokio::task::spawn_blocking(move || {
+                        owner.settle_ended(&mut games);
+                        games
+                    })
+                    .await
+                    .expect("looking for a process does not panic");
+                }
+                library.release_interrupted_launch();
+            })
+            .map_err(|_| LaunchError::AtCapacity)?;
         Ok(intents)
     }
 
-    #[cfg(test)]
-    pub(super) fn has_interrupted_launches(&self) -> bool {
-        !self.restored.is_empty()
+    /// Lets go of every game that no longer runs.
+    fn settle_ended(&self, games: &mut Vec<InterruptedGame>) {
+        games.retain(|game| game.runs() || self.interrupt(&game.key).is_err());
+    }
+
+    fn interrupt(&self, key: &str) -> Result<(), LaunchError> {
+        self.storage
+            .as_ref()
+            .ok_or(LaunchError::IntentUnavailable)?
+            .execute(
+                "UPDATE launch_intents SET state='interrupted',terminal_ack=1 WHERE intent_key=?1",
+                [key],
+            )
+            .map(drop)
+            .map_err(|_| LaunchError::IntentUnavailable)
     }
 
     pub(super) fn interrupted_records(&self) -> Result<Vec<IntentRecord>, LaunchError> {
@@ -706,7 +688,6 @@ impl LaunchIntents {
         id: &InstanceId,
         version: &str,
         library: &str,
-        directory: &str,
     ) -> Result<Vec<crate::launch::QuickPlay>, LaunchError> {
         use crate::launch::{QuickPlay, reports::decode_stored_report};
         let Some(storage) = &self.storage else {
@@ -730,8 +711,7 @@ impl LaunchIntents {
                 let Ok(intent) = decode_intent(&key, &payload) else { continue };
                 let Some(binding) = &intent.binding else { continue };
                 if intent.request.instance_id != *id || intent.request.version_id.as_deref() != Some(version)
-                    || binding.version != 1 || binding.library_id != library || binding.directory_name != id.as_str()
-                    || binding.directory_receipt != directory { continue }
+                    || binding.version != 1 || binding.library_id != library || binding.directory_name != id.as_str() { continue }
                 let Ok(report) = decode_stored_report(&intent.session_id, id.as_str(), &row.get::<_,String>(4)?, &row.get::<_,Vec<u8>>(2)?) else { continue };
                 if report.boot_duration_ms.is_none()
                     || !matches!(report.outcome.as_str(), "exited" | "stopped")

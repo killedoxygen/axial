@@ -773,17 +773,16 @@ async fn pending_external_instance_exit_helper() {
         pending[0].instance_id.clone()
     };
     let record = services.instances.registry().get_record(&id).unwrap();
-    let (phase, receipt): (String, Option<String>) = storage
+    let phase: String = storage
         .read(|db| -> Result<_, StorageError> {
             Ok(db.query_row(
-                "SELECT phase,directory_receipt FROM instance_creations WHERE instance_id=?1",
+                "SELECT phase FROM instance_creations WHERE instance_id=?1",
                 [id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )?)
         })
         .unwrap();
     assert_eq!(phase, if deletion { "complete" } else { "published" });
-    assert!(receipt.is_some_and(|receipt| !receipt.is_empty()));
     let payload = external.join("instances").join(&record.directory_name);
     assert!(
         !external

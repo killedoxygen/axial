@@ -882,79 +882,6 @@ async fn assert_fixture_child_exit(
     assert_eq!(result.unwrap().unwrap().code(), Some(expected), "{tail:?}");
 }
 
-/// Work an earlier run of this application recorded settles at startup from
-/// its recorded proof alone: the recovered absence is the recorded target, so
-/// the removal finishes as applied, and nothing is planned, transferred or
-/// replayed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_recorded_composition_work_settles_at_startup_without_replay() {
-    use axial_app::instances::create::{CreateInstanceRequest, CreateTarget};
-    use axial_minecraft::loaders::LoaderComponentId;
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let profile = temporary.path().join("profile");
-    let services = start_in_profile(profile.clone(), None).await.unwrap();
-    let target =
-        CreateTarget::loader_for_tests(LoaderComponentId::Fabric, "1.21.4", "0.16.9").unwrap();
-    let created = services
-        .instances
-        .create(
-            CreateInstanceRequest {
-                name: "Recorded composition".into(),
-                selection_id: target.selection_id().to_owned(),
-                ..Default::default()
-            },
-            target,
-            services
-                .instances
-                .creation_admission_for_tests()
-                .await
-                .unwrap(),
-        )
-        .unwrap()
-        .join()
-        .await
-        .unwrap()
-        .unwrap();
-    let mods = services
-        .library
-        .admit()
-        .unwrap()
-        .read_projection()
-        .unwrap()
-        .join("instances")
-        .join(created.id.as_str())
-        .join("mods");
-    std::fs::create_dir_all(&mods).unwrap();
-    std::fs::write(mods.join("user.jar"), b"user canary").unwrap();
-    let command = services
-        .compositions
-        .record_unstarted_removal_for_test(&created.id)
-        .unwrap();
-    services.server.shutdown().await.unwrap();
-    drop(services);
-
-    let services = start_in_profile(profile.clone(), None).await.unwrap();
-    let operation = services.compositions.operation(&command).unwrap().unwrap();
-    assert_eq!(
-        (operation.state.as_str(), operation.error),
-        ("complete", None)
-    );
-    assert_eq!(services.compositions.pending_count().unwrap(), 0);
-    assert!(!services.compositions.has_unsettled_effects());
-    drop(services.instances.directories().admit(&created.id).unwrap());
-    assert_eq!(
-        std::fs::read(mods.join("user.jar")).unwrap(),
-        b"user canary"
-    );
-    let api = Api::new(&services);
-    let listed = api
-        .request(reqwest::Method::GET, "/api/v1/instances", None)
-        .await;
-    assert!(listed.to_string().contains(created.id.as_str()));
-    services.server.shutdown().await.unwrap();
-}
-
 fn unobserved_intent_payload(storage: &axial_app::storage::MetadataStore, intent: &str) -> Vec<u8> {
     use axial_app::storage::StorageError;
     storage.read(|db| -> Result<_, StorageError> {
@@ -984,7 +911,7 @@ async fn ping_fixture_channels(channels: &mut [tokio::net::TcpStream]) {
 
 // Each case owns its profile, provider and crash child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_interrupted_launch_preserves_quit_and_does_not_repeat_unknown_session() {
+async fn real_interrupted_launch_keeps_its_instance_until_the_game_ends() {
     let _process_work = PROCESS_WORK.lock().await;
     for (case, existing) in [
         ("managed library launch", false),
@@ -1104,10 +1031,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     let accepted: Value = serde_json::from_slice(&payload).unwrap();
     if let Some((id, _)) = &external {
         assert_eq!(accepted["binding"]["library_id"], id.to_string());
-        assert_ne!(
-            accepted["binding"]["library_root"],
-            accepted["binding"]["application_root"]
-        );
     }
     assert_eq!(accepted["request"]["intent_key"], intent);
     let intent = accepted["request"]["intent_key"].as_str().unwrap();
@@ -1222,6 +1145,23 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     for (path, bytes) in &native_files {
         assert_eq!(&std::fs::read(path).unwrap(), bytes);
     }
+    drop(storage);
+
+    // The game is over, so its instance is free. The launch is not repeated.
+    let reopened = start_in_profile(profile.clone(), None).await.unwrap();
+    let api = Api::new(&reopened);
+    let (status, renamed) = api
+        .response(
+            reqwest::Method::PUT,
+            &format!("/api/v1/instances/{instance}"),
+            Some(json!({"name":"Free again"})),
+        )
+        .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{renamed}");
+    let status = api.get(&format!("/api/v1/launch/intents/{intent}")).await;
+    assert_eq!(status["state"], "interrupted");
+    reopened.server.shutdown().await.unwrap();
+    drop(reopened);
     if let Some((_, root)) = &external {
         assert_eq!(
             std::fs::read(root.join("user-canary.bin")).unwrap(),

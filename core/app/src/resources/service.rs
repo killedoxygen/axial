@@ -541,11 +541,6 @@ impl ResourceService {
                 }
                 let parent = child(instance.game_directory(), folder)?;
                 if folder == "mods" {
-                    owner
-                        .content
-                        .protect_performance_mod(&instance, from.as_str())
-                        .await
-                        .map_err(|_| ResourceError::Managed)?;
                     if owner
                         .content
                         .change_local_mod_admitted(instance.clone(), &from, Some(&to), &cancel)
@@ -594,11 +589,6 @@ impl ResourceService {
                     return Err(ResourceError::Busy);
                 }
                 if folder == "mods" {
-                    owner
-                        .content
-                        .protect_performance_mod(&instance, name.as_str())
-                        .await
-                        .map_err(|_| ResourceError::Managed)?;
                     if owner
                         .content
                         .change_local_mod_admitted(instance.clone(), &name, None, &cancel)
@@ -986,22 +976,13 @@ mod tests {
                 crate::instances::create::MIGRATION,
                 crate::instances::delete::MIGRATION,
                 crate::content::install::MIGRATION,
-                crate::composition::recovery::MIGRATION,
-                crate::composition::RULES_MIGRATION,
             ])
             .unwrap();
         let directories =
-            InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
+            InstanceDirectories::new(Registry::new(storage), library, Exclusions::new());
         let tasks = TaskOwner::new(16).unwrap();
         let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let compositions = crate::composition::CompositionService::new(
-            storage,
-            directories.clone(),
-            tasks.clone(),
-        )
-        .unwrap();
-        let content = ContentMutations::new(directories.clone(), client, tasks.clone())
-            .with_compositions(compositions);
+        let content = ContentMutations::new(directories.clone(), client, tasks.clone());
         ResourceService::new(directories, content, tasks)
     }
 
@@ -1598,7 +1579,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_admission_never_follows_a_replacement_instance_directory() {
+    async fn an_admitted_read_never_follows_a_replacement_instance_directory() {
         let (root, service, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
         std::fs::write(game.join("screenshots/shot.png"), b"original").unwrap();
@@ -1609,11 +1590,11 @@ mod tests {
         std::fs::create_dir_all(game.join("screenshots")).unwrap();
         std::fs::write(game.join("screenshots/shot.png"), b"replacement").unwrap();
         assert!(read.validate_current().is_err());
-        assert!(matches!(
-            service.screenshot(&id, "shot.png"),
-            Err(ResourceError::Busy)
-        ));
         assert_eq!(observed.bytes, b"original");
+        assert_eq!(
+            service.screenshot(&id, "shot.png").unwrap().bytes,
+            b"replacement"
+        );
         assert_eq!(
             std::fs::read(preserved.join("screenshots/shot.png")).unwrap(),
             b"original"
@@ -1631,10 +1612,6 @@ mod tests {
             (
                 "INSERT INTO content_batches VALUES(?1,'pending','{}')",
                 "DELETE FROM content_batches WHERE instance_id=?1",
-            ),
-            (
-                "INSERT INTO performance_operations VALUES(?1,'pending',X'7b7d')",
-                "DELETE FROM performance_operations WHERE instance_id=?1",
             ),
             (
                 "INSERT INTO instance_setups VALUES(?1,'pending','{}','pending')",

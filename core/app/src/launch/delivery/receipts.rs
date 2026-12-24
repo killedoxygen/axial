@@ -19,12 +19,8 @@ pub(crate) const MIGRATION: Migration = Migration {
     sql: "CREATE TABLE runtime_receipts (
         inputs BLOB NOT NULL UNIQUE CHECK(length(inputs)=32),
         receipt BLOB NOT NULL CHECK(length(receipt)=32)
-    ) STRICT;",
-};
-
-pub(crate) const USES: Migration = Migration {
-    id: "runtime_uses.v1",
-    sql: "CREATE TABLE runtime_uses (
+    ) STRICT;
+    CREATE TABLE runtime_uses (
         instance TEXT NOT NULL UNIQUE,
         inputs BLOB NOT NULL CHECK(length(inputs)=32)
     ) STRICT;",

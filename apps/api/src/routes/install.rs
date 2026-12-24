@@ -287,10 +287,10 @@ mod tests {
         let library_id = services.library.admit().unwrap().library_id().to_string();
         let registry = services.instances.registry();
         let stored = json!({
-            "selection_id":"vanilla|1.21.4", "version_id":"1.21.4",
+            "kind":"content", "selection_id":"vanilla|1.21.4", "version_id":"1.21.4",
             "target":{"loader":"vanilla", "game_version":"1.21.4", "supports_mods":false},
             "selections":[{"canonical_id":"modrinth:accepted", "kind":"resource_pack", "version_id":"v1"}],
-            "install":{"kind":"vanilla", "version_id":"1.21.4"},
+            "artifacts":[], "install":{"kind":"vanilla", "version_id":"1.21.4"},
             "fingerprint":"fixture", "expires_at_ms":0, "create":null
         });
         registry.storage().transaction(|tx| {
@@ -302,7 +302,7 @@ mod tests {
             }, &library_id)?;
             // This rejection fixture intentionally has no filesystem authority.
             // Changed retry intent must fail before directory admission.
-            registry.commit_reserved(tx, &reserved, "unadmitted-retry-fixture")?;
+            registry.commit_reserved(tx, &reserved)?;
             tx.execute("INSERT INTO instance_setups(instance_id,plan_id,request_json,phase) VALUES(?1,?2,?3,'pending')", params![
                 id.as_str(), uuid::Uuid::new_v4().to_string(), stored.to_string(),
             ])?;

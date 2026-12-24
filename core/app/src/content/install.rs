@@ -280,7 +280,6 @@ struct Receipt {
     operation_id: String,
     instance_id: InstanceId,
     instance_revision: u64,
-    directory_receipt: String,
     before_manifest: Option<Vec<u8>>,
     before_observed_manifest: Vec<u8>,
     after_manifest: Vec<u8>,
@@ -321,7 +320,6 @@ struct EncodedReceipt {
     operation_id: String,
     instance_id: InstanceId,
     instance_revision: u64,
-    directory_receipt: String,
     before_manifest: Option<Vec<u8>>,
     before_observed_manifest: Vec<u8>,
     after_manifest: Vec<u8>,
@@ -359,7 +357,6 @@ impl From<Receipt> for EncodedReceipt {
             operation_id: receipt.operation_id,
             instance_id: receipt.instance_id,
             instance_revision: receipt.instance_revision,
-            directory_receipt: receipt.directory_receipt,
             before_manifest: receipt.before_manifest,
             before_observed_manifest: receipt.before_observed_manifest,
             after_manifest: receipt.after_manifest,
@@ -395,7 +392,6 @@ impl TryFrom<EncodedReceipt> for Receipt {
             operation_id: encoded.operation_id,
             instance_id: encoded.instance_id,
             instance_revision: encoded.instance_revision,
-            directory_receipt: encoded.directory_receipt,
             before_manifest: encoded.before_manifest,
             before_observed_manifest: encoded.before_observed_manifest,
             after_manifest: encoded.after_manifest,
@@ -569,7 +565,6 @@ pub struct ContentMutations {
     tasks: TaskOwner,
     pending: Arc<RetainedEffects<HashMap<InstanceId, PendingBatch>>>,
     resuming: Arc<Mutex<HashSet<InstanceId>>>,
-    compositions: Option<crate::composition::recovery::CompositionService>,
     progress: Option<Arc<dyn Fn(DownloadProgress) + Send + Sync>>,
     local_packs: LocalPacks,
     #[cfg(test)]
@@ -589,20 +584,11 @@ impl ContentMutations {
             tasks,
             pending: Arc::default(),
             resuming: Arc::new(Mutex::new(HashSet::new())),
-            compositions: None,
             progress: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
             transfer_fixture: None,
         }
-    }
-
-    pub fn with_compositions(
-        mut self,
-        compositions: crate::composition::recovery::CompositionService,
-    ) -> Self {
-        self.compositions = Some(compositions);
-        self
     }
 
     /// Attach to an operation-local clone; the queue owns observable lifecycle.
@@ -612,25 +598,6 @@ impl ContentMutations {
     ) -> Self {
         self.progress = Some(callback);
         self
-    }
-
-    pub(crate) async fn protect_performance_mod(
-        &self,
-        instance: &RegisteredInstance,
-        filename: &str,
-    ) -> Result<(), MutationError> {
-        let service = self
-            .compositions
-            .as_ref()
-            .ok_or(MutationError::Unavailable)?;
-        let proofs = service
-            .managed_witness_proofs(instance)
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
-        if proofs.iter().any(|proof| proof.protects_filename(filename)) {
-            return Err(MutationError::Conflict);
-        }
-        Ok(())
     }
 
     pub fn directories(&self) -> &InstanceDirectories {
@@ -712,7 +679,7 @@ impl ContentMutations {
     }
 
     /// Check a completed creation handoff without downloading the archive
-    /// again. Old provenance without authenticated destinations cannot pass.
+    /// again.
     pub(crate) fn installed_pack_admitted(
         &self,
         instance: &RegisteredInstance,
@@ -797,12 +764,6 @@ impl ContentMutations {
             if observe_path(instance.game_directory(), path)?.is_some() {
                 return Err(MutationError::Conflict);
             }
-            if let Some(name) = path
-                .strip_prefix("mods/")
-                .filter(|name| !name.contains('/'))
-            {
-                self.protect_performance_mod(&instance, name).await?;
-            }
         }
         let mut changes = Vec::new();
         for file in plan.files() {
@@ -867,9 +828,6 @@ impl ContentMutations {
             identify_pack_members(service, &plan, &changes, &canonical_id, cancel).await?;
         after.try_upsert_batch(members)?;
         for (path, proof) in pack_stale_paths(&before, &after, &canonical_id)? {
-            if let Some(name) = path.strip_prefix("mods/") {
-                self.protect_performance_mod(&instance, name).await?;
-            }
             match observe_path(instance.game_directory(), &path)? {
                 Some(current) if current == proof => changes.push(Change {
                     path,
@@ -886,10 +844,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: target.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
@@ -1443,10 +1397,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             after_manifest: raw.clone().ok_or(MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
@@ -1543,7 +1493,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: game.receipt().map_err(|_| MutationError::Changed)?,
             after_manifest: raw.clone().unwrap_or_else(|| encoded.clone()),
             before_manifest: raw,
             before_observed_manifest: encoded,
@@ -1645,10 +1594,6 @@ impl ContentMutations {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance
-                .game_directory()
-                .receipt()
-                .map_err(|_| MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
@@ -1679,11 +1624,6 @@ impl ContentMutations {
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt, MutationError> {
         validate_receipt(&receipt)?;
-        for change in &receipt.changes {
-            if let Some(name) = change.path.strip_prefix("mods/") {
-                self.protect_performance_mod(&instance, name).await?;
-            }
-        }
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
@@ -2333,10 +2273,7 @@ fn validate_instance(
     {
         return Err(MutationError::Changed);
     }
-    instance
-        .game_directory()
-        .verify_receipt(&receipt.directory_receipt)
-        .map_err(|_| MutationError::Changed)
+    Ok(())
 }
 
 fn validate_receipt(receipt: &Receipt) -> Result<(), MutationError> {
@@ -3569,7 +3506,6 @@ pub(crate) mod tests {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance.game_directory().receipt().unwrap(),
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
@@ -3582,19 +3518,9 @@ pub(crate) mod tests {
         receipt
     }
 
-    fn mutations(
-        storage: Arc<MetadataStore>,
-        directories: InstanceDirectories,
-        tasks: TaskOwner,
-    ) -> ContentMutations {
+    fn mutations(directories: InstanceDirectories, tasks: TaskOwner) -> ContentMutations {
         let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let compositions = crate::composition::CompositionService::new(
-            storage,
-            directories.clone(),
-            tasks.clone(),
-        )
-        .unwrap();
-        ContentMutations::new(directories, client, tasks).with_compositions(compositions)
+        ContentMutations::new(directories, client, tasks)
     }
 
     fn open_crash_fixture(
@@ -3609,7 +3535,7 @@ pub(crate) mod tests {
         storage.migrate(crate::storage::SCHEMA).unwrap();
         let directories =
             InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
-        mutations(storage, directories, TaskOwner::new(8).unwrap())
+        mutations(directories, TaskOwner::new(8).unwrap())
     }
 
     async fn fixture() -> (tempfile::TempDir, ContentMutations, InstanceId) {
@@ -3636,7 +3562,7 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        let owner = mutations(fixture.storage, fixture.directories, fixture.tasks);
+        let owner = mutations(fixture.directories, fixture.tasks);
         (fixture.root, owner, instance.id)
     }
 
@@ -3671,7 +3597,6 @@ pub(crate) mod tests {
             operation_id: uuid::Uuid::new_v4().to_string(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
-            directory_receipt: instance.game_directory().receipt().unwrap(),
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
@@ -3874,7 +3799,6 @@ pub(crate) mod tests {
                 operation_id: uuid::Uuid::new_v4().to_string(),
                 instance_id: InstanceId::new(),
                 instance_revision: 1,
-                directory_receipt: "receipt".into(),
                 before_manifest: None,
                 before_observed_manifest: Vec::new(),
                 after_manifest: Vec::new(),
@@ -4106,7 +4030,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn content_reads_reject_pending_effects_and_replaced_directory_binding() {
+    async fn content_reads_reject_pending_effects_and_a_replaced_directory() {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
         let read = owner.directories.admit_read(&id).unwrap();
@@ -4132,8 +4056,6 @@ pub(crate) mod tests {
         std::fs::rename(&game, &preserved).unwrap();
         std::fs::create_dir(&game).unwrap();
         assert!(read.validate_current().is_err());
-        assert!(owner.installed(&id).is_err());
-        assert!(owner.instance_context(&id).is_err());
         assert!(preserved.join("resourcepacks").is_dir());
         assert!(!game.join(MANIFEST_FILE).exists());
     }

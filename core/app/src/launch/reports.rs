@@ -52,6 +52,7 @@ impl From<rusqlite::Error> for ReportError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchProofStage {
     pub stage: String,
     pub label: String,
@@ -187,10 +188,10 @@ fn epoch_ms() -> u64 {
         })
 }
 
-/// Schema 4 includes sanitized output. Reading ignores the fields of it that
-/// Axial no longer writes. IDs identify metadata only and never grant
+/// Includes sanitized output. IDs identify metadata only and never grant
 /// authority to a filesystem location.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchProofRecord {
     pub schema: String,
     pub schema_version: u32,

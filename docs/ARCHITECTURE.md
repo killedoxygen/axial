@@ -6,7 +6,7 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 |---|---|
 | `apps/desktop` | Tauri shell: windows, native sign-in, updater, Discord presence and process lifetime. |
 | `apps/api` | Authenticated loopback HTTP API; thin adapters over `core/app`. Also runs headless (`task dev:api`). |
-| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `composition`, `accounts`, `settings`, ...). Owns SQLite state, OS-keyring credentials, operation recovery and the public wire types. |
+| `core/app` | Application features, one module per feature (`install`, `launch`, `instances`, `content`, `accounts`, `settings`, ...). Owns SQLite state, OS-keyring credentials, operation recovery and the public wire types. |
 | `core/minecraft` | Minecraft and loader domain: version metadata, downloads, Java runtimes, loader installers and processors, managed game-file publication. |
 | `runtime` | [Compatibility compiler](RUNTIME.md), subsystem templates, local vanilla assembly and loader-native linking. Automatic activation is disabled during qualification. |
 | `core/fs` | Capability-scoped filesystem: root/lease admission, staged writes, atomic promotion, observation windows and crash-recoverable file effects. |
@@ -19,13 +19,14 @@ Axial is one desktop process: a Tauri shell hosts the Preact interface, which ta
 
 - Each behaviour, piece of state and wire contract has one owner module. HTTP routes do not contain product logic.
 - All game-file writes go through `core/fs` capabilities: stage, verify, then promote. Interrupted operations are settled on the next start from their durable records.
+- A durable record names an instance's folder by its ID. It never holds a disk or file number: a copy, a restored backup and sometimes a restart change those. Only caches may compare them, because they are rebuilt.
 - Wire types are generated from Rust; the frontend never hand-mirrors backend state.
 
 ## Game integration
 
 The launcher starts the installed Minecraft client or its configured loader. The [launch coordinator](../core/app/src/launch/coordinator.rs) owns admission, prepares verified native libraries and revalidates the launch receipt immediately before spawn. Preflight can warm the same native files under the background work budget. A running session retains its receipts through process and output settlement.
 
-[Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Existing confirmed destinations remain readable. Ordinary launches supply no in-game timing or world-entry signal.
+[Quick Play](../core/app/src/launch/quick_play.rs) uses the destination arguments advertised by the installed version. A launch request or boot log alone cannot confirm world entry. Ordinary launches supply no in-game timing or world-entry signal.
 
 The [delivery owner](../core/app/src/launch/delivery.rs) keeps the original launch plan intact. Admission checks the optimization preference, loader, version, JVM, exact classpath and managed input revisions. The process owner validates the ordinary launch and rechecks the optional artifact immediately before spawn. If the optional proof fails, it selects the original command. If the ordinary proof fails, it refuses the launch. Selection is logged separately from the preference. A spawned game is never retried.
 

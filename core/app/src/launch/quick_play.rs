@@ -185,7 +185,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn saved_world_rechecks_the_admitted_level_before_spawn() {
-        let (_root, session, _application) = super::super::prepare::tests::fixture().await;
+        let (_root, session) = super::super::prepare::tests::fixture().await;
         let game = session.instance().game_directory();
         let folder = game.read_projection().unwrap().join("saves/My World");
         let target = QuickPlay::World {
