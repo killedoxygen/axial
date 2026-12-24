@@ -3,7 +3,7 @@
 
 use super::{
     catalog::ContentService,
-    install::{MAX_CONTENT_FILE_BYTES, MutationError, Proof},
+    install::{MutationError, Proof},
     model::{CanonicalId, ContentKind, FileRef, ProjectMetadata, VersionIdentity},
     packs::PackError,
     provenance::{ContentManifest, ManifestEntry},
@@ -53,8 +53,7 @@ pub(crate) struct LocalFile {
     /// The name without `.disabled`.
     pub filename: String,
     pub enabled: bool,
-    sha512: String,
-    size: u64,
+    proof: Proof,
 }
 
 impl LocalFile {
@@ -64,17 +63,11 @@ impl LocalFile {
         enabled: bool,
         file: &axial_fs::SourceFile,
     ) -> Result<Self, MutationError> {
-        let size = file.revision().map_err(|_| MutationError::Files)?.size();
-        if size > MAX_CONTENT_FILE_BYTES {
-            return Err(MutationError::Capacity);
-        }
-        let Proof { size, sha512 } = Proof::read(|limit| file.reader(limit))?;
         Ok(Self {
             kind,
             filename,
             enabled,
-            sha512,
-            size,
+            proof: Proof::read(|limit| file.reader(limit))?,
         })
     }
 }
@@ -93,7 +86,7 @@ pub(crate) async fn recognise(
     });
     let hashes = files
         .iter()
-        .map(|file| file.sha512.clone())
+        .map(|file| file.proof.sha512.clone())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -117,7 +110,7 @@ pub(crate) async fn recognise(
     let mut known = HashSet::new();
     let mut disabled = Vec::new();
     for file in files {
-        let Some(identity) = identities.get(&file.sha512) else {
+        let Some(identity) = identities.get(&file.proof.sha512) else {
             continue;
         };
         let id = id(identity);
@@ -135,8 +128,8 @@ pub(crate) async fn recognise(
                 url: String::new(),
                 filename: file.filename,
                 sha1: None,
-                sha512: Some(file.sha512),
-                size: Some(file.size),
+                sha512: Some(file.proof.sha512),
+                size: Some(file.proof.size),
                 primary: true,
             },
             identity.dependencies.clone(),

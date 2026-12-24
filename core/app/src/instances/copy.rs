@@ -241,7 +241,7 @@ impl Copier<'_> {
         }
     }
 
-    fn write(
+    pub(crate) fn write(
         &mut self,
         file: &axial_fs::SourceFile,
         destination: &ScopedDirectory,
@@ -271,16 +271,12 @@ impl Copier<'_> {
         match kept {
             Ok(()) if !cancel.is_cancelled() => {}
             result => {
-                let (discard, pin) = stage.discard().into_parts();
-                if !matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
-                    service.retain(NativeEffect::StageDiscard(discard, pin));
-                    return Err(InstanceError::SettlementRequired);
-                }
-                return Err(if result.is_ok() || cancel.is_cancelled() {
+                let stopped = result.is_ok() || cancel.is_cancelled();
+                return Err(discarded(service, stage).unwrap_or(if stopped {
                     InstanceError::Cancelled
                 } else {
                     InstanceError::DirectoryUnavailable
-                });
+                }));
             }
         };
         publish(service, stage, self.sync)?;
@@ -337,14 +333,20 @@ pub(crate) fn write_file(
 ) -> InstanceResult<()> {
     let mut stage = created_stage(service, destination.stage_in_build(name))?;
     if stage.write_all(bytes).is_err() {
-        let (discard, pin) = stage.discard().into_parts();
-        if !matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
-            service.retain(NativeEffect::StageDiscard(discard, pin));
-            return Err(InstanceError::SettlementRequired);
-        }
-        return Err(InstanceError::DirectoryUnavailable);
+        let problem = discarded(service, stage);
+        return Err(problem.unwrap_or(InstanceError::DirectoryUnavailable));
     }
     publish(service, stage, axial_fs::SyncMode::Full)
+}
+
+/// Removes an unfinished file, and says when that is not certain.
+fn discarded(service: &InstanceService, stage: StagedFile) -> Option<InstanceError> {
+    let (discard, pin) = stage.discard().into_parts();
+    if matches!(discard, axial_fs::StageDiscardOutcome::Discarded) {
+        return None;
+    }
+    service.retain(NativeEffect::StageDiscard(discard, pin));
+    Some(InstanceError::SettlementRequired)
 }
 
 fn publish(
@@ -377,10 +379,7 @@ struct CancellationReader<'a, R> {
 impl<R: std::io::Read> std::io::Read for CancellationReader<'_, R> {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         if self.cancel.is_cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "instance copy cancelled",
-            ));
+            return Err(std::io::ErrorKind::Interrupted.into());
         }
         let read = self.inner.read(bytes)?;
         if let Some(copied) = self.copied {
