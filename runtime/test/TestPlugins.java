@@ -131,6 +131,15 @@ public final class TestPlugins {
         assert Configs.late("mod.Type") && Configs.late("late.Accessor") && !Configs.late("Game") && Configs.late("mod.Type$Inner$1") && !Configs.late("mod.Types");
     }
 
+    /** A game with other mods leaves every class to the loader that its mixins change in another way. */
+    private static void others() {
+        byte[] there = Decisions.write(Map.of("Same", "a", "Other", "b", "Gone", "c"));
+        assert Decisions.differences(Decisions.write(Map.of("Same", "a", "Other", "x", "New", "d")), there).equals(Set.of("Other", "Gone", "New"));
+        Decisions.transformers.add("another");
+        assert Decisions.differences(Decisions.write(Map.of()), there) == null;
+        Decisions.transformers.remove("another");
+    }
+
     /** Archives inside an archive have its folder, and a loader can name each of them in several ways. */
     private static void sources(Path folder) throws Exception {
         Path mods = Files.createDirectory(folder.resolve("sources")).toRealPath(), mod = mods.resolve("a #1 100%25+ ü.jar"), foreign = folder.resolve("foreign.jar");
@@ -166,6 +175,7 @@ public final class TestPlugins {
     public static void verify(Path folder) throws Exception {
         sources(folder);
         spares();
+        others();
         Consumer<Plugin> same = plugin -> {};
         byte[] answers = record(processor(same, same));
         assert answers.length > 0;

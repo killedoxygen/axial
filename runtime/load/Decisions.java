@@ -1,8 +1,8 @@
 package axial.load;
 
+import java.io.*;
 import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
-import java.security.*;
 import java.util.*;
 
 /** What the transformers of this launch change. Plugins choose it from settings and other mods, so files alone cannot tell. */
@@ -17,28 +17,64 @@ final class Decisions {
 
     private Decisions() {}
 
-    /** Null while Mixin has not chosen yet. */
-    static byte[] digest() throws ReflectiveOperationException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
-        for (String name : transformers) line(digest, name);
-        if (mixins == null) return digest.digest();
-        Object processor = processor(environment());
-        if (processor == null || !Configs.prepared(processor)) return null;
-        Method name = Class.forName(MIXIN + "extensibility.IMixinInfo", false, mixins).getMethod("getClassName");
-        for (Object config : (List<?>) field(processor, "configs")) {
-            line(digest, config.toString());
-            // Mixins stay in the order in which they apply.
-            for (Map.Entry<?, ?> target : new TreeMap<Object, Object>((Map<?, ?>) field(config, "mixinMapping")).entrySet()) {
-                line(digest, target.getKey().toString());
-                for (Object mixin : (List<?>) target.getValue()) line(digest, (String) name.invoke(mixin));
+    /**
+     * Who transforms this game, then each class that mixins change with a digest of those mixins in their order. Null
+     * while Mixin has not chosen yet.
+     */
+    static byte[] choices() throws ReflectiveOperationException {
+        Map<String, String> changes = new TreeMap<>();
+        if (mixins != null) {
+            Object processor = processor(environment());
+            if (processor == null || !Configs.prepared(processor)) return null;
+            Method name = Class.forName(MIXIN + "extensibility.IMixinInfo", false, mixins).getMethod("getClassName");
+            for (Object config : (List<?>) field(processor, "configs")) for (Map.Entry<?, ?> target : ((Map<?, ?>) field(config, "mixinMapping")).entrySet()) {
+                StringBuilder all = new StringBuilder(changes.getOrDefault(target.getKey(), ""));
+                for (Object mixin : (List<?>) target.getValue()) {
+                    String own = (String) name.invoke(mixin);
+                    // Another version of a mod can have the same mixins with other contents.
+                    all.append(own).append(Configs.left(own) ? "?" : "\n");
+                }
+                changes.put((String) target.getKey(), UUID.nameUUIDFromBytes(all.toString().getBytes(StandardCharsets.UTF_8)).toString());
             }
         }
-        return digest.digest();
+        return write(changes);
+    }
+
+    static byte[] write(Map<String, String> changes) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeInt(transformers.size());
+            for (String name : transformers) out.writeUTF(name);
+            for (Map.Entry<String, String> change : changes.entrySet()) {
+                out.writeUTF(change.getKey());
+                out.writeUTF(change.getValue());
+            }
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        return bytes.toByteArray();
+    }
+
+    /** The classes that other mixins change here than there. Null where other transformers run. */
+    static Set<String> differences(byte[] here, byte[] there) {
+        List<String> one = new ArrayList<>(), other = new ArrayList<>();
+        Map<String, String> ours = read(here, one), theirs = read(there, other);
+        if (!one.equals(other)) return null;
+        Set<String> names = new HashSet<>(ours.keySet());
+        names.addAll(theirs.keySet());
+        names.removeIf(name -> Objects.equals(ours.get(name), theirs.get(name)));
+        return names;
+    }
+
+    private static Map<String, String> read(byte[] choices, List<String> transformers) {
+        Map<String, String> all = new HashMap<>();
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(choices))) {
+            for (int left = in.readInt(); left > 0; left--) transformers.add(in.readUTF());
+            while (in.available() > 0) all.put(in.readUTF(), in.readUTF());
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        return all;
     }
 
     private static Object environment() throws ReflectiveOperationException {
@@ -142,10 +178,5 @@ final class Decisions {
             return field.get(owner);
         }
         throw new NoSuchFieldException(name);
-    }
-
-    private static void line(MessageDigest digest, String text) {
-        digest.update(text.getBytes(StandardCharsets.UTF_8));
-        digest.update((byte) 0);
     }
 }

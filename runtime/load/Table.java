@@ -46,7 +46,7 @@ public final class Table {
     }
 
     /** A class that no transformer sees. It needs no decision. */
-    public static byte[] plain(String name) { return data == null ? null : find(name, true); }
+    public static byte[] plain(String name) { return data == null || Configs.left(name) ? null : find(name, true); }
 
     /** Mixin refuses to start once a class that it changes is loaded. A linked one already has the change. */
     public static boolean missed(boolean loaded, String name) { return loaded && (state != SERVING || find(name, false) == null); }
@@ -63,7 +63,7 @@ public final class Table {
         // Other threads take the loader's own path meanwhile.
         try {
             if (linking()) Decisions.listen();
-            else if (Decisions.repeat(part(2))) serve();
+            else if (!Configs.others() && Decisions.repeat(part(2))) serve();
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }
         return state == SERVING;
     }
@@ -77,10 +77,10 @@ public final class Table {
     private static synchronized void settle(byte[] bytes, String name) {
         if (state != OPENING || !name.equals(first)) return;
         try {
-            byte[] seen = Decisions.digest();
+            byte[] seen = Decisions.choices();
             // This class started no transformer. The next one takes the same path.
             if (seen == null) state = WAITING;
-            else if (!linking() && Arrays.equals(seen, part(0))) serve();
+            else if (!linking() && (Arrays.equals(seen, part(0)) || Configs.leave(seen, part(0)))) serve();
             else {
                 if (linking()) {
                     answers = Decisions.plugins.answers();

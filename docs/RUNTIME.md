@@ -745,6 +745,15 @@ Linking replaces no adapter of the [loader pipeline](#two-delivery-backends-from
 - **Signed classes** get no generated neighbours, because those would have no signers. ModLauncher before it used modules checks the bytes of the archive. Later ones check the bytes that they define, so a class that a transformer or a remapper changed counts as unsigned there.
 - **Failures.** A launch that fails to link twice is left alone until its inputs change. If only its image fails, it keeps the table. A linked game that never starts, crashes within five minutes or crashes on a missing class is not linked again.
 
+#### Test starts
+
+The [search for a broken mod](../core/app/src/faults/search.rs) starts private copies of the game with some of its mods, each of them once. Linking such a set first would take longer than the start.
+
+- **Classes of another set.** A [test start](../core/app/src/launch/bench.rs) reads the table that shares the most mods with it. `axial.others` names a file with every class that a differing mod brings or changes. The loader makes those itself. When Mixin has chosen, [Decisions](../runtime/load/Decisions.java) compares its choices target by target instead of as a whole, and every target with another choice joins them. If the table knew mods that are not there, a class without an archive takes the loader's own path as well, which ends as if the table had never had it.
+- **Trust.** A failure that only a start with linked classes shows is repeated without them before it counts. If it was theirs, the search goes on without them.
+- **Companion.** An [agent](../runtime/libraries/Trial.java) hides the window, reports a call that ends the game with its stack, and writes one empty line for every picture that the game draws. For this, the class image leaves out the two classes that open windows (`GLFW` and `SDLVideo`), which costs 1–2 ms in a normal Play.
+- **Short lives.** These starts run with the first compiler only (`-XX:TieredStopAtLevel=1`), which made them 6–20 % faster. A start that only shows how far the game comes needs no peak speed.
+
 #### Repairs on the way
 
 - The launcher could install only 36 of the 87 official Forge and NeoForge installers that were checked. It now installs 86. Forge 1.14.3 is still refused.

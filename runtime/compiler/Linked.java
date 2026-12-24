@@ -150,6 +150,8 @@ final class Linked {
     private static final String ARCHIVE = "linked.jar";
     private static final String GAME = "net/minecraft/client/main/Main";
     private static final int LARGE = 5000;
+    /** A trial keeps their windows hidden. The VM lets nobody change a class that it takes from an image with a source. */
+    private static final Set<String> WINDOWS = Set.of("org/lwjgl/glfw/GLFW", "org/lwjgl/sdl/SDLVideo");
 
     /**
      * The classes of a class path. A game uses few of the thousands in its largest library, and Java 17 writes no
@@ -210,7 +212,7 @@ final class Linked {
 
         void all(boolean sources) {
             for (String name : path) if (!linked.containsKey(name)) add(name);
-            if (sources) for (String name : linked.keySet()) add(name);
+            if (sources) for (String name : linked.keySet()) if (!WINDOWS.contains(name)) add(name);
             for (String name : system) if (name.startsWith("java/") || name.startsWith("sun/") || name.startsWith("com/sun/")
                 || name.startsWith("jdk/internal/") || name.startsWith("jdk/nio/")) add(name);
         }

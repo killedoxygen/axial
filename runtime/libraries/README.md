@@ -9,6 +9,7 @@ Older Minecraft versions name libraries that current systems and current Java up
 | `lwjgl-members.jar` | Apple Silicon, 17w43a to 1.13-pre3 | Two LWJGL classes with one method each that the first LWJGL 3 snapshots still call |
 | `glfw-icons.jar` | Apple Silicon, 1.13–1.18.2 | Ignores the window icon, which macOS does not have. GLFW reports an error and older clients end on it |
 | `tweaks.jar` | Every system, Forge for 1.6 and 1.7 | Lets Forge sort its tweakers on current updates of Java 8 |
+| `trial.jar` | Every system, only the test starts that look for a broken mod | Keeps the window hidden and says on the error output how the start goes on. No Play ever loads it |
 
 Forge for 1.16.1–1.16.4 also fails on current updates of Java 8, because ModLauncher 8.0 calls a constructor that the update changed. Forge repaired that itself in ModLauncher 8.1.3, which keeps the public API of 8.0, so those versions get that official release.
 
@@ -21,8 +22,9 @@ Forge for 1.16.1–1.16.4 also fails on current updates of Java 8, because ModLa
 - **LWJGL members** are the classes of the official LWJGL 3.3.1. [Members.java](Members.java) adds two methods that forward to their successors.
 - **GLFW icons** is [one function](glfw.c). Everything else goes to the official GLFW next to it.
 - **Tweaks** is [one class](Tweaks.java) for LaunchWrapper.
+- **Trial** is a Java agent of two classes, [one](Trial.java) that watches and [one](Windows.java) that edits the calls for windows. It needs nothing but Java 8.
 
-LWJGL 2 and 3 are under a BSD license, java-objc-bridge is under Apache 2.0. Each archive carries the license of the code in it. The last two hold only code of this project.
+LWJGL 2 and 3 are under a BSD license, java-objc-bridge is under Apache 2.0. Each archive carries the license of the code in it. The last three hold only code of this project.
 
 ## Build
 

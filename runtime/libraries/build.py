@@ -190,6 +190,16 @@ def tweaks(java):
     pack("tweaks.jar", tree(output))
 
 
+def trial(java):
+    """Comes along when Axial tries out a private copy of a game."""
+    output = fresh("trial")
+    options = ["-Xlint:-options", "-g:none"]
+    run(java / "bin/javac", *options, "-d", output, HERE / "Trial.java", HERE / "Windows.java")
+    pack("trial.jar", tree(output) | {
+        "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\r\nPremain-Class: axial.trial.Trial\r\n\r\n",
+    })
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("java", type=Path, help="home of an arm64 JDK 8")
@@ -200,6 +210,7 @@ def main():
     icons()
     members(java)
     tweaks(java)
+    trial(java)
 
 
 if __name__ == "__main__":
