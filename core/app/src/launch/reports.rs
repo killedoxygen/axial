@@ -197,7 +197,6 @@ pub struct LaunchProofRecord {
     pub outcome: String,
     pub session_outcome: SessionOutcome,
     pub scenario: LaunchProofScenario,
-    pub resource_budget: Option<LaunchProofResourceBudget>,
     pub exit_code: Option<i32>,
     pub boot_duration_ms: Option<u64>,
     pub stages: Vec<LaunchProofStage>,
@@ -233,7 +232,6 @@ impl LaunchProofRecord {
             outcome: outcome_name(&input.outcome).to_owned(),
             session_outcome: input.outcome,
             scenario: LaunchProofScenario::default(),
-            resource_budget: None,
             exit_code: input.exit_code,
             boot_duration_ms: input.boot_duration_ms,
             stages: Vec::new(),
@@ -552,40 +550,4 @@ impl Default for LaunchProofScenario {
             version_id: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchProofResourceBudget {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_total_memory_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_available_memory_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_used_memory_mb: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_cpu_threads: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_cpu_load_1m_x100: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_cpu_load_5m_x100: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_cpu_load_15m_x100: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub launcher_process_memory_mb: Option<u64>,
-    pub active_session_count: usize,
-    pub active_install_count: usize,
-    pub active_memory_allocation_mb: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub requested_memory_mb: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub estimated_remaining_memory_mb: Option<i64>,
-    pub memory_headroom_mb: u64,
-    pub memory_pressure: bool,
-    pub cpu_pressure: bool,
-    pub install_pressure: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub launch_disk_available_mb: Option<u64>,
-    pub launch_disk_headroom_mb: u64,
-    pub disk_pressure: bool,
 }

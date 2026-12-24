@@ -518,62 +518,52 @@ impl LaunchCoordinator {
         if cancellation.is_cancelled() {
             return Err(LaunchError::Cancelled);
         }
-        let disk = super::resources::sample_disk([library_dir.clone(), game_dir.clone()]);
-        let plan = stages.time("plan", "Launch command", async {
-            let mut command = super::plan::build_admitted(
-                LaunchPlanRequest {
-                    quick_play,
-                    library_operation,
-                    library_dir,
-                    target_version_id: instance.minecraft_version.clone(),
-                    game_dir,
-                    auth,
-                    runtime: runtime.probe,
-                    managed_launch: runtime.managed,
-                    newer,
-                    installed,
-                    version_guard,
-                    prepared_natives,
-                    game_assets,
-                    settings: options,
-                },
-                &work,
-                cancellation,
-            )
-            .await?;
-            if linkable {
-                command.start = super::start::Start::of(
-                    &command.library_operation,
-                    &command.library_dir,
-                    command.runtime.info().major,
-                    &command.installed.version().main_class,
-                );
-            }
-            if let Some(storage) = self.intents.storage.as_ref().filter(|_| linkable) {
-                command.linked = super::linking::lookup(
-                    storage,
-                    &instance.id,
-                    &command,
-                    mods.as_ref(),
-                    admitted.game_directory(),
+        let mut command = stages
+            .time("plan", "Launch command", async {
+                let mut command = super::plan::build_admitted(
+                    LaunchPlanRequest {
+                        quick_play,
+                        library_operation,
+                        library_dir,
+                        target_version_id: instance.minecraft_version.clone(),
+                        game_dir,
+                        auth,
+                        runtime: runtime.probe,
+                        managed_launch: runtime.managed,
+                        newer,
+                        installed,
+                        version_guard,
+                        prepared_natives,
+                        game_assets,
+                        settings: options,
+                    },
+                    &work,
+                    cancellation,
                 )
-                .await;
-            }
-            Ok::<_, LaunchError>(command)
-        });
-        let (command, disk_mb) = tokio::join!(plan, disk);
-        let mut command = command?;
+                .await?;
+                if linkable {
+                    command.start = super::start::Start::of(
+                        &command.library_operation,
+                        &command.library_dir,
+                        command.runtime.info().major,
+                        &command.installed.version().main_class,
+                    );
+                }
+                if let Some(storage) = self.intents.storage.as_ref().filter(|_| linkable) {
+                    command.linked = super::linking::lookup(
+                        storage,
+                        &instance.id,
+                        &command,
+                        mods.as_ref(),
+                        admitted.game_directory(),
+                    )
+                    .await;
+                }
+                Ok::<_, LaunchError>(command)
+            })
+            .await?;
         let began = std::time::Instant::now();
-        let resource_budget = super::resources::capture_with_disk(
-            &host,
-            self.sessions.resource_use(),
-            self.installs.active_count(),
-            max_memory_mb,
-            disk_mb,
-        );
-        if resource_budget.memory_pressure
-            || super::resources::preparation_headroom(&host) == Some(false)
-        {
+        if super::resources::is_tight(&host, work.activity().reserved_mib) {
             self.installs.release_idle_preparations();
         }
         command.game_libraries = game_libraries;
@@ -601,7 +591,6 @@ impl LaunchCoordinator {
             secrets,
             admitted,
             scenario,
-            resource_budget,
             credential_expires_at,
             telemetry,
             stages,

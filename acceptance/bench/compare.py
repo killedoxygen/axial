@@ -12,7 +12,7 @@ import statistics
 FLOORS = {
     "instances": 1, "detail": 1, "readiness": .25, "install": 100,
     "java_discovery": .5, "runtime": 1, "installation": 1, "natives": 1, "plan": 1,
-    "request_to_spawn": 10, "play_to_spawn": 10, "launcher_mib": 8,
+    "request_to_spawn": 10, "play_to_spawn": 10,
     "idle_rss_mib": 8, "idle_cpu_ms_per_second": 2,
     "feedback": 1,
 }
@@ -138,9 +138,6 @@ def read(path):
                     add(key, durations[key])
                 if "request_to_spawn" not in durations:
                     raise ValueError("missing process creation")
-                memory = (body.get("resource_budget") or {}).get("launcher_process_memory_mb")
-                if memory is not None:
-                    add("launcher_mib", memory)
     if requests.keys() != sessions.keys() or pending_install or not samples or launched != settled or settled != reported:
         raise ValueError("incomplete run")
     return (identity, workload, bool(preparation)), samples, preparation

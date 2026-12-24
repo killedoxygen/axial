@@ -25,7 +25,6 @@ pub(super) struct PreparedSession {
     secrets: Vec<String>,
     instance: RegisteredInstance,
     scenario: super::reports::LaunchProofScenario,
-    resource_budget: super::reports::LaunchProofResourceBudget,
     credential_expires_at: Option<u64>,
     telemetry: Arc<super::session::LaunchAttemptTelemetry>,
     stages: Vec<super::reports::LaunchProofStage>,
@@ -50,7 +49,6 @@ impl PreparedSession {
         secrets: Vec<String>,
         instance: RegisteredInstance,
         scenario: super::reports::LaunchProofScenario,
-        resource_budget: super::reports::LaunchProofResourceBudget,
         credential_expires_at: Option<u64>,
         telemetry: Arc<super::session::LaunchAttemptTelemetry>,
         stages: Vec<super::reports::LaunchProofStage>,
@@ -68,7 +66,6 @@ impl PreparedSession {
             secrets,
             instance,
             scenario,
-            resource_budget,
             credential_expires_at,
             telemetry,
             stages,
@@ -98,10 +95,6 @@ impl PreparedSession {
     }
     pub(super) fn scenario(&self) -> &super::reports::LaunchProofScenario {
         &self.scenario
-    }
-
-    pub(super) fn resource_budget(&self) -> &super::reports::LaunchProofResourceBudget {
-        &self.resource_budget
     }
 
     pub(super) fn mark_running(&self) {
@@ -458,13 +451,6 @@ pub(super) mod tests {
                 version_id: Some(version_id.into()),
                 ..Default::default()
             },
-            resource_budget: super::super::resources::capture(
-                &super::super::resources::capture_host(),
-                (0, 0),
-                0,
-                4096,
-                [root.path(), root.path()],
-            ),
             credential_expires_at: None,
             telemetry: super::super::session::LaunchAttemptTelemetry::started(None, "vanilla"),
             stages: Vec::new(),
@@ -488,7 +474,6 @@ pub(super) mod tests {
             prepared.secrets,
             prepared.instance,
             prepared.scenario,
-            prepared.resource_budget,
             prepared.credential_expires_at,
             prepared.telemetry,
             prepared.stages,

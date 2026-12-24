@@ -5,7 +5,7 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
     use crate::launch::{jvm, resources};
     use crate::settings::InstanceSettings;
 
-    let host = resources::HostResources::sample(16384, 3800, 12584, None);
+    let host = resources::HostResources::sample(16384, 3800, None);
     for auto_optimize in [false, true] {
         let settings = InstanceSettings {
             auto_optimize,

@@ -10,19 +10,17 @@ const MIB: u64 = 1024 * 1024;
 pub(crate) struct HostResources {
     pub(crate) total_mb: Option<u64>,
     pub(crate) available_mb: Option<u64>,
-    pub(crate) used_mb: Option<u64>,
     pub(crate) cpu_threads: Option<usize>,
     pub(crate) capacity_mb: Option<u64>,
 }
 
 impl HostResources {
-    pub(crate) fn sample(total: u64, available: u64, used: u64, limit: Option<u64>) -> Self {
+    pub(crate) fn sample(total: u64, available: u64, limit: Option<u64>) -> Self {
         // A missing total invalidates the sample. Zero available memory is real.
         let total_mb = (total > 0).then_some(total);
         Self {
             total_mb,
             available_mb: total_mb.map(|_| available),
-            used_mb: total_mb.map(|_| used),
             capacity_mb: total_mb.into_iter().chain(limit).min(),
             cpu_threads: None,
         }
@@ -64,7 +62,6 @@ pub(crate) fn capture_host() -> HostResources {
     let mut sample = HostResources::sample(
         host.total_memory() / MIB,
         host.available_memory() / MIB,
-        host.used_memory() / MIB,
         limit,
     );
     sample.cpu_threads = std::thread::available_parallelism().ok().map(usize::from);
@@ -134,12 +131,12 @@ mod tests {
     use super::*;
 
     fn from_total_memory_mb(total: u64) -> SystemResourceResponse {
-        recommendations(HostResources::sample(total, 0, total, None))
+        recommendations(HostResources::sample(total, 0, None))
     }
 
     #[test]
     fn retained_recommendations_reserve_two_gibibytes_and_respect_small_hosts() {
-        let limited = recommendations(HostResources::sample(65536, 0, 65536, Some(3072)));
+        let limited = recommendations(HostResources::sample(65536, 0, Some(3072)));
         assert_eq!(limited.total_memory_mb, 65536);
         assert_eq!(limited.max_allocatable_gb, 3);
         assert_eq!(limited.recommended_max_mb, 1024);

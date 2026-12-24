@@ -3737,17 +3737,7 @@ async fn offline_vanilla_journey(existing: bool) {
     assert!(runtime.join(".axial-runtime-manifest.json").is_file());
     let first = launch_and_stop(&api, &instance).await;
     let first_report = api.get(&format!("/api/v1/launch/reports/{first}")).await;
-    let budget = &first_report["resource_budget"];
-    assert!(
-        budget.is_object(),
-        "launch must retain its resource snapshot"
-    );
-    assert_eq!(budget["requested_memory_mb"], 2048);
-    assert_eq!(budget["active_session_count"], 0);
-    assert_eq!(budget["active_install_count"], 0);
-    assert_eq!(budget["active_memory_allocation_mb"], 0);
-    assert_eq!(budget["memory_headroom_mb"], 2048);
-    assert_eq!(budget["launch_disk_headroom_mb"], 2048);
+    assert_eq!(first_report["scenario"]["requested_memory_mb"], 2048);
     let removed = api
         .request(
             reqwest::Method::DELETE,
