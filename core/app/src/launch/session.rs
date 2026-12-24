@@ -874,6 +874,13 @@ impl SessionManager {
             .collect()
     }
 
+    /// Whether this session ran with anything that Axial had prepared for it.
+    pub(crate) fn was_faster(&self, session_id: &str) -> bool {
+        let registry = self.registry();
+        let entry = registry.sessions.get(session_id);
+        entry.is_some_and(|entry| !matches!(entry.lock().runtime, None | Some("original")))
+    }
+
     pub(super) fn resource_use(&self) -> (usize, u64) {
         let registry = self.registry();
         registry

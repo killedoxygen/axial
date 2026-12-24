@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod composition;
 pub mod content;
 pub mod developer;
+pub mod faults;
 pub(crate) mod files;
 pub mod install;
 pub mod instances;

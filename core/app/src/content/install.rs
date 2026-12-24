@@ -2187,6 +2187,12 @@ pub(crate) fn observe(
     Ok((manifest, live, raw))
 }
 
+/// The files that Axial installed here, without a look at the files.
+pub(crate) fn recorded(game: &ScopedDirectory) -> Result<ContentManifest, MutationError> {
+    let raw = read_path(game, MANIFEST_FILE)?;
+    Ok(ContentManifest::decode_managed(raw.as_deref())?)
+}
+
 fn manifest_paths(manifest: &ContentManifest) -> Result<HashMap<String, Proof>, MutationError> {
     manifest
         .entries()

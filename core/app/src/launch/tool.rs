@@ -12,11 +12,11 @@ use tokio::{
 };
 
 /// Whether work ahead of Play has to give way.
-pub(super) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 const MAX_OUTPUT: u64 = 100 << 20;
 
-pub(super) async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(work)

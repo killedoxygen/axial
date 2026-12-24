@@ -49,6 +49,7 @@ pub const SCHEMA: &[Migration] = &[
     crate::launch::delivery::MIGRATION,
     crate::launch::linking::MIGRATION,
     crate::launch::delivery::USES,
+    crate::faults::finder::MIGRATION,
 ];
 
 #[derive(Debug, thiserror::Error)]

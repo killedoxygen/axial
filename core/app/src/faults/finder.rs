@@ -1,0 +1,498 @@
+//! Follows every game with mods. When one fails it reads what is left of it,
+//! and on request it looks for the mods at fault in a private copy.
+
+use super::{
+    evidence::{self, How, Kind, Left, Point},
+    folder::{GAME_SETTINGS, jars, known_versions, place, read_pack, settings_of},
+    model::{
+        Activity, Fault, FaultMod, FaultPlace, FaultReason, FaultState, MissingNeed, ModChange,
+        ModVersion,
+    },
+    pack::{self, Pack, Set},
+    runner::{Runner, estimate},
+};
+use crate::{
+    content::{catalog::ContentService, install::ContentMutations},
+    instances::{
+        directory::{InstanceDirectories, ReadInstance},
+        model::InstanceId,
+    },
+    launch::{
+        coordinator::LaunchCoordinator,
+        mods::ModSet,
+        outcome::SessionOutcomeKind,
+        session::{SessionManager, SessionPhase, SessionSnapshot},
+        tool::blocking,
+        trial,
+    },
+    network::ProviderClient,
+    storage::{MetadataStore, Migration, StorageError},
+    tasks::{CancellationToken, TaskId, TaskOwner},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, SystemTime},
+};
+use tokio::sync::watch;
+
+pub(crate) const MIGRATION: Migration = Migration {
+    id: "good_mods.v1",
+    sql: "CREATE TABLE good_mods (
+        instance TEXT PRIMARY KEY NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+        mods TEXT NOT NULL CHECK(length(mods)<=4194304)
+    ) STRICT;",
+};
+
+/// How often it looks whether the mods of a failed game were changed.
+const LOOKS: Duration = Duration::from_secs(2);
+
+#[derive(Debug, thiserror::Error)]
+pub enum FaultError {
+    #[error("There is nothing to look for here.")]
+    NothingToFind,
+    #[error("Axial is closing.")]
+    Closing,
+}
+
+/// One failed game with what is needed to go on from here.
+pub(super) struct Record {
+    pub(super) view: Fault,
+    /// The mods it failed with. Any change makes the record worthless.
+    mods: Option<ModSet>,
+    pack: Arc<Pack>,
+    /// It ran with something that Axial had prepared.
+    was_faster: bool,
+    /// Runs while there is a search.
+    search: Option<TaskId>,
+}
+
+#[derive(Clone)]
+pub struct Finder {
+    pub(super) instances: InstanceDirectories,
+    pub(super) launch: LaunchCoordinator,
+    pub(super) content: ContentService,
+    pub(super) mutations: ContentMutations,
+    pub(super) client: ProviderClient,
+    sessions: SessionManager,
+    storage: Arc<MetadataStore>,
+    tasks: TaskOwner,
+    records: Arc<Mutex<HashMap<InstanceId, Record>>>,
+    changed: Arc<watch::Sender<()>>,
+}
+
+impl Finder {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        instances: InstanceDirectories,
+        launch: LaunchCoordinator,
+        content: ContentService,
+        mutations: ContentMutations,
+        client: ProviderClient,
+        sessions: SessionManager,
+        storage: Arc<MetadataStore>,
+        tasks: TaskOwner,
+    ) -> Self {
+        Self {
+            instances,
+            launch,
+            content,
+            mutations,
+            client,
+            sessions,
+            storage,
+            tasks,
+            records: Arc::default(),
+            changed: Arc::new(watch::Sender::new(())),
+        }
+    }
+
+    fn records(&self) -> MutexGuard<'_, HashMap<InstanceId, Record>> {
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn publish(&self, id: &InstanceId, update: impl FnOnce(&mut Record)) {
+        if let Some(record) = self.records().get_mut(id) {
+            update(record);
+        }
+        self.changed.send_replace(());
+    }
+
+    pub fn activity(&self) -> Activity {
+        let mut faults: Vec<_> = self.records().values().map(|r| r.view.clone()).collect();
+        faults.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+        Activity {
+            preparing: self.launch.preparing().borrow().clone(),
+            faults,
+        }
+    }
+
+    /// Resolves when the activity is another one.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    /// Starts the one owner of this work. It ends with the application.
+    pub fn follow_games(&self) {
+        let this = self.clone();
+        let follow = move |cancel| async move { this.follow(cancel).await };
+        if self.tasks.try_observe((), follow).is_err() {
+            tracing::warn!("Games that fail will not be explained");
+        }
+    }
+
+    async fn follow(self, cancel: CancellationToken) {
+        let mut sessions = self.sessions.subscribe_changes();
+        let mut preparing = self.launch.preparing();
+        let mut known = HashSet::new();
+        let mut looks = tokio::time::interval(LOOKS);
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                changed = sessions.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = self.sessions.snapshots();
+                    known.retain(|id| current.iter().any(|session| session.session_id == *id));
+                    for session in current {
+                        self.meet(session, &mut known);
+                    }
+                }
+                changed = preparing.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    self.changed.send_replace(());
+                }
+                _ = looks.tick() => self.forget_changed().await,
+            }
+        }
+    }
+
+    fn meet(&self, session: SessionSnapshot, known: &mut HashSet<String>) {
+        let id = &session.instance_id;
+        let has_ended = session.phase == SessionPhase::Exited;
+        let is_searched = self.records().get(id).is_some_and(|r| r.search.is_some());
+        if !has_ended {
+            // The new start answers better than the old one.
+            if !is_searched && self.records().remove(id).is_some() {
+                self.changed.send_replace(());
+            }
+        } else if known.insert(session.session_id.clone()) && !is_searched {
+            let this = self.clone();
+            let read = move |_| async move {
+                let id = session.instance_id.clone();
+                let finder = this.clone();
+                let read = blocking(move || Ok(finder.read(&session))).await;
+                if let Ok(Some(record)) = read {
+                    this.records().insert(id, record);
+                } else {
+                    this.records().remove(&id);
+                }
+                this.changed.send_replace(());
+            };
+            let _ = self.tasks.try_observe((), read);
+        }
+    }
+
+    /// The player can also change the mods in the folder itself.
+    async fn forget_changed(&self) {
+        let sets: Vec<_> = self
+            .records()
+            .iter()
+            .filter(|(_, record)| record.search.is_none())
+            .filter_map(|(id, record)| Some((id.clone(), record.mods.clone()?)))
+            .collect();
+        if sets.is_empty() {
+            return;
+        }
+        let changed = blocking(move || {
+            let changed = sets.into_iter().filter(|(_, mods)| !mods.valid());
+            Ok(changed.map(|(id, _)| id).collect::<Vec<_>>())
+        });
+        for id in changed.await.unwrap_or_default() {
+            self.records().remove(&id);
+            self.changed.send_replace(());
+        }
+    }
+
+    /// What a game that ended has to say.
+    fn read(&self, session: &SessionSnapshot) -> Option<Record> {
+        let id = &session.instance_id;
+        let since = SystemTime::UNIX_EPOCH + Duration::from_millis(session.started_at_ms?);
+        let admitted = self.instances.admit_read(id).ok()?;
+        let loader = admitted.record().instance.loader_key.clone();
+        if loader == "vanilla" {
+            return None;
+        }
+        let game = admitted.game_directory();
+        let outcome = session.outcome.as_ref()?;
+        let has_failed = outcome.kind == SessionOutcomeKind::Failed;
+        let mut view = Fault {
+            instance_id: id.clone(),
+            session_id: session.session_id.clone(),
+            place: FaultPlace::Start,
+            mods: 0,
+            state: FaultState::Reading,
+            evidence: Vec::new(),
+            changes: Vec::new(),
+            search: None,
+        };
+        let record = |view: Fault, mods, pack| Record {
+            view,
+            mods,
+            pack,
+            was_faster: self.sessions.was_faster(&session.session_id),
+            search: None,
+        };
+        if has_failed {
+            let reading = record(view.clone(), None, Arc::default());
+            self.records().insert(id.clone(), reading);
+            self.changed.send_replace(());
+        }
+        let (log, report) = trial::left_in(game, since).ok()?;
+        let (is_ready, is_fatal) = trial::shown(&log);
+        if !has_failed && !is_fatal && report.is_empty() {
+            if is_ready {
+                self.remember(&admitted);
+            }
+            return None;
+        }
+        let mods = ModSet::observe(game).ok()?;
+        let pack = read_pack(game, &loader).ok()?;
+        if pack.mods.is_empty() {
+            return None;
+        }
+        view.place = place(game, &log, since);
+        let left = Left { log, report };
+        let reading = evidence::read(&left, &pack);
+        let named = reading.named();
+        let is_certain = named.first().is_some_and(|point| point.how.is_firm());
+        // A game that closed normally only counts if its loader had refused it.
+        if !has_failed && !is_certain && reading.needs.is_empty() {
+            return None;
+        }
+        view.mods = pack.mods.len();
+        view.changes = self.changes_of(&admitted, &pack);
+        view.evidence = evidence_of(&reading.headline, &named);
+        view.state = match reading.kind {
+            Some(Kind::Memory) => FaultState::OutOfMemory,
+            Some(Kind::OldJava) => FaultState::OldJava {
+                mods: mods_of(&pack, named.iter().map(|point| point.who).take(1)),
+            },
+            Some(Kind::Needs) if !reading.needs.is_empty() => FaultState::Needs {
+                needs: reading
+                    .needs
+                    .iter()
+                    .map(|need| missing(&pack, need))
+                    .collect(),
+            },
+            _ => named_state(&pack, &reading),
+        };
+        let can_search = view.place != FaultPlace::Server
+            && !matches!(
+                view.state,
+                FaultState::OutOfMemory | FaultState::OldJava { .. } | FaultState::Needs { .. }
+            );
+        view.search = can_search.then(|| estimate(view.mods, &view.place));
+        Some(record(view, Some(mods), Arc::new(pack)))
+    }
+
+    /// These mods run well together.
+    fn remember(&self, admitted: &ReadInstance) {
+        let known = known_versions(admitted.game_directory());
+        let Ok(files) = jars(admitted.game_directory()) else {
+            return;
+        };
+        let mods = files.into_iter().map(|file| {
+            let version = known.get(&file).cloned();
+            (file, version)
+        });
+        let mods: HashMap<_, _> = mods.collect();
+        let Ok(mods) = serde_json::to_string(&mods) else {
+            return;
+        };
+        let id = admitted.record().instance.id.to_string();
+        let stored = self.storage.execute(
+            "INSERT OR REPLACE INTO good_mods(instance, mods) VALUES(?1, ?2)",
+            (id, mods),
+        );
+        if let Err(error) = stored {
+            tracing::warn!(%error, "The mods of a good start could not be remembered");
+        }
+    }
+
+    fn changes_of(&self, admitted: &ReadInstance, pack: &Pack) -> Vec<ModChange> {
+        let id = admitted.record().instance.id.to_string();
+        let good = self.storage.read::<String, StorageError>(|db| {
+            Ok(db.query_row(
+                "SELECT mods FROM good_mods WHERE instance=?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        });
+        let good: Option<HashMap<String, Option<ModVersion>>> =
+            good.ok().and_then(|text| serde_json::from_str(&text).ok());
+        let Some(good) = good else {
+            return Vec::new();
+        };
+        let known = known_versions(admitted.game_directory());
+        let new = pack
+            .mods
+            .iter()
+            .filter(|found| !good.contains_key(&found.file));
+        new.map(|found| {
+            let id = known.get(&found.file).map(|version| &version.canonical_id);
+            let same = |version: &&ModVersion| Some(&version.canonical_id) == id;
+            ModChange {
+                file: found.file.clone(),
+                name: found.name().to_owned(),
+                before: good.values().flatten().find(same).cloned(),
+            }
+        })
+        .collect()
+    }
+
+    /// The player has read it, or did something about it.
+    pub fn dismiss(&self, id: &InstanceId) {
+        self.stop(id);
+        self.records().remove(id);
+        self.changed.send_replace(());
+    }
+
+    /// Ends the search. What was known before it stays.
+    pub fn stop(&self, id: &InstanceId) {
+        let search = self.records().get(id).and_then(|record| record.search);
+        if let Some(search) = search {
+            self.tasks.cancel(search);
+        }
+    }
+
+    /// Takes over the files that hold the settings a mod or the game stops at.
+    pub fn stale_settings(&self, id: &InstanceId) -> Result<Vec<String>, FaultError> {
+        let (state, pack) = match self.records().get(id) {
+            Some(record) => (record.view.state.clone(), record.pack.clone()),
+            None => return Err(FaultError::NothingToFind),
+        };
+        match state {
+            FaultState::NotMods {
+                helps_fresh_settings: true,
+            } => Ok(GAME_SETTINGS.map(str::to_owned).to_vec()),
+            FaultState::Settings { culprit } => {
+                let admitted = self.instances.admit_read(id);
+                let admitted = admitted.map_err(|_| FaultError::NothingToFind)?;
+                let who = pack
+                    .by_file(&culprit.file)
+                    .ok_or(FaultError::NothingToFind)?;
+                Ok(settings_of(admitted.game_directory(), &pack, who))
+            }
+            _ => Err(FaultError::NothingToFind),
+        }
+    }
+
+    /// Starts to look for the mods at fault. A search that runs goes on.
+    pub fn search(&self, id: &InstanceId) -> Result<(), FaultError> {
+        let mut records = self.records();
+        let record = records.get_mut(id).ok_or(FaultError::NothingToFind)?;
+        if record.search.is_some() {
+            return Ok(());
+        }
+        let (Some(mods), Some(_)) = (record.mods.clone(), record.view.search) else {
+            return Err(FaultError::NothingToFind);
+        };
+        let (this, id, before) = (self.clone(), id.clone(), record.view.clone());
+        let (pack, was_faster) = (record.pack.clone(), record.was_faster);
+        let run = move |cancel: CancellationToken| async move {
+            let changed = before.changes.iter();
+            let changed = changed.filter_map(|change| pack.by_file(&change.file));
+            let changed: Set = changed.collect();
+            let mut runner = Runner {
+                finder: this.clone(),
+                id: id.clone(),
+                world: match &before.place {
+                    FaultPlace::World { name } => Some(name.clone()),
+                    _ => None,
+                },
+                mods,
+                pack,
+                cancel: cancel.clone(),
+                took: Vec::new(),
+                misfits: Set::new(),
+            };
+            this.launch.set_testing(true);
+            let state = runner.search(changed, was_faster).await;
+            this.launch.set_testing(false);
+            let unsettled = if cancel.is_cancelled() {
+                before.state
+            } else {
+                FaultState::Stopped
+            };
+            this.publish(&id, |record| {
+                record.search = None;
+                record.view.state = state.unwrap_or(unsettled);
+            });
+        };
+        // It ends with the application instead of keeping it open.
+        let search = self.tasks.try_observe((), run);
+        record.search = Some(search.map_err(|_| FaultError::Closing)?.id());
+        Ok(())
+    }
+}
+
+pub(super) fn mods_of(pack: &Pack, some: impl IntoIterator<Item = usize>) -> Vec<FaultMod> {
+    let mods = some.into_iter().map(|i| FaultMod {
+        file: pack.mods[i].file.clone(),
+        name: pack.mods[i].name().to_owned(),
+        needed_by: pack.needed_by(i),
+    });
+    mods.collect()
+}
+
+fn missing(pack: &Pack, need: &evidence::Need) -> MissingNeed {
+    let one = |id: &str| mods_of(pack, pack.by_id(id)).pop();
+    MissingNeed {
+        asker: one(&need.who),
+        asker_id: need.who.clone(),
+        id: need.what.clone(),
+        present: one(&need.what),
+        present_version: need.present.clone(),
+        wanted: pack::wanted(&need.range),
+    }
+}
+
+fn named_state(pack: &Pack, reading: &evidence::Reading) -> FaultState {
+    let named = reading.named();
+    if let Some((one, other)) = reading.rivals {
+        return FaultState::Named {
+            is_certain: true,
+            reason: FaultReason::Clash,
+            mods: mods_of(pack, [one, other]),
+        };
+    }
+    let Some(first) = named.first() else {
+        return FaultState::Unclear;
+    };
+    let is_certain = first.how.is_firm();
+    let equal = named.iter().take_while(|point| point.how == first.how);
+    let mods = equal
+        .map(|point| point.who)
+        .take(if is_certain { 3 } else { 1 });
+    FaultState::Named {
+        is_certain,
+        reason: match first.how {
+            How::Mixin => FaultReason::Misfit,
+            _ => FaultReason::Other,
+        },
+        mods: mods_of(pack, mods),
+    }
+}
+
+fn evidence_of(headline: &str, named: &[&Point]) -> Vec<String> {
+    let mut lines = vec![headline.to_owned()];
+    lines.extend(named.iter().take(3).map(|point| point.line.clone()));
+    let mut seen = HashSet::new();
+    lines.retain(|line| !line.is_empty() && seen.insert(line.clone()));
+    lines
+}

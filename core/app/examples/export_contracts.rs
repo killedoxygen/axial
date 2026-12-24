@@ -14,6 +14,7 @@ use axial_app::{
             TargetRef, UpdatesResponse,
         },
     },
+    faults::model::Activity,
     install::model::{InstallQueueRequest, InstallQueueStateResponse},
     instances::{
         create::{CreateInstanceRequest, PendingInstancesResponse},
@@ -117,7 +118,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         InstallQueueStateResponse, InstallQueueRequest,
         // Launch
         LaunchRequest, LaunchErrorResponse, SessionSnapshot, SessionsResponse, SessionLogsResponse,
-        LaunchIntentView,
+        LaunchIntentView, Activity,
         PreflightDiagnostics, LaunchReportsResponse, LaunchProofView,
         // Accounts and skins
         AccountListResponse, AccountCommandResponse, AccountRemovedResponse,

@@ -19,6 +19,7 @@ use axial_app::{
     catalog::Catalog,
     composition::CompositionService,
     content::{catalog::ContentService, install::ContentMutations},
+    faults::finder::Finder,
     install::queue::InstallQueue,
     instances::{
         create::InstanceService,
@@ -624,6 +625,7 @@ async fn start_profile_inner(
         reports,
         sessions,
         launch,
+        finder,
         setup,
         content_mutations,
         content_routes,
@@ -708,7 +710,7 @@ async fn start_profile_inner(
                     CompositionService::new(metadata.clone(), directories.clone(), tasks.clone())
                         .map_err(|error| error.to_string())?;
                 let content_mutations = Arc::new(
-                    ContentMutations::new(directories.clone(), client, tasks.clone())
+                    ContentMutations::new(directories.clone(), client.clone(), tasks.clone())
                         .with_compositions(compositions.clone()),
                 );
                 let installs =
@@ -745,7 +747,7 @@ async fn start_profile_inner(
                 let sessions = SessionManager::with_reports(tasks.clone(), reports.clone());
                 let launch = Arc::new(
                     LaunchCoordinator::new(
-                        directories,
+                        directories.clone(),
                         accounts.clone(),
                         settings.clone(),
                         installs.as_ref().clone(),
@@ -758,6 +760,16 @@ async fn start_profile_inner(
                     )
                     .with_intents(intents)
                     .with_telemetry(telemetry.clone()),
+                );
+                let finder = Finder::new(
+                    directories,
+                    launch.as_ref().clone(),
+                    content.as_ref().clone(),
+                    content_mutations.as_ref().clone(),
+                    client,
+                    sessions.clone(),
+                    metadata,
+                    tasks,
                 );
                 let setup = Arc::new(
                     SetupService::new(
@@ -779,6 +791,7 @@ async fn start_profile_inner(
                     reports,
                     sessions,
                     launch,
+                    finder,
                     setup,
                     content_mutations,
                     content_routes,
@@ -870,6 +883,7 @@ async fn start_profile_inner(
             sessions.clone(),
         ))
         .merge(routes::launch::reports_router(reports.clone()))
+        .merge(routes::faults::router(finder.clone(), resources.clone()))
         .merge(routes::skin::router(skins.clone()))
         .merge(routes::content::router(content_routes))
         .merge(routes::resources::router(resources.clone()))
@@ -883,6 +897,7 @@ async fn start_profile_inner(
     } else {
         frontend::router(router)
     };
+    finder.follow_games();
     launch.prepare_ahead();
     axial_app::telemetry::install_panic_capture(&telemetry);
     telemetry.emit(TelemetryEvent::AppStarted {

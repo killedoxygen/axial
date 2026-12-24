@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{io, path::PathBuf};
 
 #[derive(Clone)]
-pub(super) struct ModSet {
+pub(crate) struct ModSet {
     game: ScopedDirectory,
     digest: [u8; 32],
 }
@@ -25,7 +25,7 @@ impl ModSet {
             .ok()?
     }
 
-    pub(super) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
+    pub(crate) fn observe(game: &ScopedDirectory) -> io::Result<Self> {
         let name = PortableName::new_exact("mods")
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let mut digest = Sha256::new();
@@ -53,7 +53,7 @@ impl ModSet {
         Ok(self.game.read_projection()?.join("mods"))
     }
 
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         Self::observe(&self.game).is_ok_and(|set| set.digest == self.digest)
     }
 }

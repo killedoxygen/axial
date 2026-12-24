@@ -6,7 +6,7 @@ use crate::{
         install::{ContentMutations, MutationError},
         provenance::RequiredRefusal,
     },
-    files::{PortableName, ScopedDirectory},
+    files::{PortableName, ScopedDirectory, ScopedPath},
     instances::{directory::InstanceDirectories, model::InstanceId},
     tasks::{RetainedEffects, TaskHandle, TaskOwner},
 };
@@ -696,6 +696,78 @@ impl ResourceService {
                     }
                 }
                 Ok(ResourceCommand::ok(Some(to.as_str().into())))
+            })
+            .map_err(|_| ResourceError::Busy)
+    }
+
+    /// Puts settings aside, so the game writes fresh ones. The old ones stay
+    /// next to them, under a name that no game reads.
+    pub fn set_aside(
+        &self,
+        id: &InstanceId,
+        paths: Vec<String>,
+    ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
+        let instance = self
+            .directories
+            .admit(id)
+            .map_err(|_| ResourceError::Busy)?;
+        let owner = self.clone();
+        self.tasks
+            .try_spawn(instance.clone(), move |_| async move {
+                for path in paths {
+                    let game = instance.game_directory();
+                    let (parent, name) = match path.rsplit_once('/') {
+                        Some((folder, name)) => {
+                            let path = ScopedPath::new_exact(folder);
+                            let path = path.map_err(|_| ResourceError::InvalidName)?;
+                            (game.directory(&path).map_err(read_error)?, name)
+                        }
+                        None => (game.clone(), path.as_str()),
+                    };
+                    let listing = parent.entries(4096).map_err(read_error)?.into_entries();
+                    let kind_of = |name: &str| {
+                        let mut entries = listing.iter();
+                        let entry = entries.find(|entry| entry.utf8_name() == Some(name));
+                        entry.map(|entry| entry.kind())
+                    };
+                    let free = (1..100)
+                        .map(|n| match n {
+                            1 => format!("{name}.old"),
+                            n => format!("{name}.old{n}"),
+                        })
+                        .find(|name| kind_of(name).is_none())
+                        .ok_or(ResourceError::Conflict)?;
+                    let (from, to) = (portable(name)?, portable(&free)?);
+                    let refused = |error: &io::Error| {
+                        read_error(io::Error::new(error.kind(), "resource move refused"))
+                    };
+                    match kind_of(name) {
+                        Some(axial_fs::EntryKind::File) => {
+                            let file = parent.open_file(&from).map_err(read_error)?;
+                            let outcome = file.move_no_replace(&parent, &to);
+                            match outcome.value() {
+                                axial_fs::FileMoveOutcome::Applied(_) => (),
+                                axial_fs::FileMoveOutcome::NoEffect { error, .. } => {
+                                    return Err(refused(error));
+                                }
+                                _ => return Err(owner.retain((instance, outcome))),
+                            }
+                        }
+                        Some(axial_fs::EntryKind::Directory) => {
+                            let folder = parent.open_directory(&from).map_err(read_error)?;
+                            let outcome = folder.move_no_replace(&parent, &to);
+                            match outcome.value() {
+                                axial_fs::DirectoryMoveOutcome::Applied(_) => (),
+                                axial_fs::DirectoryMoveOutcome::NoEffect { error, .. } => {
+                                    return Err(refused(error));
+                                }
+                                _ => return Err(owner.retain((instance, outcome))),
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                Ok(ResourceCommand::ok(None))
             })
             .map_err(|_| ResourceError::Busy)
     }

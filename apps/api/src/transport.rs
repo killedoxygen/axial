@@ -335,7 +335,7 @@ fn canonical_origin(origin: &str) -> Result<String, String> {
 }
 
 fn is_stream_path(path: &str) -> bool {
-    if path == "/api/v1/install/queue/events" {
+    if ["/api/v1/install/queue/events", "/api/v1/activity/events"].contains(&path) {
         return true;
     }
     if !safe_segments(path) {

@@ -26,7 +26,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Notify, broadcast::error::RecvError};
+use tokio::sync::{Notify, broadcast::error::RecvError, watch};
 
 /// The instances that a player returns to.
 const RECENT: usize = 8;
@@ -46,9 +46,15 @@ fn latched(condition: impl Fn() -> bool + Send + Sync + 'static) -> Stop {
 #[derive(Default)]
 pub(super) struct Ahead {
     wanted: Mutex<VecDeque<InstanceId>>,
-    changed: Notify,
+    pub(super) changed: Notify,
     /// Deliveries that failed in this run of the application.
     failed: Mutex<BTreeSet<[u8; 32]>>,
+    /// The instance that is prepared right now.
+    pub(super) working: watch::Sender<Option<InstanceId>>,
+    /// Only one private copy of a game folder exists at a time.
+    pub(super) turn: tokio::sync::Mutex<()>,
+    /// The player waits for test starts, and for none of this.
+    pub(super) testing: AtomicBool,
 }
 
 impl Ahead {
@@ -78,6 +84,11 @@ impl Ahead {
 }
 
 impl LaunchCoordinator {
+    /// Names the instance whose launch is prepared in the background.
+    pub fn preparing(&self) -> watch::Receiver<Option<InstanceId>> {
+        self.ahead.working.subscribe()
+    }
+
     /// This instance is likely to be played next.
     pub(super) fn anticipate(&self, id: InstanceId) {
         self.ahead.want(id, true);
@@ -119,6 +130,7 @@ impl LaunchCoordinator {
     fn is_idle(&self) -> bool {
         let work = axial_resource::process_physical_work();
         work.activity().count == 0
+            && !self.ahead.testing.load(Ordering::Relaxed)
             && self.installs.is_idle()
             && !work.under_pressure()
             && resources::preparation_headroom(&resources::capture_host()) != Some(false)
@@ -201,13 +213,19 @@ impl LaunchCoordinator {
             };
             let installs = self.installs.clone();
             let ended = cancel.clone();
+            let ahead = self.ahead.clone();
             let stop = latched(move || {
                 ended.is_cancelled()
+                    || ahead.testing.load(Ordering::Relaxed)
                     || axial_resource::process_physical_work().activity().count != 0
                     || !installs.is_idle()
                     || !unchanged.current()
             });
+            let turn = self.ahead.turn.lock().await;
+            self.ahead.working.send_replace(Some(id.clone()));
             let prepared = self.rehearse(&id, &cancel, &stop).await;
+            self.ahead.working.send_replace(None);
+            drop(turn);
             // An install may have waited for the library.
             self.installs.resume_queued();
             tracing::debug!(instance = %id, prepared = prepared.is_some(), "Launch preparation settled");
