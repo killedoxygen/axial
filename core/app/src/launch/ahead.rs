@@ -330,7 +330,7 @@ impl LaunchCoordinator {
         let library = pin.read_projection().ok()?;
         let installed = self
             .installs
-            .ready_version(pin, &instance.version_id)
+            .launch_version(pin, &instance.version_id)
             .await
             .ok()?;
         // Releases before 1.6 write their own files into the game folder first.
