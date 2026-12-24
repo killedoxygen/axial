@@ -681,8 +681,8 @@ async fn follow(
     reached: &impl Fn(Stage),
 ) -> Result<bool, NoStart> {
     let (sender, mut lines) = tokio::sync::mpsc::channel::<String>(256);
-    let out = tokio::spawn(forward(output.stdout, sender.clone()));
-    let err = tokio::spawn(forward(output.stderr, sender));
+    let out = tokio::spawn(forward(output.stdout, sender.clone(), false));
+    let err = tokio::spawn(forward(output.stderr, sender, true));
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut has_exited = false;
     let end = loop {
@@ -727,16 +727,19 @@ async fn follow(
     end
 }
 
+/// An empty line means a picture, but only on the output where the companion leaves it. A crash
+/// report has empty lines as well.
 async fn forward(
     pipe: impl AsyncRead + Unpin,
     lines: tokio::sync::mpsc::Sender<String>,
+    has_pictures: bool,
 ) -> io::Result<()> {
     let mut pipe = BufReader::new(pipe);
     let mut line = Vec::new();
     while pipe.read_until(b'\n', &mut line).await? > 0 {
         let text = String::from_utf8_lossy(&line).trim_end().to_owned();
         line.clear();
-        if lines.send(text).await.is_err() {
+        if (has_pictures || !text.is_empty()) && lines.send(text).await.is_err() {
             break;
         }
     }
@@ -838,5 +841,18 @@ mod tests {
         }
         assert_eq!(watch.says, "main\n\tat e.F.g(H.java)\n");
         assert_eq!(watch.end(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn only_the_companion_reports_pictures() {
+        let (sender, mut lines) = tokio::sync::mpsc::channel(9);
+        let report = &b"Crash Report\n\n\nno\n"[..];
+        forward(report, sender.clone(), false).await.unwrap();
+        forward(&b"\n\n"[..], sender, true).await.unwrap();
+        let mut all = Vec::new();
+        while let Some(line) = lines.recv().await {
+            all.push(line);
+        }
+        assert_eq!(all, ["Crash Report", "no", "", ""]);
     }
 }
