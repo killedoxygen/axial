@@ -54,7 +54,7 @@ pub(crate) struct Copier<'a> {
     pub service: &'a InstanceService,
     pub cancel: &'a CancellationToken,
     pub budget: CopyBudget,
-    /// Orders writes for one flush at the end instead of one for every file.
+    /// How each file is flushed.
     pub sync: axial_fs::SyncMode<'a>,
     /// Without it, links and unusable names fail the copy.
     pub leave_out: Option<&'a mut dyn LeaveOut>,

@@ -233,7 +233,7 @@ impl FilePromotionObligation {
                     self.retained.file.name.as_os_str(),
                     self.destination.inner.handle(),
                     self.destination_name.as_os_str(),
-                    false,
+                    Flush::Full,
                 );
                 self.retained
                     .token
@@ -925,9 +925,6 @@ impl SealedStagedFile {
                         },
                     ));
                 }
-                let ordered = [source_parent, destination_parent]
-                    .iter()
-                    .all(|parent| sync.can_batch(parent.inner.identity.physical));
                 let settlement = platform::settle_publication(
                     &mut receipt,
                     attempt_id,
@@ -936,7 +933,8 @@ impl SealedStagedFile {
                     self.file.name.as_os_str(),
                     destination_parent.inner.handle(),
                     destination_name.as_os_str(),
-                    ordered,
+                    // A rename never leaves the volume, so both parents get the same.
+                    sync.flush(destination_parent.inner.identity.physical),
                 );
                 self.token.record_publication(attempt_id, receipt.clone());
                 if let Err(error) = settlement {

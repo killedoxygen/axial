@@ -2653,7 +2653,7 @@ pub(crate) fn settle_publication(
     source_name: &OsStr,
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
-    ordered: bool,
+    flush: Flush,
 ) -> io::Result<()> {
     let staged_identity = file_identity(staged_file)?;
     let (staged_size, staged_stamp) = file_receipt_fields(staged_file)?;
@@ -2668,7 +2668,7 @@ pub(crate) fn settle_publication(
         destination_parent,
         destination_name,
         false,
-        ordered,
+        flush,
     )
 }
 
@@ -2693,7 +2693,7 @@ pub(crate) fn settle_recovery_publication(
         parent,
         destination_name,
         true,
-        false,
+        Flush::Full,
     )
 }
 
@@ -2719,7 +2719,7 @@ pub(crate) fn settle_parked_publication(
         destination_parent,
         destination_name,
         false,
-        false,
+        Flush::Full,
     )
 }
 
@@ -2734,7 +2734,7 @@ fn settle_publication_observation(
     destination_parent: &DirectoryHandle,
     destination_name: &OsStr,
     retry_poisoned: bool,
-    ordered: bool,
+    flush: Flush,
 ) -> io::Result<()> {
     PublicationReceipt::validate_content_observation(receipt.binding(), staged_size, staged_stamp)?;
     PublicationReceipt::validate_binding(
@@ -2759,12 +2759,12 @@ fn settle_publication_observation(
         ));
     }
     if !matches!(receipt.state, PublicationReceiptState::Committed) {
-        if let Err(error) = sync_directory_inner(destination_parent, ordered) {
+        if let Err(error) = sync_directory_with(destination_parent, flush) {
             receipt.mark_poisoned();
             return Err(error);
         }
         if directory_identity(source_parent)? != directory_identity(destination_parent)?
-            && let Err(error) = sync_directory_inner(source_parent, ordered)
+            && let Err(error) = sync_directory_with(source_parent, flush)
         {
             receipt.mark_poisoned();
             return Err(error);
@@ -2791,10 +2791,13 @@ fn settle_publication_observation(
 }
 
 pub(crate) fn sync_publication_directory(directory: &DirectoryHandle) -> io::Result<()> {
-    sync_directory_inner(directory, false)
+    sync_directory_with(directory, Flush::Full)
 }
 
-pub(crate) fn sync_directory_inner(directory: &DirectoryHandle, _ordered: bool) -> io::Result<()> {
+pub(crate) fn sync_directory_with(directory: &DirectoryHandle, flush: Flush) -> io::Result<()> {
+    if matches!(flush, Flush::Never) {
+        return Ok(());
+    }
     loop {
         #[cfg(test)]
         if let Some(outcome) = publication_directory_sync_test_outcome() {
@@ -2810,7 +2813,7 @@ pub(crate) fn sync_directory_inner(directory: &DirectoryHandle, _ordered: bool) 
             }
         }
         #[cfg(target_os = "macos")]
-        let result = if _ordered {
+        let result = if matches!(flush, Flush::Ordered) {
             sync_before_flush(directory)
         } else {
             full_fsync(directory)
@@ -2913,7 +2916,7 @@ pub(crate) fn park_file_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &FileCleanupHandle,
-    ordered: bool,
+    flush: Flush,
 ) -> Result<(), ParkFileError> {
     let admitted = file_identity(source)
         .and_then(|identity| {
@@ -2946,7 +2949,7 @@ pub(crate) fn park_file_no_replace(
         }
         return Err(ParkFileError::AppliedUnverified(error));
     }
-    let settled = sync_directory_inner(parent, ordered).and_then(|()| {
+    let settled = sync_directory_with(parent, flush).and_then(|()| {
         if file_binding_state(parent, source_name, expected)? == BindingState::Absent
             && file_binding_state(parent, park_name, expected)? == BindingState::Exact
         {
@@ -3094,7 +3097,7 @@ pub(crate) fn park_directory_no_replace(
     expected: Identity,
     park_name: &OsStr,
     cleanup: &DirectoryCleanupHandle,
-    ordered: bool,
+    flush: Flush,
 ) -> Result<(), ParkDirectoryError> {
     let admitted = directory_identity(source)
         .and_then(|identity| {
@@ -3127,7 +3130,7 @@ pub(crate) fn park_directory_no_replace(
         }
         return Err(ParkDirectoryError::AppliedUnverified(error));
     }
-    let settled = sync_directory_inner(parent, ordered).and_then(|()| {
+    let settled = sync_directory_with(parent, flush).and_then(|()| {
         if directory_binding_state(parent, source_name, expected)? == BindingState::Absent
             && directory_binding_state(parent, park_name, expected)? == BindingState::Exact
         {

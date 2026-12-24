@@ -46,6 +46,7 @@ pub use moves::*;
 pub use names::*;
 pub use owner::*;
 pub use park::*;
+use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
 use recoverable::*;

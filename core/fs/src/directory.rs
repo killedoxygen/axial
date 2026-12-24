@@ -3,37 +3,37 @@ use super::*;
 /// A batch may order writes individually and finish with one full device flush.
 /// With `Before`, the caller must sync the named directory before reporting
 /// success. Other volumes and platforms without ordered writes sync in full.
+/// `Never` is for a copy whose original stays: an interruption removes all of
+/// it, and the system writes the finished one out in its own time.
 #[derive(Clone, Copy)]
 pub enum SyncMode<'a> {
     Full,
     Before(&'a Directory),
+    Never,
 }
 
 impl SyncMode<'_> {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn can_batch(self, identity: platform::Identity) -> bool {
-        matches!(self, Self::Before(end) if end.inner.identity.physical.device == identity.device)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) fn can_batch(self, _: platform::Identity) -> bool {
-        false
+    pub(crate) fn flush(self, _on: platform::Identity) -> Flush {
+        match self {
+            Self::Never => Flush::Never,
+            #[cfg(target_os = "macos")]
+            Self::Before(end) if end.inner.identity.physical.device == _on.device => Flush::Ordered,
+            _ => Flush::Full,
+        }
     }
 
     pub(crate) fn sync_file(self, file: &FileCapability) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        if self.can_batch(file.identity) {
-            return platform::sync_before_flush(&file.handle);
+        match self.flush(file.identity) {
+            Flush::Full => platform::sync_publication_file(&file.handle),
+            #[cfg(target_os = "macos")]
+            Flush::Ordered => platform::sync_before_flush(&file.handle),
+            Flush::Never => Ok(()),
         }
-        platform::sync_publication_file(&file.handle)
     }
 
     pub(crate) fn sync_directory(self, directory: &Directory) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        if self.can_batch(directory.inner.identity.physical) {
-            return platform::sync_directory_inner(directory.inner.handle(), true);
-        }
-        platform::sync_directory(directory.inner.handle())
+        let flush = self.flush(directory.inner.identity.physical);
+        platform::sync_directory_with(directory.inner.handle(), flush)
     }
 }
 
@@ -1024,7 +1024,7 @@ impl Directory {
             self.inner.identity.physical,
             park_name.as_os_str(),
             &guard.record().cleanup,
-            sync.can_batch(parent.inner.identity.physical),
+            sync.flush(parent.inner.identity.physical),
         );
         match effect {
             Ok(()) => {
@@ -2427,7 +2427,7 @@ impl Directory {
             request.file.identity,
             park_name.as_os_str(),
             &guard.record().cleanup,
-            sync.can_batch(self.inner.identity.physical),
+            sync.flush(self.inner.identity.physical),
         );
         match effect {
             Ok(()) => {

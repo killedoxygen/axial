@@ -1545,7 +1545,7 @@ fn unix_observed_publication_runs_real_parent_barriers() {
         OsStr::new("observed-stage.bin"),
         destination.inner.handle(),
         OsStr::new("observed-publication.bin"),
-        false,
+        Flush::Full,
     )
     .expect("settle observed publication");
     assert!(!attempt.is_attempted());
@@ -1600,7 +1600,7 @@ fn unix_publication_destination_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 root.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err()
         );
@@ -1616,7 +1616,7 @@ fn unix_publication_destination_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 root.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err(),
             "a consumed destination barrier failure must never be retried into durability",
@@ -1679,7 +1679,7 @@ fn unix_publication_source_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 destination.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err()
         );
@@ -1696,7 +1696,7 @@ fn unix_publication_source_barrier_failure_is_permanently_poisoned() {
                 OsStr::new("stage.bin"),
                 destination.inner.handle(),
                 OsStr::new("published.bin"),
-                false,
+                Flush::Full,
             )
             .is_err(),
             "a consumed source barrier failure must never be retried into durability",
@@ -1757,7 +1757,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1770,7 +1770,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1783,7 +1783,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1796,7 +1796,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             other_parent.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1809,7 +1809,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("other-stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1822,7 +1822,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("other.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1835,7 +1835,7 @@ fn publication_receipt_rejects_reuse_for_another_mutation() {
             OsStr::new("stage.bin"),
             root.inner.handle(),
             OsStr::new("published.bin"),
-            false,
+            Flush::Full,
         )
         .is_ok()
     );
@@ -1876,7 +1876,7 @@ fn windows_publication_requires_reported_write_through_receipt() {
             staged.file.name.as_os_str(),
             root.inner.handle(),
             OsStr::new("unreported.bin"),
-            false,
+            Flush::Full,
         )
         .is_err()
     );
@@ -1960,7 +1960,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         source_name.as_os_str(),
         root.inner.handle(),
         destination_name.as_os_str(),
-        false,
+        Flush::Full,
     )
     .expect("commit publication");
     staged
@@ -1974,7 +1974,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
         source_name.as_os_str(),
         root.inner.handle(),
         destination_name.as_os_str(),
-        false,
+        Flush::Full,
     )
     .expect("revalidate committed publication");
 
@@ -2055,7 +2055,7 @@ fn windows_committed_publication_receipt_rejects_cross_mutation() {
                 candidate_source_name,
                 candidate_destination_parent,
                 candidate_destination_name,
-                false,
+                Flush::Full,
             )
             .is_err(),
             "committed receipt accepted a different {label}",
@@ -2438,7 +2438,7 @@ fn restored_file_park_obligation(
         request.file.identity,
         park_name.as_os_str(),
         &guard.record().cleanup,
-        false,
+        Flush::Full,
     ) {
         Ok(()) => {}
         Err(platform::ParkFileError::NoEffect(error)) => {

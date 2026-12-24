@@ -187,9 +187,7 @@ impl Payload {
         let mut choice = self.choice();
         let source = self.source.directory();
         let bytes = source
-            .observe_validated(|| {
-                copier(service, cancel, SyncMode::Full, &mut choice).measure(source)
-            })
+            .observe_validated(|| copier(service, cancel, &mut choice).measure(source))
             .map_err(|_| InstanceError::Conflict)??;
         Ok(Survey {
             bytes,
@@ -204,12 +202,7 @@ impl Payload {
         cancel: &CancellationToken,
     ) -> InstanceResult<()> {
         let mut choice = self.choice();
-        let mut copier = copier(
-            service,
-            cancel,
-            SyncMode::Before(stage.capability()),
-            &mut choice,
-        );
+        let mut copier = copier(service, cancel, &mut choice);
         copier.copied = Some(&self.copied);
         copier.room = self.room;
         copier.tree(self.source.directory(), stage)?;
@@ -227,6 +220,7 @@ impl Payload {
             let name = PortableName::new_exact(MANIFEST_FILE).expect("fixed portable name");
             write_file(service, stage, &name, manifest)?;
         }
+        // The one flush of an import, before its record says that it is complete.
         stage
             .capability()
             .sync()
@@ -309,7 +303,6 @@ fn switched(name: &str) -> (&str, bool) {
 fn copier<'a>(
     service: &'a InstanceService,
     cancel: &'a CancellationToken,
-    sync: SyncMode<'a>,
     choice: &'a mut Choice,
 ) -> Copier<'a> {
     Copier {
@@ -320,7 +313,7 @@ fn copier<'a>(
             bytes: MAX_BYTES,
             file_bytes: MAX_FILE_BYTES,
         },
-        sync,
+        sync: SyncMode::Never,
         leave_out: Some(choice),
         copied: None,
         room: None,

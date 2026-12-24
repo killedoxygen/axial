@@ -16,6 +16,15 @@ pub(crate) enum BindingState {
     Occupied,
 }
 
+/// What a `SyncMode` means for one file or directory.
+#[derive(Clone, Copy)]
+pub(crate) enum Flush {
+    Full,
+    #[cfg(target_os = "macos")]
+    Ordered,
+    Never,
+}
+
 #[derive(Debug)]
 pub(crate) struct RecoveryControlSyncError {
     error: io::Error,
