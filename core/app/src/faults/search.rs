@@ -71,6 +71,14 @@ pub(super) struct Case {
     pub(super) was_faster: bool,
 }
 
+impl Case {
+    /// The one mod that is new since the game ran well, if the evidence names nobody.
+    fn newcomer(&self) -> Option<usize> {
+        let is_lead = self.fault.named.is_empty() && self.changed.len() == 1;
+        self.changed.first().copied().filter(|_| is_lead)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum End {
     /// The same mods start now.
@@ -142,6 +150,7 @@ fn decide(case: &Case, known: &Known) -> (Option<End>, Option<Question>) {
         case,
         known,
         learned: HashMap::new(),
+        groups: Vec::new(),
         end: None,
     };
     let next = search.run().err();
@@ -153,6 +162,7 @@ struct Search<'a> {
     known: &'a Known,
     /// Needs that only a failed start revealed.
     learned: HashMap<usize, Set>,
+    groups: Vec<Set>,
     end: Option<End>,
 }
 
@@ -290,6 +300,11 @@ impl Search<'_> {
         let mut base = self.case.pack.all();
         let mut fault = self.case.fault.clone();
         // With a lead, the first start is the one without the mod in question.
+        if let Some(one) = self.case.newcomer()
+            && self.without_one(one, &base, &fault)?.is_none()
+        {
+            self.found(Set::from([one]));
+        }
         let has_ended = |answer: &Answer| answer.failure.is_some() || answer.stage >= goal;
         let same = self.known.get(&Trial::With(base.clone()));
         if fault.named.is_empty() || same.is_some_and(has_ended) {
@@ -302,9 +317,8 @@ impl Search<'_> {
             }
         }
         let mut misfits = fault.misfits.clone();
-        let mut groups: Vec<Set> = Vec::new();
         let mut is_bare_good = goal == Stage::World;
-        while groups.len() < MAX_FAULTS {
+        while self.groups.len() < MAX_FAULTS {
             let group = match self.accused(&base, &fault)? {
                 Some(group) => group,
                 None => {
@@ -322,11 +336,8 @@ impl Search<'_> {
             let Some(first) = group.first().copied() else {
                 break;
             };
-            groups.push(group);
-            self.end = Some(End::Found {
-                groups: groups.clone(),
-                help: None,
-            });
+            self.found(group.clone());
+            self.groups.push(group);
             // The player has an answer. The rest of the pack can hold another fault.
             base = self.without(&base, Set::from([first]));
             let left = Set::from([first]);
@@ -336,7 +347,13 @@ impl Search<'_> {
             }
             misfits.extend(&fault.misfits);
         }
-        self.improve(groups, &misfits)
+        self.improve(&misfits)
+    }
+
+    /// The answer as long as no other start says something else.
+    fn found(&mut self, group: Set) {
+        let groups = self.groups.iter().cloned().chain([group]).collect();
+        self.end = Some(End::Found { groups, help: None });
     }
 
     fn not_mods(
@@ -359,7 +376,8 @@ impl Search<'_> {
     }
 
     /// The culprits are known. Some more starts can tell what helps besides leaving them out.
-    fn improve(&mut self, groups: Vec<Set>, misfits: &Set) -> Result<(), Question> {
+    fn improve(&mut self, misfits: &Set) -> Result<(), Question> {
+        let groups = self.groups.clone();
         let culprits: Set = groups.iter().flatten().copied().collect();
         let fault = self.case.fault.clone();
         let helps = |trial: &Trial, hope| {
@@ -388,16 +406,12 @@ impl Search<'_> {
 
     /// The first mod that the evidence names and whose absence ends this failure.
     fn accused(&mut self, base: &Set, fault: &Arc<Failure>) -> Result<Option<Set>, Question> {
-        let named = fault.named.iter().copied().filter(|i| base.contains(i));
-        for one in named.take(2).collect::<Vec<_>>() {
+        let new = self.case.newcomer();
+        let named = fault.named.iter().copied().filter(|i| Some(*i) != new);
+        let leads = new.into_iter().chain(named).filter(|i| base.contains(i));
+        for one in leads.take(2).collect::<Vec<_>>() {
             loop {
-                let rest = self.without(base, Set::from([one]));
-                let outcome = self.start(&rest, fault, base, 0.85);
-                let outcome = outcome.map_err(|question| Question {
-                    suspect: Some(one),
-                    ..question
-                });
-                let Some(failure) = outcome? else {
+                let Some(failure) = self.without_one(one, base, fault)? else {
                     return Ok(Some(self.with_rival(one, base, fault)?));
                 };
                 if failure.signature == fault.signature {
@@ -415,8 +429,22 @@ impl Search<'_> {
         Ok(None)
     }
 
+    fn without_one(&self, one: usize, base: &Set, fault: &Arc<Failure>) -> Outcome {
+        let rest = self.without(base, Set::from([one]));
+        let outcome = self.start(&rest, fault, base, 0.85);
+        outcome.map_err(|question| Question {
+            suspect: Some(one),
+            ..question
+        })
+    }
+
     /// The game starts without this mod. Without the one it clashes with, it has to start as well.
-    fn with_rival(&self, one: usize, base: &Set, fault: &Arc<Failure>) -> Result<Set, Question> {
+    fn with_rival(
+        &mut self,
+        one: usize,
+        base: &Set,
+        fault: &Arc<Failure>,
+    ) -> Result<Set, Question> {
         let other = match fault.rivals {
             Some((a, b)) if a == one => b,
             Some((a, b)) if b == one => a,
@@ -424,6 +452,7 @@ impl Search<'_> {
         };
         let rest = self.without(base, Set::from([other]));
         let both = Set::from([one, other]);
+        self.found(both.clone());
         let is_pair = self.start(&rest, fault, &both, 0.8)?.is_none();
         Ok(if is_pair { both } else { Set::from([one]) })
     }
@@ -767,6 +796,14 @@ mod tests {
         let (end, starts, _) = game.search(200, 1);
         assert_eq!(end, found([&[63]]));
         assert!(starts <= 7, "{starts}");
+        // One start without the only new mod, and one that shows that it is needed for this.
+        let only = |faults| Game {
+            changed: Set::from([63]),
+            ..blind(faults)
+        };
+        assert_eq!(only(vec![vec![63]]).search(200, 1), (found([&[63]]), 4, 4));
+        assert_eq!(only(vec![vec![44]]).search(200, 1).0, found([&[44]]));
+        assert_eq!(only(vec![]).search(200, 1), (End::Fine, 2, 2));
     }
 
     #[test]

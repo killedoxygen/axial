@@ -345,7 +345,8 @@ impl Finder {
             _ => Duration::ZERO,
         };
         let pace = folder::pace(view.mods, &left.log) + stayed;
-        view.search = can_search.then(|| estimate(view.mods, pace, !named.is_empty()));
+        let has_lead = !named.is_empty() || view.changes.len() == 1;
+        view.search = can_search.then(|| estimate(view.mods, pace, has_lead));
         let there: Vec<_> = (0..pack.mods.len()).collect();
         let fault = Arc::new(failure(&reading, stage, &pack, &there));
         Some(Record {
