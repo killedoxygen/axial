@@ -715,21 +715,29 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_interrupted_setup_is_finished_and_can_be_played() {
+async fn interrupted_setups_go_on_by_themselves_and_one_that_cannot_holds_up_nobody() {
+    use crate::install::model::InstallOutcome::{Failed, Succeeded};
     let (_root, mut service, work) = accepted_setup_fixture().await;
     let instance = work.instance().record().instance.clone();
-    let (restored, queue_id) =
+    let (restored, broken, queue_id) =
         crate::install::queue::tests::interrupted_setup_fixture(&service.installs, &work).await;
     drop(work);
     let (content, mutations) = service.content.as_ref().unwrap();
     service.installs = Arc::new(restored.with_content(content.clone(), mutations.clone()));
     let service = Arc::new(service);
-    service.resume_setup(&instance.id).await.unwrap();
+    let (_, mut changes) = service.installs.subscribe();
+    service.resume_interrupted();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !service.installs.status(&queue_id).unwrap().done {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    for (id, outcome) in [(broken, Failed), (queue_id, Succeeded)] {
+        assert_eq!(service.installs.status(&id).unwrap().outcome, Some(outcome));
+    }
     assert!(!has_pending(service.instances.registry().storage(), &instance.id).unwrap());
-    assert_eq!(
-        service.installs.status(&queue_id).unwrap().outcome,
-        Some(crate::install::model::InstallOutcome::Succeeded)
-    );
     let action = service.view(instance).unwrap().launch_action.primary_action;
     assert_eq!(action, LaunchPrimaryAction::Launch);
 }

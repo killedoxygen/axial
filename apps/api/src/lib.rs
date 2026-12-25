@@ -859,7 +859,7 @@ async fn start_profile_inner(
         tasks: tasks.clone(),
         library: library.clone(),
         instances: instances.clone(),
-        setup,
+        setup: setup.clone(),
         installs: installs.clone(),
         sessions: sessions.clone(),
         skins: skins.clone(),
@@ -879,6 +879,7 @@ async fn start_profile_inner(
         file_settlement: Mutex::new(None),
     });
     installs.resume_queued();
+    setup.resume_interrupted();
     Ok(DesktopServices {
         server,
         tasks,
