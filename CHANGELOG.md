@@ -18,17 +18,25 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Later work took another 19 to 53 % off on Windows, compared on the same machine: Forge 1.16.5 with 8 mods from 4.9 to 2.7 s, Forge 1.18.2 with 11 mods from 6.9 to 3.2 s, Fabric 1.21.1 with 13 mods from 4.5 to 3.3 s, Forge 1.20.1 with 12 mods from 8.1 to 5.0 s, and NeoForge 1.21.1 with 12 mods from 7.1 to 5.8 s
 - On an M4 Mac, Fabric 1.21.1 with 13 mods starts in 2.0 s instead of 5.0 s and NeoForge 1.21.1 with 12 mods in 2.6 s instead of 5.9 s
 - Forge for 1.14 to 1.16.5 now gets everything that newer versions get. With 8 mods, 1.16.5 needs about a fifth of the processor time
-- Forge for 1.12.2 and older gains less, and a pack with 268 mods still takes about 21 s instead of 27 s
-- Axial itself needs less time before the game opens: about a quarter to a third less on Windows, and a quarter less on the Mac
-- Changing mods, settings or files that matter prepares the game again; until that is done, or if a prepared start fails, Play starts the game the ordinary way
-- Large packs start reliably once prepared, also with mods like C2ME that use many threads while the game loads
+- Forge for 1.12.2 and older gains less: with mods, 1.7.10 and 1.12.2 start the ordinary way. A pack with 268 mods still takes about 21 s instead of 27 s
+- Axial itself needs less time before the game opens: about a quarter to a third less on Windows, and a quarter less on the Mac. Game files that were checked once are read again only when they have changed
+- Changing mods, settings or files that matter prepares the game again. Until that is done, and after a prepared start that failed or hung, Play starts the game the ordinary way
 - The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
-- Files prepared for older launches are removed when nothing uses them any more
+
+### Closing, crashes and power cuts
+- A running game goes on when Axial crashes or is ended, now also on Windows. The next start shows it again with Stop, its log and its play time
+- Installations, new instances and mod changes that were cut off finish or undo themselves at the next start, and no longer block the instance, other installations or updates
+- Axial closes within a few seconds instead of hanging, opens again right away, and no longer stops a logout on the Mac
+- Damaged records no longer keep Axial from starting. It keeps what can still be read, brings instances back from their folders and names those it could not bring back
 
 ### Moving in and mods
 - Bring instances over from 22 other launchers with their worlds, mods and settings. Axial copies them and leaves the originals alone. Setup offers it when it finds another launcher
-- When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off
+- When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off. If the game's own files are damaged, it says so and what to do
 - Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
+- All of the 100 most downloaded modpacks open, where 18 were refused before. Packs that bring switched-off files, two files of one mod or a wrong file size install too, and choosing single files takes the pack's version for your instance
+- "Update all" updates everything that fits together. What doesn't fit stays as it is, and Axial says why. Mods that work are no longer refused, such as Iris on NeoForge 1.21.1
+- Mods and modpacks also download behind a proxy or a VPN, and from GitHub
+- A duplicate of an instance holds the whole game folder, also maps, screenshots, scripts and backups
 
 ### Java and versions
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either
@@ -47,18 +55,21 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - The player has an ambient piece that Axial makes itself
 
 ### Accounts and updates
-- Microsoft sign-in survives launcher updates on the Mac. If you used an earlier build, sign in once after this update
+- Microsoft sign-in survives launcher updates on the Mac, and a failed renewal no longer signs you out. If you used an earlier build, sign in once after this update
 - Axial checks the signed package name, platform and version before it offers an update. On macOS and Linux the current installation stays in place until the new one is ready
 
 ### Fixes
-- Games install on the first try on Windows, Linux and the Mac, also when a download server is slow or a file is listed twice
-- Prepared starts work when the game folder's path contains a space, which is the default on the Mac
+- Games install on the first try on Windows, Linux and the Mac, also when a download server is slow or a file is listed twice. A cancelled or failed installation no longer blocks the next one
 - Forge for 1.6.2 to 1.7.10 has sound again
-- Failed downloads and instance actions show what to do next
+- When something fails, Axial says why, such as a full disk or a file in use, and what to do next
 - Changed settings and saved skins are confirmed only when they are really on disk
 - Shader packs that arrive with a new instance start switched on
 - Instances still play, change and delete after you copy the data folder, restore it from a backup or move it to another disk
-- Home offers Play again when a game that outlived Axial has ended
+- Games with large packs no longer stop with an OutOfMemoryError while most of their memory is free
+- One odd file no longer hides all worlds and screenshots of an instance, and one damaged version no longer stops new instances of the others
+- The Linux package also starts on Ubuntu 22.04 and Debian 12. Games, the browser and the file manager no longer get Axial's own libraries, and an open folder no longer blocks its instance
+- When the page in Axial's window crashes on Windows or Linux, it loads again instead of standing still
+- The Windows uninstaller says that deleting the application data deletes your worlds too
 
 ## [0.4.0-rc.7] - 2026-12-17
 
