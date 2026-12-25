@@ -1,7 +1,7 @@
 name: Trace
 on:
   push:
-    branches: [check/trace]
+    branches: [check/trace, check/first]
 permissions:
   contents: read
   actions: read
@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [windows-2025]
         game: [fabric-1.21.1, forge-1.18.2]
-        part: [first, debug, debug2, kinds, kinds2]
+        part: [first, first2, first3]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
@@ -24,7 +24,7 @@ jobs:
       GALLIUM_DRIVER: llvmpipe
       LP_NO_RAST: 'true'
       GAME: ${{ matrix.game }}
-      PART: ${{ startsWith(matrix.part, 'debug') && 'debug' || startsWith(matrix.part, 'kinds') && 'kinds' || matrix.part }}
+      PART: ${{ startsWith(matrix.part, 'debug') && 'debug' || startsWith(matrix.part, 'kinds') && 'kinds' || 'first' }}
       MINUTES: '9'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

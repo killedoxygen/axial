@@ -324,6 +324,11 @@ try:
     mark=play('first')
     if os.environ.get('PART')=='first':winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,key)
     emit('left',files=[str(f)[-120:] for d in (game,Path(os.environ['TEMP']),Path(os.environ.get('SystemRoot','C:/Windows'))/'Temp') for f in d.glob('*') if 'hs_err' in f.name or f.suffix in('.mdmp','.dmp')])
+    for f in game.glob('hs_err*'):
+        if f.suffix=='.log':shutil.copy2(f,out/f.name)
+        else:
+            import subprocess
+            done=subprocess.run([r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe','-z',f,'-c','.symopt+0x40;.reload /f jvm.dll;.ecxr;r;kn 80;ub @rip L12;u @rip L8;dps @rsp L200;!address @rip;~*kn 60;lmf;q'],capture_output=True,timeout=900); (out/'dump.txt').write_bytes(done.stdout)
     if kind!='off':settle(mark,240)
     play('second')
     app.close()
