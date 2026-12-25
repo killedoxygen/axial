@@ -98,11 +98,12 @@ def play(iid,label,seconds=0):
             if st.st_mtime_ns!=before and st.st_size!=size:
                 size=st.st_size; text=text_of(log); seen['grew']=now(); n=len(re.findall('Created: .*atlas',text))
                 if n>seen.get('atlases',0):seen.update(atlases=n,last=now())
+                if number<13 and re.search('has successfully loaded [0-9]+ mods',text):seen.setdefault('loaded',now())
                 if ' joined the game' in text:seen.setdefault('joined',now())
                 if re.search(REFUSED,text):seen.setdefault('refused',now())
         except OSError:pass
         if not ended and s['stop_allowed']:
-            calm=seen.get('last') and now()>=min(max(seen['last'],seen['grew']),seen['last']+30)+12
+            up=seen.get('loaded') and max(seen['loaded'],seen.get('last',0)) if number<13 else seen.get('last'); calm=up and now()>=min(max(up,seen['grew']),up+30)+12
             if seen.get('refused') and now()>seen['refused']+4:ended='refused'
             elif seconds and seen.get('joined') and now()>seen['joined']+seconds:ended='came up'
             elif not seconds and calm:ended='came up'
