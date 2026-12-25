@@ -313,19 +313,22 @@ try:
     shutil.copytree(game,root.parent/'fresh')
     (root.parent/'compiled').mkdir()
     for f in (root/'compiled').iterdir():
-        if f.is_file():os.link(f,root.parent/'compiled'/f.name)
-    if os.environ.get('PART')=='debug':
+        if f.is_file():shutil.copy2(f,root.parent/'compiled'/f.name)
+    if os.environ.get('PART')=='first':
         import winreg
         script=root.parent/'script.txt'; script.write_text('.echo AXIAL-DEAD\n.lastevent\nr\n.symopt+0x40\n.reload /f jvm.dll\nkn 80\nub @rip L12\nu @rip L8\ndps @rsp L200\n!address @rip\n!address @rsp\n~*kn 60\nlmf\nq\n')
         key=r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\javaw.exe'
-        with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,key) as k:winreg.SetValueEx(k,'Debugger',0,winreg.REG_SZ,f'"C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe" -y {os.environ["_NT_SYMBOL_PATH"]} -g -G -hd -xd av -logo {out/"first.log"} -cf {script}')
+        with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,key) as k:winreg.SetValueEx(k,'Debugger',0,winreg.REG_SZ,rf'"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -g -G -hd -xd av -logo {out}\first.log -cf {script}')
+        import subprocess
+        java=next((root/'runtime').rglob('javaw.exe')); tried=subprocess.run([java,'-version'],capture_output=True,timeout=120); emit('debugger',code=tried.returncode,out=tried.stdout[-700:].decode(errors='replace'),err=tried.stderr[-300:].decode(errors='replace'))
     mark=play('first')
-    if os.environ.get('PART')=='debug':winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,key)
+    if os.environ.get('PART')=='first':winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,key)
+    emit('left',files=[str(f)[-120:] for d in (game,Path(os.environ['TEMP']),Path(os.environ.get('SystemRoot','C:/Windows'))/'Temp') for f in d.glob('*') if 'hs_err' in f.name or f.suffix in('.mdmp','.dmp')])
     if kind!='off':settle(mark,240)
     play('second')
     app.close()
     for f in (root.parent/'compiled').iterdir():
-        if not (root/'compiled'/f.name).exists():os.link(f,root/'compiled'/f.name)
+        if not (root/'compiled'/f.name).exists():shutil.copy2(f,root/'compiled'/f.name)
     (root.parent/'replay.json').write_text(json.dumps(replay),encoding='utf8')
 except Exception as e:
     import traceback
