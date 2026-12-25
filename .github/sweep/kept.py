@@ -44,7 +44,7 @@ def compare(a,b,other):
     for key in sorted(a.keys()|b.keys()|other.keys()):
         if key=='#run':continue
         x,y,z=a.get(key,{}),b.get(key,{}),other.get(key,{})
-        if x==y and x==z:continue
+        if x==y and x==z or '#more' in x or '#more' in z:continue
         firm=x==y or key.startswith('#'); noisy+=not firm
         for t in x.keys()|y.keys()|z.keys():
             p,q,n=x.get(t,0),y.get(t,0),z.get(t,0)
