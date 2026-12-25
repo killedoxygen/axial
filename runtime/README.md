@@ -20,7 +20,7 @@ To build the API and desktop with the qualification bundle, select JDK 21 in `JA
 ```sh
 python3 -B runtime/build.py bundle
 export AXIAL_RUNTIME_COMPILER="$PWD/.run-logs/m2-compiler/compiler.jar"
-node scripts/cargo-target.mjs run -- cargo build --locked -p axial-api -p axial-desktop
+cargo build --locked -p axial-api -p axial-desktop
 ```
 
 Both the bundle task and [Rust build](../core/app/build.rs) check [the pinned digest](compiler.sha256). A supplied missing or mismatched file fails the build. Leave the variable unset to build without the compiler. This setting applies at build time only.

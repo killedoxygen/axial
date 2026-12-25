@@ -8,26 +8,26 @@ tasks:
       - task: contracts:check
       - task: frontend:build
       - task: frontend:test
-      - node scripts/cargo-target.mjs run -- cargo check --workspace --all-targets
+      - cargo check --workspace --all-targets
   test:
     desc: Test the replacement Rust workspace
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test --workspace
+      - cargo test --workspace
   test:app:
     desc: Test feature-owned application behavior
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-app
+      - cargo test -p axial-app
   test:api:
     desc: Test authenticated loopback API and feature adapters
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-api
+      - cargo test -p axial-api
   test:desktop:
     desc: Test native shell ownership and command behavior on this host
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo test -p axial-desktop
+      - cargo test -p axial-desktop
   test:delivery:
     desc: Test artifact rejection rules
     cmds:
@@ -56,23 +56,24 @@ tasks:
   contracts:generate:
     desc: Generate reviewed public Rust wire types for the frontend
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-app --example export_contracts
+      - cargo run -p axial-app --example export_contracts
   contracts:check:
     desc: Reject stale or unexpected generated public wire types
     cmds:
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-app --example export_contracts -- --check
+      - cargo run -p axial-app --example export_contracts -- --check
   dev:api:
     desc: Run the replacement API with its independent development profile
     cmds:
       - task: frontend:build
-      - node scripts/cargo-target.mjs run -- cargo run -p axial-api
+      - cargo run -p axial-api
   dev:desktop:
     desc: Run the replacement desktop with the development interface and independent profile
+    dir: apps/desktop
     env:
       PORT: '1420'
     cmds:
       - task: frontend:build
       - >-
-        node scripts/cargo-target.mjs run -- cargo tauri dev --config
+        cargo tauri dev --config
         '{"build":{"beforeDevCommand":{"script":"pnpm run dev","cwd":"{{toSlash .ROOT_DIR}}/frontend"},"devUrl":"http://127.0.0.1:1420"}}'
         -- --locked

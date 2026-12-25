@@ -25,8 +25,8 @@ jobs:
         with:
           persist-credentials: false
       - &node
-        uses: &setup-node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: &node-version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
           node-version: 26.13.0
           package-manager-cache: false
       - run: sudo apt-get -o Acquire::Retries=3 install -y minisign
@@ -109,10 +109,6 @@ jobs:
               apt-get -o Acquire::Retries=3 update -qq
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"
             ' -- "${packages[@]}"
-      - &build-node
-        if: *build
-        uses: *setup-node
-        with: *node-version
       - &build-rust
         if: *build
         run: rustup toolchain install --no-self-update
@@ -141,7 +137,7 @@ jobs:
           if [[ $CACHE_HIT == true ]]; then
             python3 .github/rust-ci.py execute
           else
-            node scripts/cargo-target.mjs run -- cargo run --locked -p axial-app --example export_contracts -- --check
+            cargo run --locked -p axial-app --example export_contracts -- --check
           fi
       - &stage
         name: Collect compiled programs after successful verification
@@ -194,7 +190,7 @@ jobs:
           if [[ $CACHE_HIT == true ]]; then
             command=(python3 .github/rust-ci.py execute)
           else
-            command=(node scripts/cargo-target.mjs run -- cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
+            command=(cargo test --locked --message-format=json-render-diagnostics "${packages[@]}")
           fi
           if "${command[@]}" > "$log" 2>&1; then
             awk '/Finished .* profile|^ *Running |Doc-tests|^Partition |^test result:/' "$log"
@@ -267,7 +263,6 @@ jobs:
       - *program-key
       - *restore-programs
       - *native-tools
-      - *build-node
       - *build-rust
       - *rust-cache
       - *require-native-tools
@@ -291,7 +286,6 @@ jobs:
       - *checkout
       - *program-key
       - *restore-programs
-      - *build-node
       - *build-rust
       - *rust-cache
       - *test
