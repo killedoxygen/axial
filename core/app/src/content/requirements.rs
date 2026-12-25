@@ -319,10 +319,8 @@ fn wanted(predicates: &[String]) -> Option<String> {
     {
         return Some(format!("{version} or newer"));
     }
-    if let Some(range) = predicate.strip_prefix('[')
-        && let Some(version) = range.strip_suffix(",)")
-    {
-        return Some(format!("{version} or newer"));
+    if let Some(range) = predicate.strip_prefix(['[', '(']) {
+        return Some(format!("{} or newer", lowest(range)));
     }
     Some(predicate.trim_start_matches('=').to_string())
 }
@@ -484,7 +482,7 @@ fn satisfies(loader: LoaderComponentId, version: &str, predicates: &[String]) ->
         let verdict = if loader == LoaderComponentId::Fabric {
             fabric_predicate(&version, predicate)
         } else {
-            maven_range(&version, predicate)
+            new_enough(&version, predicate)
         };
         match verdict {
             Some(true) => return Some(true),
@@ -530,50 +528,28 @@ fn fabric_predicate(version: &Version, predicate: &str) -> Option<bool> {
     Some(result)
 }
 
-fn maven_range(version: &Version, range: &str) -> Option<bool> {
+/// Whether the game or the loader is new enough for a range of Forge or NeoForge.
+/// A range that ends earlier says nothing, because both let some versions pass as an
+/// older one too. Iris names 1.21 up to, but not including, 1.21.1 and loads there.
+fn new_enough(version: &Version, range: &str) -> Option<bool> {
     let range = range.trim();
-    if range.is_empty() || range == "*" {
-        return Some(true);
-    }
     if !range.starts_with(['[', '(']) {
         // A bare Maven version is a soft recommendation, not a requirement.
-        return Version::parse(range, false).map(|_| true);
+        return Some(true);
     }
-    let mut rest = range;
-    let mut any = false;
-    while !rest.is_empty() {
-        let open = rest.chars().next()?;
-        let close_at = rest.find([']', ')'])?;
-        let close = rest[close_at..].chars().next()?;
-        let body = &rest[1..close_at];
-        any |= match body.split_once(',') {
-            None => {
-                open == '['
-                    && close == ']'
-                    && version.compare(&Version::parse(body.trim(), false)?) == Ordering::Equal
-            }
-            Some((low, high)) => {
-                let low_ok = match low.trim() {
-                    "" => true,
-                    low => {
-                        let ordering = version.compare(&Version::parse(low, false)?);
-                        ordering == Ordering::Greater
-                            || (open == '[' && ordering == Ordering::Equal)
-                    }
-                };
-                let high_ok = match high.trim() {
-                    "" => true,
-                    high => {
-                        let ordering = version.compare(&Version::parse(high, false)?);
-                        ordering == Ordering::Less || (close == ']' && ordering == Ordering::Equal)
-                    }
-                };
-                low_ok && high_ok
-            }
-        };
-        rest = rest[close_at + 1..].trim_start_matches([',', ' ']);
+    for part in range.split(['[', '(']).skip(1) {
+        let lowest = lowest(part);
+        if lowest.is_empty() || version.compare(&Version::parse(lowest, false)?) != Ordering::Less {
+            return Some(true);
+        }
     }
-    Some(any)
+    Some(false)
+}
+
+/// The version that a Maven range starts with, without its opening bracket.
+fn lowest(range: &str) -> &str {
+    let end = range.find([',', ']', ')']).unwrap_or(range.len());
+    range[..end].trim()
 }
 
 /// Numeric release components with an optional pre-release, build metadata
@@ -711,7 +687,8 @@ mod tests {
             (NeoForge, "21.1.77", "[21.1.77,)", Some(true)),
             (NeoForge, "21.1.76", "[21.1.77,)", Some(false)),
             (NeoForge, "1.21.1", "[1.21.1,1.21.2)", Some(true)),
-            (NeoForge, "1.21.2", "[1.21.1,1.21.2)", Some(false)),
+            (NeoForge, "1.21.1", "[1.21,1.21.1)", Some(true)),
+            (NeoForge, "1.21.1", "[1.21.2,1.21.4)", Some(false)),
             (NeoForge, "1.21.1", "[1.21.1]", Some(true)),
             (NeoForge, "1.21", "[1.20,1.20.6],[1.21,)", Some(true)),
             (NeoForge, "21.1.77", "*", Some(true)),
