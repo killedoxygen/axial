@@ -92,6 +92,9 @@ def main(p,java,plan):
         if file.exists():lines=file.read_text(encoding='utf8',errors='replace').splitlines(); file.unlink(); p.emit('classes',tag=t,classes=len(lines),image=sum('shared objects' in l for l in lines))
     tag=lambda kind,n:f'{n}-{kind.replace(":","-")}'; base=lambda kind:kind.split(':')[0]
     def finish(kind,d,name,t):
+        # The files that a player keeps, without worlds and logs.
+        rows=[f'{f.relative_to(d).as_posix()}\t{hashlib.blake2b(f.read_bytes(),digest_size=8).hexdigest()}' for f in sorted(d.rglob('*')) if f.is_file() and f.relative_to(d).parts[0] not in('saves','logs','mods','assets','libraries','natives','versions','.fabric')][:4000]
+        with gzip.open(p.out/f'{t}.files.gz','wt',encoding='utf8') as f:f.write('\n'.join(rows)+'\n')
         try:rows,full=land(d/'saves'/name,p.out/f'{t}.land.gz'); p.emit('land',tag=t,rows=rows,full=full)
         except Exception as e:p.emit('land',tag=t,error=repr(e))
         shutil.rmtree(d/'saves'/name,ignore_errors=True)

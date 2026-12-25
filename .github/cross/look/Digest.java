@@ -15,7 +15,7 @@ final class Digest extends World {
 
     interface Part { void write() throws Exception; }
 
-    private void line(String key, Object value) { to.println(key.replace('\n', ' ').replace('\t', ' ') + "\t" + value); lines++; }
+    private void line(String key, Object value) { to.println(key.replaceAll("[\n\t]", " ").replaceAll("@[0-9a-f]{5,}", "") + "\t" + value); lines++; }
 
     private void part(String name, Part part) throws Exception {
         long start = System.nanoTime();
@@ -629,10 +629,17 @@ final class Digest extends World {
         spot = new double[]{x, y, z, yaw, pitch};
         command("tp @a " + x + " " + y + " " + z + " " + yaw + " " + pitch);
         on(game, () -> { place(x, y, z, yaw, pitch); return null; });
+        settle(x, y, z, yaw, pitch);
+        // Water shows its faces in the order for the place where the camera was when they were sorted. Here everything is sorted from the same place.
+        on(game, () -> { G.call(G.get(game, "Minecraft.levelRenderer"), "LevelRenderer.allChanged"); return null; });
+        settle(x, y, z, yaw, pitch);
+    }
+
+    private void settle(double x, double y, double z, float yaw, float pitch) throws Exception {
         Method drawn = G.m(G.has("LevelRenderer.hasRenderedAllSections") ? "LevelRenderer.hasRenderedAllSections" : "LevelRenderer.hasRenderedAllChunks");
         Object renderer = G.get(game, "Minecraft.levelRenderer"), chunks = G.call(G.get(game, "Minecraft.level"), "ClientLevel.getChunkSource");
         int calm = 0, before = -1;
-        for (int i = 0; i < 1200 && calm < 25; i++) {
+        for (int i = 0; i < 1200 && calm < 12; i++) {
             Thread.sleep(200);
             int loaded = (int) G.call(chunks, "ClientChunkCache.getLoadedChunksCount");
             boolean done = on(game, () -> { place(x, y, z, yaw, pitch); return (boolean) drawn.invoke(renderer); });
@@ -653,6 +660,8 @@ final class Digest extends World {
                 G.call(player, "Entity.moveTo", spot[0], spot[1], spot[2], (float) spot[3], (float) spot[4]);
                 G.f("Options.hideGui").setBoolean(G.get(game, "Minecraft.options"), true);
                 still();
+                // Portals, banners and beams move with the time of the world.
+                G.call(G.get(game, "Minecraft.level"), "ClientLevel.setGameTime", 6000L);
                 G.f("LightTexture.blockLightRedFlicker").setFloat(light, 0);
                 G.f("LightTexture.updateLightTexture").setBoolean(light, true);
                 G.call(target, "RenderTarget.bindWrite", true);

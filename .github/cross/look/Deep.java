@@ -143,10 +143,11 @@ final class Deep {
         return fields.computeIfAbsent(type, t -> {
             List<Field> all = new ArrayList<>();
             for (; t != null && t != Object.class; t = t.getSuperclass()) for (Field field : t.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers()) || field.getName().contains("axial$") || field.getName().equals("hashCode") || field.getName().equals("hash")) continue;
+                if (Modifier.isStatic(field.getModifiers()) || field.getName().contains("axial$") || field.getName().startsWith("this$") || field.getName().equals("hashCode") || field.getName().equals("hash")) continue;
                 try { field.setAccessible(true); all.add(field); }
                 catch (RuntimeException closed) { /* A part of Java. */ }
             }
+            all.sort(Comparator.comparing(Field::getName));
             return all;
         });
     }

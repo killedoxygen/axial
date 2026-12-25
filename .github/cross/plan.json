@@ -1,9 +1,15 @@
-{"new": "65d3d18ea42c53c4f3b1323dd07573ec3db68a79", "from": "51696762181", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 3,
+{"new": "65d3d18ea42c53c4f3b1323dd07573ec3db68a79", "from": "51696762181", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 4,
  "jobs": [
-  {"os": "windows-2025", "game": "neoforge-1.21.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
-  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
-  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
-  {"os": "windows-2025", "game": "forge-1.18.2", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
-  {"os": "windows-2025", "game": "forge-1.16.5", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
-  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "speed", "tag": "full", "kinds": "off main new", "order": "off:full main:full new:full off:fullb"}
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "look", "tag": "e", "kinds": "off main new", "order": "off main new main:b off:b"},
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "picture", "tag": "e", "kinds": "off main new", "order": "off main new off:b main:b new:b"},
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "speed", "tag": "noop", "kinds": "off main new", "order": "off:noop main:noop new:noop off:noopb"},
+  {"os": "ubuntu-24.04", "game": "forge-1.16.5", "mode": "speed", "tag": "noop", "kinds": "off main new", "order": "off:noop main:noop new:noop off:noopb"},
+  {"os": "ubuntu-24.04", "game": "neoforge-1.21.1", "mode": "speed", "tag": "noop", "kinds": "off main new", "order": "off:noop main:noop new:noop off:noopb"},
+  {"os": "ubuntu-24.04", "game": "forge-1.20.1", "mode": "speed", "tag": "noop", "kinds": "off main new", "order": "off:noop main:noop new:noop off:noopb"},
+  {"os": "ubuntu-24.04", "game": "forge-1.18.2", "mode": "speed", "tag": "noop", "kinds": "off main new", "order": "off:noop main:noop new:noop off:noopb"},
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.16.5", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
+  {"os": "ubuntu-24.04", "game": "neoforge-1.21.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.20.1", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.18.2", "mode": "speed", "tag": "r1", "kinds": "off main new", "order": "off main new off:b"}
  ]}

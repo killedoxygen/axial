@@ -87,6 +87,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         try:p.wait(90)
         except sp.TimeoutExpired:pass
     timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
+    if (d/'options.txt').exists() and mode!='speed':shutil.copy(d/'options.txt',out/f'{tag}.options.txt')
     if old is not None:(d/'options.txt').write_bytes(old)
     hide=re.compile('token|session|password|secret',re.I)
     with gzip.open(out/f'{tag}.log.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{n:7} {l[:400]}' for n,l in lines if not hide.search(l)))
