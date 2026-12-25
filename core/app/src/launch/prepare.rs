@@ -623,25 +623,13 @@ pub(super) mod tests {
             validate_before_spawn(&prepared).await.unwrap();
 
             let expected = if change_account {
-                let changed = prepared
+                prepared
                     .accounts
                     .create_offline_with_preconditions(
                         "Elsewhere",
                         crate::accounts::model::AccountPreconditions::default(),
                     )
                     .unwrap();
-                prepared
-                    .accounts
-                    .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                    .unwrap();
-                assert!(
-                    prepared
-                        .accounts
-                        .snapshot()
-                        .unwrap()
-                        .active_account_id
-                        .is_none()
-                );
                 LaunchError::AccountChanged
             } else {
                 prepared

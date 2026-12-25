@@ -253,28 +253,11 @@ impl AuthService {
     ) -> Result<(), AuthError> {
         let _gate = self.mutation.lock().await;
         self.directory.validate_account_capture(capture)?;
-        self.check_head(capture).await?;
-        Ok(self.directory.validate_account_capture(capture)?)
-    }
-
-    async fn check_head(&self, capture: &CapturedAccount) -> Result<(), AuthError> {
         let head = self.credentials.status(capture.account_id()).await?;
         if head.state != CredentialState::Ready || head.revision < capture.credential_revision() {
             return Err(AuthError::SignInRequired);
         }
-        Ok(())
-    }
-
-    /// Recheck a launch's prior read against the live head and current selection.
-    pub async fn revalidate_launch_credentials(
-        &self,
-        capture: &CapturedAccount,
-        credentials: &Credentials,
-    ) -> Result<(), AuthError> {
-        let _gate = self.mutation.lock().await;
-        self.directory.validate_capture(capture)?;
-        self.check_head(capture).await?;
-        self.validate_launch(capture, credentials)
+        Ok(self.directory.validate_account_capture(capture)?)
     }
 
     fn validate_launch(
