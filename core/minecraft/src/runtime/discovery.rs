@@ -310,10 +310,6 @@ impl ManagedRuntimeComponent {
     ) + super::install::MAX_RUNTIME_TREE_ENTRIES as u64
         * (24 << 10);
 
-    /// A walk can reach every expected member before refusing one additional
-    /// full directory listing. Include proof, marker and executable bindings.
-    pub const VERIFICATION_CHECKS: u64 = 2 * super::install::MAX_RUNTIME_TREE_ENTRIES as u64 + 4;
-
     /// `contents_verified`, returning the SHA-256 of the verified manifest
     /// proof (the identity of the exact runtime build these contents are)
     /// and the number of tree entries the verification walked.

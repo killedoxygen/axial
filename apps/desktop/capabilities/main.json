@@ -9,8 +9,7 @@
     "core:event:allow-unlisten",
     "allow-microsoft-sign-in",
     "allow-pick-skin-file",
-    "allow-consume-skin-drop",
-    "allow-export-saved-skin-png",
+    "allow-save-skin-png",
     "allow-pick-content-files",
     "allow-take-content-file",
     "allow-choose-import-folder",
@@ -24,7 +23,6 @@
     "allow-window-set-resize-background",
     "allow-window-close",
     "allow-app-restart",
-    "allow-pending-interface-preferences",
-    "allow-complete-interface-preferences"
+    "allow-edits-saved"
   ]
 }

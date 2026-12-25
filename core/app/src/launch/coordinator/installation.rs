@@ -3,10 +3,7 @@
 
 use super::*;
 use crate::{
-    install::{
-        artifacts::InstalledVersionReceipt,
-        vanilla::{NativeUse, PreparedNatives},
-    },
+    install::{artifacts::InstalledVersionReceipt, vanilla::PreparedNatives},
     launch::{libraries, reports::StageTimings},
     runtime::discovery::SelectedRuntime,
 };
@@ -30,7 +27,6 @@ pub(super) struct Preparing<'a> {
 
 pub(super) struct Installation {
     pub(super) installed: InstalledVersionReceipt,
-    pub(super) installed_versions: crate::catalog::InstalledSnapshot,
     pub(super) java: Java,
     pub(super) game_libraries: Option<libraries::Prepared>,
     pub(super) game_assets: Option<PathBuf>,
@@ -79,20 +75,12 @@ impl LaunchCoordinator {
             Some((java, found))
         };
         let installed = async {
-            let (installed, installed_versions) = stages
+            let installed = stages
                 .time("installation", "Installed game files", async {
-                    let (installed, installed_versions) = tokio::join!(
-                        self.installs
-                            .ready_version(admitted.generation(), &instance.version_id),
-                        crate::catalog::installed_snapshot(admitted.generation()),
-                    );
-                    let installed = installed.map_err(install_read_error)?;
-                    let installed_versions =
-                        installed_versions.map_err(|_| LaunchError::LibraryUnavailable)?;
-                    if !installed_versions.admits_target(&instance.version_id) {
-                        return Err(LaunchError::InstalledVersionsDegraded);
-                    }
-                    Ok((installed, installed_versions))
+                    self.installs
+                        .ready_version(admitted.generation(), &instance.version_id)
+                        .await
+                        .map_err(install_read_error)
                 })
                 .await?;
             let (installed, game_libraries) = stages
@@ -103,11 +91,11 @@ impl LaunchCoordinator {
                         .map_err(game_libraries_error)
                 })
                 .await?;
-            Ok::<_, LaunchError>((installed, installed_versions, game_libraries))
+            Ok::<_, LaunchError>((installed, game_libraries))
         };
         // The search for Java only runs while every worker is free, so it goes first.
         let (early, installed) = tokio::join!(early, installed);
-        let (installed, installed_versions, game_libraries) = installed?;
+        let (installed, game_libraries) = installed?;
         let (files, java) = tokio::join!(
             stages.time("game_files", "Game libraries and assets", async {
                 let game_libraries = match game_libraries {
@@ -139,7 +127,6 @@ impl LaunchCoordinator {
         let (game_libraries, game_assets) = files?;
         Ok(Installation {
             installed,
-            installed_versions,
             java,
             game_libraries,
             game_assets,
@@ -231,7 +218,6 @@ impl LaunchCoordinator {
                     let offer = Offer::lookup(
                         &self.storage,
                         instance,
-                        mods.clone(),
                         installed,
                         launch.library_dir,
                         &environment,
@@ -248,11 +234,7 @@ impl LaunchCoordinator {
                             launch.library_dir,
                             &environment,
                             Some(self.installs.natives()),
-                            if offer.ready.is_some() {
-                                NativeUse::Optimized
-                            } else {
-                                NativeUse::Launch
-                            },
+                            offer.natives(),
                         )
                         .await
                         .map_err(|_| LaunchError::InstallUnavailable)?

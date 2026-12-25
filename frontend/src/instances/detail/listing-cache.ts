@@ -12,7 +12,7 @@ export function lastListing<T>(instanceId: string, name: string): T | null {
   return (seen.get(instanceId)?.get(name)?.data as T | undefined) ?? null;
 }
 
-/** Starts a read. The returned function keeps its answer unless a later read began or the instance was forgotten. */
+/** Starts a read. The returned function keeps its answer unless a later read began. */
 export function readListing(instanceId: string, name: string): (data: unknown) => void {
   let listings = seen.get(instanceId);
   if (!listings) seen.set(instanceId, (listings = new Map()));
@@ -24,8 +24,4 @@ export function readListing(instanceId: string, name: string): (data: unknown) =
     const current = seen.get(instanceId)?.get(name);
     if (current?.read === read) current.data = data;
   };
-}
-
-export function forgetListings(instanceId: string): void {
-  seen.delete(instanceId);
 }

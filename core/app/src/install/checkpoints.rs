@@ -19,12 +19,7 @@ pub fn open(
     library: crate::library::LibraryLifecycle,
 ) -> Checkpoints {
     Store::open(&profile.root().join("downloads.sqlite"), move || {
-        library
-            .admit_application_root()
-            .ok()?
-            .directory()
-            .ok()?
-            .available_bytes()
+        library.admit().ok()?.directory().ok()?.available_bytes()
     })
     .map(Checkpoints::new)
     .unwrap_or_default()

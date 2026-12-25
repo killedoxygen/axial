@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { startApplicationBootstrap } from '../bootstrap';
-import { bootCleared, bootstrapError, bootstrapFailure, bootstrapState } from '../store';
+import { bootCleared, bootstrapError, bootstrapState } from '../store';
 import { Logo } from '../../ui/Logo';
 import { WindowStrip } from './WindowControls';
 
@@ -81,11 +81,9 @@ export function BootSplash(): JSX.Element | null {
         {state === 'error' ? (
           <>
             <div class="cp-boot-error-title">
-              {bootstrapFailure.value === 'transport' ? 'Failed to connect' : 'Could not load launcher state'}
+              {bootstrapError.value?.connected ? 'Could not load launcher state' : 'Failed to connect'}
             </div>
-            <div class="cp-boot-error-msg">
-              {bootstrapError.value || 'The launcher could not load its initial state.'}
-            </div>
+            <div class="cp-boot-error-msg">{bootstrapError.value?.message}</div>
             <button class="cp-btn cp-btn--primary cp-btn--sm" type="button" onClick={startApplicationBootstrap}>
               Retry
             </button>
@@ -95,9 +93,7 @@ export function BootSplash(): JSX.Element | null {
             <div class="cp-boot-bar">
               <div class="cp-boot-bar-fill" style={{ '--done': progress / 100 }} />
             </div>
-            <div class="cp-boot-label">
-              {bootstrapFailure.value === 'busy' ? bootstrapError.value : 'Starting Axial…'}
-            </div>
+            <div class="cp-boot-label">Starting Axial…</div>
           </>
         )}
       </div>

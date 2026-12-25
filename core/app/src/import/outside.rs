@@ -2,7 +2,7 @@
 //! type has no way to write, and it refuses files that hold sign-ins.
 
 use super::notes::Notes;
-use crate::{files::ScopedDirectory, library::ApplicationRootPin};
+use crate::{files::ScopedDirectory, library::GenerationPin};
 use axial_fs::{Directory, DirectoryListingState, EntryKind, LeafName, SourceFile};
 use std::{
     io,
@@ -19,19 +19,19 @@ pub(super) struct Outside {
     directory: Directory,
     path: PathBuf,
     /// Keeps the authority behind `directory` open.
-    root: ApplicationRootPin,
+    root: GenerationPin,
 }
 
 impl Outside {
     /// Opens a folder the system or the player named. Links on the way to it
     /// are followed once, here; nothing below it may be a link.
-    pub(super) fn open(root: &ApplicationRootPin, path: &Path) -> io::Result<Self> {
+    pub(super) fn open(root: &GenerationPin, path: &Path) -> io::Result<Self> {
         Self::reopen(root, &path.canonicalize()?)
     }
 
     /// Opens a folder found earlier. A link that replaced a part of the path
     /// since then is refused.
-    pub(super) fn reopen(root: &ApplicationRootPin, path: &Path) -> io::Result<Self> {
+    pub(super) fn reopen(root: &GenerationPin, path: &Path) -> io::Result<Self> {
         Ok(Self {
             directory: root.admit_foreign_directory(path)?,
             path: path.to_owned(),
@@ -40,7 +40,7 @@ impl Outside {
     }
 
     /// One of Axial's own folders, read with the same care.
-    pub(super) fn own(folder: &ScopedDirectory, root: &ApplicationRootPin) -> io::Result<Self> {
+    pub(super) fn own(folder: &ScopedDirectory, root: &GenerationPin) -> io::Result<Self> {
         Ok(Self {
             directory: folder.capability().clone(),
             path: folder.read_projection()?,

@@ -135,12 +135,18 @@ final class ClassOrder {
         for (var method : type.methods) {
             if ((method.access & ACC_ABSTRACT) != 0) continue;
             for (var node : method.instructions) if (node instanceof FieldInsnNode field && field.getOpcode() == PUTSTATIC) unset.remove(field.name);
-            code.put(method.name + method.desc, steps(method));
+            code.put(method.name + method.desc, steps(type.name, method));
         }
         return new Declaration(type.superName, type.interfaces.toArray(String[]::new), (type.access & ACC_INTERFACE) != 0, code, unset);
     }
 
-    private static List<Step> steps(MethodNode method) {
+    private static boolean isLambda(String owner) { return Character.isDigit(owner.charAt(owner.lastIndexOf('$') + 1)) && owner.contains("$axial$"); }
+
+    private static void hand(List<Step> steps, Handle body) {
+        if (body.getDesc().startsWith("(")) steps.add(new Step(body.getOwner(), body.getName() + body.getDesc(), body.getTag() == H_INVOKESTATIC || body.getTag() == H_NEWINVOKESPECIAL, 0));
+    }
+
+    private static List<Step> steps(String own, MethodNode method) {
         var steps = new ArrayList<Step>();
         var labels = new HashMap<AbstractInsnNode, Integer>();
         var switches = new HashMap<Integer, LabelNode>();
@@ -151,19 +157,21 @@ final class ClassOrder {
             if (node instanceof LabelNode) labels.put(node, steps.size());
             else if (node instanceof TypeInsnNode named) steps.add(new Step(named.desc, null, op == NEW, 0));
             else if (node instanceof FieldInsnNode field && (op == GETSTATIC || op == PUTSTATIC)) {
-                steps.add(new Step(field.owner, eager && field.owner.contains("$axial$") ? LAMBDA : null, true, 0));
+                steps.add(new Step(field.owner, eager && isLambda(field.owner) ? LAMBDA : null, true, 0));
                 if (op == GETSTATIC && field.desc.equals("Z") && node.getNext() instanceof JumpInsnNode jump && jump.getOpcode() == IFEQ) {
                     switches.put(steps.size(), jump.label);
                     steps.add(new Step(field.owner, field.name, false, 0));
                 }
             } else if (node instanceof MethodInsnNode call) {
-                steps.add(new Step(call.owner, !call.owner.contains("$axial$") ? call.name + call.desc : eager ? LAMBDA : null, op == INVOKESTATIC, 0));
+                steps.add(new Step(call.owner, !isLambda(call.owner) ? call.name + call.desc : eager ? LAMBDA : null, op == INVOKESTATIC, 0));
             } else if (node instanceof InvokeDynamicInsnNode site) {
                 steps.add(new Step(Type.getReturnType(site.desc).getInternalName(), null, false, 0));
-                for (Object argument : site.bsmArgs) if (argument instanceof Handle body && body.getDesc().startsWith("("))
-                    steps.add(new Step(body.getOwner(), body.getName() + body.getDesc(), body.getTag() == H_INVOKESTATIC || body.getTag() == H_NEWINVOKESPECIAL, 0));
-            } else if (node instanceof LdcInsnNode constant && constant.cst instanceof Type named && named.getSort() == Type.OBJECT) {
-                steps.add(new Step(named.getInternalName(), null, false, 0));
+                for (Object argument : site.bsmArgs) if (argument instanceof Handle body) hand(steps, body);
+            } else if (node instanceof LdcInsnNode constant) {
+                if (constant.cst instanceof Type named && named.getSort() == Type.OBJECT) steps.add(new Step(named.getInternalName(), null, false, 0));
+                // A helper runs what an edit hands to it.
+                else if (constant.cst instanceof Handle body) hand(steps, body);
+                else if (constant.cst instanceof String name && name.startsWith("axial$")) steps.add(new Step(own, name + "()V", false, 0));
             }
         }
         switches.forEach((at, label) -> steps.set(at, new Step(steps.get(at).type, steps.get(at).member, false, Math.max(labels.get(label), at + 1))));

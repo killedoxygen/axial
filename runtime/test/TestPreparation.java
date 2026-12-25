@@ -141,13 +141,13 @@ public final class TestPreparation {
     private static void bridge() throws Throwable {
         String self = TestPreparation.class.getName() + "$", entry = Thread.currentThread().getName();
         Startup.bridged();
-        Startup.bridge(TestPreparation.class, "test", "", self + "Bridge");
+        Startup.bridge(TestPreparation.class, "", self + "Bridge");
         Startup.bridged();
         assert setups.equals(List.of("Prepare window bridge", entry));
         Startup.bridged();
         assert setups.size() == 2;
         for (var types : List.of(List.of("", self + "Unbridged"), List.of(self + "Broken", self + "Bridge"))) {
-            Startup.bridge(TestPreparation.class, "test", types.get(0), types.get(1));
+            Startup.bridge(TestPreparation.class, types.get(0), types.get(1));
             try {
                 Startup.bridged();
                 throw new AssertionError();

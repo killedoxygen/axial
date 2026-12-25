@@ -1,3 +1,4 @@
+import { launchActionOf } from '../../launch/action';
 import { quickPlay } from '../../launch/controller';
 import { prompt, showChoice } from '../../ui/Dialog';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
@@ -84,7 +85,7 @@ export async function backupWorld(inst: EnrichedInstance, worldName: string, onD
 
 export function worldMenuItems(inst: EnrichedInstance, worldName: string, onDone: () => void): ContextMenuItem[] {
   return [
-    ...(inst.launch_action.quick_play
+    ...(launchActionOf(inst).quick_play
       ? [
           {
             icon: 'play' as const,

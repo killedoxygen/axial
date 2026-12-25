@@ -695,8 +695,7 @@ mod tests {
         let bytes = png(11);
         let original = save(&store, &bytes, "Original");
         let key = &original.texture_key;
-        let library =
-            SavedSkinLibrary::new(store, fixture.library.admit_application_root().unwrap());
+        let library = SavedSkinLibrary::new(store, fixture.library.admit().unwrap());
         let (send, changes) = std::sync::mpsc::channel();
         library
             .set_change_observer(Arc::new(move |change| send.send(change.clone()).unwrap()))

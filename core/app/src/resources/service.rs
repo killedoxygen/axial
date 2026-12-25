@@ -1044,7 +1044,7 @@ mod tests {
                     minecraft_version: "1.21.4".into(),
                     loader_key: "vanilla".into(),
                 },
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -1721,36 +1721,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn read_pin_survives_library_switch_and_blocks_root_retirement() {
-        let (_root, service, id) = fixture().await;
-        let read = service.directories.admit_read(&id).unwrap();
-        let library = service.directories.library();
-        let mut change = library.begin_switch().unwrap();
-        change
-            .prepare_managed(crate::library::LibraryId::new())
-            .unwrap();
-        change.commit_after_persistence().unwrap();
-        read.validate_current().unwrap();
-        assert!(matches!(service.resources(&id), Err(ResourceError::Busy)));
-        assert!(!library.collect_retired());
-        library.close_admission();
-        assert!(matches!(
-            library.take_reset_session(),
-            Err(crate::library::LibraryError::RetirementPending)
-        ));
-        read.validate_current().unwrap();
-        drop(read);
-        library
-            .wait_for_pins(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert!(matches!(
-            library.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
-    }
-
     const BACKUP_CRASH_ROOT: &str = "AXIAL_WORLD_BACKUP_CRASH_ROOT";
     const BACKUP_CRASH_LIBRARY: &str = "AXIAL_WORLD_BACKUP_CRASH_LIBRARY";
 
@@ -1967,104 +1937,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn world_backup_keeps_current_thread_responsive_and_retains_dropped_waiter_until_joined()
-    {
-        use std::{future::Future, task::Poll, time::Duration};
-
-        let (root, service, id) = fixture().await;
-        let game = root.path().join("instances").join(id.as_str());
-        std::fs::create_dir_all(game.join("saves/Original/region")).unwrap();
-        std::fs::write(game.join("saves/Original/region/r.0.0.mca"), b"world bytes").unwrap();
-        std::fs::create_dir(game.join("saves/Other")).unwrap();
-        std::fs::write(game.join("saves/Other/level.dat"), b"keep").unwrap();
-        let tasks = service.tasks.clone();
-        let library = service.directories.library().clone();
-        let runtime_thread = std::thread::current().id();
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let task = service
-            .backup_world_inner(
-                &id,
-                "Original",
-                Some(Box::new(move || {
-                    let _ = entered_tx.send(std::thread::current().id());
-                    // Only a deadlock escape for the synchronous regression: let
-                    // the real copy settle before reporting any failed assertion.
-                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
-                })),
-                None,
-            )
-            .unwrap();
-        let task_id = task.id();
-        let entered = entered_rx.await;
-        drop(task);
-        let pulse = tokio::spawn(async { std::thread::current().id() }).await;
-        let paused = tasks.status();
-        let exclusion_held = matches!(
-            service.directories.admit(&id),
-            Err(crate::instances::model::InstanceError::Busy)
-        );
-        let pins_while_paused = library.snapshot().current.unwrap().pins;
-        let idle_close_refused = tasks.try_close_idle().is_err();
-        let mut shutdown = Box::pin(tasks.shutdown(Duration::from_secs(5)));
-        let first_shutdown_poll =
-            std::future::poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context))).await;
-        let shutdown_waited = first_shutdown_poll.is_pending();
-
-        // Release and join accepted work before asserting, including on RED.
-        let explicitly_released = release_tx.send(()).is_ok();
-        let shutdown_result = match first_shutdown_poll {
-            Poll::Pending => shutdown.as_mut().await,
-            Poll::Ready(result) => result,
-        };
-        drop(shutdown);
-        let settled = tasks.status();
-        let pins_after = library.snapshot().current.unwrap().pins;
-        let unsettled_effects = service.has_unsettled_effects();
-        drop(service);
-        drop(tasks);
-        drop(library);
-
-        assert!(shutdown_result.is_ok(), "{shutdown_result:?}");
-        assert!(settled.is_idle(), "{settled:?}");
-        assert_eq!(pins_after, 0);
-        assert!(!unsettled_effects);
-        assert_ne!(
-            entered.unwrap(),
-            runtime_thread,
-            "backup blocked the async worker"
-        );
-        assert_eq!(pulse.unwrap(), runtime_thread);
-        assert!(
-            explicitly_released,
-            "scheduler did not progress before gate escape"
-        );
-        assert_eq!(paused.running, vec![task_id]);
-        assert!(paused.unsettled.is_empty());
-        assert!(exclusion_held);
-        assert!(pins_while_paused > 0);
-        assert!(idle_close_refused);
-        assert!(shutdown_waited);
-        let backups = std::fs::read_dir(game.join("backups/worlds"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read(backups[0].join("region/r.0.0.mca")).unwrap(),
-            b"world bytes"
-        );
-        assert_eq!(
-            std::fs::read(game.join("saves/Original/region/r.0.0.mca")).unwrap(),
-            b"world bytes"
-        );
-        assert_eq!(
-            std::fs::read(game.join("saves/Other/level.dat")).unwrap(),
-            b"keep"
-        );
-    }
-
     #[tokio::test]
     async fn world_backup_worker_panic_retains_unsettled_task_admission() {
         let (root, service, id) = fixture().await;
@@ -2086,13 +1958,7 @@ mod tests {
             service.directories.admit(&id),
             Err(crate::instances::model::InstanceError::Busy)
         );
-        let pins = service
-            .directories
-            .library()
-            .snapshot()
-            .current
-            .unwrap()
-            .pins;
+        let pins = service.directories.library().pins();
         drop(service);
 
         assert!(matches!(

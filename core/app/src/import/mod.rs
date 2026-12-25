@@ -25,7 +25,7 @@ pub use service::{
     StartImportRequest,
 };
 
-use crate::{files::ScopedDirectory, library::ApplicationRootPin, settings::InstanceSettings};
+use crate::{files::ScopedDirectory, library::GenerationPin, settings::InstanceSettings};
 use axial_minecraft::LoaderComponentId;
 use outside::Outside;
 use payload::Listed;
@@ -180,7 +180,7 @@ pub(crate) struct OwnGame {
     pub last_played: Option<String>,
 }
 
-pub(crate) fn own_game(folder: &ScopedDirectory, root: &ApplicationRootPin) -> Option<OwnGame> {
+pub(crate) fn own_game(folder: &ScopedDirectory, root: &GenerationPin) -> Option<OwnGame> {
     let folder = Outside::own(folder, root).ok()?;
     let found = described::game(&folder, Launcher::Folder)?;
     let Version { minecraft, loader } = found.version.ok()?;

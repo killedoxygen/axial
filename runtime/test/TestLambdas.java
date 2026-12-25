@@ -112,7 +112,7 @@ final class TestLambdas {
             }
             String digest = Inputs.digest(bytes.toByteArray());
             Files.write(root.resolve(digest), bytes.toByteArray());
-            var inputs = new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(digest, digest), List.of(), List.of(), null));
+            var inputs = new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(digest, digest), List.of()));
             var lambdas = new Lambdas(inputs, Map.of(Startup.MAIN, main));
             var expected = run(Map.of(Startup.MAIN, main));
             assert run(lambdas.classes).equals(expected) : expected;

@@ -1,5 +1,4 @@
 import { uninstallContents } from '../../content/api';
-import { applyInstallQueueResponse } from '../../install/queue';
 import { toast } from '../../app/toast';
 import { navigate } from '../../app/route';
 import type { ContextMenuItem } from '../../ui/ContextMenu';
@@ -52,11 +51,10 @@ export async function removePacks(
     let started = 0;
     try {
       if (managed.length > 0) {
-        const queue = await uninstallContents(
+        await uninstallContents(
           inst.id,
           managed.map((entry) => entry.canonical_id),
         );
-        await applyInstallQueueResponse(queue, { showNotice: false, connectActive: true });
         started += managed.length;
       }
       for (const row of local) {

@@ -1,13 +1,8 @@
 import { signal } from '@preact/signals';
-import { defaults, local, saveLocalState, canEditPreferences } from './local-state';
-import { saveConfigPatch } from '../settings/autosave';
-import { config } from '../settings/state';
+import { defaults, local, saveLocalState } from './local-state';
 import { Sound } from './sound';
 import { buildTheme, neutralVars, PRESET_HUES, type Theme, wrapHue } from './tokens';
-import { toast } from './toast';
-import { hasNativeDesktopRuntime, windowSetResizeBackground } from '../platform/native';
-import { nativePreferencesHydrated } from './preferences/persistence';
-import type { ConfigView } from '../generated/ConfigView';
+import { windowSetResizeBackground } from '../platform/native';
 
 const initialThemeHue = local.theme === 'custom' ? local.customHue : (PRESET_HUES[local.theme] ?? local.customHue);
 
@@ -83,70 +78,7 @@ interface ApplyOptions {
   transient?: boolean;
 }
 
-type ThemePreference = Pick<typeof local, 'theme' | 'customHue' | 'customVibrancy' | 'lightness'>;
-
-function currentPreference(): ThemePreference {
-  return {
-    theme: local.theme,
-    customHue: local.customHue,
-    customVibrancy: local.customVibrancy,
-    lightness: local.lightness,
-  };
-}
-
-let acceptedPreference = currentPreference();
-let themeSaveVersion = 0;
-
-function restorePreference(preference: ThemePreference): void {
-  Object.assign(local, preference);
-  const hue =
-    preference.theme === 'custom' ? preference.customHue : (PRESET_HUES[preference.theme] ?? preference.customHue);
-  const dark = preference.lightness < 50;
-  applyCssVars(hue, dark, preference.customVibrancy);
-  themeSignal.value = buildTheme({ dark, hue, vibrancy: preference.customVibrancy });
-  syncNativeResizeBackground(dark);
-}
-
-function persistTheme(
-  payload: Record<string, unknown>,
-  failureMessage: string,
-  feedback = () => Sound.ui('theme'),
-): void {
-  if (hasNativeDesktopRuntime()) {
-    saveLocalState();
-    feedback();
-    return;
-  }
-  const version = ++themeSaveVersion;
-  const preference = currentPreference();
-  void (async () => {
-    try {
-      await saveConfigPatch(payload);
-      acceptedPreference = preference;
-      if (version === themeSaveVersion) {
-        saveLocalState();
-        feedback();
-      }
-    } catch {
-      if (version !== themeSaveVersion) return;
-      const saved = config.value;
-      if (saved?.theme)
-        acceptedPreference = {
-          theme: saved.theme,
-          customHue: saved.custom_hue ?? defaults.customHue,
-          customVibrancy: saved.custom_vibrancy ?? defaults.customVibrancy,
-          lightness: saved.lightness ?? defaults.lightness,
-        };
-      restorePreference(acceptedPreference);
-      saveLocalState();
-      toast(failureMessage, 'err');
-    }
-  })();
-}
-
 export function applyTheme(theme: string, hue: number | null, options: ApplyOptions = {}): void {
-  if ((!options.silent || options.transient) && !canEditPreferences()) return;
-  if (hasNativeDesktopRuntime() && !nativePreferencesHydrated()) return;
   const { silent = false } = options;
   const transient = options.transient === true;
 
@@ -174,26 +106,9 @@ export function applyTheme(theme: string, hue: number | null, options: ApplyOpti
   local.theme = theme;
   local.lightness = lt;
 
-  if (!silent) {
-    const payload: Record<string, unknown> = { theme, lightness: lt };
-    if (theme === 'custom') {
-      payload.custom_hue = resolvedHue;
-      payload.custom_vibrancy = vibrancy;
-    }
-    persistTheme(payload, 'Failed to save theme', options.feedback);
-  } else {
-    acceptedPreference = currentPreference();
-  }
-}
-
-export function applyConfigTheme(cfg: ConfigView): void {
-  if (hasNativeDesktopRuntime()) return;
-  if (local.theme !== 'obsidian' || !cfg.theme || cfg.theme === 'obsidian') return;
-  applyTheme(cfg.theme, cfg.custom_hue ?? local.customHue, {
-    silent: true,
-    vibrancy: cfg.custom_vibrancy ?? local.customVibrancy,
-    lightness: cfg.lightness ?? local.lightness,
-  });
+  if (silent) return;
+  saveLocalState();
+  (options.feedback ?? (() => Sound.ui('theme')))();
 }
 
 export type ThemeMode = 'dark' | 'light';
@@ -214,7 +129,6 @@ export function setThemeMode(mode: ThemeMode): boolean {
 }
 
 export function resetThemeToDefault(): void {
-  if (!canEditPreferences()) return;
   const nextTheme = defaults.theme;
   const nextHue = defaults.customHue;
   const nextVibrancy = defaults.customVibrancy;
@@ -230,13 +144,6 @@ export function resetThemeToDefault(): void {
   local.customVibrancy = nextVibrancy;
   local.lightness = nextLightness;
 
-  persistTheme(
-    {
-      theme: nextTheme,
-      lightness: nextLightness,
-      custom_hue: nextHue,
-      custom_vibrancy: nextVibrancy,
-    },
-    'Failed to reset theme',
-  );
+  saveLocalState();
+  Sound.ui('theme');
 }

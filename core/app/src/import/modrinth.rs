@@ -242,7 +242,7 @@ pub(super) mod tests {
     use super::*;
     use crate::{
         import::{Problem, Version},
-        library::ApplicationRootPin,
+        library::GenerationPin,
         testing::Fixture,
     };
 
@@ -288,9 +288,9 @@ pub(super) mod tests {
         database
     }
 
-    fn sample(newer: bool) -> (Fixture, tempfile::TempDir, Connection, ApplicationRootPin) {
+    fn sample(newer: bool) -> (Fixture, tempfile::TempDir, Connection, GenerationPin) {
         let fixture = Fixture::new();
-        let root = fixture.library.admit_application_root().unwrap();
+        let root = fixture.library.admit().unwrap();
         let home = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         for folder in ["profiles/Cozy", "caches/icons"] {
             std::fs::create_dir_all(home.path().join(folder)).unwrap();

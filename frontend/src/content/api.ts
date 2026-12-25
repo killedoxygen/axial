@@ -1,5 +1,4 @@
 import { isApiError, request } from '../platform/transport';
-import { reconcileUncertainMutation } from '../install/queue';
 import type { Page } from '../generated/Page';
 import type { SearchItem } from '../generated/SearchItem';
 import type { CompatibilityResponse } from '../generated/CompatibilityResponse';
@@ -15,7 +14,7 @@ import type { ModpackFilesPlan } from '../generated/ModpackFilesPlan';
 import type { ResolutionPlan } from '../generated/ResolutionPlan';
 import type { TargetRef } from '../generated/TargetRef';
 import type { RequiredRefusal } from '../generated/RequiredRefusal';
-import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
+import type { InstallAccepted } from '../generated/InstallAccepted';
 
 export type ContentSort = 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated';
 export type ContentPage = Page<SearchItem>;
@@ -31,15 +30,6 @@ export interface ContentSearchInput {
   limit?: number;
   /** Annotates each result with what this instance already has. */
   instanceId?: string;
-}
-
-async function queueResponse(command: Promise<InstallQueueStateResponse>): Promise<InstallQueueStateResponse> {
-  try {
-    return await command;
-  } catch (error) {
-    await reconcileUncertainMutation();
-    throw error;
-  }
 }
 
 export function searchContent(input: ContentSearchInput): Promise<ContentPage> {
@@ -83,16 +73,14 @@ export function installContent(
   allowIncompatible = false,
   replaceFiles: string[] = [],
   label?: string,
-): Promise<InstallQueueStateResponse> {
-  return queueResponse(
-    request('POST', '/content/install', {
-      instance_id: instanceId,
-      selections,
-      allow_incompatible: allowIncompatible,
-      ...(replaceFiles.length > 0 ? { replace_files: replaceFiles } : {}),
-      ...(label ? { label } : {}),
-    }),
-  );
+): Promise<InstallAccepted> {
+  return request('POST', '/content/install', {
+    instance_id: instanceId,
+    selections,
+    allow_incompatible: allowIncompatible,
+    ...(replaceFiles.length > 0 ? { replace_files: replaceFiles } : {}),
+    ...(label ? { label } : {}),
+  });
 }
 
 /** Which instances a staged set could live in, ranked by how little each one drops. */
@@ -139,16 +127,14 @@ export function installModpack(
     selectedFileIds?: string[];
     includeOverrides?: boolean;
   } = {},
-): Promise<InstallQueueStateResponse> {
-  return queueResponse(
-    request('POST', '/content/modpack/install', {
-      instance_id: instanceId,
-      canonical_id: canonicalId,
-      version_id: versionId,
-      selected_file_ids: options.selectedFileIds ?? [],
-      include_overrides: options.includeOverrides ?? true,
-    }),
-  );
+): Promise<InstallAccepted> {
+  return request('POST', '/content/modpack/install', {
+    instance_id: instanceId,
+    canonical_id: canonicalId,
+    version_id: versionId,
+    selected_file_ids: options.selectedFileIds ?? [],
+    include_overrides: options.includeOverrides ?? true,
+  });
 }
 
 export function listInstanceContent(instanceId: string): Promise<InstalledContent> {
@@ -163,12 +149,10 @@ export function checkContentUpdates(instanceId: string): Promise<UpdatesResponse
   return request('GET', `/instances/${encodeURIComponent(instanceId)}/content/updates`);
 }
 
-export function uninstallContents(instanceId: string, canonicalIds: string[]): Promise<InstallQueueStateResponse> {
-  return queueResponse(
-    request('POST', `/instances/${encodeURIComponent(instanceId)}/content/uninstall`, {
-      canonical_ids: canonicalIds,
-    }),
-  );
+export function uninstallContents(instanceId: string, canonicalIds: string[]): Promise<InstallAccepted> {
+  return request('POST', `/instances/${encodeURIComponent(instanceId)}/content/uninstall`, {
+    canonical_ids: canonicalIds,
+  });
 }
 
 /** The structured refusal for disabling or removing content others need. */

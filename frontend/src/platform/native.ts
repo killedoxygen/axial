@@ -47,7 +47,7 @@ export type NativeDragDropType = 'enter' | 'over' | 'drop' | 'leave';
 export interface NativeDragDropPayload {
   type: NativeDragDropType;
   eligible: boolean;
-  token: string | null;
+  file: File | null;
   position: { x: number; y: number } | null;
   error: string | null;
 }
@@ -123,33 +123,10 @@ export async function loadDesktopChrome(): Promise<void> {
 }
 
 export const nativeDesktopCloseBlockedEventName = 'axial:desktop:close-blocked';
-export const nativePreferencesEventName = 'axial:desktop:preferences';
+export const saveEditsEventName = 'axial:desktop:save-edits';
 
-export interface NativePreferencesRequest {
-  request_id: string;
-  phase: 'flush' | 'discard' | 'release';
-}
-
-export function nativePreferencesRequest(value: unknown): NativePreferencesRequest {
-  const record = nativeRecord(value, 'Desktop preference request');
-  const request_id = nativeString(record.request_id, 'Desktop preference request id');
-  if (!request_id || !['flush', 'discard', 'release'].includes(String(record.phase))) {
-    throw new Error('Invalid desktop preference request.');
-  }
-  return { request_id, phase: record.phase as NativePreferencesRequest['phase'] };
-}
-
-export async function pendingNativePreferences(): Promise<NativePreferencesRequest | null> {
-  const core = nativeCommands();
-  if (!core) throw new Error('Desktop preference coordination is unavailable.');
-  const value = await core.invoke('pending_interface_preferences');
-  return value === null ? null : nativePreferencesRequest(value);
-}
-
-export async function completeNativePreferences(requestId: string, saved: boolean): Promise<void> {
-  const core = nativeCommands();
-  if (!core) throw new Error('Desktop preference coordination is unavailable.');
-  await core.invoke('complete_interface_preferences', { requestId, saved });
+export async function nativeEditsSaved(): Promise<void> {
+  await nativeCommands()?.invoke('edits_saved');
 }
 
 export async function onNativeEvent(
@@ -184,7 +161,7 @@ function nativeDragDropPayload(payload: unknown): NativeDragDropPayload | null {
   return {
     type,
     eligible: record.eligible === true,
-    token: typeof record.token === 'string' && record.token ? record.token : null,
+    file: record.file ? nativeSkinFileFromPayload(record.file) : null,
     position,
     error: typeof record.error === 'string' && record.error ? record.error : null,
   };
@@ -281,14 +258,15 @@ export async function pickNativeSkinFile(): Promise<File | null | undefined> {
   return payload === null ? null : nativeSkinFileFromPayload(payload);
 }
 
-export async function consumeNativeSkinDrop(token: string): Promise<File | undefined> {
+/** `undefined` outside the desktop app, `false` when the dialog was dismissed. */
+export async function saveNativeSkinPng(png: Blob, name: string): Promise<boolean | undefined> {
   const core = nativeCommands();
   if (!core) return undefined;
-
-  const payload = await core
-    .invoke('consume_skin_drop', { token })
-    .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Could not read skin file.'));
-  return nativeSkinFileFromPayload(payload);
+  const bytes = Array.from(new Uint8Array(await png.arrayBuffer()));
+  const saved = await core
+    .invoke('save_skin_png', { name, bytes })
+    .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Could not save skin PNG.'));
+  return saved === true;
 }
 
 export async function openExternalURL(url: string): Promise<void> {

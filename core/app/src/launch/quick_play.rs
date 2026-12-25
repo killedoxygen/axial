@@ -16,7 +16,7 @@ pub enum QuickPlay {
 const WORLD: &str = "--quickPlaySingleplayer";
 const SERVER: &str = "--quickPlayMultiplayer";
 
-pub(super) fn supported(version: &VersionJson) -> bool {
+pub(crate) fn supported(version: &VersionJson) -> bool {
     let Some(arguments) = &version.arguments else {
         return false;
     };

@@ -367,7 +367,7 @@ fn every_launcher_is_found_and_nothing_in_it_changes() {
     let home = Home::with_every_launcher();
     let before = home.contents();
     let fixture = Fixture::new();
-    let root = fixture.library.admit_application_root().unwrap();
+    let root = fixture.library.admit().unwrap();
     let (mut found, problems) = search(&root, &home.places(), &CancellationToken::new());
     found.sort_by_key(describe);
     assert_eq!(
@@ -451,7 +451,7 @@ fn every_launcher_is_found_and_nothing_in_it_changes() {
 fn the_player_may_point_at_a_launcher_its_instances_or_one_of_them() {
     let home = Home::with_every_launcher();
     let fixture = Fixture::new();
-    let root = fixture.library.admit_application_root().unwrap();
+    let root = fixture.library.admit().unwrap();
     let names = |path: &str| {
         let found = chosen(&Outside::open(&root, &home.path(path)).unwrap());
         found.iter().map(describe).collect::<Vec<_>>()
@@ -510,7 +510,7 @@ async fn settled(service: &ImportService) -> ImportState {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let state = service.snapshot();
-            if !state.looking && !state.copying {
+            if let Some(state) = state.filter(|state| !state.looking && !state.copying) {
                 return state;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -745,7 +745,7 @@ async fn stopping_removes_the_unfinished_copy_and_keeps_waiting_ones_out() {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let ImportProgress::Copying { copied, total } =
-                named(&service.snapshot(), "Other").progress
+                named(&service.snapshot().unwrap(), "Other").progress
                 && copied > 0
             {
                 assert!(copied < total);

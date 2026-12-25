@@ -434,7 +434,6 @@ export function useCreateForm() {
         name: trimmed,
         selectionId: setupSelectionId ?? createSelectionId,
         icon: defaultIconFor(identityKey),
-        accent: config.value?.theme ?? '',
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {
@@ -458,13 +457,11 @@ export function useCreateForm() {
           }
         }
       }
-      if (result.instance) {
-        const held = pack && draft ? await addPicksTo(result.instance.id, draft, draftDropped) : [];
-        unstageAll([
-          ...(pack?.pick ? [pack.pick] : []),
-          ...(draft ?? []).filter((item) => !held.includes(item)).map(selectionOf),
-        ]);
-      }
+      const held = pack && draft ? await addPicksTo(result.id, draft, draftDropped) : [];
+      unstageAll([
+        ...(pack?.pick ? [pack.pick] : []),
+        ...(draft ?? []).filter((item) => !held.includes(item)).map(selectionOf),
+      ]);
       if (isCurrent()) closeCreate();
     } finally {
       submittingRef.current = false;

@@ -3,21 +3,16 @@ import { errMessage, showError } from '../app/toast';
 import type { Activity } from '../generated/Activity';
 import type { Fault } from '../generated/Fault';
 import { clearLaunchNotice } from '../launch/state';
-import { dismissFault, freshSettings, searchFault, stopFaultSearch, subscribeActivity, trustMods } from './api';
+import { dismissFault, freshSettings, searchFault, stopFaultSearch, trustMods } from './api';
 
+/** What Axial does in the background and what it found out about games that failed. */
 export const activity = signal<Activity>({ preparing: null, faults: [] });
 
-function apply(next: Activity): void {
+export function receiveActivity(next: Activity): void {
   // What was read about a failed game says more than the plain notice of its end, and it also outlives it.
   for (const fault of [...activity.value.faults, ...next.faults])
     if (fault.state.kind !== 'reading') clearLaunchNotice(fault.instance_id);
   activity.value = next;
-}
-
-let unsubscribe: (() => void) | null = null;
-
-export function followActivity(): void {
-  unsubscribe ??= subscribeActivity(apply);
 }
 
 export function faultOf(instanceId: string): Fault | undefined {

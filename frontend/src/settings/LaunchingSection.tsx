@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { setConfig, config, systemInfo } from './state';
+import { config, systemInfo } from './state';
 import { Chip, Toggle } from '../ui/Atoms';
 import { SelectField } from '../ui/Select';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
@@ -10,7 +10,7 @@ import { JavaPathField } from '../launch/RuntimeFields';
 import { useJvmPresets, normalizeJvmPreset } from '../launch/jvm-presets';
 import { saveConfigPatch, useAutoSave } from './autosave';
 import { fmtMem } from '../ui/format';
-import type { ConfigView } from '../generated/ConfigView';
+import type { ConfigJvmPreset } from '../generated/ConfigJvmPreset';
 import { AUTOMATIC_MEMORY_TARGET_MB, heapGuidance, isAutomaticMemory } from './memory';
 
 export function LaunchingSection(): JSX.Element {
@@ -18,9 +18,8 @@ export function LaunchingSection(): JSX.Element {
   const sys = systemInfo.value;
   const guidance = heapGuidance(sys, cfg);
 
-  const { commit } = useAutoSave<ConfigView & { error?: string }>({
+  const { commit } = useAutoSave({
     send: saveConfigPatch,
-    apply: setConfig,
     errorLabel: 'settings',
   });
 
@@ -125,7 +124,7 @@ export function LaunchingSection(): JSX.Element {
               ariaLabel="JVM preset"
               disabled={presetOptions.length === 0}
               placeholder="Loading"
-              onChange={(next) => commit({ jvm_preset: next }, { label: 'runtime defaults' })}
+              onChange={(next) => commit({ jvm_preset: next as ConfigJvmPreset }, { label: 'runtime defaults' })}
               options={presetOptions.map((preset) => ({
                 value: preset.id,
                 label: preset.label,

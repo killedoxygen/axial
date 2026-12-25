@@ -3,16 +3,19 @@ package axial.load;
 import java.io.*;
 import java.lang.invoke.*;
 import java.lang.reflect.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.function.*;
+import java.util.stream.*;
 import java.util.zip.*;
 
 /** What a linking run finds out about archives, mods and the game. {@link Found} answers with it during Play. */
 final class Learned {
     static final String OPENING = "opening";
-    private static final String ASSETS = "axial.runtime.Assets";
+    /** One of these is in the archive of every client. The older one has no other mark. */
+    private static final String[] MARKS = {Contents.ROOT + ".mcassetsroot", Contents.ROOT + "minecraft/lang/en_US.lang"};
     private static final int LARGEST = 2 << 20;
     /** A question with two answers has none. */
     private static final Map<String, byte[]> facts = new TreeMap<>();
@@ -130,18 +133,45 @@ final class Learned {
         }
     }
 
-    /** Asks for every file of the game as each of its classes that look for them does. */
-    static void files(ClassLoader game, Set<String> askers) {
-        for (String asker : askers) try {
-            Method survey = Class.forName(ASSETS, true, game).getDeclaredMethod("survey", Class.class);
-            survey.setAccessible(true);
-            fact("files", (byte[]) survey.invoke(null, Class.forName(asker, false, game)));
-        } catch (ReflectiveOperationException | LinkageError unknown) {
-            fact("files", new byte[0]);
-        }
+    /**
+     * The files of the game that this loader takes from the game's own archive. What it answers in another way, it has to
+     * answer again during Play.
+     */
+    static void files(ClassLoader game) {
+        try {
+            Class<?> type = Class.forName("net.minecraft.client.main.Main", false, game);
+            for (String mark : MARKS) {
+                URL first = type.getResource("/" + mark);
+                if (first == null || !first.toString().endsWith("/" + mark)) continue;
+                URL root = new URL(first.toString().substring(0, first.toString().length() - mark.length()));
+                List<String> files;
+                FileSystem opened = null;
+                try {
+                    Path place;
+                    try { place = Paths.get(first.toURI()); }
+                    catch (FileSystemNotFoundException closed) { place = (opened = FileSystems.newFileSystem(first.toURI(), Collections.emptyMap())).getPath("/" + mark); }
+                    // A loader's own file system can name them without the first slash.
+                    try (Stream<Path> all = Files.walk(place.getFileSystem().getPath("/" + Contents.ROOT))) {
+                        files = all.filter(Files::isRegularFile).map(file -> file.toString().replaceFirst("^/", "")).collect(Collectors.toList());
+                    }
+                } finally {
+                    if (opened != null) opened.close();
+                }
+                files = files.parallelStream().filter(name -> same(root, type, name) && (type.getResource("/" + name + Contents.DETAILS) == null || same(root, type, name + Contents.DETAILS))).sorted().collect(Collectors.toList());
+                ByteArrayOutputStream answer = new ByteArrayOutputStream();
+                Found.text(new DataOutputStream(answer), Contents.here(root.toString()));
+                Found.text(new DataOutputStream(answer), String.join("\n", files));
+                fact(Found.FILES, answer.toByteArray());
+                return;
+            }
+        } catch (ReflectiveOperationException | IOException | URISyntaxException | RuntimeException | LinkageError unknown) { /* The loader answers during Play. */ }
     }
 
-    static boolean asks(String user, String used) { return used.equals(ASSETS) && !user.startsWith("axial."); }
+    private static boolean same(URL root, Class<?> type, String name) {
+        URL found = type.getResource("/" + name);
+        try { return found != null && found.toString().equals(new URL(root, name).toString()); }
+        catch (MalformedURLException unknown) { return false; }
+    }
 
     static synchronized void write(DataOutputStream out) throws IOException {
         facts.values().removeIf(answer -> answer.length == 0);

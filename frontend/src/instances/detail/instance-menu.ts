@@ -1,4 +1,5 @@
 import { prompt } from '../../ui/Dialog';
+import { launchActionOf } from '../../launch/action';
 import { quickPlay } from '../../launch/controller';
 import { openContextMenu, type ContextMenuItem } from '../../ui/ContextMenu';
 import { navigate } from '../../app/route';
@@ -17,7 +18,7 @@ export async function joinServer(inst: EnrichedInstance): Promise<void> {
 export function instanceMenuItems(inst: EnrichedInstance): ContextMenuItem[] {
   return [
     { icon: 'play', label: 'Open detail', onSelect: () => navigate({ name: 'instance', id: inst.id }) },
-    ...(inst.launch_action.quick_play
+    ...(launchActionOf(inst).quick_play
       ? [{ icon: 'globe' as const, label: 'Join server', onSelect: () => void joinServer(inst) }]
       : []),
     { icon: 'folder', label: 'Open folder', onSelect: () => void openInstanceFolder(inst.id) },

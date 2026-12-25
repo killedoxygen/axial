@@ -3,7 +3,7 @@
 use super::{
     Found, Launcher, described, minecraft, modrinth, notes::Notes, outside::Outside, prism,
 };
-use crate::{library::ApplicationRootPin, tasks::CancellationToken};
+use crate::{library::GenerationPin, tasks::CancellationToken};
 use std::{
     io,
     iter::{once, once_with},
@@ -202,7 +202,7 @@ pub(super) fn known(system: char, user: &UserFolders) -> Vec<Place> {
 
 /// Everything in these places, and the launchers whose folder cannot be read.
 pub(super) fn search<'a>(
-    root: &ApplicationRootPin,
+    root: &GenerationPin,
     places: impl IntoIterator<Item = &'a Place>,
     cancel: &CancellationToken,
 ) -> (Vec<Found>, Vec<(Launcher, &'static str)>) {

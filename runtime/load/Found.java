@@ -12,9 +12,11 @@ import java.util.*;
  * answers. This class stands alone: other modules of a loader get their own copy.
  */
 public final class Found {
-    static final int HEADER = 32, FACTS = 24;
+    static final int HEADER = 28, FACTS = 20;
     /** Whether every archive is one that was linked. */
     static final String SAME = "same";
+    /** The address before the names of the game's own files, and those names. */
+    public static final String FILES = "files";
     private static final Map<String, ByteBuffer> facts = read(System.getProperty("axial.table"));
 
     private Found() {}
@@ -56,7 +58,7 @@ public final class Found {
             // Of the archives that this game has in another version, nobody knows anything.
             String others = System.getProperty("axial.others");
             if (others != null) {
-                facts.keySet().removeAll(Arrays.asList(SAME, "files", "scripts"));
+                facts.keySet().removeAll(Arrays.asList(SAME, FILES, "scripts"));
                 facts.keySet().removeIf(question -> question.startsWith("resource "));
                 for (String other : Files.readAllLines(Paths.get(others))) if (other.endsWith(".jar")) facts.keySet().removeIf(question -> question.contains(" " + other));
             }

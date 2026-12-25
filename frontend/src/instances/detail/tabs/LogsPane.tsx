@@ -38,7 +38,7 @@ export function LogsPane(props: LogsPaneProps): JSX.Element {
 
 function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneProps): JSX.Element {
   const logs = resources.data?.logs ?? [];
-  const sessionId = launchSessions.value[inst.id]?.sessionId;
+  const sessionId = launchSessions.value[inst.id]?.session_id;
   const sessionLog = sessionId ? `session:${sessionId}` : '';
   const [selection, setSelected] = useState<string>(sessionLog);
   const [filter, setFilter] = useState<LogFilter>('all');
@@ -75,7 +75,7 @@ function InstanceLogsPane({ inst, resources, processLive, onRefresh }: LogsPaneP
     }
     let alive = true;
     let inFlight = false;
-    const isCurrent = (): boolean => alive && launchSessions.value[inst.id]?.sessionId === sessionId;
+    const isCurrent = (): boolean => alive && launchSessions.value[inst.id]?.session_id === sessionId;
     const load = (showLoading: boolean): void => {
       if (inFlight) return;
       inFlight = true;

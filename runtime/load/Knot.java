@@ -181,6 +181,7 @@ public final class Knot {
             Link link = new Link();
             link.origin = origin(delegate, game);
             Link.Transform bytes = name -> {
+                link.original = Link.found(game, name);
                 try {
                     return (byte[]) (alone ? transform.invoke(delegate, name) : transform.invoke(delegate, name, false));
                 } catch (InvocationTargetException failure) {

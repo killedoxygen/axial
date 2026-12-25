@@ -3,10 +3,10 @@ import { Meter, Notice, SplitButton } from '../../../ui/Atoms';
 import { DownloadFailureNotice } from '../../../install/DownloadFailureNotice';
 import { openContextMenu } from '../../../ui/ContextMenu';
 import { clearLaunchNotice } from '../../../launch/state';
+import type { LaunchAction } from '../../../launch/action';
 import type { LaunchState } from '../../../launch/state';
 import type { DownloadFailure } from '../../../install/queue';
 import type { InstanceInstallProgress } from '../../../install/status';
-import type { InstanceLaunchAction } from '../../../generated/InstanceLaunchAction';
 import type { SessionNotice } from '../../../generated/SessionNotice';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
 import type { InstallQueuedItemViewModel } from '../../../generated/InstallQueuedItemViewModel';
@@ -37,7 +37,7 @@ export function LaunchSplitButton({
   preparing,
 }: {
   inst: EnrichedInstance;
-  launchAction: InstanceLaunchAction;
+  launchAction: LaunchAction;
   installQueued: boolean;
   installQueuedView?: InstallQueuedItemViewModel;
   installProgress: { pct: number; label: string } | null;

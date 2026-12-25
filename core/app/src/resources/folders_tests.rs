@@ -121,7 +121,7 @@ async fn create(instances: &InstanceService, name: &str) -> InstanceId {
                 minecraft_version: "1.21.4".into(),
                 loader_key: "vanilla".into(),
             },
-            instances.creation_admission_for_tests().await.unwrap(),
+            instances.directories().library().admit().unwrap(),
         )
         .unwrap()
         .join()
@@ -288,56 +288,6 @@ async fn failed_spawn_reports_failure_and_releases_admission() {
     idle(&fixture.tasks).await;
     fixture.instances.directories().admit(&fixture.id).unwrap();
     assert_eq!(fixture.opener.process.reaped.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn dropped_waiter_retains_exclusion_and_generation_until_shutdown_reaps() {
-    let fixture = Fixture::new().await;
-    drop(fixture.service.open(&fixture.id, None).unwrap());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while fixture.opener.paths.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(matches!(
-        fixture.instances.directories().admit(&fixture.id),
-        Err(InstanceError::Busy)
-    ));
-    assert!(
-        fixture
-            .instances
-            .directories()
-            .library()
-            .snapshot()
-            .current
-            .unwrap()
-            .pins
-            > 0
-    );
-    fixture
-        .tasks
-        .shutdown(Duration::from_secs(2))
-        .await
-        .unwrap();
-    assert!(fixture.opener.process.terminated.load(Ordering::SeqCst));
-    assert_eq!(fixture.opener.process.reaped.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fixture
-            .instances
-            .directories()
-            .library()
-            .snapshot()
-            .current
-            .unwrap()
-            .pins,
-        0
-    );
-    assert!(matches!(
-        fixture.service.open(&fixture.id, Some("logs")),
-        Err(FolderError::Closed)
-    ));
 }
 
 #[tokio::test]

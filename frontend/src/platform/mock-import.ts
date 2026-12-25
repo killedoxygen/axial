@@ -33,6 +33,7 @@ const special: Record<string, Partial<ImportInstance>> = {
   'Old PvP': { problem: "Axial can't install LiteLoader." },
 };
 
+let asked = false;
 const state: ImportState = {
   looking: false,
   copying: false,
@@ -42,9 +43,12 @@ const state: ImportState = {
   folder_problem: null,
 };
 
-function look(): ImportState {
-  const launchers = Object.entries(names) as [Launcher, string][];
-  state.launchers = launchers.map(([launcher, name]) => ({ launcher, name, problem: null }));
+const launchers = (): ImportState['launchers'] =>
+  (Object.entries(names) as [Launcher, string][]).map(([launcher, name]) => ({ launcher, name, problem: null }));
+
+function look(): void {
+  asked = true;
+  state.launchers = launchers();
   const byName = [...seeds].sort((a, b) => a[1].localeCompare(b[1]));
   state.instances = byName.map(([launcher, name, loader, version, minecraft, mods, worlds, size, days], index) => ({
     id: index + 1,
@@ -64,11 +68,15 @@ function look(): ImportState {
     progress: { state: 'none' },
     ...special[name],
   }));
-  return state;
 }
 
-/** Each call copies a little more, one instance after the other. */
-function advance(bring: (one: ImportInstance) => string): ImportState {
+export const importState = (): ImportState | null => (asked ? state : null);
+
+let bring: (one: ImportInstance) => string;
+
+/** Each step copies a little more, one instance after the other. False when nothing is copied. */
+export function stepImport(): boolean {
+  if (!state.copying) return false;
   const one = state.instances.find(({ progress }) => ['waiting', 'copying'].includes(progress.state));
   if (!one) state.copying = false;
   else if (one.progress.state === 'copying') {
@@ -77,30 +85,30 @@ function advance(bring: (one: ImportInstance) => string): ImportState {
     one.progress =
       next < total ? { state: 'copying', copied: next, total } : { state: 'done', instance_id: bring(one) };
   } else one.progress = { state: 'copying', copied: 0, total: one.bytes ?? 0 };
-  return state;
+  return true;
 }
 
-function start({ ids }: StartImportRequest): ImportState {
+function start({ ids }: StartImportRequest): void {
   for (const one of state.instances) {
     if (ids.includes(one.id)) one.progress = { state: 'waiting' };
   }
   state.copying = true;
-  return state;
 }
 
-function stop(): ImportState {
+function stop(): void {
   for (const one of state.instances) {
     if (['waiting', 'copying'].includes(one.progress.state)) one.progress = { state: 'stopped' };
   }
   state.copying = false;
-  return state;
 }
 
-/** The import with instances of a few launchers. `bring` makes the instance that came over. */
-export const importHandlers = (bring: (one: ImportInstance) => string) => ({
-  'GET /import': (): ImportState => advance(bring),
-  'GET /import/launchers': () => look().launchers,
-  'POST /import/look': look,
-  'POST /import/start': (body?: unknown): ImportState => start(body as StartImportRequest),
-  'POST /import/stop': stop,
-});
+/** The import with instances of a few launchers. `create` makes the instance that came over. */
+export function importHandlers(create: typeof bring) {
+  bring = create;
+  return {
+    'GET /import/launchers': launchers,
+    'POST /import/look': look,
+    'POST /import/start': (body?: unknown) => start(body as StartImportRequest),
+    'POST /import/stop': stop,
+  };
+}

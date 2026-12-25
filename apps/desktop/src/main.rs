@@ -97,31 +97,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::other(message).into());
         }
     };
-    let presence = match presence::Presence::start(
+    let presence = presence::Presence::start(
         &services.settings,
         services.instances.clone(),
         services.sessions.clone(),
-    ) {
-        Ok(presence) => presence,
-        Err(error) => {
-            tracing::error!(%error, "Could not start desktop presence; settling application services");
-            services.telemetry.report_startup_failure();
-            let _ = tokio::time::timeout(lifecycle::PATIENCE, services.server.shutdown()).await;
-            let message = startup::report(context, error.into()).await;
-            if !services.server.is_shutdown_settled() {
-                std::process::exit(1);
-            }
-            return Err(std::io::Error::other(message).into());
-        }
-    };
-    let skin_files = native_skin::NativeSkinFiles::new(
-        services.library.clone(),
-        services.tasks.clone(),
-        services.skins.library.clone(),
     );
-    let content_files =
-        native_content::NativeContentFiles::new(services.library.clone(), services.tasks.clone());
-    let lifecycle = DesktopLifecycle::new(&services, presence, skin_files.clone());
+    let skin_files = native_skin::NativeSkinFiles::default();
+    let content_files = native_content::NativeContentFiles::default();
+    let lifecycle = DesktopLifecycle::new(&services, presence);
     #[cfg(debug_assertions)]
     let reset = reset::NativeReset::new(services.library.clone());
     let transport = services.server.bootstrap();
@@ -175,8 +158,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             auth::microsoft_sign_in,
             native_skin::pick_skin_file,
-            native_skin::consume_skin_drop,
-            native_skin::export_saved_skin_png,
+            native_skin::save_skin_png,
             native_content::pick_content_files,
             native_content::take_content_file,
             native_import::choose_import_folder,
@@ -190,8 +172,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             window::window_set_resize_background,
             lifecycle::window_close,
             lifecycle::app_restart,
-            lifecycle::pending_interface_preferences,
-            lifecycle::complete_interface_preferences,
+            lifecycle::edits_saved,
             #[cfg(debug_assertions)]
             reset::app_reset,
         ]);
@@ -253,31 +234,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             let handle = app.handle().clone();
-            let mut preferences = setup_lifecycle.interface_preferences_events();
             let observer = tokio::spawn(async move {
-                let waiting = setup_server.wait();
-                tokio::pin!(waiting);
-                loop {
-                    let event = preferences.borrow_and_update().clone();
-                    if let Some(event) = event {
-                        if handle
-                            .emit_to(window::MAIN_WINDOW, lifecycle::PREFERENCES_EVENT, &event)
-                            .is_err()
-                        {
-                            setup_lifecycle.interface_preferences_delivery_failed(&event);
-                        }
-                    }
-                    tokio::select! {
-                        result = &mut waiting => {
-                            if result.is_err() {
-                                tracing::error!("The embedded API stopped unexpectedly.");
-                            }
-                            break;
-                        }
-                        changed = preferences.changed() => {
-                            if changed.is_err() { break; }
-                        }
-                    }
+                if setup_server.wait().await.is_err() {
+                    tracing::error!("The embedded API stopped unexpectedly.");
                 }
                 let _ = handle.emit_to(
                     window::MAIN_WINDOW,

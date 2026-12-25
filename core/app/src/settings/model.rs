@@ -33,10 +33,6 @@ pub const HEAP_MAX_MB: i32 = 1024 * 1024;
 
 setting_enum!(ConfigLaunchAuthMode { Offline => "offline", Online => "online" });
 setting_enum!(ConfigPerformanceMode { Managed => "managed", Vanilla => "vanilla", Custom => "custom" });
-setting_enum!(ConfigTheme {
-    Default => "", Obsidian => "obsidian", Deepslate => "deepslate", Nether => "nether",
-    End => "end", Birch => "birch", Custom => "custom"
-});
 setting_enum!(ConfigJvmPreset {
     Automatic => "", Smooth => "smooth", Performance => "performance",
     UltraLowLatency => "ultra_low_latency", GraalVm => "graalvm", Legacy => "legacy",
@@ -46,7 +42,6 @@ setting_enum!(ConfigJvmPreset {
 /// Public preferences. Library authority, telemetry identity and flag overrides
 /// have separate owners/projections and never appear in this response.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(deny_unknown_fields)]
 pub struct ConfigView {
     pub revision: u64,
     /// Projected by the account owner. Never used as persisted selection authority.
@@ -61,10 +56,6 @@ pub struct ConfigView {
     pub onboarding_done: bool,
     pub jvm_preset: ConfigJvmPreset,
     pub performance_mode: ConfigPerformanceMode,
-    pub theme: ConfigTheme,
-    pub custom_hue: Option<i32>,
-    pub custom_vibrancy: Option<i32>,
-    pub lightness: Option<i32>,
     pub telemetry_enabled: bool,
     pub discord_rpc_enabled: bool,
     pub discord_rpc_onboarding_seen: bool,
@@ -88,10 +79,6 @@ impl Default for ConfigView {
             onboarding_done: false,
             jvm_preset: ConfigJvmPreset::Automatic,
             performance_mode: ConfigPerformanceMode::Managed,
-            theme: ConfigTheme::Default,
-            custom_hue: None,
-            custom_vibrancy: None,
-            lightness: None,
             telemetry_enabled: false,
             discord_rpc_enabled: true,
             discord_rpc_onboarding_seen: false,
@@ -99,20 +86,6 @@ impl Default for ConfigView {
             music_volume: None,
             music_track: 0,
         }
-    }
-}
-
-/// Missing means no edit; explicit null resets a nullable preference.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub enum NullablePatch<T> {
-    #[default]
-    Unchanged,
-    Set(Option<T>),
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for NullablePatch<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Option::<T>::deserialize(deserializer).map(Self::Set)
     }
 }
 
@@ -124,7 +97,6 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Opti
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct ConfigPatch {
-    pub expected_revision: u64,
     #[serde(default, deserialize_with = "present")]
     pub max_memory_mb: Option<i32>,
     #[serde(default, deserialize_with = "present")]
@@ -142,28 +114,15 @@ pub struct ConfigPatch {
     #[serde(default, deserialize_with = "present")]
     pub performance_mode: Option<ConfigPerformanceMode>,
     #[serde(default, deserialize_with = "present")]
-    pub theme: Option<ConfigTheme>,
-    #[serde(default)]
-    #[ts(as = "Option<i32>", optional = nullable)]
-    pub custom_hue: NullablePatch<i32>,
-    #[serde(default)]
-    #[ts(as = "Option<i32>", optional = nullable)]
-    pub custom_vibrancy: NullablePatch<i32>,
-    #[serde(default)]
-    #[ts(as = "Option<i32>", optional = nullable)]
-    pub lightness: NullablePatch<i32>,
-    #[serde(default, deserialize_with = "present")]
     pub telemetry_enabled: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub discord_rpc_enabled: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub discord_rpc_onboarding_seen: Option<bool>,
-    #[serde(default)]
-    #[ts(as = "Option<bool>", optional = nullable)]
-    pub music_enabled: NullablePatch<bool>,
-    #[serde(default)]
-    #[ts(as = "Option<i32>", optional = nullable)]
-    pub music_volume: NullablePatch<i32>,
+    #[serde(default, deserialize_with = "present")]
+    pub music_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub music_volume: Option<i32>,
     #[serde(default, deserialize_with = "present")]
     pub music_track: Option<i32>,
 }
@@ -182,22 +141,13 @@ impl ConfigPatch {
             onboarding_done,
             jvm_preset,
             performance_mode,
-            theme,
             telemetry_enabled,
             discord_rpc_enabled,
             discord_rpc_onboarding_seen,
             music_track
         );
-        macro_rules! nullable {
-            ($($field:ident),+ $(,)?) => { $(if let NullablePatch::Set(value) = self.$field { config.$field = value; })+ };
-        }
-        nullable!(
-            custom_hue,
-            custom_vibrancy,
-            lightness,
-            music_enabled,
-            music_volume
-        );
+        config.music_enabled = self.music_enabled.or(config.music_enabled);
+        config.music_volume = self.music_volume.or(config.music_volume);
         config.java_path_override = config.java_path_override.trim().to_owned();
         // The account owner projects the name and launch mode after this.
         config.validate_preferences()
@@ -243,20 +193,8 @@ impl ConfigView {
             "Window dimensions must both be zero or between 320 and 8192 pixels.",
         )?;
         validate_java_path(&self.java_path_override)?;
-        optional_range(
-            self.custom_hue,
-            360,
-            "Custom hue must be between 0 and 360.",
-        )?;
-        optional_range(
-            self.custom_vibrancy,
-            100,
-            "Custom vibrancy must be between 0 and 100.",
-        )?;
-        optional_range(self.lightness, 100, "Lightness must be between 0 and 100.")?;
-        optional_range(
-            self.music_volume,
-            100,
+        ensure(
+            self.music_volume.is_none_or(|v| (0..=100).contains(&v)),
             "Music volume must be between 0 and 100.",
         )?;
         ensure(
@@ -280,14 +218,6 @@ fn validate_java_path(value: &str) -> Result<(), SettingsError> {
             && !value.chars().any(char::is_control),
         "Java path override is invalid or exceeds 4096 bytes.",
     )
-}
-
-fn optional_range(
-    value: Option<i32>,
-    max: i32,
-    message: &'static str,
-) -> Result<(), SettingsError> {
-    ensure(value.is_none_or(|v| (0..=max).contains(&v)), message)
 }
 
 fn ensure(valid: bool, message: &'static str) -> Result<(), SettingsError> {

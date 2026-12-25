@@ -12,7 +12,7 @@ use crate::{
         provenance::{ContentManifest, MANIFEST_FILE, MAX_MANIFEST_BYTES},
     },
     files::{PortableName, ScopedDirectory},
-    library::LibraryLifecycle,
+    library::{GenerationPin, LibraryLifecycle},
     settings::InstanceSettings,
     storage::rusqlite::{Transaction, params},
 };
@@ -41,7 +41,6 @@ impl Folders {
     pub(crate) fn look(library: &LibraryLifecycle) -> InstanceResult<Self> {
         let unavailable = |_| InstanceError::LibraryUnavailable;
         let pin = library.admit().map_err(unavailable)?;
-        let root = library.admit_application_root().map_err(unavailable)?;
         let parent = pin.read_projection()?.join("instances");
         let mut folders = Vec::new();
         // A new profile has no folder for instances yet.
@@ -55,7 +54,7 @@ impl Folders {
                 let folder = name
                     .ok()
                     .and_then(|name| instances.open_directory(&name).ok());
-                let instance = folder.and_then(|folder| describe(&id, &folder, &root));
+                let instance = folder.and_then(|folder| describe(&id, &folder, &pin));
                 folders.push((id, instance));
             }
         }
@@ -113,11 +112,7 @@ impl Folders {
 
 /// What the game and its loader wrote into the folder names the version. The
 /// name and the settings of the instance were only in its record.
-fn describe(
-    id: &InstanceId,
-    folder: &ScopedDirectory,
-    root: &crate::library::ApplicationRootPin,
-) -> Option<Instance> {
+fn describe(id: &InstanceId, folder: &ScopedDirectory, root: &GenerationPin) -> Option<Instance> {
     let game = crate::import::own_game(folder, root)?;
     let (kind, version_id, loader_key) = match &game.loader {
         None => ("Minecraft", game.minecraft.clone(), "vanilla"),
@@ -140,7 +135,6 @@ fn describe(
         },
         java_selection: None,
         icon: String::new(),
-        accent: String::new(),
         loader_key: loader_key.into(),
         minecraft_version: game.minecraft,
         revision: 1,

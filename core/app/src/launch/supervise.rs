@@ -59,13 +59,11 @@ pub(super) async fn run(
             return finish_without_process(&entry, stopped, prepared.natives()).await;
         }
     };
-    let runtime = match (started.backend, started.linked) {
-        ("original", false) => "original",
-        ("vanilla", false) => "composed",
-        (_, false) => "linked",
-        ("original", true) => "original_prelinked",
-        ("vanilla", true) => "composed_prelinked",
-        (_, true) => "linked_prelinked",
+    let runtime = match (started.delivered, started.linked) {
+        (false, false) => "original",
+        (true, false) => "composed",
+        (false, true) => "original_prelinked",
+        (true, true) => "composed_prelinked",
     };
     entry.process_started(&started.process, runtime).await;
     prepared.mark_running();
@@ -78,14 +76,9 @@ pub(super) async fn run(
     )
     .await;
     if failed
-        && refuse(
-            prepared,
-            entry.storage(),
-            started.backend != "original",
-            started.linked,
-        )
-        .await
-        .is_err()
+        && refuse(prepared, entry.storage(), started.delivered, started.linked)
+            .await
+            .is_err()
     {
         tracing::warn!("A failed launch could not be recorded");
     }
@@ -106,7 +99,7 @@ pub(super) async fn take_over(
 struct Started {
     process: OwnedProcess,
     output: Output,
-    backend: &'static str,
+    delivered: bool,
     linked: bool,
 }
 
@@ -147,8 +140,10 @@ async fn start(
             .validate_before_spawn(workers)
             .map_err(NoSpawn::Refused)?;
         let validated = prepared.validated_command();
-        let super::delivery::Execution { backend, args } =
-            super::delivery::select(validated.delivery.as_ref(), validated.args());
+        let super::delivery::Execution {
+            is_delivered: delivered,
+            args,
+        } = super::delivery::select(validated.delivery.as_ref(), validated.args());
         let mut linked = false;
         let mut args = match &validated.linked {
             Some(candidate) => {
@@ -158,10 +153,14 @@ async fn start(
             }
             None => args,
         };
+        if delivered || linked {
+            args.to_mut()
+                .splice(0..0, validated.natives.iter().cloned());
+        }
         if let Some(start) = &validated.start {
             start.apply(args.to_mut());
         }
-        tracing::info!(runtime = backend, linked, "Selected launch runtime");
+        tracing::info!(delivered, linked, "Selected launch runtime");
         let mut command = java(validated.program());
         command.args(args.iter()).current_dir(validated.cwd());
         let session = entry.current().session_id;
@@ -171,7 +170,7 @@ async fn start(
         Ok(Started {
             process,
             output,
-            backend,
+            delivered,
             linked,
         })
     });

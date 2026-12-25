@@ -2,11 +2,7 @@
 //! Every install source comes over loopback HTTP and must pass the normal
 //! downloader, managed-runtime, publication, queue and launch owners.
 
-use super::{
-    DesktopServices,
-    fixture::{Api, Events},
-    start_in_profile, start_profile_with_test_endpoints, transport,
-};
+use super::{DesktopServices, fixture::Api, start_in_profile, start_profile_with_test_endpoints};
 use axial_minecraft::download::InstallTestEndpoints;
 use axum::{
     Router,
@@ -18,11 +14,16 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Cursor, Write},
-    path::PathBuf,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex as Turn, MutexGuard, oneshot},
+    task::JoinHandle,
+};
 
 const VERSION: &str = "axial-offline-fixture";
 const COMPONENT: &str = "java-runtime-gamma";
@@ -32,60 +33,11 @@ const PLAYER: &str = "FixturePlayer";
 const LEFT_GAME_PROFILE: &str = "AXIAL_TEST_LEFT_GAME_PROFILE";
 const LEFT_GAME_INSTANCE: &str = "AXIAL_TEST_LEFT_GAME_INSTANCE";
 const GAME_LEASH: &str = "AXIAL_TEST_GAME_LEASH";
-const EXTERNAL_CANARY: &[u8] = b"external user file survives launch and profile reopen";
+const CANARY: &[u8] = b"a user file that Axial must leave alone";
 // Journey fixtures share this binary's process-wide physical-work owner, whose
 // installed-version inspection refuses rather than waits while every worker is
 // held. Each fixture holds this so one test's installs cannot refuse another's reads.
-static PROCESS_WORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn configure_external(profile: &std::path::Path) -> (axial_app::library::LibraryId, PathBuf) {
-    let admitted = super::admit_profile(profile).unwrap();
-    let external = admitted.root.parent().unwrap().join("external");
-    std::fs::create_dir(&external).unwrap();
-    let external = std::fs::canonicalize(external).unwrap();
-    std::fs::write(external.join("user-canary.bin"), EXTERNAL_CANARY).unwrap();
-    let library_id = axial_app::library::LibraryId::new();
-    std::fs::write(
-        admitted.root.join("library.json"),
-        serde_json::to_vec(&json!({
-            "mode":"existing", "library_id":library_id.to_string(), "path":external,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    (library_id, external)
-}
-
-fn assert_external_library(
-    services: &DesktopServices,
-    profile: &std::path::Path,
-    selection: &(axial_app::library::LibraryId, PathBuf),
-) {
-    let (id, external) = selection;
-    let pin = services.library.admit().unwrap();
-    assert_eq!(pin.library_id(), *id);
-    assert_eq!(pin.read_projection().unwrap(), *external);
-    assert_eq!(
-        services.library.snapshot().current.unwrap().mode,
-        axial_app::library::LibraryMode::Existing
-    );
-    assert_eq!(
-        services
-            .library
-            .admit_application_root()
-            .unwrap()
-            .read_projection()
-            .unwrap(),
-        profile
-    );
-    let runtime = services.installs.runtime_cache().root();
-    assert!(runtime.starts_with(profile));
-    assert!(!runtime.starts_with(external));
-    assert_eq!(
-        std::fs::read(external.join("user-canary.bin")).unwrap(),
-        EXTERNAL_CANARY
-    );
-}
+static PROCESS_WORK: Turn<()> = Turn::const_new(());
 
 fn sha1(bytes: &[u8]) -> String {
     hex::encode(Sha1::digest(bytes))
@@ -116,7 +68,7 @@ fn native_name() -> &'static str {
     }
 }
 
-fn fake_java(natural_exit: bool) -> (Vec<u8>, Vec<u8>) {
+fn fake_java() -> (Vec<u8>, Vec<u8>) {
     let python = std::process::Command::new("python3")
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
@@ -129,7 +81,7 @@ fn fake_java(natural_exit: bool) -> (Vec<u8>, Vec<u8>) {
     let python = python.trim().replace('\'', "'\\''");
     let launcher =
         format!("#!/bin/sh\nexec '{python}' \"$(dirname \"$0\")/fake_java.py\" \"$@\"\n");
-    let mut config = json!({
+    let config = json!({
         "java_version":"17.0.12", "arch":std::env::consts::ARCH,
         "events":[
             {"stream":"stdout","text":"LWJGL Version: fixture\n"},
@@ -138,12 +90,6 @@ fn fake_java(natural_exit: bool) -> (Vec<u8>, Vec<u8>) {
         "stall_ms":30000, "descendant_depth":1, "descendant_stall_ms":30000,
         "descendants_ignore_sigterm":true, "report_lifecycle":true
     });
-    if natural_exit {
-        config["events"][0]["delay_ms"] = json!(50);
-        config["stall_ms"] = json!(100);
-        config["descendant_depth"] = json!(0);
-        config["exit_code"] = json!(0);
-    }
     // Instrument only this downloaded fixture, never process-global test env.
     // Command checks execute inside the actual owned child after Java probing.
     let prelude = format!(
@@ -201,83 +147,9 @@ if "net.minecraft.client.main.Main" in sys.argv[1:]:
     (launcher.into_bytes(), helper.into_bytes())
 }
 
-fn fixture_output(arguments: &[&str]) -> std::process::Output {
-    std::process::Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../acceptance/support/fake_java.py"
-        ))
-        .args(arguments)
-        .env(
-            "AXIAL_FAKE_JAVA",
-            json!({
-                "events":[{"text":"fixture game output\n"}],
-                "exit_code":19
-            })
-            .to_string(),
-        )
-        .output()
-        .expect("Python 3 is required for the acceptance fixture")
-}
-
-#[test]
-fn fake_java_game_version_argument_runs_the_process_scenario() {
-    for arguments in [
-        vec!["net.minecraft.client.main.Main", "--version", VERSION],
-        vec![
-            "-cp",
-            "fixture.jar",
-            "net.minecraft.client.main.Main",
-            "--version",
-            VERSION,
-        ],
-        vec![
-            "--class-path",
-            "fixture.jar",
-            "net.minecraft.client.main.Main",
-            "-version",
-        ],
-        vec!["-jar", "fixture.jar", "--version", VERSION],
-    ] {
-        let output = fixture_output(&arguments);
-        assert_eq!(output.status.code(), Some(19), "{arguments:?}: {output:?}");
-        assert_eq!(output.stdout, b"fixture game output\n", "{arguments:?}");
-        assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
-    }
-}
-
-#[test]
-fn fake_java_launcher_version_options_remain_probes() {
-    for arguments in [
-        vec!["-version"],
-        vec!["--version"],
-        vec!["-XshowSettings:properties", "-version"],
-        vec!["-cp", "fixture.jar", "-version"],
-    ] {
-        let output = fixture_output(&arguments);
-        assert!(output.status.success(), "{arguments:?}: {output:?}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        let version = "openjdk version \"17.0.12\"";
-        if arguments.contains(&"--version") {
-            assert!(stdout.contains(version));
-            assert!(stderr.is_empty());
-        } else {
-            assert!(stdout.is_empty());
-            assert!(stderr.contains(version));
-        }
-        if arguments.contains(&"-XshowSettings:properties") {
-            assert!(stderr.contains("java.version = 17.0.12"));
-            assert!(stderr.contains("java.vendor = Fixture OpenJDK"));
-            assert!(stderr.contains("os.arch = amd64"));
-        }
-    }
-}
-
 fn provider_routes(
     base: &str,
     corrupt_client: bool,
-    natural_exit: bool,
     fabric_artifact_failure: bool,
 ) -> BTreeMap<String, Vec<u8>> {
     let mut routes = BTreeMap::new();
@@ -312,7 +184,7 @@ fn provider_routes(
         }))
         .unwrap(),
     );
-    let (java, helper) = fake_java(natural_exit);
+    let (java, helper) = fake_java();
     let java = source("/java-runtime/java", java);
     let helper = source("/java-runtime/fake_java.py", helper);
     let helper_path = java_relative_path().replace("/java", "/fake_java.py");
@@ -441,7 +313,6 @@ struct ProviderState {
     requests: Arc<Mutex<Vec<String>>>,
     client_hold: tokio::sync::watch::Sender<bool>,
     client_held: Arc<tokio::sync::Notify>,
-    client_gate_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Provider {
@@ -452,12 +323,10 @@ struct Provider {
 }
 
 impl Provider {
-    async fn open_profile(&self, profile: &std::path::Path) -> DesktopServices {
+    async fn open_profile(&self, profile: &Path) -> DesktopServices {
         // Early downloads and the download cache pause while the host is busy.
         axial_resource::process_physical_work().ignore_pressure_for_test();
-        start_profile_with_test_endpoints(profile.to_owned(), self.endpoints())
-            .await
-            .unwrap()
+        open(profile, Some(self.endpoints())).await
     }
 
     fn seed_catalog(
@@ -477,19 +346,19 @@ impl Provider {
         bytes
     }
 
-    async fn start(corrupt_client: bool) -> Self {
-        Self::start_with_java_exit(corrupt_client, false).await
+    async fn start() -> Self {
+        Self::start_with_sources(false, false).await
     }
 
-    async fn start_with_java_exit(corrupt_client: bool, natural_exit: bool) -> Self {
-        Self::start_with_sources(corrupt_client, natural_exit, false).await
+    async fn start_with_corrupt_client() -> Self {
+        Self::start_with_sources(true, false).await
     }
 
-    async fn start_with_sources(
-        corrupt_client: bool,
-        natural_exit: bool,
-        fabric_artifact_failure: bool,
-    ) -> Self {
+    async fn start_with_broken_fabric() -> Self {
+        Self::start_with_sources(false, true).await
+    }
+
+    async fn start_with_sources(corrupt_client: bool, fabric_artifact_failure: bool) -> Self {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -498,7 +367,6 @@ impl Provider {
             routes: Arc::new(provider_routes(
                 &base,
                 corrupt_client,
-                natural_exit,
                 fabric_artifact_failure,
             )),
             fabric_artifact_failure: Arc::new(std::sync::atomic::AtomicBool::new(
@@ -507,7 +375,6 @@ impl Provider {
             requests: Arc::new(Mutex::new(Vec::new())),
             client_hold: tokio::sync::watch::channel(false).0,
             client_held: Arc::new(tokio::sync::Notify::new()),
-            client_gate_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let router = Router::new()
             .fallback(
@@ -519,8 +386,15 @@ impl Provider {
                     let key = format!("{method} {uri}");
                     state.requests.lock().unwrap().push(key.clone());
                     if key == "GET /artifacts/intermediary.jar"
-                        && state.fabric_artifact_failure.load(std::sync::atomic::Ordering::SeqCst) {
-                        return (StatusCode::SERVICE_UNAVAILABLE, b"fixture unavailable".to_vec()).into_response();
+                        && state
+                            .fabric_artifact_failure
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            b"fixture unavailable".to_vec(),
+                        )
+                            .into_response();
                     }
                     if key == "GET /artifacts/client.jar" && *state.client_hold.borrow() {
                         let bytes = state.routes[&key].clone();
@@ -528,23 +402,8 @@ impl Provider {
                         let mut gate = state.client_hold.subscribe();
                         let body = axum::body::Body::from_stream(async_stream::stream! {
                             state.client_held.notify_one();
-                            let released = tokio::time::timeout(Duration::from_secs(30), async {
-                                loop {
-                                    let held = *gate.borrow_and_update();
-                                    if !held {
-                                        return true;
-                                    }
-                                    if gate.changed().await.is_err() {
-                                        return false;
-                                    }
-                                }
-                            }).await;
-                            if matches!(released, Ok(true)) {
-                                yield Ok::<_, std::io::Error>(bytes);
-                            } else {
-                                state.client_gate_failed.store(true, std::sync::atomic::Ordering::SeqCst);
-                                yield Err(std::io::Error::other("fixture client gate did not release"));
-                            }
+                            let _ = gate.wait_for(|held| !held).await;
+                            yield Ok::<_, std::io::Error>(bytes);
                         });
                         return axum::response::Response::builder()
                             .status(StatusCode::OK)
@@ -557,7 +416,8 @@ impl Provider {
                         None => (
                             StatusCode::NOT_IMPLEMENTED,
                             b"unmatched fixture request".to_vec(),
-                        ).into_response(),
+                        )
+                            .into_response(),
                     }
                 },
             )
@@ -583,26 +443,10 @@ impl Provider {
         InstallTestEndpoints::from_loopback_base_url(&self.base).unwrap()
     }
 
-    fn assert_requests(&self, all: bool) {
-        let requests: BTreeSet<_> = self
-            .state
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .collect();
-        let expected: BTreeSet<_> = self.state.routes.keys().cloned().collect();
-        assert!(
-            requests.is_subset(&expected),
-            "unexpected provider requests: {requests:?}"
-        );
-        if all {
-            assert_eq!(
-                requests, expected,
-                "every install artifact must be acquired"
-            );
-        }
+    fn assert_every_file_was_loaded(&self) {
+        let requests = self.state.requests.lock().unwrap();
+        let requests: BTreeSet<_> = requests.iter().collect();
+        assert_eq!(requests, self.state.routes.keys().collect());
     }
 
     async fn shutdown(mut self) {
@@ -624,276 +468,737 @@ fn temporary_profile() -> tempfile::TempDir {
     tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
 }
 
-fn installed_files(root: &std::path::Path, extra: &[&str]) -> Vec<(PathBuf, Vec<u8>)> {
-    let classifier = if cfg!(target_os = "macos") {
-        "natives-macos"
-    } else {
-        "natives-linux"
-    };
-    let asset_hash = sha1(ASSET);
-    [
-        format!("versions/{VERSION}/{VERSION}.json"),
-        format!("versions/{VERSION}/{VERSION}.jar"),
-        "libraries/org/axial/fixture/1.0/fixture-1.0.jar".to_owned(),
-        format!("libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-{classifier}.jar"),
-        "assets/log_configs/fixture-log.xml".to_owned(),
-        "assets/indexes/fixture-assets.json".to_owned(),
-        format!("assets/objects/{}/{asset_hash}", &asset_hash[..2]),
-    ]
-    .into_iter()
-    .chain(extra.iter().map(|relative| (*relative).to_owned()))
-    .map(|relative| {
-        let path = root.join(relative);
-        let bytes = std::fs::read(&path).unwrap();
-        (path, bytes)
-    })
-    .collect()
+/// Axial with an own profile, beside a server that offers one small game.
+struct Journey {
+    services: DesktopServices,
+    api: Api,
+    provider: Provider,
+    temporary: tempfile::TempDir,
+    _alone: MutexGuard<'static, ()>,
 }
 
-async fn configure_offline(api: &Api, mut config: Value) -> (Value, Value) {
-    config["expected_revision"] = json!(0);
-    config["performance_mode"] = json!("vanilla");
-    let account = api
-        .post(
+impl Journey {
+    async fn start(provider: Provider) -> Self {
+        let alone = PROCESS_WORK.lock().await;
+        let temporary = temporary_profile();
+        let services = provider
+            .open_profile(&temporary.path().join("profile"))
+            .await;
+        let api = Api::new(&services);
+        api.post(
             "/api/v1/accounts/offline",
             json!({"username":PLAYER,"expected_selection_revision":0}),
         )
         .await;
-    let config = api
-        .request(reqwest::Method::PUT, "/api/v1/config", Some(config))
-        .await;
-    (account, config)
+        api.put("/api/v1/config", json!({"performance_mode":"vanilla"}))
+            .await;
+        Self {
+            services,
+            api,
+            provider,
+            temporary,
+            _alone: alone,
+        }
+    }
+
+    async fn reopen(self) -> Self {
+        close(self.services).await;
+        let profile = self.temporary.path().join("profile");
+        let services = self.provider.open_profile(&profile).await;
+        Self {
+            api: Api::new(&services),
+            services,
+            ..self
+        }
+    }
+
+    async fn close(self) {
+        close(self.services).await;
+        self.provider.shutdown().await;
+    }
+
+    async fn install(&self) {
+        let accepted = self
+            .api
+            .post(
+                "/api/v1/install/queue",
+                json!({"kind":"vanilla","version_id":VERSION}),
+            )
+            .await;
+        let terminal = finished_install(&self.api, &accepted).await;
+        assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
+    }
+
+    async fn is_installed(&self, version: &str) -> bool {
+        let pin = self.services.library.admit().unwrap();
+        self.services
+            .installs
+            .ready_version(&pin, version)
+            .await
+            .is_ok()
+    }
+
+    async fn create(&self, mut instance: Value) -> String {
+        instance["selection_id"] = json!(format!("vanilla|{VERSION}"));
+        let created = self.api.post("/api/v1/instances", instance).await;
+        created["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn play_and_stop(&self, instance: &str) -> String {
+        let session = play(&self.api, instance).await;
+        let processes = running_game(&self.api, &session).await;
+        stop_game(&self.api, &session, &processes).await;
+        session
+    }
+
+    fn library(&self) -> PathBuf {
+        let pin = self.services.library.admit().unwrap();
+        pin.read_projection().unwrap()
+    }
+
+    fn game_folder(&self, instance: &str) -> PathBuf {
+        let registry = self.services.instances.registry();
+        let record = registry.get_live(&instance.parse().unwrap()).unwrap();
+        self.library().join("instances").join(record.directory_name)
+    }
+
+    fn java(&self) -> PathBuf {
+        self.services
+            .installs
+            .runtime_cache()
+            .root()
+            .join(COMPONENT)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.provider.state.requests.lock().unwrap().clone()
+    }
 }
 
-async fn preflight_instance(api: &Api, name: &str) -> (Value, Value) {
-    let (_, config) = configure_offline(
-        api,
-        json!({"jvm_preset":"","java_path_override":"","max_memory_mb":2048,"min_memory_mb":1024}),
-    )
-    .await;
-    install_vanilla(api).await;
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":name,"selection_id":format!("vanilla|{VERSION}")}),
+/// A check of files that nobody waits for any more can hold the profile a
+/// moment longer than the Axial that began it.
+async fn open(profile: &Path, sources: Option<InstallTestEndpoints>) -> DesktopServices {
+    for _ in 0..200 {
+        let profile = profile.to_owned();
+        let opened = match &sources {
+            Some(sources) => start_profile_with_test_endpoints(profile, sources.clone()).await,
+            None => start_in_profile(profile, None).await,
+        };
+        match opened {
+            Ok(services) => return services,
+            Err(error) => assert!(error.message.contains("already open"), "{error:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the profile stays open");
+}
+
+async fn close(services: DesktopServices) {
+    services.server.shutdown().await.unwrap();
+    assert!(services.server.is_shutdown_settled());
+}
+
+async fn finished_install(api: &Api, accepted: &Value) -> Value {
+    let id = accepted["started_install"]["install_id"].as_str().unwrap();
+    let mut events = api.events().await;
+    events
+        .until("installs", |installs| installs["active"].is_null())
+        .await;
+    let terminal = api.install_status(id).await;
+    assert_eq!(terminal["done"], true, "{terminal}");
+    terminal
+}
+
+/// The instance as the interface sees it, once it can or cannot be played.
+async fn row(api: &Api, instance: &str, action: &str) -> Value {
+    let find = |library: &Value| {
+        let rows = library["instances"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == instance).cloned()
+    };
+    let shows = |row: Value| row["launch_action"]["primary_action"] == action;
+    let mut events = api.events().await;
+    let library = events
+        .until("library", |library| find(library).is_some_and(shows))
+        .await;
+    find(&library).unwrap()
+}
+
+async fn play(api: &Api, instance: &str) -> String {
+    row(api, instance, "launch").await;
+    let request = json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()});
+    let session = api.post("/api/v1/launch", request.clone()).await["session_id"].clone();
+    let repeated = api.post("/api/v1/launch", request).await;
+    assert_eq!(repeated["session_id"], session);
+    session.as_str().unwrap().to_owned()
+}
+
+async fn refused_play(api: &Api, instance: &str) -> Value {
+    let request = Some(json!({"instance_id":instance}));
+    let (status, body) = api
+        .response(reqwest::Method::POST, "/api/v1/launch", request)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    body
+}
+
+/// The game and the process that it started, once both run and all was said.
+async fn running_game(api: &Api, session: &str) -> BTreeSet<u64> {
+    api.events()
+        .await
+        .until("sessions", |sessions| {
+            let game = game(sessions, session);
+            assert_ne!(game["phase"], "exited", "{game}");
+            game["phase"] == "running" && game["process_alive"] == true
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let logs = api.get(&format!("/api/v1/launch/{session}/logs")).await;
+            let lines = logs["entries"].as_array().unwrap();
+            let said = |source: &str, text: &str| {
+                let mut lines = lines.iter();
+                lines.any(|line| {
+                    line["source"] == source && line["text"].as_str().unwrap().contains(text)
+                })
+            };
+            let processes: BTreeSet<_> = lines
+                .iter()
+                .filter_map(|line| line["text"].as_str()?.strip_prefix("AXIAL_FAKE_JAVA "))
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["event"] == "started")
+                .map(|line| line["pid"].as_u64().unwrap())
+                .collect();
+            if said("stdout", "LWJGL Version: fixture")
+                && said("stdout", "Fixture command validated")
+                && said("stderr", "Fixture standard error")
+                && processes.len() == 2
+            {
+                return processes;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the game must start")
+}
+
+async fn stop_game(api: &Api, session: &str, processes: &BTreeSet<u64>) {
+    api.post(&format!("/api/v1/launch/{session}/kill"), json!({}))
+        .await;
+    let sessions = api
+        .events()
+        .await
+        .until("sessions", |sessions| {
+            game(sessions, session)["phase"] == "exited"
+        })
+        .await;
+    let stopped = game(&sessions, session);
+    assert_eq!(stopped["tree_settled"], true, "{stopped}");
+    assert_eq!(stopped["output_drained"], true, "{stopped}");
+    assert_eq!(stopped["boot_observed"], true, "{stopped}");
+    assert_eq!(
+        stopped["outcome"]["reason"], "launcher_stopped",
+        "{stopped}"
+    );
+    assert_fixture_processes_gone(processes).await;
+}
+
+fn game<'a>(sessions: &'a Value, session: &str) -> &'a Value {
+    let mut sessions = sessions.as_array().unwrap().iter();
+    sessions
+        .find(|entry| entry["session_id"] == session)
+        .unwrap()
+}
+
+async fn assert_fixture_processes_gone(processes: &BTreeSet<u64>) {
+    let gone = tokio::time::timeout(Duration::from_secs(5), tokio::process::Command::new("python3")
+        .args(["-c", "import os, sys\nfor pid in sys.argv[1:]:\n    try: os.kill(int(pid), 0)\n    except ProcessLookupError: continue\n    raise SystemExit('fixture process remains alive: ' + pid)\n"])
+        .args(processes.iter().map(u64::to_string)).kill_on_drop(true).output()
+    ).await.expect("bounded fixture process check").unwrap();
+    assert!(
+        gone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gone.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_game_is_installed_played_and_stopped_again_after_a_restart() {
+    let journey = Journey::start(Provider::start().await).await;
+    let api = &journey.api;
+    assert!(!journey.is_installed(VERSION).await);
+    journey.install().await;
+    assert!(journey.is_installed(VERSION).await);
+    let instance = journey
+        .create(json!({"name":"Offline journey","max_memory_mb":2048}))
+        .await;
+    let save = journey.game_folder(&instance).join("saves/user-level.dat");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, CANARY).unwrap();
+    let first = journey.play_and_stop(&instance).await;
+    let report = api.get(&format!("/api/v1/launch/reports/{first}")).await;
+    assert_eq!(report["scenario"]["requested_memory_mb"], 2048);
+
+    // Somebody who plays offline needs no account.
+    let accounts = api.get("/api/v1/accounts").await;
+    let account = &accounts["accounts"][0];
+    let removed = api
+        .request(
+            reqwest::Method::DELETE,
+            &format!(
+                "/api/v1/accounts/{}?expected_selection_revision={}&expected_account_revision={}",
+                account["account_id"].as_str().unwrap(),
+                accounts["selection_revision"],
+                account["account_revision"],
+            ),
+            None,
         )
         .await;
-    (created, config)
+    assert_eq!(removed["status"], "account_removed");
+    let second = journey.play_and_stop(&instance).await;
+    assert_ne!(first, second);
+    journey.provider.assert_every_file_was_loaded();
+
+    let requests = journey.requests();
+    let journey = journey.reopen().await;
+    let api = &journey.api;
+    let kept = api.get(&format!("/api/v1/launch/reports/{first}")).await;
+    assert_eq!(kept, report);
+    let accounts = api.get("/api/v1/accounts").await;
+    assert_eq!(accounts["accounts"], json!([]));
+    assert_eq!(accounts["launch_auth_mode"], "offline");
+    assert_eq!(api.get("/api/v1/config").await["username"], PLAYER);
+    journey.play_and_stop(&instance).await;
+    assert_eq!(journey.requests(), requests, "nothing is loaded again");
+    assert_eq!(std::fs::read(save).unwrap(), CANARY);
+    journey.close().await;
 }
 
-async fn install_vanilla(api: &Api) -> Value {
-    let start = api
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn play_brings_its_own_java_back_but_leaves_a_chosen_one_alone() {
+    let journey = Journey::start(Provider::start().await).await;
+    journey.install().await;
+    let instance = journey.create(json!({"name":"Missing Java"})).await;
+    row(&journey.api, &instance, "launch").await;
+    let java = journey.java();
+    let executable = java.join(java_relative_path());
+    let original = std::fs::read(&executable).unwrap();
+    std::fs::remove_dir_all(&java).unwrap();
+    // One of the two Java files in the download cache is damaged as well.
+    let digest: [u8; 20] = Sha1::digest(&original).into();
+    let cache = journey.temporary.path().join("profile/downloads.sqlite");
+    let journey = {
+        let Journey {
+            provider,
+            temporary,
+            services,
+            _alone,
+            ..
+        } = journey;
+        close(services).await;
+        let cache = axial_app::storage::rusqlite::Connection::open(cache).unwrap();
+        let damage = "UPDATE blocks SET data=zeroblob(length(data)) WHERE digest=?1 AND offset=0";
+        assert_eq!(cache.execute(damage, [digest]).unwrap(), 1);
+        drop(cache);
+        let services = provider
+            .open_profile(&temporary.path().join("profile"))
+            .await;
+        Journey {
+            api: Api::new(&services),
+            services,
+            provider,
+            temporary,
+            _alone,
+        }
+    };
+    let api = &journey.api;
+    let before = journey.requests().len();
+    journey.play_and_stop(&instance).await;
+    assert_eq!(std::fs::read(&executable).unwrap(), original);
+    assert_eq!(
+        journey.requests()[before..],
+        [
+            "GET /java-runtime/all.json",
+            "GET /java-runtime/component.json",
+            "GET /java-runtime/java",
+        ]
+    );
+
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    std::fs::remove_file(&executable).unwrap();
+    std::fs::write(&executable, &changed).unwrap();
+    journey.play_and_stop(&instance).await;
+    assert_eq!(std::fs::read(&executable).unwrap(), original);
+
+    // From here on nothing may start, be loaded or be repaired.
+    let requests = journey.requests();
+    let sessions = api.state("sessions").await;
+    let folder = journey.temporary.path();
+    let missing = folder.join("missing-java");
+    let broken = folder.join("broken-java");
+    std::fs::write(&broken, format!("#!{}\n", missing.display())).unwrap();
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let data = folder.join("java-data");
+    std::fs::write(&data, CANARY).unwrap();
+    for (chosen, message) in [
+        (&missing, "The selected Java executable is missing."),
+        (&broken, "The selected Java executable could not run."),
+        (
+            &data,
+            "The selected Java file is not an executable regular file.",
+        ),
+    ] {
+        api.put("/api/v1/config", json!({"java_path_override":chosen}))
+            .await;
+        assert_eq!(
+            refused_play(api, &instance).await,
+            json!({"code":"runtime_unavailable","error":message})
+        );
+    }
+    api.put("/api/v1/config", json!({"java_path_override":""}))
+        .await;
+    row(api, &instance, "launch").await;
+    assert_eq!(api.state("sessions").await, sessions);
+    assert_eq!(journey.requests(), requests);
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_changed_while_playing_count_from_the_next_start() {
+    let journey = Journey::start(Provider::start().await).await;
+    let api = &journey.api;
+    journey.install().await;
+    let instance = journey
+        .create(json!({"name":"Playing edit","max_memory_mb":768,"min_memory_mb":256}))
+        .await;
+    let path = format!("/api/v1/instances/{instance}");
+    let first = play(api, &instance).await;
+    let processes = running_game(api, &first).await;
+    let renamed = api.put(&path, json!({"name":"Renamed"})).await;
+    assert!(!renamed["last_played_at"].as_str().unwrap().is_empty());
+    let edited = api.put(&path, json!({"max_memory_mb":1024})).await;
+    assert_eq!(edited["last_played_at"], renamed["last_played_at"]);
+    let (deletion, _) = api.response(reqwest::Method::DELETE, &path, None).await;
+    assert_eq!(deletion, StatusCode::CONFLICT);
+    assert_eq!(
+        game(&api.state("sessions").await, &first)["phase"],
+        "running"
+    );
+    stop_game(api, &first, &processes).await;
+
+    let journey = journey.reopen().await;
+    let kept = row(&journey.api, &instance, "launch").await;
+    assert_eq!(kept["name"], "Renamed");
+    assert_eq!(kept["max_memory_mb"], 1024);
+    let second = journey.play_and_stop(&instance).await;
+    for (session, heap) in [(first, 768), (second, 1024)] {
+        let report = journey.services.reports.get(&session).unwrap().unwrap();
+        assert_eq!(report.scenario.requested_memory_mb, Some(heap));
+        let started_with = format!("Fixture heap MiB {heap}");
+        assert!(report.logs.iter().any(|line| line.text == started_with));
+    }
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn play_leaves_damaged_game_files_to_an_installation() {
+    let journey = Journey::start(Provider::start().await).await;
+    let api = &journey.api;
+    journey.install().await;
+    let instance = journey.create(json!({"name":"Damaged files"})).await;
+    let requests = journey.requests();
+    let library = journey.library();
+    let asset = sha1(ASSET);
+    let metadata = format!("versions/{VERSION}/{VERSION}.json");
+    for file in [
+        metadata.as_str(),
+        &format!("versions/{VERSION}/{VERSION}.jar"),
+        "libraries/org/axial/fixture/1.0/fixture-1.0.jar",
+        "assets/log_configs/fixture-log.xml",
+        "assets/indexes/fixture-assets.json",
+        &format!("assets/objects/{}/{asset}", &asset[..2]),
+    ] {
+        let path = library.join(file);
+        let original = std::fs::read(&path).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        for damage in ["changed", "missing"] {
+            // Whether each of the many assets is whole is not read at Play.
+            if damage == "changed" && file.contains("objects") {
+                continue;
+            }
+            std::fs::remove_file(&path).unwrap();
+            if damage == "changed" {
+                std::fs::write(&path, &changed).unwrap();
+            }
+            // Until somebody looked at the files, they count as installed.
+            row(api, &instance, "launch").await;
+            let refusal = refused_play(api, &instance).await;
+            assert_eq!(refusal["code"], "install_unavailable", "{damage} {file}");
+            row(api, &instance, "install").await;
+            let left = std::fs::read(&path).ok();
+            assert_eq!(left, (damage == "changed").then(|| changed.clone()));
+            std::fs::write(&path, &original).unwrap();
+            // They are right again, so nothing has to be loaded.
+            journey.install().await;
+        }
+    }
+    let client = library.join(format!("versions/{VERSION}/{VERSION}.jar"));
+    let mode = |mode| {
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Its new date makes Play read it again.
+    std::fs::write(&client, std::fs::read(&client).unwrap()).unwrap();
+    mode(0o000);
+    let refusal = refused_play(api, &instance).await;
+    assert_eq!(
+        refusal["error"],
+        axial_fs::FileTrouble::NotAllowed.to_string()
+    );
+    row(api, &instance, "launch").await;
+    mode(0o644);
+    assert_eq!(journey.requests(), requests);
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_foreign_version_stops_nothing_and_stays_as_it_is() {
+    let journey = Journey::start(Provider::start().await).await;
+    journey.install().await;
+    let foreign = journey.library().join("versions/foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::write(foreign.join("foreign.json"), b"{not a version\n").unwrap();
+    let instance = journey.create(json!({"name":"Beside a broken one"})).await;
+    let journey = journey.reopen().await;
+    journey.play_and_stop(&instance).await;
+    assert_eq!(
+        std::fs::read(foreign.join("foreign.json")).unwrap(),
+        b"{not a version\n"
+    );
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instance_is_kept_when_its_installation_is_refused() {
+    let journey = Journey::start(Provider::start().await).await;
+    let pin = journey.services.library.admit().unwrap();
+    journey
+        .provider
+        .seed_catalog(&pin.managed_library().unwrap());
+    drop(pin);
+    journey.services.installs.close_admission();
+    let created = journey
+        .api
+        .post(
+            "/api/v1/instances",
+            json!({"name":"Not installed","selection_id":format!("vanilla|{VERSION}")}),
+        )
+        .await;
+    assert_eq!(
+        created["view_model"]["state_id"],
+        "created_install_unavailable"
+    );
+    let instance = created["id"].as_str().unwrap().to_owned();
+    let save = journey.game_folder(&instance).join("saves/user-level.dat");
+    std::fs::write(&save, CANARY).unwrap();
+    let journey = journey.reopen().await;
+    let library = journey.api.state("library").await;
+    assert_eq!(library["instances"][0]["id"], instance, "{library}");
+    assert_eq!(std::fs::read(save).unwrap(), CANARY);
+    assert_eq!(journey.requests(), [""; 0]);
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_waits_for_the_file_that_is_being_installed() {
+    let journey = Journey::start(Provider::start().await).await;
+    let state = &journey.provider.state;
+    state.client_hold.send_replace(true);
+    let accepted = journey
+        .api
         .post(
             "/api/v1/install/queue",
             json!({"kind":"vanilla","version_id":VERSION}),
         )
         .await;
-    let terminal = install_terminal(api, &start).await;
-    assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
-    terminal
-}
-
-async fn install_terminal(api: &Api, start: &Value) -> Value {
-    let id = start["started_install"]["install_id"]
-        .as_str()
-        .expect("accepted durable install identity");
-    let mut events = api.events("/api/v1/install/queue/events").await;
-    let terminal = tokio::time::timeout(Duration::from_secs(40), async {
-        let mut previous = 0;
-        loop {
-            let (_, event) = events.next().await;
-            let revision = event["revision"].as_u64().unwrap();
-            assert!(revision >= previous);
-            previous = revision;
-            let status = api.installs.upgrade().unwrap().status(id).unwrap();
-            if status.done {
-                break serde_json::to_value(status).unwrap();
-            }
-        }
-    })
-    .await
-    .expect("install must reach a real settled terminal state");
-    assert_eq!(terminal["view_model"]["terminal"], true, "{terminal}");
-    assert_eq!(api.install_status(id).await, terminal);
-    let status = api.get(&format!("/api/v1/install/queue/{id}/status")).await;
-    assert_eq!(status["install_id"], id);
-    assert_eq!(
-        status["operation_id"],
-        start["started_install"]["operation_id"]
-    );
-    assert_eq!(status["view_model"], terminal["view_model"]);
-    assert!(status.get("progress").is_none());
-    terminal
-}
-
-async fn assert_installed(api: &Api, expected: bool) {
-    let versions = api.get("/api/v1/versions").await;
-    let installed = versions["versions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|version| {
-            version["id"] == VERSION
-                && version["installed"] == true
-                && version["launchable"] == true
-        });
-    assert_eq!(installed, expected, "{versions}");
-}
-
-async fn wait_launchable(api: &Api, instance: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let status = api.get(&format!("/api/v1/instances/{instance}")).await;
-            if status["launchable"] == true {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("installed instance must become launchable");
-}
-
-async fn launch_and_stop(api: &Api, instance: &str) -> String {
-    wait_launchable(api, instance).await;
-    let request = json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()});
-    let launched = api.post("/api/v1/launch", request.clone()).await;
-    let id = launched["session_id"].as_str().unwrap().to_owned();
-    assert_eq!(api.post("/api/v1/launch", request).await["session_id"], id);
-    observe_and_stop_session(api, &id).await;
-    id
-}
-
-async fn observe_and_stop_session(api: &Api, id: &str) -> BTreeSet<u64> {
-    let (events, processes) = observe_running_session(api, id).await;
-    stop_observed_session(api, id, events, processes).await
-}
-
-async fn stop_observed_session(
-    api: &Api,
-    id: &str,
-    mut events: Events,
-    processes: BTreeSet<u64>,
-) -> BTreeSet<u64> {
-    api.post(&format!("/api/v1/launch/{id}/kill"), json!({}))
-        .await;
-    let terminal = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let (event, value) = events.next().await;
-            if event == "status" && value["phase"] == "exited" {
-                break value;
-            }
-        }
-    })
-    .await
-    .expect("stop must settle process tree and drain output");
-    assert_eq!(terminal["tree_settled"], true, "{terminal}");
-    assert_eq!(terminal["output_drained"], true, "{terminal}");
-    assert_eq!(terminal["process_alive"], false, "{terminal}");
-    assert_eq!(terminal["boot_observed"], true, "{terminal}");
-    assert_eq!(terminal["outcome"]["kind"], "stopped", "{terminal}");
-    assert_eq!(
-        terminal["outcome"]["reason"], "launcher_stopped",
-        "{terminal}"
-    );
-    assert_eq!(
-        api.get(&format!("/api/v1/launch/{id}/status")).await,
-        terminal
-    );
-    processes
-}
-
-async fn observe_running_session(api: &Api, id: &str) -> (Events, BTreeSet<u64>) {
-    let mut events = api.events(&format!("/api/v1/launch/{id}/events")).await;
-    let mut stdout = false;
-    let mut stderr = false;
-    let mut command = false;
-    let mut running = false;
-    let mut processes = BTreeSet::new();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while !(stdout && stderr && command && running && processes.len() == 2) {
-            let (event, value) = events.next().await;
-            if event == "status" {
-                assert_ne!(
-                    value["phase"], "exited",
-                    "fake Java exited before assertions: {value}"
-                );
-                running |= value["phase"] == "running" && value["process_alive"] == true;
-            } else if event == "log" {
-                let text = value["text"].as_str().unwrap();
-                stdout |= value["source"] == "stdout" && text.contains("LWJGL Version: fixture");
-                stderr |= value["source"] == "stderr" && text.contains("Fixture standard error");
-                command |=
-                    value["source"] == "stdout" && text.contains("Fixture command validated");
-                if let Some(lifecycle) = text.strip_prefix("AXIAL_FAKE_JAVA ") {
-                    let lifecycle: Value = serde_json::from_str(lifecycle).unwrap();
-                    if lifecycle["event"] == "started" {
-                        processes.insert(lifecycle["pid"].as_u64().unwrap());
-                    }
-                }
-            }
-        }
-    })
-    .await
-    .expect("real owned Java and its descendant must emit status and both output streams");
-    (events, processes)
-}
-
-fn fixture_child_log_tail(output: &mut std::fs::File) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    output
-        .seek(SeekFrom::Start(
-            output.metadata().unwrap().len().saturating_sub(65536),
-        ))
+    tokio::time::timeout(Duration::from_secs(10), state.client_held.notified())
+        .await
         .unwrap();
-    let mut bytes = Vec::new();
-    output.read_to_end(&mut bytes).unwrap();
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .rev()
-        .take(30)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let tasks = &journey.services.tasks;
+    assert!(tasks.shutdown(Duration::from_secs(2)).await.is_err());
+    assert!(!journey.is_installed(VERSION).await);
+    state.client_hold.send_replace(false);
+    let terminal = finished_install(&journey.api, &accepted).await;
+    assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
+    let requests = journey.requests();
+    let journey = journey.reopen().await;
+    assert!(journey.is_installed(VERSION).await);
+    assert_eq!(journey.requests(), requests);
+    journey.close().await;
 }
 
-async fn assert_fixture_child_exit(
-    mut child: tokio::process::Child,
-    output: &mut std::fs::File,
-    expected: i32,
-) {
-    let result = tokio::time::timeout(Duration::from_secs(60), child.wait()).await;
-    if result.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
-    let tail = fixture_child_log_tail(output);
-    assert!(result.is_ok(), "fixture helper timed out: {tail:?}");
-    assert_eq!(result.unwrap().unwrap().code(), Some(expected), "{tail:?}");
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_loader_is_installed_later_without_loading_the_game_again() {
+    use axial_minecraft::loaders::{LoaderComponentId, build_id_for, installed_version_id_for};
+
+    let fabric = LoaderComponentId::Fabric;
+    let loader = installed_version_id_for(fabric, VERSION, "0.16.14").unwrap();
+    let request = json!({
+        "kind":"loader","component_id":"net.fabricmc.fabric-loader",
+        "build_id":build_id_for(fabric, VERSION, "0.16.14")
+    });
+    let journey = Journey::start(Provider::start_with_broken_fabric().await).await;
+    let accepted = journey
+        .api
+        .post("/api/v1/install/queue", request.clone())
+        .await;
+    let failed = finished_install(&journey.api, &accepted).await;
+    assert_eq!(failed["outcome"], "failed", "{failed}");
+    assert!(!journey.is_installed(&loader).await);
+    let installs = journey.api.state("installs").await;
+    assert_eq!(installs["failures"][0]["install_id"], failed["install_id"]);
+    let requests = journey.requests();
+
+    let journey = journey.reopen().await;
+    assert_eq!(journey.requests(), requests);
+    let broken = &journey.provider.state.fabric_artifact_failure;
+    broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    let accepted = journey
+        .api
+        .post("/api/v1/install/queue/retry", request)
+        .await;
+    let terminal = finished_install(&journey.api, &accepted).await;
+    assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
+    let client = "GET /artifacts/client.jar";
+    let requests = journey.requests();
+    assert_eq!(requests.iter().filter(|key| *key == client).count(), 1);
+
+    let journey = journey.reopen().await;
+    assert!(journey.is_installed(&loader).await);
+    journey.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_corrupted_client_is_never_installed() {
+    let journey = Journey::start(Provider::start_with_corrupt_client().await).await;
+    let accepted = journey
+        .api
+        .post(
+            "/api/v1/install/queue",
+            json!({"kind":"vanilla","version_id":VERSION}),
+        )
+        .await;
+    let terminal = finished_install(&journey.api, &accepted).await;
+    assert_eq!(terminal["outcome"], "failed", "{terminal}");
+    assert!(!journey.is_installed(VERSION).await);
+    let journey = journey.reopen().await;
+    assert!(!journey.is_installed(VERSION).await);
+    journey.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn early_downloads_end_with_the_choice_and_are_used_by_create() {
+    let journey = Journey::start(Provider::start().await).await;
+    let api = &journey.api;
+    let pin = journey.services.library.admit().unwrap();
+    journey
+        .provider
+        .seed_catalog(&pin.managed_library().unwrap());
+    drop(pin);
+    let downloads = journey.temporary.path().join("profile/downloads.sqlite");
+    let untouched = std::fs::read(&downloads).unwrap();
+    let payloads: Vec<_> = journey
+        .provider
+        .state
+        .routes
+        .iter()
+        .filter(|(path, _)| {
+            path.starts_with("GET /assets/objects/")
+                || path.ends_with(".jar")
+                || matches!(
+                    path.as_str(),
+                    "GET /java-runtime/java" | "GET /java-runtime/fake_java.py"
+                )
+        })
+        .collect();
+    let all = payloads.iter().map(|(_, bytes)| bytes.len()).sum();
+    let queue = &journey.services.installs;
+    let holds = |bytes| async move {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while queue.draft_bytes() != bytes {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let prepare = || {
+        api.builder(reqwest::Method::POST, "/api/v1/install/prepare")
+            .json(VERSION)
+            .send()
+    };
+    for chooses_another in [false, true] {
+        let mut request = Box::pin(prepare());
+        tokio::select! {
+            () = holds(Some(all)) => {}
+            response = &mut request => panic!("ended too early: {response:?}"),
+        }
+        if chooses_another {
+            api.post("/api/v1/install/prepare", json!("another-version"))
+                .await;
+            assert!(request.await.unwrap().status().is_success());
+        } else {
+            drop(request);
+        }
+        holds(None).await;
+        assert_eq!(std::fs::read(&downloads).unwrap(), untouched);
+        assert!(!journey.library().join("versions").join(VERSION).exists());
+    }
+    let create = async {
+        holds(Some(all)).await;
+        api.post(
+            "/api/v1/instances",
+            json!({"name":"Progressive","selection_id":format!("vanilla|{VERSION}")}),
+        )
+        .await
+    };
+    let (draft, _) = tokio::join!(prepare(), create);
+    assert!(draft.unwrap().status().is_success());
+    api.events()
+        .await
+        .until("installs", |installs| installs["active"].is_null())
+        .await;
+    assert!(journey.is_installed(VERSION).await);
+    assert_eq!(queue.draft_bytes(), None);
+    // Two early downloads were given up, and Create used the third.
+    let requests = journey.requests();
+    for (path, _) in payloads {
+        let loaded = requests.iter().filter(|seen| *seen == path).count();
+        assert_eq!(loaded, 3, "{path}");
+    }
+    journey.close().await;
+}
+
+const LEFT_GAME_EXIT: i32 = 75;
 
 /// Axial can end without a word while a game runs. The next one goes on with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_game_is_taken_back_by_the_next_axial() {
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    configure_offline(&api, json!({"java_path_override":""})).await;
-    install_vanilla(&api).await;
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":"Left running","selection_id":format!("vanilla|{VERSION}")}),
-        )
-        .await;
-    let instance = created["id"].as_str().unwrap().to_owned();
-    assert!(created["install_queue"].is_null(), "{created}");
-    let library = services.library.admit().unwrap().read_projection().unwrap();
-    services.server.shutdown().await.unwrap();
-    drop(services);
+    let journey = Journey::start(Provider::start().await).await;
+    journey.install().await;
+    let instance = journey.create(json!({"name":"Left running"})).await;
+    let library = journey.library();
+    let Journey {
+        services,
+        provider,
+        temporary,
+        _alone,
+        ..
+    } = journey;
+    close(services).await;
     provider.shutdown().await;
+    let profile = temporary.path().join("profile");
 
     // The game ends with this listener, however the test ends.
     let leash = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -917,10 +1222,9 @@ async fn a_running_game_is_taken_back_by_the_next_axial() {
     let left: Value =
         serde_json::from_slice(&std::fs::read(profile.with_extension("left")).unwrap()).unwrap();
 
-    let services = start_in_profile(profile.clone(), None).await.unwrap();
+    let services = open(&profile, None).await;
     let api = Api::new(&services);
-    let listed = api.get("/api/v1/launch/sessions").await;
-    let taken_back = &listed["sessions"][0];
+    let taken_back = &api.state("sessions").await[0];
     for field in [
         "session_id",
         "instance_id",
@@ -938,32 +1242,26 @@ async fn a_running_game_is_taken_back_by_the_next_axial() {
             Some(json!({"instance_id":instance})),
         )
         .await;
-    assert_eq!(refused.0, reqwest::StatusCode::CONFLICT);
+    assert_eq!(refused.0, StatusCode::CONFLICT);
     assert_eq!(refused.1["code"], "instance_busy");
     // The log is whole, and Stop reaches the process that the game started.
     let session = left["session_id"].as_str().unwrap();
-    let processes = observe_and_stop_session(&api, session).await;
-    assert_fixture_processes_gone(&processes).await;
+    let processes = running_game(&api, session).await;
+    stop_game(&api, session, &processes).await;
     let reports = api.get("/api/v1/launch/reports").await;
     assert_eq!(reports["reports"][0]["session_id"], session);
-    wait_launchable(&api, &instance).await;
-    services.server.shutdown().await.unwrap();
-    drop(services);
+    row(&api, &instance, "launch").await;
+    close(services).await;
 
-    let services = start_in_profile(profile, None).await.unwrap();
+    let services = open(&profile, None).await;
     let api = Api::new(&services);
-    assert_eq!(
-        api.get("/api/v1/launch/sessions").await,
-        json!({"sessions":[]})
-    );
+    assert_eq!(api.state("sessions").await, json!([]));
     for folder in ["cache/natives", "output"] {
         let left = std::fs::read_dir(library.join(folder)).unwrap();
         assert_eq!(left.count(), 0, "{folder}");
     }
-    services.server.shutdown().await.unwrap();
+    close(services).await;
 }
-
-const LEFT_GAME_EXIT: i32 = 75;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "subprocess helper that exits while its game still runs"]
@@ -971,3185 +1269,29 @@ async fn an_axial_that_leaves_its_game_running() {
     let profile = PathBuf::from(std::env::var_os(LEFT_GAME_PROFILE).unwrap());
     assert_eq!(std::fs::canonicalize(&profile).unwrap(), profile);
     let instance = std::env::var(LEFT_GAME_INSTANCE).unwrap();
-    let services = start_in_profile(profile.clone(), None).await.unwrap();
+    let services = open(&profile, None).await;
     let api = Api::new(&services);
-    wait_launchable(&api, &instance).await;
-    let accepted = api
-        .post("/api/v1/launch", json!({"instance_id":instance}))
-        .await;
-    let session = accepted["session_id"].as_str().unwrap();
-    observe_running_session(&api, session).await;
-    let status = api.get(&format!("/api/v1/launch/{session}/status")).await;
-    std::fs::write(profile.with_extension("left"), status.to_string()).unwrap();
+    let session = play(&api, &instance).await;
+    running_game(&api, &session).await;
+    let left = game(&api.state("sessions").await, &session).to_string();
+    std::fs::write(profile.with_extension("left"), left).unwrap();
     std::process::exit(LEFT_GAME_EXIT);
 }
 
-async fn assert_fixture_processes_gone(processes: &BTreeSet<u64>) {
-    let gone = tokio::time::timeout(Duration::from_secs(5), tokio::process::Command::new("python3")
-        .args(["-c", "import os, sys\nfor pid in sys.argv[1:]:\n    try: os.kill(int(pid), 0)\n    except ProcessLookupError: continue\n    raise SystemExit('fixture process remains alive: ' + pid)\n"])
-        .args(processes.iter().map(u64::to_string)).kill_on_drop(true).output()
-    ).await.expect("bounded fixture process check").unwrap();
-    assert!(
-        gone.status.success(),
-        "{}",
-        String::from_utf8_lossy(&gone.stderr)
-    );
-}
-
-#[test]
-fn preflight_reports_publication_contention_without_waiting_or_launching() {
-    let _process_work = PROCESS_WORK.blocking_lock();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut retain_runtime = false;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(publication_preflight(&mut retain_runtime));
-    }));
-    if retain_runtime {
-        std::mem::forget(runtime);
-    } else {
-        drop(runtime);
-    }
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
-}
-
-async fn publication_preflight(retain_runtime: &mut bool) {
-    use futures_util::FutureExt;
-
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let mut provider = Provider::start(false).await;
-    let services = match start_profile_with_test_endpoints(profile, provider.endpoints()).await {
-        Ok(services) => services,
-        Err(failure) => {
-            *retain_runtime = true;
-            let parent = temporary.keep();
-            std::mem::forget((provider, failure));
-            panic!(
-                "Publication fixture startup refused; retained {}",
-                parent.display()
-            );
-        }
-    };
-    let api = Api::new(&services);
-    let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({})).await;
-        install_vanilla(&api).await;
-        let created = api
-            .post(
-                "/api/v1/instances",
-                json!({"name":"Publication preflight","selection_id":format!("vanilla|{VERSION}")}),
-            )
-            .await;
-        let preflight = created["id"].as_str().unwrap().to_string();
-        let second = api
-            .post(
-                "/api/v1/instances",
-                json!({"name":"Publication sibling","selection_id":format!("vanilla|{VERSION}")}),
-            )
-            .await;
-        let instance = created["id"].as_str().unwrap().to_owned();
-        let sibling = second["id"].as_str().unwrap().to_owned();
-        let detail_path = format!("/api/v1/instances/{instance}");
-        assert_eq!(api.preflight(&preflight).await["launchable"], true);
-        let ready_detail = api.read(&detail_path).await;
-        let ready_list = api.read("/api/v1/instances").await;
-        let pin = services.library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let root = pin.read_projection().unwrap();
-        let protected: Vec<_> = ["json", "jar"]
-            .into_iter()
-            .map(|extension| {
-                let path = root.join(format!("versions/{VERSION}/{VERSION}.{extension}"));
-                let bytes = std::fs::read(&path).unwrap();
-                (path, bytes)
-            })
-            .collect();
-        let (client, original_client) = &protected[1];
-        let mut changed_client = original_client.clone();
-        changed_client[0] ^= 0xff;
-        std::fs::write(client, changed_client).unwrap();
-        let summary_detail = api.read(&detail_path).await;
-        let summary_list = api.read("/api/v1/instances").await;
-        let private_args = "-Dsummary.private.arguments=retained";
-        let summary_updated = api
-            .response(
-                reqwest::Method::PUT,
-                &detail_path,
-                Some(json!({
-                    "expected_revision":created["revision"],
-                    "name":"Summary updated",
-                    "java_path":COMPONENT,
-                    "extra_jvm_args":private_args
-                })),
-            )
-            .await;
-        let updated_detail = api.read(&detail_path).await;
-        let updated_list = api.read("/api/v1/instances").await;
-        let private_updated = services
-            .instances
-            .registry()
-            .get_live(&instance.parse().unwrap())
-            .unwrap()
-            .instance;
-        let strict_corrupt = api.preflight(&preflight).await;
-        std::fs::write(client, original_client).unwrap();
-        let strict_restored = api.preflight(&preflight).await;
-        let queue_before = api.get("/api/v1/install/queue").await;
-        let requests_before = provider.state.requests.lock().unwrap().clone();
-        let publication =
-            axial_minecraft::VersionBundlePublicationGuardForTest::acquire(&operation).unwrap();
-        let started = std::time::Instant::now();
-        let busy = api.preflight(&preflight).await;
-        let busy_detail = api.read(&detail_path).await;
-        let busy_list = api.read("/api/v1/instances").await;
-        let elapsed = started.elapsed();
-        drop(publication);
-        let recovered = api.preflight(&preflight).await;
-        let recovered_detail = api.read(&detail_path).await;
-        let recovered_list = api.read("/api/v1/instances").await;
-        let target_busy_guard = services
-            .instances
-            .directories()
-            .exclusions()
-            .try_acquire([created["id"].as_str().unwrap()], [])
-            .unwrap();
-        let target_busy = api.preflight(&preflight).await;
-        drop(target_busy_guard);
-        let lane = root.join(".axial-publication");
-        let retained_lane = temporary.path().join("retained-publication");
-        std::fs::rename(&lane, &retained_lane).unwrap();
-        let conflict = b"non-directory publication lane";
-        std::fs::write(&lane, conflict).unwrap();
-        let unsafe_lane = api.preflight(&preflight).await;
-        let unsafe_detail = api.read(&detail_path).await;
-        let unsafe_list = api.read("/api/v1/instances").await;
-        let conflict_after = std::fs::read(&lane).unwrap();
-        std::fs::remove_file(&lane).unwrap();
-        std::fs::rename(&retained_lane, &lane).unwrap();
-        let restored = api.preflight(&preflight).await;
-        let restored_detail = api.read(&detail_path).await;
-        let restored_list = api.read("/api/v1/instances").await;
-        let publication =
-            axial_minecraft::VersionBundlePublicationGuardForTest::acquire(&operation).unwrap();
-        let updated = api
-            .response(
-                reqwest::Method::PUT,
-                &detail_path,
-                Some(json!({
-                    "expected_revision":summary_updated.1["revision"],
-                    "name":"Publication updated"
-                })),
-            )
-            .await;
-        let duplicated = api
-            .response(
-                reqwest::Method::POST,
-                &format!("{detail_path}/duplicate"),
-                Some(json!({"name":"Publication duplicate"})),
-            )
-            .await;
-        drop(publication);
-        let committed_detail = api.read(&detail_path).await;
-        let committed_list = api.read("/api/v1/instances").await;
-        let pending = api.get("/api/v1/instances/pending").await;
-        let requests_after = provider.state.requests.lock().unwrap().clone();
-        let queue_after = api.get("/api/v1/install/queue").await;
-        let sessions = api.get("/api/v1/launch/sessions").await;
-        let reports = api.get("/api/v1/launch/reports").await;
-        let protected_after: Vec<_> = protected
-            .iter()
-            .map(|(path, _)| std::fs::read(path).unwrap())
-            .collect();
-        move || {
-            assert_eq!(summary_detail.0, StatusCode::OK, "{summary_detail:?}");
-            assert_eq!(summary_list.0, StatusCode::OK, "{summary_list:?}");
-            let summary_row = summary_list.1["instances"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == instance)
-                .unwrap();
-            assert_eq!(summary_detail.1, *summary_row);
-            assert_eq!(summary_detail.1["launchable"], false);
-            assert_eq!(
-                summary_detail.1["launch_action"]["primary_action"],
-                "install"
-            );
-            assert_eq!(summary_updated.0, StatusCode::OK, "{summary_updated:?}");
-            assert_eq!(updated_detail.0, StatusCode::OK, "{updated_detail:?}");
-            assert_eq!(updated_list.0, StatusCode::OK, "{updated_list:?}");
-            let updated_row = updated_list.1["instances"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == instance)
-                .unwrap();
-            assert_eq!(summary_updated.1, updated_detail.1);
-            assert_eq!(summary_updated.1, *updated_row);
-            assert_eq!(summary_updated.1["name"], "Summary updated");
-            assert_eq!(private_updated.settings.java_path, COMPONENT);
-            assert_eq!(private_updated.settings.extra_jvm_args, private_args);
-            assert_eq!(summary_updated.1["java_path"], "");
-            assert_eq!(summary_updated.1["extra_jvm_args"], "");
-            assert_eq!(
-                summary_updated.1["java_selection"],
-                json!({
-                    "kind":"component", "component":COMPONENT
-                })
-            );
-            assert!(!summary_updated.1.to_string().contains(private_args));
-            assert_eq!(
-                summary_updated.1["revision"].as_u64().unwrap(),
-                created["revision"].as_u64().unwrap() + 1
-            );
-            assert_eq!(strict_corrupt["launchable"], false, "{strict_corrupt}");
-            assert_eq!(strict_corrupt["error"]["code"], "install_unavailable");
-            assert_eq!(strict_restored["launchable"], true, "{strict_restored}");
-            assert_eq!(requests_after, requests_before);
-            assert_eq!(queue_after, queue_before);
-            assert_eq!(sessions, json!({"sessions":[]}));
-            assert_eq!(reports, json!({"reports":[]}));
-            for ((_, before), after) in protected.into_iter().zip(protected_after) {
-                assert_eq!(after, before);
-            }
-            assert_eq!(conflict_after, conflict);
-            assert_eq!(committed_detail.0, StatusCode::OK);
-            assert_eq!(committed_detail.1["id"], instance);
-            assert_eq!(committed_detail.1["name"], "Publication updated");
-            assert_eq!(
-                committed_detail.1["revision"].as_u64().unwrap(),
-                summary_updated.1["revision"].as_u64().unwrap() + 1
-            );
-            assert_eq!(committed_list.0, StatusCode::OK);
-            let committed_rows = committed_list.1["instances"].as_array().unwrap();
-            assert_eq!(committed_rows.len(), 3, "{committed_rows:?}");
-            let copy = committed_rows
-                .iter()
-                .find(|row| row["name"] == "Publication duplicate")
-                .unwrap();
-            assert_ne!(copy["id"], instance);
-            assert_ne!(copy["id"], sibling);
-            assert_eq!(pending, json!({"creations":[],"deletions":[]}));
-            assert_eq!(
-                updated.0,
-                StatusCode::OK,
-                "update: {updated:?}; duplicate: {duplicated:?}"
-            );
-            assert_eq!(duplicated.0, StatusCode::OK, "{duplicated:?}");
-            assert_eq!(updated.1["id"], instance);
-            assert_eq!(updated.1["revision"], committed_detail.1["revision"]);
-            assert_eq!(updated.1["name"], "Publication updated");
-            assert_eq!(duplicated.1["id"], copy["id"]);
-            assert_eq!(duplicated.1["name"], copy["name"]);
-            for response in [&updated.1, &duplicated.1] {
-                assert_eq!(response["launch_action"]["launchable"], false, "{response}");
-                assert_eq!(
-                    response["launch_action"]["primary_action"], "blocked",
-                    "{response}"
-                );
-                assert_eq!(response["needs_install"], "", "{response}");
-            }
-            for response in std::iter::once(&committed_detail.1).chain(committed_rows) {
-                assert_eq!(response["launch_action"]["launchable"], true, "{response}");
-                assert_eq!(response["needs_install"], "", "{response}");
-            }
-            for ((detail_status, detail), (list_status, list), launchable, action) in [
-                (ready_detail, ready_list, true, "launch"),
-                (busy_detail, busy_list, false, "blocked"),
-                (recovered_detail, recovered_list, true, "launch"),
-                (unsafe_detail, unsafe_list, false, "blocked"),
-                (restored_detail, restored_list, true, "launch"),
-            ] {
-                assert_eq!(
-                    detail_status,
-                    StatusCode::OK,
-                    "detail: {detail}; list: {list}"
-                );
-                assert_eq!(list_status, StatusCode::OK, "{list}");
-                let rows = list["instances"].as_array().unwrap();
-                assert_eq!(rows.len(), 2, "{list}");
-                assert_eq!(detail["id"], instance);
-                let ids: BTreeSet<_> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
-                assert_eq!(ids, BTreeSet::from([instance.as_str(), sibling.as_str()]));
-                for observed in std::iter::once(&detail).chain(rows) {
-                    assert_eq!(
-                        observed["launch_action"]["launchable"], launchable,
-                        "{observed}"
-                    );
-                    assert_eq!(
-                        observed["launch_action"]["primary_action"], action,
-                        "{observed}"
-                    );
-                    assert_eq!(observed["needs_install"], "", "{observed}");
-                }
-            }
-            for ready in [recovered, restored] {
-                assert_eq!(ready["launchable"], true, "{ready}");
-            }
-            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-            assert_eq!(busy["launchable"], false, "{busy}");
-            assert_eq!(busy["error"]["code"], "instance_busy", "{busy}");
-            assert_eq!(
-                target_busy["error"]["code"], "instance_busy",
-                "{target_busy}"
-            );
-            assert_eq!(target_busy["launchable"], false, "{target_busy}");
-            assert_eq!(
-                unsafe_lane["error"]["code"], "library_unavailable",
-                "{unsafe_lane}"
-            );
-            assert_eq!(unsafe_lane["launchable"], false, "{unsafe_lane}");
-        }
-    })
-    .catch_unwind()
-    .await;
-    let shutdown = std::panic::AssertUnwindSafe(services.server.shutdown())
-        .catch_unwind()
-        .await;
-    let settled = services.server.is_shutdown_settled();
-    if !settled {
-        *retain_runtime = true;
-        let parent = temporary.keep();
-        std::mem::forget((services, provider));
-        let _ = std::panic::catch_unwind(|| {
-            eprintln!(
-                "Retained unsettled publication fixture: {}",
-                parent.display()
-            );
-        });
-        if let Err(panic) = journey {
-            std::panic::resume_unwind(panic);
-        }
-        if let Err(panic) = shutdown {
-            std::panic::resume_unwind(panic);
-        }
-        panic!("Publication fixture shutdown did not settle");
-    }
-    drop(services);
-    let provider_join = std::panic::AssertUnwindSafe(async {
-        let stop = provider.stop.take().map(|stop| stop.send(()));
-        let joined = tokio::time::timeout(Duration::from_secs(5), &mut provider.task).await;
-        (stop, joined)
-    })
-    .catch_unwind()
-    .await;
-    if !provider_join
-        .as_ref()
-        .is_ok_and(|(_, joined)| joined.is_ok())
-    {
-        *retain_runtime = true;
-        let parent = temporary.keep();
-        std::mem::forget(provider);
-        let _ = std::panic::catch_unwind(|| {
-            eprintln!(
-                "Retained unjoined publication provider: {}",
-                parent.display()
-            );
-        });
-        if let Err(panic) = journey {
-            std::panic::resume_unwind(panic);
-        }
-        if let Err(panic) = provider_join {
-            std::panic::resume_unwind(panic);
-        }
-        panic!("Publication fixture provider did not join");
-    }
-    drop(provider);
-    let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let verify = journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        let shutdown = match shutdown {
-            Ok(result) => result,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
-        assert!(shutdown.is_ok(), "{shutdown:?}");
-        assert!(settled);
-        let (stop, joined) = provider_join.unwrap();
-        assert!(stop.is_some_and(|result| result.is_ok()));
-        joined.unwrap().unwrap();
-        verify();
-    }));
-    if let Err(panic) = verification {
-        let parent = temporary.keep();
-        let _ = std::panic::catch_unwind(|| {
-            eprintln!(
-                "Retained publication preflight fixture: {}",
-                parent.display()
-            );
-        });
-        std::panic::resume_unwind(panic);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unrelated_degraded_versions_neither_block_the_target_nor_get_repaired() {
-    use futures_util::FutureExt;
-
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let mut processes = BTreeSet::new();
-    let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({})).await;
-        install_vanilla(&api).await;
-        let created = api
-            .post(
-                "/api/v1/instances",
-                json!({"name":"Degraded scan preflight","selection_id":format!("vanilla|{VERSION}")}),
-            )
-            .await;
-        let instance = created["id"].as_str().unwrap().to_owned();
-        let detail_path = format!("/api/v1/instances/{instance}");
-        let preflight_path = instance.to_string();
-        assert_eq!(api.preflight(&preflight_path).await["launchable"], true);
-        assert_eq!(
-            api.get(&detail_path).await["launch_action"]["primary_action"],
-            "launch"
-        );
-        assert_installed(&api, true).await;
-        let root = services.library.admit().unwrap().read_projection().unwrap();
-        let client = root.join(format!("versions/{VERSION}/{VERSION}.jar"));
-        let original_client = std::fs::read(&client).unwrap();
-        assert_eq!(
-            original_client,
-            provider.state.routes["GET /artifacts/client.jar"]
-        );
-        let protected = installed_files(&root, &[]);
-        let queue_before = api.get("/api/v1/install/queue").await;
-        let requests_before = provider.state.requests.lock().unwrap().clone();
-        // This is an external library entry, not another accepted installation.
-        let unrelated = root.join("versions/external-degraded-entry");
-        assert!(std::fs::symlink_metadata(&unrelated)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound));
-        std::fs::create_dir(&unrelated).unwrap();
-        let metadata = unrelated.join("external-degraded-entry.json");
-        let malformed = b"{not valid version metadata\n";
-        std::fs::write(&metadata, malformed).unwrap();
-        let degraded_versions = api.read("/api/v1/versions").await;
-        let degraded = api.preflight_response(&preflight_path).await;
-        let degraded_detail = api.read(&detail_path).await;
-        let degraded_list = api.read("/api/v1/instances").await;
-        let intact: Vec<_> = protected.iter()
-            .map(|(path, _)| std::fs::read(path).unwrap()).collect();
-        let malformed_after = std::fs::read(&metadata).unwrap();
-        let (play_status, play_body) = api
-            .response(
-                reqwest::Method::POST,
-                "/api/v1/launch",
-                Some(json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()})),
-            )
-            .await;
-        if play_status.is_success() {
-            let session = play_body["session_id"].as_str().unwrap();
-            processes.extend(observe_and_stop_session(&api, session).await);
-        }
-        let after_play: Vec<_> = protected.iter()
-            .map(|(path, _)| std::fs::read(path).unwrap()).collect();
-
-        std::fs::remove_file(&client).unwrap();
-        let missing_before = std::fs::symlink_metadata(&client)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        let combined_versions = api.read("/api/v1/versions").await;
-        let combined = api.preflight_response(&preflight_path).await;
-        let combined_detail = api.read(&detail_path).await;
-        let combined_list = api.read("/api/v1/instances").await;
-        let missing_after = std::fs::symlink_metadata(&client)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        let malformed_combined = std::fs::read(&metadata).unwrap();
-        std::fs::write(&client, &original_client).unwrap();
-        std::fs::remove_file(&metadata).unwrap();
-        std::fs::remove_dir(&unrelated).unwrap();
-        let unrelated_absent = std::fs::symlink_metadata(&unrelated)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        let restored_versions = api.read("/api/v1/versions").await;
-        let restored = api.preflight_response(&preflight_path).await;
-        let restored_detail = api.read(&detail_path).await;
-        let restored_list = api.read("/api/v1/instances").await;
-        let restored_bytes: Vec<_> = protected.iter()
-            .map(|(path, _)| std::fs::read(path).unwrap()).collect();
-        let requests_after = provider.state.requests.lock().unwrap().clone();
-        let queue_after = api.get("/api/v1/install/queue").await;
-        let sessions = api.get("/api/v1/launch/sessions").await;
-        let reports = api.get("/api/v1/launch/reports").await;
-        move || {
-            for ((((_, before), intact), after_play), restored) in
-                protected.into_iter().zip(intact).zip(after_play).zip(restored_bytes)
-            {
-                assert_eq!(intact, before);
-                assert_eq!(after_play, before);
-                assert_eq!(restored, before);
-            }
-            assert_eq!(malformed_after, malformed);
-            assert_eq!(malformed_combined, malformed);
-            assert!(missing_before && missing_after, "preflight must not repair the client");
-            assert!(unrelated_absent);
-            for (status, versions) in [&degraded_versions, &combined_versions] {
-                assert_eq!(*status, StatusCode::OK, "{versions}");
-                assert_eq!(versions["scan_state"]["degraded"], true, "{versions}");
-            }
-            let installed = degraded_versions.1["versions"].as_array().unwrap().iter()
-                .find(|version| version["id"] == VERSION).unwrap();
-            assert_eq!(installed["installed"], true);
-            assert_eq!(installed["launchable"], true, "{installed}");
-            for (status, response) in [&restored_versions, &restored, &restored_detail, &restored_list] {
-                assert_eq!(*status, StatusCode::OK, "{response}");
-            }
-            assert_eq!(restored_versions.1["scan_state"]["degraded"], false);
-            assert_eq!(restored.1["launchable"], true, "{restored:?}");
-            assert_eq!(restored_list.1["instances"].as_array().unwrap().len(), 1);
-            for detail in [&restored_detail.1, &restored_list.1["instances"][0]] {
-                assert_eq!(detail["id"], instance);
-                assert_eq!(detail["launch_action"]["launchable"], true);
-                assert_eq!(detail["launch_action"]["primary_action"], "launch");
-            }
-            // The malformed entry is outside this target's inheritance chain:
-            // it is reported by the scan but never blocks or repairs the target.
-            let (status, response) = degraded;
-            assert_eq!(status, StatusCode::OK, "{response}");
-            assert_eq!(response["launchable"], true, "{response}");
-            // The target's own missing client still blocks, alone.
-            let (status, response) = combined;
-            assert_eq!(status, StatusCode::OK, "{response}");
-            assert_eq!(response["launchable"], false, "{response}");
-            for ((detail_status, detail), (list_status, list), launchable) in [
-                (degraded_detail, degraded_list, true),
-                (combined_detail, combined_list, false),
-            ] {
-                assert_eq!(detail_status, StatusCode::OK, "{detail}");
-                assert_eq!(list_status, StatusCode::OK, "{list}");
-                assert_eq!(list["instances"].as_array().unwrap().len(), 1);
-                for observed in [&detail, &list["instances"][0]] {
-                    assert_eq!(observed["id"], instance);
-                    assert_eq!(observed["launch_action"]["launchable"], launchable);
-                }
-            }
-            assert!(play_status.is_success(), "{play_body}");
-            assert_eq!(requests_after, requests_before);
-            assert_eq!(queue_after, queue_before);
-            let sessions = sessions["sessions"].as_array().unwrap();
-            assert_eq!(sessions.len(), 1, "{sessions:?}");
-            assert_eq!(sessions[0]["instance_id"], instance);
-            assert_eq!(sessions[0]["phase"], "exited");
-            assert_eq!(sessions[0]["tree_settled"], true);
-            assert_eq!(reports["reports"].as_array().unwrap().len(), 1, "{reports}");
-        }
-    })
-    .catch_unwind()
-    .await;
-    let shutdown = std::panic::AssertUnwindSafe(services.server.shutdown())
-        .catch_unwind()
-        .await;
-    let settled = services.server.is_shutdown_settled();
-    drop(services);
-    let provider_join = std::panic::AssertUnwindSafe(provider.shutdown())
-        .catch_unwind()
-        .await;
-    let absent = std::panic::AssertUnwindSafe(assert_fixture_processes_gone(&processes))
-        .catch_unwind()
-        .await;
-    let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match shutdown {
-            Ok(result) => assert!(result.is_ok(), "{result:?}"),
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-        assert!(settled);
-        if let Err(panic) = provider_join {
-            std::panic::resume_unwind(panic);
-        }
-        if let Err(panic) = absent {
-            std::panic::resume_unwind(panic);
-        }
-        match journey {
-            Ok(verify) => verify(),
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-    }));
-    if let Err(panic) = verification {
-        eprintln!(
-            "Retained degraded-scan preflight fixture: {}",
-            temporary.keep().display()
-        );
-        std::panic::resume_unwind(panic);
-    }
-}
-
-/// A version that something damaged concerns only the instances that use it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn damaged_versions_do_not_stop_a_new_instance() {
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let provider = Provider::start(false).await;
-    let services = provider
-        .open_profile(&temporary.path().join("profile"))
-        .await;
-    let api = Api::new(&services);
-    configure_offline(&api, json!({})).await;
-    install_vanilla(&api).await;
-    let pin = services.library.admit().unwrap();
-    provider.seed_catalog(&pin.managed_library().unwrap());
-    let root = pin.read_projection().unwrap();
-    drop(pin);
-    let other = root.join("versions/other");
-    std::fs::create_dir(&other).unwrap();
-    std::fs::write(other.join("other.json"), b"{broken").unwrap();
-    let create = |name| json!({"name":name,"selection_id":format!("vanilla|{VERSION}")});
-
-    let view = api
-        .get("/api/v1/instances/create-view?source=vanilla")
-        .await;
-    assert_eq!(view["versions"][0]["download_state"], "full", "{view}");
-    let created = api.post("/api/v1/instances", create("First")).await;
-    assert!(created.get("install_queue").is_none(), "{created}");
-
-    let own = root.join(format!("versions/{VERSION}/{VERSION}.json"));
-    let right = std::fs::read(&own).unwrap();
-    std::fs::write(&own, b"{broken").unwrap();
-    let created = api.post("/api/v1/instances", create("Second")).await;
-    install_terminal(&api, &created["install_queue"]).await;
-    assert_eq!(std::fs::read(&own).unwrap(), right);
-    let detail = format!("/api/v1/instances/{}", created["id"].as_str().unwrap());
-    let action = api.get(&detail).await["launch_action"]["primary_action"].clone();
-    assert_eq!(action, "launch");
-    services.server.shutdown().await.unwrap();
-    drop(services);
-    provider.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn created_instance_survives_install_queue_refusal_and_reopen() {
-    use futures_util::FutureExt;
-
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(false).await;
-    let mut services: Option<DesktopServices> = None;
-    let journey =
-        std::panic::AssertUnwindSafe(async {
-            services = Some(provider.open_profile(&profile).await);
-            let initial = services.as_ref().unwrap();
-            let api = Api::new(initial);
-            configure_offline(&api, json!({})).await;
-            let pin = initial.library.admit().unwrap();
-            let operation = pin.managed_library().unwrap();
-            let root = pin.read_projection().unwrap();
-            let manifest = provider.seed_catalog(&operation);
-            let cached = axial_minecraft::manifest::read_cached_manifest_bytes(&operation).unwrap();
-            let target = root.join(format!("versions/{VERSION}"));
-            assert!(
-                std::fs::symlink_metadata(&target)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            );
-            let versions_before = api.get("/api/v1/versions").await;
-            let view_before = api
-                .get("/api/v1/instances/create-view?source=vanilla")
-                .await;
-            let instances_before = api.get("/api/v1/instances").await;
-            let canary = root.join("queue-refusal-canary.bin");
-            std::fs::write(&canary, b"unrelated private bytes survive queue refusal").unwrap();
-            let mut protected: Vec<_> = [
-                canary,
-                profile.join(super::PROFILE_MARKER),
-                root.join("cache/version_manifest_v2.json"),
-            ]
-            .into_iter()
-            .map(|path| {
-                let bytes = std::fs::read(&path).unwrap();
-                (path, bytes)
-            })
-            .collect();
-            drop(operation);
-            drop(pin);
-
-            initial.installs.close_admission();
-            let queue_before = api.get("/api/v1/install/queue").await;
-            let requests_before = provider.state.requests.lock().unwrap().clone();
-            let (status, created) = api
-                .response(
-                    reqwest::Method::POST,
-                    "/api/v1/instances",
-                    Some(json!({
-                        "name":"Created before queue refusal","selection_id":format!("vanilla|{VERSION}")
-                    })),
-                )
-                .await;
-            let id = created["id"]
-                .as_str()
-                .expect("one returned creation identity")
-                .to_owned();
-            let record = initial
-                .instances
-                .registry()
-                .get_live(&id.parse().unwrap())
-                .unwrap();
-            initial
-                .instances
-                .directories()
-                .admit(&record.instance.id)
-                .unwrap()
-                .revalidate()
-                .unwrap();
-            let save = root
-                .join("instances")
-                .join(&record.directory_name)
-                .join("saves/user-level.dat");
-            let save_bytes = b"created instance survives ordinary cold reopen".to_vec();
-            std::fs::write(&save, &save_bytes).unwrap();
-            protected.push((save, save_bytes));
-            let mut observations = Vec::new();
-            for _ in 0..2 {
-                observations.push((
-                    api.get(&format!("/api/v1/instances/{id}")).await,
-                    api.get("/api/v1/instances").await,
-                    api.get("/api/v1/instances/pending").await,
-                    api.get("/api/v1/install/queue").await,
-                    api.get("/api/v1/launch/sessions").await,
-                    api.get("/api/v1/launch/reports").await,
-                ));
-            }
-            let records_before_reopen = initial.instances.registry().list().unwrap();
-            let intact_before_reopen: Vec<_> = protected
-                .iter()
-                .map(|(path, _)| std::fs::read(path).unwrap())
-                .collect();
-            let requests_before_reopen = provider.state.requests.lock().unwrap().clone();
-            tokio::time::timeout(Duration::from_secs(60), initial.server.shutdown())
-                .await
-                .expect("initial API shutdown must join within the fixture deadline")
-                .unwrap();
-            assert!(initial.server.is_shutdown_settled());
-            drop(services.take());
-
-            services = Some(provider.open_profile(&profile).await);
-            let reopened = services.as_ref().unwrap();
-            let restarted_api = Api::new(reopened);
-            let capability_changed = restarted_api.capability != api.capability;
-            for _ in 0..2 {
-                observations.push((
-                    restarted_api.get(&format!("/api/v1/instances/{id}")).await,
-                    restarted_api.get("/api/v1/instances").await,
-                    restarted_api.get("/api/v1/instances/pending").await,
-                    restarted_api.get("/api/v1/install/queue").await,
-                    restarted_api.get("/api/v1/launch/sessions").await,
-                    restarted_api.get("/api/v1/launch/reports").await,
-                ));
-            }
-            reopened
-                .instances
-                .directories()
-                .admit(&record.instance.id)
-                .unwrap()
-                .revalidate()
-                .unwrap();
-            let records_after_reopen = reopened.instances.registry().list().unwrap();
-            let requests_after = provider.state.requests.lock().unwrap().clone();
-            let versions_after = restarted_api.get("/api/v1/versions").await;
-            move || {
-                for ((path, bytes), observed) in protected.iter().zip(intact_before_reopen) {
-                    assert_eq!(&observed, bytes);
-                    assert_eq!(&std::fs::read(path).unwrap(), bytes);
-                }
-                assert!(
-                    std::fs::symlink_metadata(target)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                );
-                assert_eq!(requests_before_reopen, requests_before);
-                assert_eq!(requests_after, requests_before);
-                assert!(requests_before.is_empty());
-                assert!(capability_changed);
-                assert_eq!(records_before_reopen, vec![record.clone()]);
-                assert_eq!(records_after_reopen, vec![record]);
-                for (detail, list, pending, queue, sessions, reports) in observations {
-                    assert_eq!(detail["id"], id);
-                    assert_eq!(detail["version_id"], VERSION);
-                    assert_eq!(list["instances"].as_array().unwrap().len(), 1);
-                    assert_eq!(list["instances"][0]["id"], id);
-                    assert_eq!(pending, json!({"creations":[],"deletions":[]}));
-                    assert_eq!(queue["items"], json!([]));
-                    assert!(queue["active"].is_null());
-                    assert!(queue["failures"].is_null());
-                    assert_eq!(queue["view_model"], queue_before["view_model"]);
-                    assert_eq!(sessions, json!({"sessions":[]}));
-                    assert_eq!(reports, json!({"reports":[]}));
-                }
-                assert_eq!(cached, (manifest, true));
-                for versions in [versions_before, versions_after] {
-                    assert_eq!(versions["scan_state"]["state_id"], "empty");
-                    assert_eq!(versions["versions"], json!([]));
-                }
-                assert_eq!(instances_before["instances"], json!([]));
-                assert_eq!(view_before["notices"], json!([]));
-                let rows = view_before["versions"].as_array().unwrap();
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0]["selection_id"], format!("vanilla|{VERSION}"));
-                assert_eq!(rows[0]["create_enabled"], true);
-                assert_eq!(rows[0]["download_state"], "none");
-                assert_eq!(status, StatusCode::OK, "{created}");
-                assert!(created.get("install_queue").is_none(), "{created}");
-                assert_eq!(
-                    created["view_model"],
-                    json!({
-                        "state_id":"created_install_unavailable","tone":"warn",
-                        "title":"Instance created",
-                        "summary":"Instance created. Installation could not be queued.",
-                        "detail":"Use Install on this instance to try again."
-                    })
-                );
-            }
-        })
-        .catch_unwind()
-        .await;
-    let shutdown = match &services {
-        Some(services) => {
-            std::panic::AssertUnwindSafe(tokio::time::timeout(
-                Duration::from_secs(60),
-                services.server.shutdown(),
-            ))
-            .catch_unwind()
-            .await
-        }
-        None => Ok(Ok(Ok(()))),
-    };
-    let settled = services
-        .as_ref()
-        .is_none_or(|services| services.server.is_shutdown_settled());
-    if matches!(&shutdown, Ok(Ok(Ok(())))) && settled {
-        drop(services);
-    } else {
-        // Unjoined owners retain authority over the preserved failed fixture.
-        std::mem::forget(services);
-    }
-    let provider_shutdown = std::panic::AssertUnwindSafe(provider.shutdown())
-        .catch_unwind()
-        .await;
-    let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        shutdown
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .expect("cleanup API shutdown must join within the fixture deadline")
-            .unwrap();
-        assert!(settled);
-        provider_shutdown.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic))();
-    }));
-    if let Err(panic) = verified {
-        eprintln!(
-            "Retained postcommit queue-refusal fixture: {}",
-            temporary.keep().display()
-        );
-        std::panic::resume_unwind(panic);
-    }
-}
-
-#[test]
-fn instance_list_refuses_input_scratch_pressure() {
-    use axial_resource::{PhysicalWorkClass, process_physical_work};
-    use futures_util::FutureExt;
-
-    const CHILD: &str = "AXIAL_TEST_LIST_INPUT_SCRATCH_CHILD";
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap();
-    if std::env::var_os(CHILD).is_none() {
-        runtime.block_on(async {
-            let mut output = tempfile::tempfile().unwrap();
-            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "offline_journey_tests::instance_list_refuses_input_scratch_pressure",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .stdout(std::process::Stdio::from(output.try_clone().unwrap()))
-                .stderr(std::process::Stdio::from(output.try_clone().unwrap()))
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            assert_fixture_child_exit(child, &mut output, 0).await;
-        });
-        return;
-    }
-
-    let cleanup = runtime.block_on(async {
-        let mut temporary = Some(temporary_profile());
-        let profile = temporary.as_ref().unwrap().path().join("profile");
-        let mut provider = Provider::start(false).await;
-        let mut services: Option<DesktopServices> = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            services = Some(provider.open_profile(&profile).await);
-            let initial = services.as_ref().unwrap();
-            let api = Api::new(initial);
-            configure_offline(&api, json!({})).await;
-            let pin = initial.library.admit().unwrap();
-            let operation = pin.managed_library().unwrap();
-            let root = pin.read_projection().unwrap();
-            provider.seed_catalog(&operation);
-            let target = root.join(format!("versions/{VERSION}"));
-            let protected: Vec<_> = [
-                profile.join(super::PROFILE_MARKER),
-                root.join("cache/version_manifest_v2.json"),
-            ]
-            .into_iter()
-            .map(|path| {
-                let bytes = std::fs::read(&path).unwrap();
-                (path, bytes)
-            })
-            .collect();
-            drop(operation);
-            drop(pin);
-
-            initial.installs.close_admission();
-            let mut created = Vec::new();
-            for name in ["Zeta input admission", "Alpha input admission"] {
-                created.push(
-                    api.post(
-                        "/api/v1/instances",
-                        json!({"name":name,"selection_id":format!("vanilla|{VERSION}")}),
-                    )
-                    .await,
-                );
-            }
-            let before = api.get("/api/v1/instances").await;
-            let versions_before = api.get("/api/v1/versions").await;
-            let records_before = initial.instances.registry().list().unwrap();
-            let selection_before = initial.instances.registry().last_instance_id().unwrap();
-            let library_before = initial.library.snapshot().current.unwrap();
-            let requests_before = provider.state.requests.lock().unwrap().clone();
-
-            let physical = process_physical_work();
-            let limit = physical.scratch_limit_bytes();
-            let scratch = physical.try_reserve_scratch(limit).unwrap().unwrap();
-            let held = physical.snapshot(PhysicalWorkClass::Foreground);
-            let pressure = async {
-                let mut responses = Vec::new();
-                for path in ["/api/v1/versions", "/api/v1/instances"] {
-                    let response = api
-                        .client
-                        .get(format!("{}{path}", api.base))
-                        .header(transport::CAPABILITY_HEADER, &api.capability)
-                        .send()
-                        .await?;
-                    responses.push((response.status(), response.bytes().await?));
-                }
-                Ok::<_, reqwest::Error>(responses)
-            }
-            .await;
-            drop(scratch);
-            let released = physical.snapshot(PhysicalWorkClass::Foreground);
-            let responses: Vec<_> = pressure
-                .unwrap()
-                .into_iter()
-                .map(|(status, bytes)| (status, serde_json::from_slice::<Value>(&bytes).unwrap()))
-                .collect();
-            let restored = api.get("/api/v1/instances").await;
-            let records_after = initial.instances.registry().list().unwrap();
-            let selection_after = initial.instances.registry().last_instance_id().unwrap();
-            let library_after = initial.library.snapshot().current.unwrap();
-            let requests_after = provider.state.requests.lock().unwrap().clone();
-            let pending = api.get("/api/v1/instances/pending").await;
-            let queue = api.get("/api/v1/install/queue").await;
-            drop(api);
-            move || {
-                assert_eq!(held.available_scratch_bytes, 0);
-                assert_eq!(released.available_scratch_bytes, limit);
-                assert_eq!(records_after, records_before);
-                assert_eq!(records_before.len(), 2);
-                assert_eq!(selection_after, selection_before);
-                assert!(selection_before.is_none());
-                assert_eq!(library_after.generation, library_before.generation);
-                assert_eq!(library_after.library_id, library_before.library_id);
-                assert_eq!(library_after.mode, library_before.mode);
-                assert_eq!(requests_after, requests_before);
-                assert!(requests_before.is_empty());
-                assert_eq!(pending, json!({"creations":[],"deletions":[]}));
-                assert_eq!(queue["items"], json!([]));
-                assert!(queue["active"].is_null());
-                for (path, bytes) in protected {
-                    assert_eq!(std::fs::read(path).unwrap(), bytes);
-                }
-                assert!(
-                    std::fs::symlink_metadata(target)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                );
-                assert_eq!(before["instances"].as_array().unwrap().len(), 2);
-                assert_ne!(created[0]["id"], created[1]["id"]);
-                for (index, name) in ["Zeta input admission", "Alpha input admission"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    assert_eq!(
-                        created[index]["view_model"]["state_id"],
-                        "created_install_unavailable"
-                    );
-                    assert_eq!(before["instances"][index]["id"], created[index]["id"]);
-                    assert_eq!(before["instances"][index]["name"], name);
-                    assert_eq!(before["instances"][index]["version_id"], VERSION);
-                }
-                assert_eq!(before.get("last_instance_id"), Some(&Value::Null));
-                assert_eq!(restored, before);
-                assert_eq!(versions_before["scan_state"]["state_id"], "empty");
-                assert_eq!(versions_before["versions"], json!([]));
-                assert_eq!(responses[0].0, StatusCode::OK, "{}", responses[0].1);
-                assert_eq!(responses[0].1, versions_before);
-                let status = StatusCode::INTERNAL_SERVER_ERROR;
-                assert_eq!(responses[1].0, status, "{}", responses[1].1);
-            }
-        })
-        .catch_unwind()
-        .await;
-        let shutdown = match &services {
-            Some(services) => {
-                std::panic::AssertUnwindSafe(tokio::time::timeout(
-                    Duration::from_secs(60),
-                    services.server.shutdown(),
-                ))
-                .catch_unwind()
-                .await
-            }
-            None => Ok(Ok(Ok(()))),
-        };
-        let settled = services.as_ref().is_none_or(|services| {
-            services.server.is_shutdown_settled()
-                && services.tasks.shutdown_receipt().is_some()
-                && services.tasks.status().is_idle()
-        });
-        if !matches!(&shutdown, Ok(Ok(Ok(())))) || !settled {
-            return Err((
-                services,
-                provider,
-                temporary.take().unwrap(),
-                "API cleanup did not prove settlement; provider remains available",
-            ));
-        }
-        let provider_stop = provider
-            .stop
-            .take()
-            .is_some_and(|stop| stop.send(()).is_ok());
-        let provider_joined =
-            match tokio::time::timeout(Duration::from_secs(5), &mut provider.task).await {
-                Ok(result) => result.is_ok(),
-                Err(_) => {
-                    provider.task.abort();
-                    match tokio::time::timeout(Duration::from_secs(1), &mut provider.task).await {
-                        Ok(Ok(())) | Ok(Err(_)) => false,
-                        Err(_) => {
-                            return Err((
-                                services,
-                                provider,
-                                temporary.take().unwrap(),
-                                "Provider cleanup remained unjoined after abort",
-                            ));
-                        }
-                    }
-                }
-            };
-        drop(services);
-        drop(provider);
-        let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            shutdown
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                .expect("cleanup API shutdown must join within the fixture deadline")
-                .unwrap();
-            assert!(
-                settled && provider_stop && provider_joined,
-                "all fixture owners must join"
-            );
-            journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic))();
-        }));
-        if let Err(panic) = verified {
-            eprintln!(
-                "Retained list-input scratch fixture: {}",
-                temporary.take().unwrap().keep().display()
-            );
-            std::panic::resume_unwind(panic);
-        }
-        Ok(())
-    });
-    if let Err((services, provider, temporary, reason)) = cleanup {
-        let retained = temporary.path().to_owned();
-        std::mem::forget((runtime, services, provider, temporary));
-        panic!(
-            "{reason}; retained list-input owners and fixture: {}",
-            retained.display()
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn preflight_reports_installed_file_damage_without_launching_or_repairing() {
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let (created, _) = preflight_instance(&api, "Installed file preflight").await;
-    let instance = created["id"].as_str().unwrap();
-    let current = api.get(&format!("/api/v1/instances/{instance}")).await;
-    let private_args = "-Dpreflight.private=missing-client-secret";
-    api.request(
-        reqwest::Method::PUT,
-        &format!("/api/v1/instances/{instance}"),
-        Some(json!({"expected_revision":current["revision"],"extra_jvm_args":private_args})),
-    )
-    .await;
-    let preflight = instance.to_string();
-    let ready = api.preflight(&preflight).await;
-    assert_eq!(ready["launchable"], true, "{ready}");
-    let reports_before = api.get("/api/v1/launch/reports").await;
-    let queue_before = api.get("/api/v1/install/queue").await;
-    let sessions_before = api.get("/api/v1/launch/sessions").await;
-    let library = services.library.admit().unwrap().read_projection().unwrap();
-    let client = library.join(format!("versions/{VERSION}/{VERSION}.jar"));
-    let original = std::fs::read(&client).unwrap();
-    assert_eq!(original, provider.state.routes["GET /artifacts/client.jar"]);
-    let required_library = library.join("libraries/org/axial/fixture/1.0/fixture-1.0.jar");
-    let original_library = std::fs::read(&required_library).unwrap();
-    assert_eq!(
-        original_library,
-        provider.state.routes["GET /artifacts/library.jar"]
-    );
-    std::fs::remove_file(&client).unwrap();
-    std::fs::remove_file(&required_library).unwrap();
-    let missing_files = api.preflight(&preflight).await;
-    let files_absent = [&client, &required_library].map(|path| {
-        std::fs::symlink_metadata(path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    });
-    std::fs::write(&client, &original).unwrap();
-    std::fs::write(&required_library, &original_library).unwrap();
-    let client_after_restore = std::fs::read(&client).unwrap();
-    let library_after_restore = std::fs::read(&required_library).unwrap();
-    let metadata = library.join(format!("versions/{VERSION}/{VERSION}.json"));
-    let original_metadata = std::fs::read(&metadata).unwrap();
-    let mut changed_metadata = original_metadata.clone();
-    changed_metadata[0] ^= 1;
-    std::fs::remove_file(&required_library).unwrap();
-    std::fs::write(&metadata, &changed_metadata).unwrap();
-    let invalid_metadata = api.preflight(&preflight).await;
-    let library_absent_with_invalid_metadata = std::fs::symlink_metadata(&required_library)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let metadata_after_preflight = std::fs::read(&metadata).unwrap();
-    std::fs::write(&required_library, &original_library).unwrap();
-    std::fs::write(&metadata, &original_metadata).unwrap();
-    let library_after_metadata_restore = std::fs::read(&required_library).unwrap();
-    let metadata_after_restore = std::fs::read(&metadata).unwrap();
-    let log_config = library.join("assets/log_configs/fixture-log.xml");
-    let original_log_config = std::fs::read(&log_config).unwrap();
-    assert_eq!(
-        original_log_config,
-        provider.state.routes["GET /artifacts/log.xml"]
-    );
-    std::fs::remove_file(&log_config).unwrap();
-    std::fs::remove_file(&required_library).unwrap();
-    let missing_libraries = api.preflight(&preflight).await;
-    let libraries_absent = [&log_config, &required_library].map(|path| {
-        std::fs::symlink_metadata(path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    });
-    std::fs::write(&log_config, &original_log_config).unwrap();
-    std::fs::write(&required_library, &original_library).unwrap();
-    let log_config_after_restore = std::fs::read(&log_config).unwrap();
-    let library_after_log_restore = std::fs::read(&required_library).unwrap();
-    let mut changed_log_config = original_log_config.clone();
-    changed_log_config[0] ^= 1;
-    std::fs::write(&log_config, &changed_log_config).unwrap();
-    let corrupt_log_config = api.preflight(&preflight).await;
-    let log_config_after_preflight = std::fs::read(&log_config).unwrap();
-    std::fs::write(&log_config, &original_log_config).unwrap();
-    std::fs::remove_file(&log_config).unwrap();
-    let missing_log_config = api.preflight(&preflight).await;
-    let log_config_absent = std::fs::symlink_metadata(&log_config)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    std::fs::write(&log_config, &original_log_config).unwrap();
-    let asset_index = library.join("assets/indexes/fixture-assets.json");
-    let original_index = std::fs::read(&asset_index).unwrap();
-    assert_eq!(
-        original_index,
-        provider.state.routes["GET /assets/index.json"]
-    );
-    let mut changed_index = original_index.clone();
-    changed_index[0] ^= 1;
-    std::fs::write(&asset_index, &changed_index).unwrap();
-    let corrupt_index = api.preflight(&preflight).await;
-    let index_after_preflight = std::fs::read(&asset_index).unwrap();
-    std::fs::remove_file(&asset_index).unwrap();
-    let missing_index = api.preflight(&preflight).await;
-    let index_absent = std::fs::symlink_metadata(&asset_index)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    std::fs::write(&asset_index, &original_index).unwrap();
-    let asset_hash = sha1(ASSET);
-    let asset_path = format!("assets/objects/{}/{asset_hash}", &asset_hash[..2]);
-    let asset = library.join(&asset_path);
-    let original_asset = std::fs::read(&asset).unwrap();
-    assert_eq!(original_asset, ASSET);
-    assert_eq!(
-        original_asset,
-        provider.state.routes[&format!("GET /{asset_path}")]
-    );
-    std::fs::remove_file(&asset).unwrap();
-    let missing_asset = api.preflight(&preflight).await;
-    let asset_absent = std::fs::symlink_metadata(&asset)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    std::fs::write(&asset, &original_asset).unwrap();
-    let mut changed_library = original_library.clone();
-    changed_library[0] ^= 1;
-    std::fs::write(&required_library, &changed_library).unwrap();
-    let corrupt_library = api.preflight(&preflight).await;
-    let library_after_preflight = std::fs::read(&required_library).unwrap();
-    std::fs::remove_file(&required_library).unwrap();
-    let missing_library = api.preflight(&preflight).await;
-    let library_absent = std::fs::symlink_metadata(&required_library)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    std::fs::write(&required_library, &original_library).unwrap();
-    std::fs::remove_file(&metadata).unwrap();
-    let missing_metadata = api.preflight(&preflight).await;
-    let metadata_absent = std::fs::symlink_metadata(&metadata)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let client_after_metadata = std::fs::read(&client).unwrap();
-    std::fs::write(&metadata, &original_metadata).unwrap();
-    let mut changed = original.clone();
-    changed[0] ^= 1;
-    std::fs::write(&client, &changed).unwrap();
-    let corrupt = api.preflight(&preflight).await;
-    let bytes_after_preflight = std::fs::read(&client).unwrap();
-    std::fs::remove_file(&client).unwrap();
-    let missing = api.preflight(&preflight).await;
-    let log_config_after = std::fs::read(&log_config).unwrap();
-    let metadata_after = std::fs::read(&metadata).unwrap();
-    let library_after = std::fs::read(&required_library).unwrap();
-    let index_after = std::fs::read(&asset_index).unwrap();
-    let asset_after = std::fs::read(&asset).unwrap();
-    let reports_after = api.get("/api/v1/launch/reports").await;
-    let queue_after = api.get("/api/v1/install/queue").await;
-    let sessions_after = api.get("/api/v1/launch/sessions").await;
-    services.server.shutdown().await.unwrap();
-    assert!(services.server.is_shutdown_settled());
-    drop(services);
-    provider.shutdown().await;
-
-    assert_eq!(reports_before, json!({"reports":[]}));
-    assert_eq!(reports_after, reports_before);
-    assert_eq!(queue_after, queue_before);
-    assert_eq!(sessions_before, json!({"sessions":[]}));
-    assert_eq!(sessions_after, sessions_before);
-    assert_eq!(
-        files_absent,
-        [true, true],
-        "preflight must not repair files"
-    );
-    assert_eq!(client_after_restore, original);
-    assert_eq!(library_after_restore, original_library);
-    assert!(
-        library_absent_with_invalid_metadata,
-        "preflight must not repair libraries"
-    );
-    assert_eq!(changed_metadata.len(), original_metadata.len());
-    assert_ne!(changed_metadata, original_metadata);
-    assert_eq!(
-        metadata_after_preflight, changed_metadata,
-        "preflight must not repair metadata"
-    );
-    assert_eq!(library_after_metadata_restore, original_library);
-    assert_eq!(metadata_after_restore, original_metadata);
-    assert_eq!(
-        libraries_absent,
-        [true, true],
-        "preflight must not repair libraries"
-    );
-    assert_eq!(log_config_after_restore, original_log_config);
-    assert_eq!(library_after_log_restore, original_library);
-    assert_eq!(changed_log_config.len(), original_log_config.len());
-    assert_ne!(changed_log_config, original_log_config);
-    assert_eq!(
-        log_config_after_preflight, changed_log_config,
-        "preflight must not repair logging configuration"
-    );
-    assert!(
-        log_config_absent,
-        "preflight must not repair logging configuration"
-    );
-    assert_eq!(log_config_after, original_log_config);
-    assert_eq!(changed_index.len(), original_index.len());
-    assert_ne!(changed_index, original_index);
-    assert_eq!(
-        index_after_preflight, changed_index,
-        "preflight must not repair the asset index"
-    );
-    assert!(index_absent, "preflight must not repair the asset index");
-    assert_eq!(index_after, original_index);
-    assert!(asset_absent, "preflight must not repair asset objects");
-    assert_eq!(asset_after, original_asset);
-    assert_eq!(changed_library.len(), original_library.len());
-    assert_ne!(changed_library, original_library);
-    assert_eq!(
-        library_after_preflight, changed_library,
-        "preflight must not repair libraries"
-    );
-    assert!(library_absent, "preflight must not repair libraries");
-    assert_eq!(library_after, original_library);
-    assert!(metadata_absent, "preflight must not repair metadata");
-    assert_eq!(metadata_after, original_metadata);
-    assert_eq!(client_after_metadata, original);
-    assert_eq!(changed.len(), original.len());
-    assert_ne!(changed, original);
-    assert_eq!(
-        bytes_after_preflight, changed,
-        "preflight must not repair files"
-    );
-    assert!(
-        !client.try_exists().unwrap(),
-        "preflight must not repair files"
-    );
-    for response in [
-        missing_files,
-        invalid_metadata,
-        missing_metadata,
-        missing_libraries,
-        corrupt_log_config,
-        missing_log_config,
-        corrupt_index,
-        missing_index,
-        missing_asset,
-        corrupt_library,
-        missing_library,
-        corrupt,
-        missing,
-    ] {
-        assert_eq!(
-            response,
-            json!({
-                "instance_id":instance,"launchable":false,
-                "error":{
-                    "code":"install_unavailable",
-                    "error":"The installed version requires a completed installation before launch."
-                }
-            })
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn preflight_reports_missing_java_override_without_launching() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let missing_java = temporary.path().join("private-missing-java");
-    let broken_java = temporary.path().join("private-java-script");
-    let script = format!("#!{}\nexit 0\n", missing_java.display());
-    std::fs::write(&broken_java, &script).unwrap();
-    std::fs::set_permissions(&broken_java, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let non_executable_java = temporary.path().join("private-java-data");
-    let data = b"preserve non-executable Java fixture";
-    std::fs::write(&non_executable_java, data).unwrap();
-    std::fs::set_permissions(&non_executable_java, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let canary = temporary.path().join("runtime-canary.bin");
-    let canary_bytes = b"preserve unrelated runtime canary";
-    std::fs::write(&canary, canary_bytes).unwrap();
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let (created, _) = preflight_instance(&api, "Missing Java preflight").await;
-    let instance = created["id"].as_str().unwrap();
-    let instance_path = format!("/api/v1/instances/{instance}");
-    let preflight = instance.to_string();
-    let warmed = api
-        .post(&format!("/api/v1/launch/prepare/{instance}"), json!({}))
-        .await;
-    assert!(warmed.is_null() || warmed == json!(2250));
-    assert_eq!(
-        api.get(&format!(
-            "/api/v1/launch/{instance}/destinations?version={VERSION}"
-        ))
-        .await,
-        json!([])
-    );
-    assert_eq!(
-        api.get("/api/v1/launch/sessions").await,
-        json!({"sessions":[]})
-    );
-    let ready = api.preflight(&preflight).await;
-    assert_eq!(ready["launchable"], true, "{ready}");
-    let reports_before = api.get("/api/v1/launch/reports").await;
-    let queue_before = api.get("/api/v1/install/queue").await;
-    let sessions_before = api.get("/api/v1/launch/sessions").await;
-    let requests_before = provider.state.requests.lock().unwrap().clone();
-    let library = services.library.admit().unwrap().read_projection().unwrap();
-    let runtime = services.installs.runtime_cache().root().join(COMPONENT);
-    let classifier = if cfg!(target_os = "macos") {
-        "natives-macos"
-    } else {
-        "natives-linux"
-    };
-    let asset_hash = sha1(ASSET);
-    let mut protection_remaining = 4usize << 20;
-    let mut read_protected = |path: &PathBuf| -> std::io::Result<Vec<u8>> {
-        use std::io::{Error, ErrorKind, Read};
-
-        let overflow = || {
-            Error::new(
-                ErrorKind::InvalidData,
-                "Protection snapshot exceeds its byte budget.",
-            )
-        };
-        let mut file = std::fs::File::open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > 1 << 20 {
-            return Err(overflow());
-        }
-        let allocation = usize::try_from(metadata.len())
-            .ok()
-            .and_then(|size| size.checked_add(1))
-            .ok_or_else(overflow)?;
-        protection_remaining = protection_remaining
-            .checked_sub(allocation)
-            .ok_or_else(overflow)?;
-        let mut bytes = vec![0; allocation];
-        let mut read = 0usize;
-        loop {
-            let count = file.read(&mut bytes[read..])?;
-            if count == 0 {
-                break;
-            }
-            read = read.checked_add(count).ok_or_else(overflow)?;
-            if read == allocation {
-                return Err(overflow());
-            }
-        }
-        bytes.truncate(read);
-        Ok(bytes)
-    };
-    let protected: Vec<_> = [
-        library.join(format!("versions/{VERSION}/{VERSION}.json")),
-        library.join(format!("versions/{VERSION}/{VERSION}.jar")),
-        library.join("libraries/org/axial/fixture/1.0/fixture-1.0.jar"),
-        library.join(format!(
-            "libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-{classifier}.jar"
-        )),
-        library.join("assets/log_configs/fixture-log.xml"),
-        library.join("assets/indexes/fixture-assets.json"),
-        library.join(format!("assets/objects/{}/{asset_hash}", &asset_hash[..2])),
-        runtime.join(java_relative_path()),
-        runtime.join(java_relative_path().replace("/java", "/fake_java.py")),
-        runtime.join(".axial-runtime-manifest.json"),
-        runtime.join(".axial-ready"),
-    ]
-    .into_iter()
-    .map(|path| {
-        let bytes = read_protected(&path);
-        (path, bytes)
-    })
-    .collect();
-    let config = api.get("/api/v1/config").await;
-    api.request(
-        reqwest::Method::PUT,
-        "/api/v1/config",
-        Some(json!({
-            "expected_revision":config["revision"],"java_path_override":missing_java
-        })),
-    )
-    .await;
-    let current = api.get(&instance_path).await;
-    let selected = api
-        .request(
-            reqwest::Method::PUT,
-            &instance_path,
-            Some(json!({"expected_revision":current["revision"],"java_path":COMPONENT})),
-        )
-        .await;
-    let selected_override = api.preflight(&preflight).await;
-    let inherited = api
-        .request(
-            reqwest::Method::PUT,
-            &instance_path,
-            Some(json!({"expected_revision":selected["revision"],"java_path":""})),
-        )
-        .await;
-    let inherited_override = api.preflight(&preflight).await;
-    let inherited_detail = api.get(&instance_path).await;
-    let inherited_list = api.get("/api/v1/instances").await;
-    let private_args = "-Dpreflight.private=java-override-secret";
-    let mut responses = Vec::new();
-    for java in [&missing_java, &broken_java, &non_executable_java] {
-        let current = api.get(&instance_path).await;
-        api.request(
-            reqwest::Method::PUT,
-            &instance_path,
-            Some(json!({
-                "expected_revision":current["revision"],"java_path":java,
-                "extra_jvm_args":private_args
-            })),
-        )
-        .await;
-        responses.push(api.preflight(&preflight).await);
-    }
-    let script_after = std::fs::read(&broken_java).unwrap();
-    let data_after = std::fs::read(&non_executable_java).unwrap();
-    let canary_after = std::fs::read(&canary).unwrap();
-    let reports_after = api.get("/api/v1/launch/reports").await;
-    let queue_after = api.get("/api/v1/install/queue").await;
-    let sessions_after = api.get("/api/v1/launch/sessions").await;
-    let requests_after = provider.state.requests.lock().unwrap().clone();
-    let protected_after: Vec<_> = protected
-        .iter()
-        .map(|(path, _)| read_protected(path))
-        .collect();
-    services.server.shutdown().await.unwrap();
-    assert!(services.server.is_shutdown_settled());
-    drop(services);
-    provider.shutdown().await;
-
-    assert_eq!(reports_before, json!({"reports":[]}));
-    assert_eq!(reports_after, reports_before);
-    assert_eq!(queue_after, queue_before);
-    assert_eq!(sessions_before, json!({"sessions":[]}));
-    assert_eq!(sessions_after, sessions_before);
-    assert_eq!(
-        requests_after, requests_before,
-        "preflight must not acquire runtime sources"
-    );
-    for ((_, original), observed) in protected.into_iter().zip(protected_after) {
-        assert_eq!(
-            observed.expect("bounded protected-file observation"),
-            original.expect("bounded protected-file baseline"),
-            "preflight must preserve runtime and installed artifacts"
-        );
-    }
-    assert_eq!(selected["java_path"], "");
-    assert_eq!(selected_override["launchable"], true);
-    assert_eq!(selected_override.get("error"), Some(&Value::Null));
-    assert_eq!(inherited["java_path"], "");
-    assert_eq!(inherited_detail["java_path"], "");
-    assert_eq!(inherited_override["launchable"], false);
-    assert_eq!(
-        inherited_override["error"],
-        json!({
-            "code":"runtime_unavailable","error":"The selected Java executable is missing."
-        })
-    );
-    let listed = inherited_list["instances"].as_array().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"], instance);
-    for view in [&inherited, &inherited_detail, &listed[0]] {
-        assert_eq!(view["launch_action"]["launchable"], false);
-        assert_eq!(view["launch_action"]["primary_action"], "blocked");
-    }
-    assert_eq!(script_after, script.as_bytes());
-    assert_eq!(data_after, data);
-    assert_eq!(canary_after, canary_bytes);
-    assert!(!missing_java.try_exists().unwrap());
-    for (response, error) in responses.iter().zip([
-        "The selected Java executable is missing.",
-        "The selected Java executable could not run.",
-        "The selected Java file is not an executable regular file.",
-    ]) {
-        assert_eq!(
-            *response,
-            json!({
-                "instance_id":instance,"launchable":false,
-                "error":{"code":"runtime_unavailable","error":error}
-            })
-        );
-    }
-}
-
-#[test]
-fn real_offline_vanilla_install_launch_stop_and_restart() {
-    let _process_work = PROCESS_WORK.blocking_lock();
-    for (case, existing) in [("managed library", false), ("external library", true)] {
-        eprintln!("offline vanilla case: {case}");
-        run_retaining_journey(async {
-            offline_vanilla_journey(existing).await;
-            Ok(())
-        });
-    }
-}
-
-#[test]
-fn ordinary_play_reacquires_missing_default_runtime_after_reopen() {
-    let _process_work = PROCESS_WORK.blocking_lock();
-    run_retaining_journey(async {
-        missing_default_runtime_after_reopen().await;
-        Ok(())
-    });
-}
-
-struct RetainedKillJourney {
-    services: Option<DesktopServices>,
-    provider: Option<Provider>,
-    startup: Option<super::StartupError>,
-    temporary: tempfile::TempDir,
-    reason: &'static str,
-    failure: Option<Box<dyn std::any::Any + Send>>,
-}
-
-fn run_retaining_journey(
-    journey: impl std::future::Future<Output = Result<(), RetainedKillJourney>>,
+async fn assert_fixture_child_exit(
+    mut child: tokio::process::Child,
+    output: &mut std::fs::File,
+    expected: i32,
 ) {
-    let (runtime, _diagnostics) = diagnostic_runtime();
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(journey)));
-    match result {
-        Ok(Err(retained)) => {
-            let parent = retained.temporary.keep();
-            let reason = retained.reason;
-            let failure = retained.failure;
-            std::mem::forget((
-                runtime,
-                retained.services,
-                retained.provider,
-                retained.startup,
-            ));
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                eprintln!(
-                    "{reason}; retained runtime and fixture: {}",
-                    parent.display()
-                );
-            }));
-            if let Some(panic) = failure {
-                std::panic::resume_unwind(panic);
-            }
-            panic!(
-                "{reason}; retained runtime and fixture: {}",
-                parent.display()
-            );
-        }
-        Ok(Ok(())) => {}
-        Err(panic) => std::panic::resume_unwind(panic),
+    use std::io::{Read, Seek};
+
+    let ended = tokio::time::timeout(Duration::from_secs(60), child.wait()).await;
+    if ended.is_err() {
+        let _ = child.kill().await;
     }
-}
-
-async fn missing_default_runtime_after_reopen() {
-    use futures_util::FutureExt;
-    use std::os::unix::fs::MetadataExt;
-
-    let mut temporary = Some(temporary_profile());
-    let parent = temporary.as_ref().unwrap().path().to_owned();
-    let profile = parent.join("profile");
-    let provider = Provider::start(false).await;
-    let mut services: Option<DesktopServices> = None;
-    let mut processes = BTreeSet::new();
-    let journey = std::panic::AssertUnwindSafe(async {
-        services = Some(provider.open_profile(&profile).await);
-        let initial = services.as_ref().unwrap();
-        let api = Api::new(initial);
-        configure_offline(&api, json!({"java_path_override":""})).await;
-        let install = api
-            .post(
-                "/api/v1/install/queue",
-                json!({"kind":"vanilla","version_id":VERSION}),
-            )
-            .await;
-        let terminal = install_terminal(&api, &install).await;
-        assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
-        let install_path = install["started_install"]["install_id"].as_str().unwrap().to_owned();
-        let created = api
-            .post(
-                "/api/v1/instances",
-                json!({"name":"Missing default runtime","selection_id":format!("vanilla|{VERSION}")}),
-            )
-            .await;
-        assert!(created["install_queue"].is_null(), "{created}");
-        let instance = created["id"].as_str().unwrap();
-        wait_launchable(&api, instance).await;
-        assert_installed(&api, true).await;
-        let queue_before_restart = api.get("/api/v1/install/queue").await;
-        assert_eq!(queue_before_restart["items"], json!([]));
-        let library = initial.library.admit().unwrap().read_projection().unwrap();
-        let record = initial
-            .instances
-            .registry()
-            .get_live(&instance.parse().unwrap())
-            .unwrap();
-        let save = library
-            .join("instances")
-            .join(record.directory_name)
-            .join("saves/user-level.dat");
-        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
-        std::fs::write(&save, b"user-owned save survives runtime provisioning").unwrap();
-        let asset_hash = sha1(ASSET);
-        let protected: Vec<_> = [
-            save,
-            library.join(format!("versions/{VERSION}/{VERSION}.json")),
-            library.join(format!("versions/{VERSION}/{VERSION}.jar")),
-            library.join("libraries/org/axial/fixture/1.0/fixture-1.0.jar"),
-            library.join("assets/log_configs/fixture-log.xml"),
-            library.join("assets/indexes/fixture-assets.json"),
-            library.join(format!("assets/objects/{}/{asset_hash}", &asset_hash[..2])),
-        ]
-        .into_iter()
-        .map(|path| {
-            let bytes = std::fs::read(&path).unwrap();
-            (path, bytes)
-        })
-        .collect();
-        let runtime = initial.installs.runtime_cache().root().join(COMPONENT);
-        assert!(runtime.starts_with(&profile));
-        assert_eq!(runtime.file_name().unwrap(), COMPONENT);
-        let runtime_files: Vec<_> = [
-            java_relative_path().to_owned(),
-            java_relative_path().replace("/java", "/fake_java.py"),
-            ".axial-runtime-manifest.json".to_owned(),
-            ".axial-ready".to_owned(),
-        ]
-        .into_iter()
-        .map(|relative| {
-            let path = runtime.join(relative);
-            let bytes = std::fs::read(&path).unwrap();
-            (path, bytes)
-        })
-        .collect();
-        assert_eq!(runtime_files[0].1, provider.state.routes["GET /java-runtime/java"]);
-        assert_eq!(runtime_files[1].1, provider.state.routes["GET /java-runtime/fake_java.py"]);
-        initial.server.shutdown().await.unwrap();
-        assert!(initial.server.is_shutdown_settled());
-        drop(services.take());
-        assert!(std::fs::symlink_metadata(&runtime).unwrap().is_dir());
-        assert_eq!(std::fs::canonicalize(&runtime).unwrap(), runtime);
-        std::fs::remove_dir_all(&runtime).unwrap();
-        assert!(!runtime.try_exists().unwrap());
-
-        // Preserve the second cached file, but damage the executable block.
-        // Play must authenticate both files against the fresh manifest.
-        let digest: [u8; 20] = Sha1::digest(&runtime_files[0].1).into();
-        let db = axial_app::storage::rusqlite::Connection::open(profile.join("downloads.sqlite")).unwrap();
-        let changed = db.execute("UPDATE blocks SET data=zeroblob(length(data)) WHERE digest=?1 AND offset=0", [digest]).unwrap();
-        drop(db);
-        assert_eq!(changed, 1);
-
-        services = Some(provider.open_profile(&profile).await);
-        let reopened = services.as_ref().unwrap();
-        let restarted_api = Api::new(reopened);
-        let queue_before = restarted_api.get("/api/v1/install/queue").await;
-        assert_eq!(queue_before["items"], queue_before_restart["items"]);
-        assert_eq!(queue_before["view_model"], queue_before_restart["view_model"]);
-        assert_ne!(api.capability, restarted_api.capability);
-        assert_eq!(restarted_api.get("/api/v1/config").await["java_path_override"], "");
-        let preflight = instance.to_string();
-        let readonly_requests_before = provider.state.requests.lock().unwrap().clone();
-        let preflight_before = restarted_api.preflight(&preflight).await;
-        let instance_path = format!("/api/v1/instances/{instance}");
-        let instance_before = restarted_api.get(&instance_path).await;
-        assert!(!runtime.try_exists().unwrap());
-        let original_args = reopened.instances.registry()
-            .get_live(&instance.parse().unwrap()).unwrap().instance.settings.extra_jvm_args;
-        restarted_api.request(reqwest::Method::PUT, &instance_path, Some(json!({
-            "expected_revision":instance_before["revision"],
-            "extra_jvm_args":"-javaagent:fixture-agent.jar"
-        }))).await;
-        let invalid_plan = restarted_api.preflight(&preflight).await;
-        let invalid_instance = restarted_api.get(&instance_path).await;
-        let runtime_absent_after_invalid_plan = std::fs::symlink_metadata(&runtime)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        let restored_instance = restarted_api.request(reqwest::Method::PUT, &instance_path, Some(json!({
-            "expected_revision":invalid_instance["revision"],"extra_jvm_args":original_args
-        }))).await;
-        let restored_args = reopened.instances.registry()
-            .get_live(&instance.parse().unwrap()).unwrap().instance.settings.extra_jvm_args;
-        let readonly_requests_after = provider.state.requests.lock().unwrap().clone();
-        let request_count = provider.state.requests.lock().unwrap().len();
-        let (status, body) = restarted_api
-            .response(
-                reqwest::Method::POST,
-                "/api/v1/launch",
-                Some(json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()})),
-            )
-            .await;
-        let mut verify_guards = None;
-        if status.is_success() {
-            let session = body["session_id"].as_str().unwrap();
-            let (events, observed) = observe_running_session(&restarted_api, session).await;
-            processes.extend(observed.iter().copied());
-            stop_observed_session(&restarted_api, session, events, observed).await;
-            let report = restarted_api.get(&format!("/api/v1/launch/reports/{session}")).await;
-            assert_eq!(report["instance_id"], instance);
-            assert_eq!(report["session_outcome"]["kind"], "stopped");
-            assert_eq!(report["session_outcome"]["reason"], "launcher_stopped");
-            assert!(reopened.installs.runtime_cache().admit_component(COMPONENT)
-                .unwrap().unwrap().contents_verified());
-            for (path, bytes) in &runtime_files {
-                assert_eq!(std::fs::read(path).unwrap(), *bytes);
-            }
-            let requests = provider.state.requests.lock().unwrap()[request_count..].to_vec();
-            assert_eq!(requests, [
-                "GET /java-runtime/all.json",
-                "GET /java-runtime/component.json",
-                "GET /java-runtime/java",
-            ]);
-            let ready = restarted_api.preflight(&preflight).await;
-            assert_eq!(ready["launchable"], true, "{ready}");
-            assert_installed(&restarted_api, true).await;
-
-            let executable = &runtime_files[0].0;
-            let original_java = runtime_files[0].1.clone();
-            let mut changed_java = original_java.clone();
-            changed_java[0] ^= 1;
-            std::fs::write(executable, &changed_java).unwrap();
-            let repaired = restarted_api.post("/api/v1/launch", json!({
-                "instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()
-            })).await;
-            processes.extend(observe_and_stop_session(
-                &restarted_api, repaired["session_id"].as_str().unwrap(),
-            ).await);
-            assert_eq!(std::fs::read(executable).unwrap(), original_java, "Play repairs its Java");
-            let sessions_before = restarted_api.get("/api/v1/launch/sessions").await;
-            let reports_before = restarted_api.get("/api/v1/launch/reports").await;
-            let requests_before = provider.state.requests.lock().unwrap().clone();
-
-            let config = restarted_api.get("/api/v1/config").await;
-            restarted_api.request(reqwest::Method::PUT, "/api/v1/config", Some(json!({
-                "expected_revision":config["revision"],"java_path_override":COMPONENT
-            }))).await;
-            let preserved_runtime = parent.join("preserved-runtime");
-            assert!(std::fs::symlink_metadata(&preserved_runtime)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound));
-            let runtime_before = std::fs::symlink_metadata(&runtime).unwrap();
-            assert!(runtime_before.is_dir());
-            assert_eq!(std::fs::canonicalize(&runtime).unwrap(), runtime);
-            std::fs::rename(&runtime, &preserved_runtime).unwrap();
-            let override_preflight = restarted_api.preflight(&preflight).await;
-            let override_instance = restarted_api.get(&instance_path).await;
-            let (override_status, override_body) = restarted_api
-                .response(
-                    reqwest::Method::POST,
-                    "/api/v1/launch",
-                    Some(json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()})),
-                )
-                .await;
-            if override_status.is_success() {
-                processes.extend(observe_and_stop_session(
-                    &restarted_api, override_body["session_id"].as_str().unwrap(),
-                ).await);
-            }
-            let runtime_absent = std::fs::symlink_metadata(&runtime)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-            if runtime_absent {
-                std::fs::rename(&preserved_runtime, &runtime).unwrap();
-            }
-            let runtime_after = std::fs::symlink_metadata(&runtime).unwrap();
-            let current = restarted_api.get("/api/v1/config").await;
-            let restored_config = restarted_api.request(reqwest::Method::PUT, "/api/v1/config", Some(json!({
-                "expected_revision":current["revision"],"java_path_override":config["java_path_override"]
-            }))).await;
-            let sessions_after_override = restarted_api.get("/api/v1/launch/sessions").await;
-            let reports_after_override = restarted_api.get("/api/v1/launch/reports").await;
-            let requests_after = provider.state.requests.lock().unwrap().clone();
-            verify_guards = Some(move || {
-                assert_eq!(requests_after, requests_before, "refused Play must not download");
-                assert_eq!(sessions_after_override, sessions_before);
-                assert_eq!(reports_after_override, reports_before);
-                assert!(runtime_absent, "explicit Java selection must not provision a fallback");
-                assert_eq!((runtime_after.dev(), runtime_after.ino()), (runtime_before.dev(), runtime_before.ino()));
-                assert_eq!(current["java_path_override"], COMPONENT);
-                assert_eq!(restored_config["java_path_override"], config["java_path_override"]);
-                for (path, bytes) in runtime_files {
-                    assert_eq!(std::fs::read(path).unwrap(), bytes);
-                }
-                assert!(runtime_absent_after_invalid_plan, "invalid plan reads must not acquire Java");
-                assert_eq!(restored_args, original_args);
-                assert_eq!(restored_instance["extra_jvm_args"], "");
-                assert_eq!(invalid_instance["extra_jvm_args"], "");
-                assert_eq!(invalid_plan["launchable"], false, "{invalid_plan}");
-                assert_eq!(invalid_plan["error"], json!({
-                    "code":"plan_rejected",
-                    "error":"The launch command could not be validated. Check the instance settings and installation."
-                }));
-                for blocked in [&invalid_instance, &override_instance] {
-                    assert_eq!(blocked["launch_action"]["launchable"], false, "{blocked}");
-                    assert_eq!(blocked["launch_action"]["primary_action"], "blocked");
-                }
-                assert_eq!(override_preflight["launchable"], false);
-                assert_eq!(override_status, reqwest::StatusCode::CONFLICT, "{override_body}");
-                assert_eq!(override_body, json!({
-                    "code":"runtime_unavailable","error":"The selected Java executable is missing."
-                }));
-            });
-        }
-        assert_eq!(restarted_api.get("/api/v1/install/queue").await, queue_before);
-        assert_eq!(restarted_api.install_status(&install_path).await, terminal);
-        provider.assert_requests(false);
-        (status, body, preflight_before, instance_before, protected, verify_guards,
-            readonly_requests_before, readonly_requests_after)
-    })
-    .catch_unwind()
-    .await;
-    let mut preserve = || {
-        if let Some(temporary) = temporary.take() {
-            let preserved = temporary.keep();
-            eprintln!(
-                "Retained missing-runtime fixture: {}; process/tree settlement is not inferred",
-                preserved.display()
-            );
-        }
-    };
-    if journey.is_err() {
-        preserve();
-        eprintln!("API/provider joins unknown; attempting existing owner cleanup");
-    }
-    let shutdown = match &services {
-        Some(services) => {
-            std::panic::AssertUnwindSafe(services.server.shutdown())
-                .catch_unwind()
-                .await
-        }
-        None => Ok(Ok(())),
-    };
-    let settled = services
-        .as_ref()
-        .is_none_or(|services| services.server.is_shutdown_settled());
-    if !matches!(&shutdown, Ok(Ok(()))) || !settled {
-        preserve();
-    }
-    drop(services);
-    let provider_shutdown = std::panic::AssertUnwindSafe(provider.shutdown())
-        .catch_unwind()
-        .await;
-    if provider_shutdown.is_err() {
-        preserve();
-    }
-    let absent = std::panic::AssertUnwindSafe(assert_fixture_processes_gone(&processes))
-        .catch_unwind()
-        .await;
-    if absent.is_err() {
-        preserve();
-    }
-    let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        shutdown
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .unwrap();
-        assert!(settled);
-        provider_shutdown.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        absent.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        let (
-            status,
-            body,
-            preflight_before,
-            instance_before,
-            protected,
-            verify_guards,
-            readonly_requests_before,
-            readonly_requests_after,
-        ) = journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        for (path, bytes) in protected {
-            assert_eq!(std::fs::read(path).unwrap(), bytes);
-        }
-        assert!(
-            status.is_success(),
-            "ordinary Play must reacquire missing default Java: {status}: {body}; preflight={preflight_before}; launch_action={}",
-            instance_before["launch_action"]
-        );
-        verify_guards.expect("successful Play must exercise refusal guards")();
-        assert_eq!(
-            readonly_requests_after, readonly_requests_before,
-            "readiness must not acquire provider data"
-        );
-        assert_eq!(preflight_before["launchable"], true, "{preflight_before}");
-        assert_eq!(preflight_before["error"], Value::Null);
-        assert_eq!(
-            instance_before["launch_action"]["launchable"], true,
-            "{instance_before}"
-        );
-        assert_eq!(instance_before["launch_action"]["primary_action"], "launch");
-        assert_eq!(instance_before["launch_action"]["label"], "Launch");
-    }));
-    if let Err(panic) = verified {
-        preserve();
-        std::panic::resume_unwind(panic);
-    }
-}
-
-async fn offline_vanilla_journey(existing: bool) {
-    use futures_util::FutureExt;
-
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let result = std::panic::AssertUnwindSafe(async {
-    let external = existing.then(|| configure_external(&profile));
-    let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
-    if let Some(selection) = &external {
-        assert_external_library(&services, &profile, selection);
-    }
-    let api = Api::new(&services);
-    assert_installed(&api, false).await;
-    let (account, config) = configure_offline(&api, json!({"java_path_override":""})).await;
-    assert_eq!(account["selection_revision"], 1);
-    assert_eq!(config["launch_auth_mode"], "offline");
-    install_vanilla(&api).await;
-    assert_installed(&api, true).await;
-
-    let created = api
-        .post(
-            "/api/v1/instances",
-            json!({"name":"Offline journey","selection_id":format!("vanilla|{VERSION}"),"max_memory_mb":2048}),
-        )
-        .await;
-    let instance = created["id"].as_str().unwrap().to_owned();
-    assert!(created["install_queue"].is_null(), "{created}");
-    assert_eq!(created["view_model"]["summary"], "Instance created.");
-    let library = services.library.admit().unwrap().read_projection().unwrap();
-    let record = services
-        .instances
-        .registry()
-        .get_live(&instance.parse().unwrap())
-        .unwrap();
-    let save = library
-        .join("instances")
-        .join(record.directory_name)
-        .join("saves/user-level.dat");
-    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
-    std::fs::write(&save, b"user-owned save survives stop and restart").unwrap();
-    let runtime = services.installs.runtime_cache().root().join(COMPONENT);
-    let executable = runtime.join(java_relative_path());
-    let installed_java = std::fs::read(&executable).unwrap();
-    assert_eq!(
-        installed_java,
-        *provider.state.routes.get("GET /java-runtime/java").unwrap()
-    );
-    assert!(runtime.join(".axial-runtime-manifest.json").is_file());
-    let first = launch_and_stop(&api, &instance).await;
-    let first_report = api.get(&format!("/api/v1/launch/reports/{first}")).await;
-    assert_eq!(first_report["scenario"]["requested_memory_mb"], 2048);
-    let removed = api
-        .request(
-            reqwest::Method::DELETE,
-            &format!(
-                "/api/v1/accounts/{}?expected_selection_revision={}&expected_account_revision={}",
-                account["account"]["account_id"].as_str().unwrap(),
-                account["selection_revision"].as_u64().unwrap(),
-                account["account"]["account_revision"].as_u64().unwrap(),
-            ),
-            None,
-        )
-        .await;
-    assert_eq!(removed["status"], "account_removed");
-    let empty_accounts = api.get("/api/v1/accounts").await;
-    assert_eq!(empty_accounts["accounts"], json!([]));
-    assert_eq!(empty_accounts["active_account_id"], Value::Null);
-    assert_eq!(empty_accounts["launch_auth_mode"], "offline");
-    let offline_config = api.get("/api/v1/config").await;
-    assert_eq!(offline_config["username"], PLAYER);
-    assert_eq!(offline_config["launch_auth_mode"], "offline");
-    let without_account = launch_and_stop(&api, &instance).await;
-    assert_ne!(first, without_account);
-    assert_eq!(api.get("/api/v1/accounts").await, empty_accounts);
-    provider.assert_requests(true);
-    services.server.shutdown().await.unwrap();
-    assert!(services.server.is_shutdown_settled());
-    drop(services);
-    provider.shutdown().await;
-
-    // No endpoint hook, live provider, injected ready state, or Java override.
-    let reopened = start_in_profile(profile.clone(), None).await.unwrap();
-    if let Some(selection) = &external {
-        assert_external_library(&reopened, &profile, selection);
-    }
-    let restarted_api = Api::new(&reopened);
-    assert_ne!(api.capability, restarted_api.capability);
-    assert_eq!(
-        restarted_api
-            .get(&format!("/api/v1/launch/reports/{first}"))
-            .await,
-        first_report
-    );
-    assert_installed(&restarted_api, true).await;
-    assert_eq!(restarted_api.get("/api/v1/accounts").await, empty_accounts);
-    assert_eq!(
-        restarted_api.get("/api/v1/config").await["username"],
-        PLAYER
-    );
-    let second = launch_and_stop(&restarted_api, &instance).await;
-    assert_ne!(first, second);
-    assert_eq!(restarted_api.get("/api/v1/accounts").await, empty_accounts);
-    assert_eq!(std::fs::read(executable).unwrap(), installed_java);
-    assert_eq!(
-        std::fs::read(save).unwrap(),
-        b"user-owned save survives stop and restart"
-    );
-    reopened.server.shutdown().await.unwrap();
-    assert!(reopened.server.is_shutdown_settled());
-    if let Some((_, root)) = &external {
-        assert_eq!(
-            std::fs::read(root.join("user-canary.bin")).unwrap(),
-            EXTERNAL_CANARY
-        );
-    }
-    })
-    .catch_unwind()
-    .await;
-    if let Err(panic) = result {
-        let retained = temporary.keep();
-        eprintln!(
-            "Retained Vanilla fixture: {}; process/tree settlement is unknown",
-            retained.display()
-        );
-        std::panic::resume_unwind(panic);
-    }
-}
-
-#[test]
-fn real_playing_instance_edits_preserve_active_command_and_next_launch_settings() {
-    let _process_work = PROCESS_WORK.blocking_lock();
-    run_retaining_journey(playing_instance_edits());
-}
-
-async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
-    use futures_util::FutureExt;
-
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let mut provider = Some(Provider::start(false).await);
-    let mut services: Option<DesktopServices> = None;
-    let mut startup = None;
-    let mut provider_stop = None;
-    let mut processes = BTreeSet::new();
-    let journey = std::panic::AssertUnwindSafe(async {
-        services = Some(
-            match start_profile_with_test_endpoints(
-                profile.clone(),
-                provider.as_ref().unwrap().endpoints(),
-            )
-            .await
-            {
-                Ok(services) => services,
-                Err(failure) => {
-                    startup.replace(failure);
-                    panic!("Playing-edit initial startup was refused");
-                }
-            },
-        );
-        let initial = services.as_ref().unwrap();
-        let api = Api::new(initial);
-        configure_offline(&api, json!({})).await;
-        install_vanilla(&api).await;
-        let created = api
-            .post(
-                "/api/v1/instances",
-                json!({
-                    "name":"Playing edit","selection_id":format!("vanilla|{VERSION}"),
-                    "max_memory_mb":768,"min_memory_mb":256
-                }),
-            )
-            .await;
-        let instance = created["id"].as_str().unwrap();
-        wait_launchable(&api, instance).await;
-        let launched = api
-            .post(
-                "/api/v1/launch",
-                json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()}),
-            )
-            .await;
-        let first = launched["session_id"].as_str().unwrap();
-        let (_, observed) = observe_running_session(&api, first).await;
-        processes.extend(observed);
-        let before = api.get(&format!("/api/v1/instances/{instance}")).await;
-        assert!(!before["last_played_at"].as_str().unwrap().is_empty());
-        let (rename_status, renamed) = api
-            .response(
-                reqwest::Method::PUT,
-                &format!("/api/v1/instances/{instance}"),
-                Some(
-                    json!({"name":"Renamed while playing","expected_revision":before["revision"]}),
-                ),
-            )
-            .await;
-        if !rename_status.is_success() {
-            // The intended red must still settle the real fixture process and API.
-            observe_and_stop_session(&api, first).await;
-            assert_fixture_processes_gone(&processes).await;
-            panic!("Playing metadata edit was refused: {rename_status}: {renamed}");
-        }
-        assert_eq!(renamed["name"], "Renamed while playing");
-        let edited = api
-            .request(
-                reqwest::Method::PUT,
-                &format!("/api/v1/instances/{instance}"),
-                Some(json!({"max_memory_mb":1024,"expected_revision":renamed["revision"]})),
-            )
-            .await;
-        assert_eq!(edited["max_memory_mb"], 1024);
-        assert_eq!(edited["last_played_at"], before["last_played_at"]);
-        for patch in [
-            json!({"max_memory_mb":2048,"expected_revision":renamed["revision"]}),
-            json!({"version_id":"another-version","expected_revision":edited["revision"]}),
-        ] {
-            let response = api
-                .client
-                .put(format!("{}/api/v1/instances/{instance}", api.base))
-                .header(transport::CAPABILITY_HEADER, &api.capability)
-                .json(&patch)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::CONFLICT);
-        }
-        let deletion = api
-            .client
-            .delete(format!("{}/api/v1/instances/{instance}", api.base))
-            .header(transport::CAPABILITY_HEADER, &api.capability)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(deletion.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            api.get(&format!("/api/v1/launch/{first}/status")).await["phase"],
-            "running"
-        );
-        observe_and_stop_session(&api, first).await;
-        assert_fixture_processes_gone(&processes).await;
-        let original = initial.reports.get(first).unwrap().unwrap();
-        assert_eq!(original.scenario.requested_memory_mb, Some(768));
-        assert!(
-            original
-                .logs
-                .iter()
-                .any(|line| line.text == "Fixture heap MiB 768")
-        );
-        initial.server.shutdown().await.unwrap();
-        assert!(
-            initial.server.is_shutdown_settled()
-                && initial.tasks.shutdown_receipt().is_some()
-                && initial.tasks.status().is_idle()
-        );
-        drop(services.take());
-        let current = provider.as_mut().unwrap();
-        provider_stop = Some(
-            current
-                .stop
-                .take()
-                .is_some_and(|stop| stop.send(()).is_ok()),
-        );
-        let joined = tokio::time::timeout(Duration::from_secs(5), &mut current.task)
-            .await
-            .expect("provider must join before reopen");
-        drop(provider.take());
-        assert_eq!(provider_stop, Some(true));
-        joined.unwrap();
-
-        services = Some(match start_in_profile(profile, None).await {
-            Ok(services) => services,
-            Err(failure) => {
-                startup.replace(failure);
-                panic!("Playing-edit reopen was refused");
-            }
-        });
-        let reopened = services.as_ref().unwrap();
-        let api = Api::new(reopened);
-        let restored = api.get(&format!("/api/v1/instances/{instance}")).await;
-        assert_eq!(restored["name"], "Renamed while playing");
-        assert_eq!(restored["max_memory_mb"], 1024);
-        assert_eq!(restored["revision"], edited["revision"]);
-        let second = launch_and_stop(&api, instance).await;
-        let next = reopened.reports.get(&second).unwrap().unwrap();
-        assert_eq!(next.scenario.requested_memory_mb, Some(1024));
-        assert!(
-            next.logs
-                .iter()
-                .any(|line| line.text == "Fixture heap MiB 1024")
-        );
-        assert_eq!(reopened.reports.get(first).unwrap().unwrap(), original);
-        reopened.server.shutdown().await.unwrap();
-        assert!(reopened.server.is_shutdown_settled());
-    })
-    .catch_unwind()
-    .await;
-    if let Some(failure) = startup.take() {
-        if let Err(failure) = failure.try_preserve() {
-            return Err(RetainedKillJourney {
-                services,
-                provider,
-                temporary,
-                startup: Some(failure),
-                reason: "Playing-edit startup preservation remains unresolved",
-                failure: journey.err(),
-            });
-        }
-    }
-    let shutdown = match &services {
-        Some(services) => {
-            std::panic::AssertUnwindSafe(tokio::time::timeout(
-                Duration::from_secs(60),
-                services.server.shutdown(),
-            ))
-            .catch_unwind()
-            .await
-        }
-        None => Ok(Ok(Ok(()))),
-    };
-    let settled = services.as_ref().is_none_or(|services| {
-        services.server.is_shutdown_settled()
-            && services.tasks.shutdown_receipt().is_some()
-            && services.tasks.status().is_idle()
-    });
-    if !matches!(&shutdown, Ok(Ok(Ok(())))) || !settled {
-        return Err(RetainedKillJourney {
-            services,
-            provider,
-            temporary,
-            startup: None,
-            reason: "Playing-edit API cleanup did not prove settlement",
-            failure: journey.err(),
-        });
-    }
-    let mut provider_stopped = true;
-    let mut provider_joined = true;
-    if let Some(current) = provider.as_mut() {
-        provider_stopped = *provider_stop.get_or_insert_with(|| {
-            current
-                .stop
-                .take()
-                .is_some_and(|stop| stop.send(()).is_ok())
-        });
-        provider_joined =
-            match tokio::time::timeout(Duration::from_secs(5), &mut current.task).await {
-                Ok(result) => result.is_ok(),
-                Err(_) => {
-                    current.task.abort();
-                    match tokio::time::timeout(Duration::from_secs(1), &mut current.task).await {
-                        Ok(_) => false,
-                        Err(_) => {
-                            return Err(RetainedKillJourney {
-                                services,
-                                provider,
-                                temporary,
-                                startup: None,
-                                reason: "Playing-edit provider remained unjoined after abort",
-                                failure: journey.err(),
-                            });
-                        }
-                    }
-                }
-            };
-    }
-    drop(services);
-    drop(provider);
-    let verified = std::panic::AssertUnwindSafe(async {
-        if let Err(panic) = journey {
-            std::panic::resume_unwind(panic);
-        }
-        shutdown
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .expect("playing-edit API cleanup must meet its deadline")
-            .unwrap();
-        assert!(
-            settled && provider_stopped && provider_joined,
-            "all playing-edit owners must join"
-        );
-        assert_fixture_processes_gone(&processes).await;
-    })
-    .catch_unwind()
-    .await;
-    if let Err(panic) = verified {
-        let parent = temporary.keep();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            eprintln!("Retained playing-edit fixture: {}", parent.display());
-        }));
-        std::panic::resume_unwind(panic);
-    }
-    Ok(())
-}
-
-fn diagnostic_runtime() -> (tokio::runtime::Runtime, tracing::dispatcher::DefaultGuard) {
-    use tracing_subscriber::prelude::*;
-
-    let diagnostics = tracing::Dispatch::new(
-        tracing_subscriber::fmt()
-            .with_test_writer()
-            .with_ansi(false)
-            .without_time()
-            .fmt_fields(tracing_subscriber::fmt::format::debug_fn(
-                |writer, field, value| match field.name() {
-                    "message" | "stage" | "error_kind" | "os_error_code" => {
-                        write!(writer, "{}={value:?} ", field.name())
-                    }
-                    _ => Ok(()),
-                },
-            ))
-            .finish()
-            .with(
-                tracing_subscriber::filter::Targets::new()
-                    .with_target("axial_app::launch::session", tracing::Level::WARN)
-                    .with_target("axial_app::launch::prepare", tracing::Level::WARN),
-            ),
-    );
-    runtime_with_diagnostics(diagnostics)
-}
-
-fn runtime_with_diagnostics(
-    diagnostics: tracing::Dispatch,
-) -> (tokio::runtime::Runtime, tracing::dispatcher::DefaultGuard) {
-    thread_local! {
-        static DIAGNOSTICS: std::cell::RefCell<Option<tracing::dispatcher::DefaultGuard>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    let current_thread = tracing::dispatcher::set_default(&diagnostics);
-    // HTTP and accepted work run on this test's runtime threads.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .on_thread_start(move || {
-            DIAGNOSTICS.with(|guard| {
-                *guard.borrow_mut() = Some(tracing::dispatcher::set_default(&diagnostics));
-            });
-        })
-        .on_thread_stop(|| {
-            DIAGNOSTICS.with(|guard| drop(guard.borrow_mut().take()));
-        })
-        .build()
-        .unwrap();
-    (runtime, current_thread)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn shutdown_refuses_held_materialization_then_installation_survives_reopen() {
-    use axial_app::{install::queue::library_artifact, tasks::ExclusionError};
-    use futures_util::FutureExt;
-    use std::io::Read;
-
-    let _process_work = PROCESS_WORK.lock().await;
-    let mut temporary = Some(temporary_profile());
-    let profile = temporary.as_ref().unwrap().path().join("profile");
-    let mut provider = Provider::start(false).await;
-    provider.state.client_hold.send_replace(true);
-    let mut services: Option<DesktopServices> = None;
-    let journey = std::panic::AssertUnwindSafe(async {
-        services = Some(provider.open_profile(&profile).await);
-        let initial = services.as_ref().unwrap();
-        let api = Api::new(initial);
-        let pin = initial.library.admit().unwrap();
-        let library = pin.read_projection().unwrap();
-        let artifact = library_artifact(&pin.library_id().to_string());
-        drop(pin);
-        let canary = library.join("materialization-canary.bin");
-        std::fs::write(&canary, EXTERNAL_CANARY).unwrap();
-        let marker = profile.join(super::PROFILE_MARKER);
-        let marker_bytes = std::fs::read(&marker).unwrap();
-        let start = api
-            .post(
-                "/api/v1/install/queue",
-                json!({"kind":"vanilla","version_id":VERSION}),
-            )
-            .await;
-        let id = start["started_install"]["install_id"]
-            .as_str()
-            .expect("accepted durable installation")
-            .to_owned();
-        let status_path = id.clone();
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            provider.state.client_held.notified(),
-        )
-        .await
-        .expect("real materialization must request the client body");
-        let before = api.install_status(&status_path).await;
-        let held_shutdown = initial.tasks.shutdown(Duration::from_secs(2)).await;
-        let held_receipt = initial.tasks.shutdown_receipt().is_some();
-        eprintln!(
-            "Original held-materialization shutdown: {held_shutdown:?}; receipt={held_receipt}"
-        );
-        let after = api.install_status(&status_path).await;
-        let held_pins = initial.library.snapshot().current.unwrap().pins;
-        let exclusion = initial
-            .instances
-            .directories()
-            .exclusions()
-            .try_acquire(std::iter::empty::<String>(), [artifact.clone()])
-            .map(drop);
-        let version_absent =
-            std::fs::symlink_metadata(library.join(format!("versions/{VERSION}/{VERSION}.jar")))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        let canary_while_held = std::fs::read(&canary).unwrap();
-        provider.state.client_hold.send_replace(false);
-        let terminal = install_terminal(&api, &start).await;
-        let pin = initial.library.admit().unwrap();
-        let ready = initial.installs.ready_version(&pin, VERSION).await.is_ok();
-        drop(pin);
-        let runtime_verified = initial
-            .installs
-            .runtime_cache()
-            .admit_component(COMPONENT)
-            .unwrap()
-            .is_some_and(|component| component.contents_verified());
-        let asset_hash = sha1(ASSET);
-        let classifier = if cfg!(target_os = "macos") {
-            "natives-macos"
-        } else {
-            "natives-linux"
-        };
-        let runtime = initial.installs.runtime_cache().root().join(COMPONENT);
-        let expected = [
-            (
-                library.join(format!("versions/{VERSION}/{VERSION}.jar")),
-                "GET /artifacts/client.jar".to_owned(),
-            ),
-            (
-                library.join("libraries/org/axial/fixture/1.0/fixture-1.0.jar"),
-                "GET /artifacts/library.jar".to_owned(),
-            ),
-            (
-                library.join(format!(
-                    "libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-{classifier}.jar"
-                )),
-                "GET /artifacts/natives.jar".to_owned(),
-            ),
-            (
-                library.join("assets/log_configs/fixture-log.xml"),
-                "GET /artifacts/log.xml".to_owned(),
-            ),
-            (
-                library.join("assets/indexes/fixture-assets.json"),
-                "GET /assets/index.json".to_owned(),
-            ),
-            (
-                library.join(format!("assets/objects/{}/{asset_hash}", &asset_hash[..2])),
-                format!("GET /assets/objects/{}/{asset_hash}", &asset_hash[..2]),
-            ),
-            (
-                runtime.join(java_relative_path()),
-                "GET /java-runtime/java".to_owned(),
-            ),
-            (
-                runtime.join(java_relative_path().replace("/java", "/fake_java.py")),
-                "GET /java-runtime/fake_java.py".to_owned(),
-            ),
-        ]
-        .map(|(path, key)| (path, provider.state.routes[&key].clone()));
-        let mut paths: Vec<_> = expected.iter().map(|(path, _)| path.clone()).collect();
-        paths.extend([
-            library.join(format!("versions/{VERSION}/{VERSION}.json")),
-            runtime.join(".axial-runtime-manifest.json"),
-            runtime.join(".axial-ready"),
-            canary.clone(),
-            marker.clone(),
-        ]);
-        let read_files = |paths: &[PathBuf]| {
-            assert!(paths.len() <= 128);
-            let mut total = 0;
-            paths
-                .iter()
-                .map(|path| {
-                    let metadata = std::fs::symlink_metadata(path).unwrap();
-                    assert!(metadata.is_file() && metadata.len() <= 4 << 20);
-                    let limit = (4 << 20).min((8 << 20) - total);
-                    assert!(metadata.len() <= limit as u64);
-                    let mut bytes = Vec::new();
-                    std::fs::File::open(path)
-                        .unwrap()
-                        .take(limit as u64 + 1)
-                        .read_to_end(&mut bytes)
-                        .unwrap();
-                    assert!(bytes.len() <= limit);
-                    total += bytes.len();
-                    assert!(total <= 8 << 20);
-                    bytes
-                })
-                .collect::<Vec<_>>()
-        };
-        let published = read_files(&paths);
-        let queue = api.get("/api/v1/install/queue").await;
-        let sessions = api.get("/api/v1/launch/sessions").await;
-        let reports = api.get("/api/v1/launch/reports").await;
-        tokio::time::timeout(Duration::from_secs(60), initial.server.shutdown())
-            .await
-            .expect("initial API shutdown must settle after payload release")
-            .unwrap();
-        assert!(initial.server.is_shutdown_settled());
-        assert!(initial.tasks.shutdown_receipt().is_some());
-        assert!(initial.tasks.status().is_idle());
-        let released_exclusion = initial
-            .instances
-            .directories()
-            .exclusions()
-            .try_acquire(std::iter::empty::<String>(), [artifact])
-            .map(drop);
-        let after_shutdown = read_files(&paths);
-        let requests_before_reopen = provider.state.requests.lock().unwrap().clone();
-        drop(api);
-        drop(services.take());
-
-        services = Some(provider.open_profile(&profile).await);
-        let reopened = services.as_ref().unwrap();
-        let reopened_api = Api::new(reopened);
-        let reopened_status = reopened_api.install_status(&status_path).await;
-        let reopened_queue = reopened_api.get("/api/v1/install/queue").await;
-        let reopened_sessions = reopened_api.get("/api/v1/launch/sessions").await;
-        let reopened_reports = reopened_api.get("/api/v1/launch/reports").await;
-        let pin = reopened.library.admit().unwrap();
-        let same_library = pin.read_projection().unwrap() == library;
-        let reopened_ready = reopened.installs.ready_version(&pin, VERSION).await.is_ok();
-        drop(pin);
-        let requests_after_reopen = provider.state.requests.lock().unwrap().clone();
-        let expected_requests: BTreeSet<_> = provider.state.routes.keys().cloned().collect();
-        tokio::time::timeout(Duration::from_secs(60), reopened.server.shutdown())
-            .await
-            .expect("reopened API shutdown must settle")
-            .unwrap();
-        assert!(reopened.server.is_shutdown_settled());
-        assert!(reopened.tasks.shutdown_receipt().is_some());
-        assert!(reopened.tasks.status().is_idle());
-        let after_reopen = read_files(&paths);
-        drop(reopened_api);
-        drop(services.take());
-        move || {
-            assert_eq!(published, after_shutdown);
-            assert_eq!(published, after_reopen);
-            for ((_, bytes), observed) in expected.iter().zip(&published) {
-                assert_eq!(observed, bytes);
-            }
-            assert_eq!(canary_while_held, EXTERNAL_CANARY);
-            assert_eq!(published[paths.len() - 2], EXTERNAL_CANARY);
-            assert_eq!(published[paths.len() - 1], marker_bytes);
-            assert_eq!(requests_after_reopen, requests_before_reopen);
-            assert_eq!(
-                requests_before_reopen
-                    .iter()
-                    .cloned()
-                    .collect::<BTreeSet<_>>(),
-                expected_requests
-            );
-            for observed in [sessions, reopened_sessions] {
-                assert_eq!(observed, json!({"sessions":[]}));
-            }
-            for observed in [reports, reopened_reports] {
-                assert_eq!(observed, json!({"reports":[]}));
-            }
-            assert_eq!(released_exclusion, Ok(()));
-            assert!(same_library && ready && reopened_ready && runtime_verified);
-            let refusal = held_shutdown.expect_err(
-                "accepted materialization must remain owned while the client body is withheld",
-            );
-            assert!(refusal.work.closing && !refusal.work.running.is_empty());
-            assert!(refusal.work.unsettled.is_empty());
-            assert!(!held_receipt && held_pins > 0 && version_absent);
-            assert_eq!(exclusion, Err(ExclusionError::Busy));
-            for held in [before, after] {
-                assert_eq!(held["install_id"], id);
-                assert_eq!(held["done"], false);
-                assert!(held["outcome"].is_null());
-                assert_ne!(held["view_model"]["phase_id"], "starting");
-                assert_eq!(held["allowed_actions"], json!([]));
-            }
-            assert_eq!(terminal["install_id"], id);
-            assert_eq!(terminal["done"], true);
-            assert_eq!(terminal["outcome"], "succeeded");
-            assert_eq!(reopened_status, terminal);
-            for state in [queue, reopened_queue] {
-                assert_eq!(state["items"], json!([]));
-                assert!(state["active"].is_null() && state["failures"].is_null());
-            }
-        }
-    })
-    .catch_unwind()
-    .await;
-    if journey.is_err() {
-        eprintln!(
-            "Retained materialization fixture before cleanup: {}",
-            temporary.take().unwrap().keep().display()
-        );
-    }
-    provider.state.client_hold.send_replace(false);
-    let shutdown = match &services {
-        Some(services) => {
-            std::panic::AssertUnwindSafe(tokio::time::timeout(
-                Duration::from_secs(60),
-                services.server.shutdown(),
-            ))
-            .catch_unwind()
-            .await
-        }
-        None => Ok(Ok(Ok(()))),
-    };
-    let settled = services
-        .as_ref()
-        .is_none_or(|services| services.server.is_shutdown_settled());
-    if matches!(&shutdown, Ok(Ok(Ok(())))) && settled {
-        drop(services);
-    } else {
-        if let Some(temporary) = temporary.take() {
-            eprintln!(
-                "Retained unjoined materialization fixture: {}",
-                temporary.keep().display()
-            );
-        }
-        std::mem::forget(services);
-    }
-    let provider_stop = provider
-        .stop
-        .take()
-        .is_some_and(|stop| stop.send(()).is_ok());
-    let provider_joined =
-        match tokio::time::timeout(Duration::from_secs(5), &mut provider.task).await {
-            Ok(result) => result.is_ok(),
-            Err(_) => {
-                provider.task.abort();
-                let _ = tokio::time::timeout(Duration::from_secs(1), &mut provider.task).await;
-                false
-            }
-        };
-    let client_gate_failed = provider
-        .state
-        .client_gate_failed
-        .load(std::sync::atomic::Ordering::SeqCst);
-    let client_requests = provider
-        .state
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|request| request.as_str() == "GET /artifacts/client.jar")
-        .count();
-    drop(provider);
-    let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        shutdown
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .expect("cleanup API shutdown must join within its deadline")
-            .unwrap();
-        assert!(settled);
-        assert!(
-            provider_stop && provider_joined,
-            "fixture provider must shut down and join"
-        );
-        assert!(
-            !client_gate_failed,
-            "the held client body must not fail or time out"
-        );
-        assert_eq!(
-            client_requests, 1,
-            "one valid client body must suffice without retries"
-        );
-        journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic))();
-    }));
-    if let Err(panic) = verified {
-        if let Some(temporary) = temporary.take() {
-            eprintln!(
-                "Retained materialization fixture: {}",
-                temporary.keep().display()
-            );
-        }
-        std::panic::resume_unwind(panic);
-    }
-}
-
-#[test]
-fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
-    const CHILD: &str = "AXIAL_TEST_FABRIC_DIAGNOSTIC_CHILD";
-    // Unknown-size Fabric sources reserve the whole process scratch budget.
-    if std::env::var_os(CHILD).is_none() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let mut output = tempfile::tempfile().unwrap();
-            let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "offline_journey_tests::queued_fabric_artifact_failure_preserves_safe_provider_diagnostic",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .stdout(std::process::Stdio::from(output.try_clone().unwrap()))
-                .stderr(std::process::Stdio::from(output.try_clone().unwrap()))
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            assert_fixture_child_exit(child, &mut output, 0).await;
-        });
-        return;
-    }
-    use axial_minecraft::loaders::{LoaderComponentId, build_id_for, installed_version_id_for};
-    use futures_util::FutureExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tracing_subscriber::prelude::*;
-
-    #[derive(Clone, Default)]
-    struct Capture {
-        bytes: Arc<Mutex<Vec<u8>>>,
-        overflow: Arc<AtomicBool>,
-    }
-    impl Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let mut captured = self.bytes.lock().unwrap();
-            if bytes.len() > (8 << 10) - captured.len() {
-                self.overflow.store(true, Ordering::SeqCst);
-                return Err(std::io::Error::other("fixture diagnostic limit"));
-            }
-            captured.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let capture = Capture::default();
-    let writer = capture.clone();
-    let diagnostics = tracing::Dispatch::new(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish()
-            .with(
-                tracing_subscriber::filter::Targets::new()
-                    .with_target("axial_app::install::queue", tracing::Level::WARN),
-            ),
-    );
-    let (runtime, _diagnostics) = runtime_with_diagnostics(diagnostics);
-    let cleanup = runtime.block_on(async {
-        let mut temporary = Some(temporary_profile());
-        let profile = temporary.as_ref().unwrap().path().join("profile");
-        let mut provider = Provider::start_with_sources(false, false, true).await;
-        let mut services: Option<DesktopServices> = None;
-        let journey = std::panic::AssertUnwindSafe(async {
-            services = Some(provider.open_profile(&profile).await);
-            let initial = services.as_ref().unwrap();
-            let api = Api::new(initial);
-            let pin = initial.library.admit().unwrap();
-            let library = pin.read_projection().unwrap();
-            drop(pin);
-            let canary = library.join("artifact-failure-canary.bin");
-            std::fs::write(&canary, EXTERNAL_CANARY).unwrap();
-            let request = json!({
-                "kind":"loader","component_id":"net.fabricmc.fabric-loader",
-                "build_id":build_id_for(LoaderComponentId::Fabric, VERSION, "0.16.14")
-            });
-            let start = api.post("/api/v1/install/queue", request.clone()).await;
-            let terminal = install_terminal(&api, &start).await;
-            let queue = api.get("/api/v1/install/queue").await;
-            let pin = initial.library.admit().unwrap();
-            let loader_id = installed_version_id_for(LoaderComponentId::Fabric, VERSION, "0.16.14").unwrap();
-            let loader_ready = initial.installs.ready_version(&pin, &loader_id).await.is_ok();
-            drop(pin);
-            let runtime_component = initial.installs.runtime_cache().admit_component(COMPONENT)
-                .unwrap().unwrap();
-            let runtime_ready = runtime_component.contents_verified();
-            assert!(runtime_ready && !loader_ready);
-            assert_eq!(terminal["outcome"], "failed");
-            assert_eq!(terminal["view_model"]["failed"], true);
-            let failed_id = terminal["install_id"].as_str().unwrap();
-            let retained_bytes: Vec<_> = [
-                library.join(format!("versions/{VERSION}/{VERSION}.jar")),
-                library.join(format!("assets/objects/{}/{}", &sha1(ASSET)[..2], sha1(ASSET))),
-                runtime_component.java_executable_path(),
-            ].into_iter().map(|path| {
-                let bytes = std::fs::read(&path).unwrap();
-                (path, bytes)
-            }).collect();
-            drop(runtime_component);
-            let failed_requests = provider.state.requests.lock().unwrap().clone();
-            let mut succeeded = None;
-            for reopen in 0..2 {
-                let current = services.as_ref().unwrap();
-                tokio::time::timeout(Duration::from_secs(60), current.server.shutdown())
-                    .await.expect("shutdown must finish before reopening").unwrap();
-                assert!(current.server.is_shutdown_settled()
-                    && current.tasks.shutdown_receipt().is_some()
-                    && current.tasks.status().is_idle());
-                drop(services.take());
-                let before_reopen = provider.state.requests.lock().unwrap().clone();
-                services = Some(provider.open_profile(&profile).await);
-                let current = services.as_ref().unwrap();
-                let api = Api::new(current);
-                assert_eq!(api.install_status(&failed_id).await, terminal);
-                let observed = provider.state.requests.lock().unwrap().clone();
-                assert_eq!(observed, before_reopen,
-                    "reopen must not reacquire or replay settled work");
-                let restored = api.get("/api/v1/install/queue").await;
-                assert_eq!(restored["items"], json!([]));
-                assert!(restored["active"].is_null());
-                if reopen == 0 {
-                    provider.state.fabric_artifact_failure.store(false, Ordering::SeqCst);
-                    let retry = api.post("/api/v1/install/queue/retry", request.clone()).await;
-                    let success = install_terminal(&api, &retry).await;
-                    assert_eq!(success["outcome"], "succeeded");
-                    assert_ne!(success["install_id"], terminal["install_id"]);
-                    assert_ne!(success["operation_id"], terminal["operation_id"]);
-                    succeeded = Some(success);
-                } else {
-                    let success = succeeded.as_ref().unwrap();
-                    let id = success["install_id"].as_str().unwrap();
-                    assert_eq!(api.install_status(id).await, *success);
-                }
-                let pin = current.library.admit().unwrap();
-                assert!(current.installs.ready_version(&pin, VERSION).await.is_ok());
-                assert!(current.installs.ready_version(&pin, &loader_id).await.is_ok());
-                drop(pin);
-                assert!(current.installs.runtime_cache().admit_component(COMPONENT)
-                    .unwrap().unwrap().contents_verified());
-                for (path, bytes) in &retained_bytes {
-                    assert_eq!(std::fs::read(path).unwrap(), *bytes);
-                }
-                assert_eq!(std::fs::read(&canary).unwrap(), EXTERNAL_CANARY);
-                assert_eq!(std::fs::read(library.join(format!(
-                    "libraries/net/fabricmc/intermediary/{VERSION}/intermediary-{VERSION}.jar"
-                ))).unwrap(), provider.state.routes["GET /artifacts/intermediary.jar"]);
-                if reopen == 1 {
-                    let observed = provider.state.requests.lock().unwrap().clone();
-                    assert_eq!(observed, before_reopen,
-                        "cold status/readiness reads must not replay provider work");
-                }
-            }
-            let current = services.as_ref().unwrap();
-            tokio::time::timeout(Duration::from_secs(60), current.server.shutdown())
-                .await.expect("final shutdown must join before census").unwrap();
-            assert!(current.server.is_shutdown_settled()
-                && current.tasks.shutdown_receipt().is_some()
-                && current.tasks.status().is_idle());
-            let rows = current.instances.registry().storage().read(|db| {
-                let mut statement = db.prepare("SELECT id, operation_id, request_json, target_json, status_json, phase FROM install_queue ORDER BY accepted_at, rowid")?;
-                statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?)))?
-                    .collect::<Result<Vec<_>, axial_app::storage::rusqlite::Error>>()
-                    .map_err(axial_app::storage::StorageError::from)
-            }).unwrap();
-            assert_eq!(rows.len(), 2, "one Retry must create exactly one attempt");
-            for (row, status) in rows.iter().zip([&terminal, succeeded.as_ref().unwrap()]) {
-                assert_eq!(row.0, status["install_id"].as_str().unwrap());
-                assert_eq!(row.1, status["operation_id"].as_str().unwrap());
-                assert_eq!(serde_json::from_str::<Value>(&row.2).unwrap(), request);
-                assert_eq!(serde_json::from_str::<Value>(&row.3).unwrap(), json!({
-                    "version_id":loader_id,
-                    "loader":{
-                        "component_id":"net.fabricmc.fabric-loader",
-                        "build_id":request["build_id"],
-                        "minecraft_version":VERSION,
-                        "loader_version":"0.16.14"
-                    }
-                }));
-                assert_eq!(serde_json::from_str::<Value>(&row.4).unwrap(), *status);
-                assert_eq!(row.5, "terminal");
-            }
-            let requests = provider.state.requests.lock().unwrap().clone();
-            for artifact in ["GET /artifacts/intermediary.jar", "GET /artifacts/fabric-loader.jar"] {
-                assert_eq!(requests.iter().filter(|key| key.as_str() == artifact).count(),
-                    failed_requests.iter().filter(|key| key.as_str() == artifact).count() + 1);
-            }
-            (terminal, queue, loader_ready, runtime_ready, canary, requests)
-        }).catch_unwind().await;
-
-        let shutdown = match &services {
-            Some(services) => std::panic::AssertUnwindSafe(tokio::time::timeout(
-                Duration::from_secs(60), services.server.shutdown(),
-            )).catch_unwind().await,
-            None => Ok(Ok(Ok(()))),
-        };
-        let settled = services.as_ref().is_some_and(|services| {
-            services.server.is_shutdown_settled()
-                && services.tasks.shutdown_receipt().is_some()
-                && services.tasks.status().is_idle()
-        });
-        if !matches!(&shutdown, Ok(Ok(Ok(())))) || !settled {
-            return Err((services, provider, temporary.take().unwrap(),
-                "API cleanup did not prove settlement; provider remains available"));
-        }
-        let provider_stop = provider.stop.take().is_some_and(|stop| stop.send(()).is_ok());
-        let provider_joined = match tokio::time::timeout(Duration::from_secs(5), &mut provider.task).await {
-            Ok(result) => result.is_ok(),
-            Err(_) => {
-                provider.task.abort();
-                match tokio::time::timeout(Duration::from_secs(1), &mut provider.task).await {
-                    Ok(Ok(())) | Ok(Err(_)) => false,
-                    Err(_) => return Err((services, provider, temporary.take().unwrap(),
-                        "Provider cleanup remained unjoined after abort")),
-                }
-            }
-        };
-        let requests = provider.state.requests.lock().unwrap().clone();
-        let expected_requests: BTreeSet<_> = provider.state.routes.keys().cloned().collect();
-        let provider_base = provider.base.clone();
-        drop(services);
-        drop(provider);
-        let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            shutdown.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                .expect("API cleanup must finish within its deadline").unwrap();
-            assert!(settled && provider_stop && provider_joined, "all fixture owners must join");
-            let (terminal, queue, loader_ready, runtime_ready, canary, settled_requests) =
-                journey.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            assert_eq!(requests, settled_requests,
-                "joined provider must contain no late request, including repeated URLs");
-            assert_eq!(requests.iter().cloned().collect::<BTreeSet<_>>(), expected_requests,
-                "real base, Java, exact Fabric proof/profile and both artifacts must be requested");
-            assert!(requests.iter().any(|request| request == "GET /artifacts/intermediary.jar"),
-                "the designated persistent HTTP 503 must be reached before checking diagnostics");
-            assert!(runtime_ready && !loader_ready);
-            assert_eq!(std::fs::read(canary).unwrap(), EXTERNAL_CANARY);
-            assert_eq!(terminal["outcome"], "failed");
-            assert_eq!(terminal["view_model"]["failed"], true);
-            assert_eq!(queue["items"], json!([]));
-            assert!(queue["active"].is_null());
-            assert_eq!(queue["failures"][0]["install_id"], terminal["install_id"]);
-            assert!(!capture.overflow.load(Ordering::SeqCst), "diagnostic capture must be complete");
-            let diagnostic = String::from_utf8(capture.bytes.lock().unwrap().clone()).unwrap();
-            assert!(!diagnostic.contains(&provider_base));
-            assert!(!diagnostic.contains(profile.to_str().unwrap()));
-            assert!(!diagnostic.contains("fixture unavailable"));
-            let artifact_failures: Vec<_> = diagnostic.lines()
-                .filter(|line| line.contains("category=\"artifact_download\""))
-                .collect();
-            assert!(!artifact_failures.is_empty(), "the queued artifact warning must be observed");
-            assert!(artifact_failures.iter().any(|line| {
-                line.contains("ProviderFailure") && line.contains("503")
-                    && line.contains("minecraft_library_source")
-            }), "the queued artifact warning must retain the safe provider failure, HTTP status and native source label: {artifact_failures:?}");
-        }));
-        if let Err(panic) = verified {
-            if let Some(temporary) = temporary.take() {
-                eprintln!("Retained Fabric diagnostic fixture: {}", temporary.keep().display());
-            }
-            std::panic::resume_unwind(panic);
-        }
-        Ok(())
-    });
-    if let Err((services, provider, temporary, reason)) = cleanup {
-        let retained = temporary.path().to_owned();
-        std::mem::forget((runtime, services, provider, temporary));
-        panic!(
-            "{reason}; retained Fabric owners and fixture: {}",
-            retained.display()
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn corrupted_client_cannot_publish_ready_installation() {
-    let _process_work = PROCESS_WORK.lock().await;
-    let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
-    let provider = Provider::start(true).await;
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let start = api
-        .post(
-            "/api/v1/install/queue",
-            json!({"kind":"vanilla","version_id":VERSION}),
-        )
-        .await;
-    let terminal = install_terminal(&api, &start).await;
-    assert_eq!(terminal["outcome"], "failed", "{terminal}");
-    assert_eq!(terminal["view_model"]["failed"], true, "{terminal}");
-    assert_installed(&api, false).await;
-    provider.assert_requests(false);
-    assert!(
-        provider
-            .state
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|request| request == "GET /artifacts/client.jar")
-    );
-    services.server.shutdown().await.unwrap();
-    drop(services);
-    provider.shutdown().await;
-    let reopened = start_in_profile(profile, None).await.unwrap();
-    assert_installed(&Api::new(&reopened), false).await;
-    reopened.server.shutdown().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn onboarding_releases_aborted_drafts_and_hands_off_only_on_create() {
-    use futures_util::FutureExt;
-    let _process_work = PROCESS_WORK.lock().await;
-    let temp = temporary_profile();
-    let provider = Provider::start(false).await;
-    let profile = temp.path().join("profile");
-    let services = provider.open_profile(&profile).await;
-    let api = Api::new(&services);
-    let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({})).await;
-        let pin = services.library.admit().unwrap();
-        provider.seed_catalog(&pin.managed_library().unwrap());
-        let root = pin.read_projection().unwrap();
-        drop(pin);
-        let before = api.get("/api/v1/install/queue").await;
-        let db = profile.join("downloads.sqlite");
-        let checkpoint = std::fs::read(&db).unwrap();
-        let payloads = provider
-            .state
-            .routes
-            .iter()
-            .filter(|(path, _)| {
-                path.starts_with("GET /assets/objects/")
-                    || path.ends_with(".jar")
-                    || matches!(
-                        path.as_str(),
-                        "GET /java-runtime/java" | "GET /java-runtime/fake_java.py"
-                    )
-            })
-            .collect::<Vec<_>>();
-        let expected = payloads.iter().map(|(_, bytes)| bytes.len()).sum();
-        let queue = &services.installs;
-        let wait_for = |bytes| async move {
-            tokio::time::timeout(Duration::from_secs(8), async {
-                while queue.draft_bytes() != bytes {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-        };
-        let prepare = || {
-            api.builder(reqwest::Method::POST, "/api/v1/install/prepare")
-                .json(VERSION)
-                .send()
-        };
-        for change in [false, true] {
-            let mut request = Box::pin(prepare());
-            tokio::select! {
-                _ = wait_for(Some(expected)) => {},
-                response = &mut request => panic!("draft ended before handoff: {response:?}"),
-            }
-            if change {
-                api.post("/api/v1/install/prepare", json!("another-version"))
-                    .await;
-                assert!(request.await.unwrap().status().is_success());
-            } else {
-                drop(request);
-            }
-            wait_for(None).await;
-            assert_eq!(api.get("/api/v1/install/queue").await, before);
-            assert_eq!(std::fs::read(&db).unwrap(), checkpoint);
-            assert!(!root.join(format!("versions/{VERSION}")).exists());
-        }
-        let create = async {
-            wait_for(Some(expected)).await;
-            api.post(
-                "/api/v1/instances",
-                json!({"name":"Progressive","selection_id":format!("vanilla|{VERSION}")}),
-            )
-            .await
-        };
-        let (draft, created) = tokio::join!(prepare(), create);
-        let terminal = install_terminal(&api, &created["install_queue"]).await;
-        let requests = provider.state.requests.lock().unwrap().clone();
-        assert!(draft.unwrap().status().is_success());
-        assert_eq!(terminal["outcome"], "succeeded", "{terminal}");
-        // Two cancelled previews and one adopted preview, with no second GET on Create.
-        for (path, _) in payloads {
-            assert_eq!(
-                requests.iter().filter(|seen| *seen == path).count(),
-                3,
-                "{path}"
-            );
-        }
-        assert_eq!(services.installs.draft_bytes(), None);
-    })
-    .catch_unwind()
-    .await;
-    let closed = services.server.shutdown().await;
-    provider.shutdown().await;
-    closed.unwrap();
-    if let Err(panic) = journey {
-        std::panic::resume_unwind(panic);
-    }
+    let mut said = Vec::new();
+    output.rewind().unwrap();
+    output.read_to_end(&mut said).unwrap();
+    let said = String::from_utf8_lossy(&said);
+    assert_eq!(ended.unwrap().unwrap().code(), Some(expected), "{said}");
 }

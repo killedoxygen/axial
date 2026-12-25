@@ -19,7 +19,7 @@ use crate::{
 };
 use axial_minecraft::{JavaRequirement, JavaVersion, VersionJson, launch::JAVA_RUNTIME_GAMMA};
 use sha2::Digest;
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, path::Path, sync::Arc};
 
 pub(super) fn version() -> JavaVersion {
     JavaVersion {
@@ -141,7 +141,7 @@ impl NewerJava {
             &java_home(self.runtime.probe.executable())?,
             &java_path(&mods.directory()?)?,
         ]);
-        let checked = tool::run(command, Duration::from_secs(60), stop).await;
+        let checked = tool::run(command, stop).await;
         if !mods.valid() {
             return Err(io::ErrorKind::Interrupted.into());
         }

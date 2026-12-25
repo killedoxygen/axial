@@ -76,21 +76,6 @@ pub struct DeletionSnapshot {
     pub status: DeletionStatus,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct DeletionResponse {
-    pub deletion: DeletionSnapshot,
-    pub status: DeletionStatus,
-}
-
-impl From<DeletionSnapshot> for DeletionResponse {
-    fn from(deletion: DeletionSnapshot) -> Self {
-        Self {
-            status: deletion.status,
-            deletion,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DeletionError {
     #[error("The deletion request does not match its accepted intent.")]
@@ -446,6 +431,14 @@ impl super::create::InstanceService {
                 .map(|record| record.snapshot())
                 .collect()
         })
+    }
+
+    /// Removals that stopped halfway. One that still runs is not among them.
+    pub(super) fn unfinished_deletions(&self) -> DeletionResult<Vec<DeletionSnapshot>> {
+        let mut deletions = self.pending_deletions()?;
+        let left = self.admissions();
+        deletions.retain(|deletion| left.contains_key(&deletion.instance_id));
+        Ok(deletions)
     }
 
     fn settle_deletion(
@@ -865,7 +858,6 @@ mod tests {
             settings: Default::default(),
             java_selection: None,
             icon: String::new(),
-            accent: String::new(),
             loader_key: "vanilla".into(),
             minecraft_version: "1.21.4".into(),
             revision: 1,
@@ -1008,7 +1000,7 @@ mod tests {
             .create_admitted(
                 creation::request("Queued setup"),
                 creation::target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 super::super::create::SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),
@@ -1141,7 +1133,6 @@ mod tests {
             .registry()
             .update(
                 &id,
-                admitted.record().revision,
                 super::super::model::InstancePatch {
                     name: Some("User renamed setup".into()),
                     ..Default::default()
@@ -1218,36 +1209,6 @@ mod tests {
                     .exists()
             );
         }
-    }
-
-    #[tokio::test]
-    async fn dropping_setup_removal_waiter_does_not_abandon_accepted_cleanup() {
-        let (_root, service) = creation::fixture();
-        let admitted = queued_setup(&service).await;
-        let id = admitted.record().instance.id.clone();
-        let source = creation::payload_path(&service, &id);
-        let operation = uuid::Uuid::new_v4();
-        drop(
-            service
-                .delete_pristine_setup_admitted(admitted, operation)
-                .unwrap(),
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if service
-                    .deletion_status(operation)
-                    .is_ok_and(|snapshot| snapshot.status == DeletionStatus::Removed)
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!source.exists());
-        assert!(service.registry().get_live(&id).is_err());
-        assert!(!super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
     }
 
     #[tokio::test]

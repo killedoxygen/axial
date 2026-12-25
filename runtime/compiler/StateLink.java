@@ -52,8 +52,7 @@ final class StateLink {
 
     /**
      * Points: where a state of the old layout reads its table and looks a neighbour up. Symbols: the table and the method
-     * that filled it. This class and the constructor above change together. A loader decides for each class alone, but none
-     * supports these clients.
+     * that filled it. This class and the constructor above change together.
      */
     static final Pass TRANSITIONS = new Edges("state_transitions", ONE, p -> CONSTRUCTION.match(p).stream()
         .filter(site -> !site.points().isEmpty()).map(site -> transitions(p, site.points().get(0))).toList(), (site, e) -> {

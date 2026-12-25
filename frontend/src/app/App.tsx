@@ -1,10 +1,7 @@
 import { h } from 'preact';
 import { computed } from '@preact/signals';
 import { launchSessions, launchState } from '../launch/state';
-import { restDuringGameplay, whileVisible } from '../ui/use-now';
-import { activeDownload, installedStateSettling } from '../install/queue';
-import { instances } from '../instances/state';
-import { refreshInstanceReadiness } from '../instances/readiness';
+import { restDuringGameplay } from '../ui/use-now';
 import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useEffect, useErrorBoundary, useLayoutEffect, useState } from 'preact/hooks';
 import { AppFrame } from './shell/AppFrame';
@@ -30,7 +27,7 @@ import { useLeave } from '../ui/use-leave';
 import { useShortcuts } from './use-shortcuts';
 import { leaveView } from '../ui/motion';
 import { reportRenderError } from './error-reporting';
-import { reloadApplication } from './preferences/persistence';
+import { reloadApplication } from '../settings/autosave';
 
 type DevLabViewComponent = (typeof import('../dev-lab/DevLabView'))['DevLabView'];
 
@@ -205,35 +202,23 @@ function RoutePage(): JSX.Element {
 }
 
 function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.Element {
-  const [reloadFailed, setReloadFailed] = useState(false);
   const [error] = useErrorBoundary((caughtError) => {
     reportRenderError(caughtError);
   });
 
   if (error) {
-    const reload = (): void => {
-      void (async () => {
-        try {
-          setReloadFailed(!(await reloadApplication()));
-        } catch {
-          setReloadFailed(true);
-        }
-      })();
-    };
     return (
       <div class="cp-crash">
         <Empty
           tone="err"
           title="Axial hit a render error"
           actions={
-            <Button variant="secondary" icon="refresh" onClick={reload}>
+            <Button variant="secondary" icon="refresh" onClick={() => void reloadApplication()}>
               Reload
             </Button>
           }
         >
-          {reloadFailed
-            ? 'Interface preferences could not be confirmed. Keep this window open and retry Reload.'
-            : 'Reloading usually gets the launcher back in sync with the backend.'}
+          Reloading usually gets the launcher back in sync with the backend.
         </Empty>
       </div>
     );
@@ -242,25 +227,12 @@ function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.El
   return <>{children}</>;
 }
 
-const playing = computed(() => Object.values(launchSessions.value).some((session) => session.viewModel.playing));
-
-/** An instance waits for something that nothing here announces, such as a game left over from an earlier run. */
-const waiting = computed(
-  () =>
-    !activeDownload.value &&
-    !installedStateSettling.value &&
-    instances.value.some((inst) => inst.launch_action.state_id === 'busy' && !launchSessions.value[inst.id]),
-);
+const playing = computed(() => Object.values(launchSessions.value).some((session) => session.view_model.playing));
 
 function AppContent(): JSX.Element {
   useShortcuts();
   const active = playing.value;
   useEffect(() => (active ? restDuringGameplay() : undefined), [active]);
-  const recheck = waiting.value;
-  useEffect(() => {
-    if (!recheck) return;
-    return whileVisible(() => void refreshInstanceReadiness(undefined, { retry: false }).catch(() => {}), 5000);
-  }, [recheck]);
   return (
     <>
       {bootstrapState.value === 'ready' && (

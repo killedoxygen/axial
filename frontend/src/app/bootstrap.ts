@@ -1,70 +1,52 @@
-import { followActivity } from '../activity/state';
-import { initializeApiBase } from '../platform/transport';
+import { initializeApiBase, isApiError } from '../platform/transport';
 import { preloadDeferredViews } from './App';
-import { applicationStatus, getConfig, initializeSetup, systemResources } from '../settings/api';
+import { applicationStatus, getConfig, systemResources } from '../settings/api';
 import { musicStatus } from '../music/api';
-import { listSessions } from '../launch/api';
 import { refreshAccountsData } from '../accounts/state';
-import { refreshInstallQueue } from '../install/queue';
-import { reconnectLaunchSession } from '../launch/controller';
 import { Music } from '../music/music';
-import { hasNativeDesktopRuntime } from '../platform/native';
-import { initializeNativePreferences, nativePreferencesHydrated } from './preferences/persistence';
-import { local } from './local-state';
+import { followChanges } from './live';
+import { loadLocalState, local } from './local-state';
 import { Sound, bindButtonSounds } from './sound';
-import { appVersion, bootstrapError, bootstrapFailure, bootstrapState, devMode } from './store';
-import { isApiError, isRepeatableRefusal } from '../platform/transport';
+import { appVersion, bootstrapError, bootstrapState, devMode } from './store';
 import { config, systemInfo } from '../settings/state';
-import { instances } from '../instances/state';
-import { launchSessions, liveSessions } from '../launch/state';
-import { applyConfigTheme, applyTheme } from './theme';
-import { toast, errMessage } from './toast';
+import { applyTheme } from './theme';
+import { errMessage, toast } from './toast';
 import { route, showOnboardingOverlay } from './route';
 import { scheduleAutoUpdateCheck } from '../update/updater';
 import { warmHome } from '../home/HomeView';
 
+/** How long the first state may take before the player hears about it. A slow, busy computer needs a while. */
+const STATE_PATIENCE_MS = 40_000;
+
 let apiInitialized = false;
 let activeAttempt: Promise<void> | null = null;
-let nativeInterfaceReady = false;
-
-/**
- * No response is a connection failure. An owner's typed busy refusal was made before any effect, so startup repeats for
- * as long as the owner is busy; every other refusal keeps its own message. A repeat starts from a fresh status read, so
- * setup runs again only while the status owner still requires it and a lost setup response is never replayed blindly.
- */
-function bootstrapFailureKind(error: unknown): 'transport' | 'busy' | 'refused' {
-  if (!isApiError(error)) return 'transport';
-  return isRepeatableRefusal(error) ? 'busy' : 'refused';
-}
+let interfaceReady = false;
 
 export function startApplicationBootstrap(): Promise<void> {
   if (activeAttempt) return activeAttempt;
 
   bootstrapError.value = null;
-  bootstrapFailure.value = null;
   bootstrapState.value = 'loading';
-  activeAttempt = (async () => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await runApplicationBootstrap();
-        bootstrapFailure.value = null;
-        return;
-      } catch (error: unknown) {
-        const kind = bootstrapFailureKind(error);
-        bootstrapError.value = errMessage(error);
-        bootstrapFailure.value = kind;
-        if (kind === 'busy') {
-          await new Promise((resolve) => setTimeout(resolve, Math.min(4000, 500 * 2 ** attempt)));
-          continue;
-        }
-        bootstrapState.value = 'error';
-        return;
-      }
-    }
-  })().finally(() => {
-    activeAttempt = null;
-  });
+  activeAttempt = runApplicationBootstrap()
+    .catch((error: unknown) => {
+      bootstrapError.value = { connected: isApiError(error), message: errMessage(error) };
+      bootstrapState.value = 'error';
+    })
+    .finally(() => {
+      activeAttempt = null;
+    });
   return activeAttempt;
+}
+
+async function launcherState(): Promise<void> {
+  let timer: number | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(
+      () => reject(new Error('The launcher could not load its initial state.')),
+      STATE_PATIENCE_MS,
+    );
+  });
+  await Promise.race([followChanges(), late]).finally(() => window.clearTimeout(timer));
 }
 
 async function runApplicationBootstrap(): Promise<void> {
@@ -78,16 +60,13 @@ async function runApplicationBootstrap(): Promise<void> {
     applicationStatus(),
     systemResources().catch(() => null),
     musicStatus().catch(() => null),
+    loadLocalState(),
   ]);
   appVersion.value = statusRes.version;
 
   config.value = configRes;
-  if (hasNativeDesktopRuntime() && !nativeInterfaceReady) {
-    if (!nativePreferencesHydrated()) {
-      const saved = await initializeNativePreferences(configRes);
-      Object.assign(local, saved.preferences);
-      route.value = saved.route ?? { name: 'home' };
-    }
+  if (!interfaceReady) {
+    route.value = local.route;
     applyTheme(local.theme, local.customHue, {
       silent: true,
       vibrancy: local.customVibrancy,
@@ -96,36 +75,19 @@ async function runApplicationBootstrap(): Promise<void> {
     Sound.enabled = local.sounds;
     void Sound.warmup();
     bindButtonSounds();
-    nativeInterfaceReady = true;
+    interfaceReady = true;
   }
   systemInfo.value = systemRes;
   devMode.value = statusRes.dev_mode;
   Music.setFileCount(musicStatusRes?.count);
 
-  if (statusRes.setup_required) await initializeSetup();
-
-  const [sessionsRes] = await Promise.all([
-    listSessions().then((response) => liveSessions(response.sessions)),
-    refreshInstallQueue({ connectActive: true, requireInstalledState: true }),
-    // Who is playing is known before the first frame, wherever the launcher opens; it never rejects.
-    refreshAccountsData(),
-  ]);
-  launchSessions.value = sessionsRes;
-  followActivity();
-  for (const instanceId of Object.keys(sessionsRes)) {
-    reconnectLaunchSession(
-      instanceId,
-      instances.value.find((instance) => instance.id === instanceId)?.name ?? instanceId,
-    );
-  }
-
-  applyConfigTheme(configRes);
+  // Who is playing is known before the first frame, wherever the launcher opens; it never rejects.
+  await Promise.all([launcherState(), refreshAccountsData()]);
 
   // Home's picture belongs to its first frame.
   if (route.value.name === 'home') await warmHome();
 
   Music.applyConfig(configRes);
-  bootstrapError.value = null;
   bootstrapState.value = 'ready';
   preloadDeferredViews();
 
@@ -142,9 +104,5 @@ async function runApplicationBootstrap(): Promise<void> {
     window.addEventListener('keydown', startMusic, { once: true, capture: true });
   }
 
-  try {
-    scheduleAutoUpdateCheck();
-  } catch (error: unknown) {
-    console.error('Failed to schedule update check', error);
-  }
+  scheduleAutoUpdateCheck();
 }

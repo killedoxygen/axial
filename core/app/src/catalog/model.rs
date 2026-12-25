@@ -1,6 +1,6 @@
 use axial_minecraft::portable_path::PortableFileName;
 use axial_minecraft::{
-    ManifestEntry, VersionEntry, VersionManifest, VersionSubjectKind, analyze_minecraft_version,
+    AnalyzedMinecraftVersion, ManifestEntry, VersionManifest, analyze_minecraft_version,
     manifest_release_references,
 };
 use serde::{Deserialize, Serialize};
@@ -44,9 +44,15 @@ pub struct CatalogState {
     pub failure: Option<CatalogFailure>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+pub struct CatalogVersion {
+    pub id: String,
+    pub meta: AnalyzedMinecraftVersion,
+}
+
+#[derive(Clone, Debug)]
 pub struct CatalogSnapshot {
-    pub versions: Vec<VersionEntry>,
+    pub versions: Vec<CatalogVersion>,
     pub catalog_state: CatalogState,
 }
 
@@ -60,8 +66,6 @@ pub enum CatalogError {
     UnknownVersion,
     #[error("The version request was cancelled.")]
     Cancelled,
-    #[error("The installed game versions couldn't be read. Restart Axial and try again.")]
-    InstalledUnavailable,
     #[error("Axial is still finishing an installation.")]
     Busy,
 }
@@ -147,37 +151,21 @@ pub(crate) fn metadata_url_allowed(raw: &str) -> bool {
         )
 }
 
-pub(crate) fn catalog_rows(manifest: &VersionManifest) -> Vec<VersionEntry> {
+fn catalog_rows(manifest: &VersionManifest) -> Vec<CatalogVersion> {
     let releases = manifest_release_references(manifest);
-    // Catalog order is Mojang's order; installed rows use the domain comparator instead.
+    // Catalog order is Mojang's order.
     manifest
         .versions
         .iter()
-        .map(|entry| {
-            let analysis = analyze_minecraft_version(
+        .map(|entry| CatalogVersion {
+            id: entry.id.clone(),
+            meta: analyze_minecraft_version(
                 &entry.id,
                 &entry.kind,
                 &entry.release_time,
                 None,
                 &releases,
-            );
-            VersionEntry {
-                subject_kind: VersionSubjectKind::MinecraftVersion,
-                id: entry.id.clone(),
-                raw_kind: entry.kind.clone(),
-                release_time: entry.release_time.clone(),
-                minecraft_meta: analysis.minecraft_meta,
-                lifecycle: analysis.lifecycle,
-                inherits_from: String::new(),
-                launchable: false,
-                installed: false,
-                status: "available".into(),
-                status_detail: String::new(),
-                needs_install: entry.id.clone(),
-                java_component: String::new(),
-                java_major: 0,
-                loader: None,
-            }
+            ),
         })
         .collect()
 }

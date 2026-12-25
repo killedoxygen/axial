@@ -23,7 +23,10 @@ final class Linked {
     private final TreeMap<String, byte[]> classes = new TreeMap<>();
     private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
     private final Map<String, Integer> origins = new HashMap<>();
-    private byte[] decisions, proofs, answers, facts;
+    /** What the archives have for the classes of the game that something changed, or null where the loader does not say. */
+    private final Map<String, byte[]> originals = new HashMap<>();
+    private final Map<String, byte[]> facts = new TreeMap<>();
+    private byte[] decisions, answers;
 
     private Linked(Path record) throws IOException {
         var generated = new HashMap<String, String>();
@@ -35,15 +38,19 @@ final class Linked {
                 if ((kind & 2) != 0) signed.add(name);
                 if ((kind & 4) != 0) generated.put(name, name + "$axial$linked");
                 origins.put(name, in.readUnsignedShort());
-                byte[] bytes = in.readNBytes(in.readInt());
+                byte[] bytes = in.readNBytes(in.readInt()), original = (kind & 8) != 0 ? in.readNBytes(in.readInt()) : null;
+                if ((kind & 8) != 0) originals.putIfAbsent(name, original.length == 0 ? null : original);
                 // Some archives keep a class under another name. No loader can define it.
                 if (new ClassReader(bytes).getClassName().equals(name) && classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
             }
             for (int i = in.readInt(); i > 0; i--) classes.remove(in.readUTF().replace('.', '/'));
             decisions = in.readNBytes(in.readInt());
-            proofs = in.readUTF().getBytes(StandardCharsets.US_ASCII);
             answers = in.readNBytes(in.readInt());
-            facts = in.readNBytes(in.readInt());
+            for (int left = in.readInt(); left > 0;) {
+                byte[] question = in.readNBytes(in.readInt()), answer = in.readNBytes(in.readInt());
+                facts.put(new String(question, StandardCharsets.UTF_8), answer);
+                left -= question.length + answer.length + 8;
+            }
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
         if (!generated.isEmpty()) separate(generated);
@@ -62,11 +69,13 @@ final class Linked {
         }
     }
 
-    static void table(Path record, Path output) throws IOException {
+    static void table(Path record, Path output, List<String> archives) throws IOException {
         var linked = new Linked(record);
         linked.classes.computeIfPresent(Sound.LIBRARY, (name, bytes) -> Sound.share(bytes));
         var edited = Library.edit(linked.classes, linked.plain);
         int java = Integer.getInteger("axial.java");
+        linked.change(java, archives);
+        if (!linked.classes.containsKey(GAME + "$axial$Assets")) linked.facts.remove(Found.FILES);
         if (java > 8) {
             linked.raise(new Program(new Inputs(java, linked.classes)));
             var open = new TreeMap<>(linked.classes);
@@ -84,6 +93,46 @@ final class Linked {
         linked.learn("edited", linked.classes.keySet().stream().filter(name -> edited.containsKey(source(name))).map(name -> name + " " + edited.get(source(name))).collect(Collectors.joining("\n")));
         linked.write(output);
         System.out.println(linked.classes.size());
+    }
+
+    /**
+     * Make Axial's own changes to the game that the mods left. Its helpers move in with the game, where every loader
+     * finds them.
+     */
+    private void change(int java, List<String> archives) throws IOException {
+        // A signed package takes no other classes.
+        if (!classes.containsKey(GAME) || signed.contains(GAME)) return;
+        var own = new HashSet<Integer>();
+        for (String name : classes.keySet()) if (name.startsWith("net/minecraft/") && !plain.contains(name)) own.add(origins.get(name));
+        Compiler.Result result;
+        try {
+            result = Compiler.run(new Inputs(java, classes, originals, name -> !plain.contains(name) && own.contains(origins.get(name))
+                && (name.startsWith("net/minecraft/") || name.startsWith("com/mojang/"))).behind(archives), Families.ALL);
+        } catch (Exception failure) {
+            // The game works without them.
+            System.out.println("UNCHANGED " + failure);
+            return;
+        }
+        var helpers = new HashMap<String, String>();
+        for (String name : result.classes().keySet()) if (name.startsWith(HELPERS)) helpers.put(name, GAME + "$axial$" + name.substring(HELPERS.length()));
+        var names = new SimpleRemapper(ASM9, helpers);
+        result.classes().forEach((name, bytes) -> {
+            var writer = new ClassWriter(0);
+            new ClassReader(bytes).accept(new ClassRemapper(writer, names), 0);
+            classes.put(helpers.getOrDefault(name, name), writer.toByteArray());
+        });
+        // One change can rely on another one.
+        var groups = new HashMap<String, Set<String>>();
+        for (var part : result.capabilities()) {
+            System.out.println(part.id() + " " + (part.refusalReason() == null ? part.adapter() : part.refusalReason()));
+            if (part.refusalReason() != null) continue;
+            var group = new TreeSet<>(part.ownedClasses());
+            for (String id : part.requires()) group.addAll(groups.get(id));
+            for (var other : List.copyOf(groups.values())) if (!Collections.disjoint(group, other)) group.addAll(other);
+            groups.put(part.id(), group);
+            groups.replaceAll((id, other) -> Collections.disjoint(group, other) ? other : group);
+        }
+        learn("together", groups.values().stream().distinct().filter(group -> group.size() > 1).map(group -> String.join(" ", group)).collect(Collectors.joining("\n")));
     }
 
     /** A class image holds no class older than Java 6. That format only adds what the platform otherwise infers at each start. */
@@ -120,18 +169,19 @@ final class Linked {
 
     private void learn(String question, String answer) throws IOException {
         if (answer.isEmpty()) return;
-        var all = new ByteArrayOutputStream();
-        all.write(facts);
-        var out = new DataOutputStream(all);
-        byte[] text = answer.replace('/', '.').getBytes(StandardCharsets.UTF_8);
-        Found.text(out, question);
-        out.writeInt(text.length + 4);
-        out.writeInt(text.length);
-        out.write(text);
-        facts = all.toByteArray();
+        var text = new ByteArrayOutputStream();
+        Found.text(new DataOutputStream(text), answer.replace('/', '.'));
+        facts.put(question, text.toByteArray());
     }
 
     private void write(Path output) throws IOException {
+        var learned = new ByteArrayOutputStream();
+        for (var fact : facts.entrySet()) {
+            var out = new DataOutputStream(learned);
+            Found.text(out, fact.getKey());
+            out.writeInt(fact.getValue().length);
+            out.write(fact.getValue());
+        }
         int capacity = Integer.highestOneBit(classes.size() * 2) * 2;
         var slots = ByteBuffer.allocate(capacity * 8);
         long offset = HEADER + (long) capacity * 8;
@@ -145,7 +195,7 @@ final class Linked {
         }
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(output, CREATE_NEW), 1 << 20))) {
             int most = origins.values().stream().mapToInt(Integer::intValue).max().orElse(0);
-            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, proofs.length, answers.length, facts.length, most}) out.writeInt(value);
+            for (int value : new int[]{MAGIC, capacity, (int) offset, decisions.length, answers.length, learned.size(), most}) out.writeInt(value);
             out.write(slots.array());
             for (var entry : classes.entrySet()) {
                 out.writeShort(entry.getKey().length());
@@ -156,9 +206,8 @@ final class Linked {
                 out.write(entry.getValue());
             }
             out.write(decisions);
-            out.write(proofs);
             out.write(answers);
-            out.write(facts);
+            learned.writeTo(out);
         }
     }
 
@@ -206,7 +255,7 @@ final class Linked {
 
     /** Relative to the folder of the list, because the platform ends this name at its first space. */
     private static final String ARCHIVE = "linked.jar";
-    private static final String GAME = "net/minecraft/client/main/Main";
+    private static final String GAME = Startup.MAIN, HELPERS = "axial/runtime/";
     private static final int LARGE = 5000;
     /** A trial keeps their windows hidden. The VM lets nobody change a class that it takes from an image with a source. */
     private static final Set<String> WINDOWS = Set.of("org/lwjgl/glfw/GLFW", "org/lwjgl/sdl/SDLVideo");

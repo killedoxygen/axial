@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { comboMatches, effectiveCombos, shortcutById, shortcutHint } from '../src/app/shortcuts';
-import { loadSource } from './source';
+import { launchActions, loadSource } from './source';
 import { enrichedInstance } from './wire';
 
 test('Play on an instance page targets the displayed instance even after a different selection', () => {
@@ -14,6 +14,7 @@ test('Play on an instance page targets the displayed instance even after a diffe
     'app/route': { route: { value: { name: 'instance', id: 'second' } } },
     'instances/state': state,
     'launch/state': loadSource('launch/state.ts'),
+    'launch/action': launchActions(),
     'launch/controller': { launchGame: () => launches.push(state.selectedInstanceId.value) },
     'app/sound': { Sound: { ui() {} } },
     'app/local-state': {},

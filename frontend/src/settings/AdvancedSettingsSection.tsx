@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { saveConfigPatch } from './autosave';
+import { reloadApplication, saveConfigPatch } from './autosave';
 import { hasNativeDesktopRuntime, requestNativeAppReset } from '../platform/native';
 import { Button, Toggle } from '../ui/Atoms';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
@@ -8,7 +8,6 @@ import { navigate } from '../app/route';
 import { config } from './state';
 import { devMode } from '../app/store';
 import { toast, errMessage } from '../app/toast';
-import { reloadApplication } from '../app/preferences/persistence';
 
 export function AdvancedSettingsSection(): JSX.Element {
   const cfg = config.value;
@@ -81,7 +80,7 @@ export function AdvancedSettingsSection(): JSX.Element {
         title="Reload launcher"
         description="Restarts the interface if something looks stuck or out of date."
         control={
-          <Button variant="secondary" onClick={reloadApplication}>
+          <Button variant="secondary" onClick={() => void reloadApplication()}>
             Reload
           </Button>
         }

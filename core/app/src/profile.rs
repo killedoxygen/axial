@@ -4,7 +4,7 @@ use crate::{
     content::install::ContentMutations,
     install::queue::InstallQueue,
     instances::create::InstanceService,
-    library::{ApplicationRootPin, LibraryLifecycle},
+    library::{GenerationPin, LibraryLifecycle},
     public::APPLICATION_ID,
     resources::ResourceService,
 };
@@ -42,7 +42,7 @@ pub fn marker_name() -> LeafName {
 }
 
 /// Read and validate the marker through the retained application root.
-fn marker(pin: &ApplicationRootPin) -> io::Result<Vec<u8>> {
+fn marker(pin: &GenerationPin) -> io::Result<Vec<u8>> {
     pin.read_projection()?;
     let bytes = pin
         .directory()?
@@ -107,7 +107,7 @@ impl Profile {
     /// Bind the admitted identity through the opened root: an existing marker
     /// must be unchanged and a new one is published without replacement.
     pub fn bind(&self, library: &LibraryLifecycle) -> Result<(), &'static str> {
-        let pin = library.admit_application_root().map_err(|_| UNKNOWN)?;
+        let pin = library.admit().map_err(|_| UNKNOWN)?;
         match &self.marker {
             Some(expected) => (marker(&pin).ok().as_ref() == Some(expected))
                 .then_some(())
@@ -231,10 +231,7 @@ mod tests {
         assert_eq!(second.id(), first.id());
         let library = open(&second);
         second.bind(&library).unwrap();
-        assert_eq!(
-            marker(&library.admit_application_root().unwrap()).unwrap(),
-            written
-        );
+        assert_eq!(marker(&library.admit().unwrap()).unwrap(), written);
         library.try_preserve().unwrap();
         drop(library);
 

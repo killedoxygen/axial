@@ -2,9 +2,7 @@ use super::{
     error::{ApiError, ApiResult, Extracted},
     media,
 };
-use axial_app::import::{
-    ImportError, ImportLauncher, ImportService, ImportState, StartImportRequest,
-};
+use axial_app::import::{ImportError, ImportLauncher, ImportService, StartImportRequest};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
@@ -15,7 +13,6 @@ use axum::{
 /// A folder the player chooses comes from the native shell, never from here.
 pub fn router(import: ImportService) -> Router {
     Router::new()
-        .route("/api/v1/import", get(state))
         .route("/api/v1/import/launchers", get(launchers))
         .route("/api/v1/import/{id}/picture", get(picture))
         .route("/api/v1/import/look", post(look))
@@ -23,10 +20,6 @@ pub fn router(import: ImportService) -> Router {
         .route("/api/v1/import/stop", post(stop))
         .with_state(import)
         .layer(DefaultBodyLimit::max(64 << 10))
-}
-
-async fn state(State(import): State<ImportService>) -> Json<ImportState> {
-    Json(import.snapshot())
 }
 
 async fn launchers(State(import): State<ImportService>) -> ApiResult<Vec<ImportLauncher>> {
@@ -43,18 +36,18 @@ async fn picture(
     Ok(media(content_type, "no-store", bytes))
 }
 
-async fn look(State(import): State<ImportService>) -> ApiResult<ImportState> {
+async fn look(State(import): State<ImportService>) -> ApiResult<()> {
     Ok(Json(import.look(None)?))
 }
 
 async fn start(
     State(import): State<ImportService>,
     request: Result<Json<StartImportRequest>, JsonRejection>,
-) -> ApiResult<ImportState> {
+) -> ApiResult<()> {
     let request = request.or_refuse(|| ImportError::Nothing)?;
     Ok(Json(import.start(request)?))
 }
 
-async fn stop(State(import): State<ImportService>) -> Json<ImportState> {
+async fn stop(State(import): State<ImportService>) -> Json<()> {
     Json(import.stop())
 }

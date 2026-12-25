@@ -1,12 +1,10 @@
 import type { JSX } from 'preact';
-import { versionById } from '../instances/state';
 import { hashStr } from '../app/tokens';
 import { useTheme } from '../app/use-theme';
-import { loaderKeyFromVersion, type LoaderKey } from '../create/defaults';
+import type { LoaderKey } from '../create/defaults';
 import { loaderLogoSrc } from '../create/loader-logos';
 import { resolveTileHue } from './look-guardian';
 import type { Theme } from '../app/tokens';
-import type { VersionEntry } from '../generated/VersionEntry';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceVersionDisplay } from '../generated/InstanceVersionDisplay';
 
@@ -39,16 +37,10 @@ function isLoaderKey(value: string | undefined): value is LoaderKey {
   return value === 'vanilla' || value === 'fabric' || value === 'quilt' || value === 'forge' || value === 'neoforge';
 }
 
-function loaderKeyForInstance(inst: VisualInstance, version: VersionEntry | undefined): LoaderKey {
-  if (isLoaderKey(inst.version_display?.loader_key)) {
-    return inst.version_display.loader_key;
-  }
-  return loaderKeyFromVersion(version);
-}
-
 export function InstanceTile({ inst, className }: { inst: VisualInstance; className?: string }): JSX.Element {
   const theme = useTheme();
-  const logo = loaderLogoSrc(loaderKeyForInstance(inst, versionById(inst.version_id)));
+  const loader = inst.version_display?.loader_key;
+  const logo = loaderLogoSrc(isLoaderKey(loader) ? loader : 'vanilla');
   return (
     <div
       class={className ? `cp-tile ${className}` : 'cp-tile'}

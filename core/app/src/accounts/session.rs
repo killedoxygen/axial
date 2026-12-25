@@ -10,9 +10,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
-    credential_store::{
-        CredentialError, CredentialFence, CredentialState, CredentialStore, RETAINED_STORE,
-    },
+    credential_store::{CredentialError, CredentialFence, CredentialStore, RETAINED_STORE},
     credentials::Credentials,
     directory::AccountDirectory,
     microsoft::{
@@ -244,20 +242,6 @@ impl AuthService {
         let credentials = self.credentials(capture).await?;
         self.validate_launch(capture, &credentials)?;
         Ok(credentials)
-    }
-
-    /// Check the live revision without reloading the credential blob.
-    pub async fn credential_head_matches(
-        &self,
-        capture: &CapturedAccount,
-    ) -> Result<(), AuthError> {
-        let _gate = self.mutation.lock().await;
-        self.directory.validate_account_capture(capture)?;
-        let head = self.credentials.status(capture.account_id()).await?;
-        if head.state != CredentialState::Ready || head.revision < capture.credential_revision() {
-            return Err(AuthError::SignInRequired);
-        }
-        Ok(self.directory.validate_account_capture(capture)?)
     }
 
     fn validate_launch(
@@ -559,6 +543,7 @@ pub(crate) fn now_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::credential_store::CredentialState;
 
     async fn active_account(service: &AuthService) -> crate::accounts::view::AccountView {
         service

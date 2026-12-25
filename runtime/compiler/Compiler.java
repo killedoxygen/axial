@@ -10,17 +10,15 @@ import static axial.Contracts.*;
 
 public final class Compiler {
     record Output(String owner, String sha256) {}
-    record Result(List<Capability> capabilities, Map<String, Output> emitted, Map<String, byte[]> classes,
-                  Map<String, List<Pass.Proof>> proofs) {}
+    record Result(List<Capability> capabilities, Map<String, Output> emitted, Map<String, byte[]> classes) {}
 
     /** Accepted plans and their verified classes. A refused edit also refuses its dependents. */
-    record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes, Map<String, List<Pass.Proof>> proofs) {}
+    record Resolution(Program program, Map<String, Capability> plans, Map<String, Map<String, byte[]>> classes) {}
 
     static Resolution resolve(Inputs inputs, List<Families.Family> rules) {
         var program = new Program(inputs);
         var plans = new LinkedHashMap<String, Capability>();
         var classes = new HashMap<String, Map<String, byte[]>>();
-        var proofs = new TreeMap<String, List<Pass.Proof>>();
         var owners = new HashSet<String>();
         var pending = new ArrayList<>(rules);
         while (!pending.isEmpty()) {
@@ -36,15 +34,14 @@ public final class Compiler {
                 try {
                     for (String id : rule.requires())
                         if (plans.get(id).refusalReason() != null) throw new Refused(Reason.MISSING_PREREQUISITE, id);
-                    adapter = rule.edit(scope);
+                    adapter = rule.edit(scope, () -> new Contracts(inputs, program));
                     var owned = scope.edits.keySet();
                     for (String name : owned)
                         if (owners.contains(name)) throw new Refused(Reason.OUTPUT_CONFLICT, name);
                     var emitted = new TreeMap<String, byte[]>();
                     for (var edit : scope.edits.entrySet())
-                        emitted.put(edit.getKey(), Emitter.emit(program, inputs.definition(edit.getKey()).bytes(), edit.getValue().type));
+                        emitted.put(edit.getKey(), Emitter.emit(program, program.bytes(edit.getKey()), edit.getValue().type));
                     owners.addAll(owned);
-                    proofs.putAll(scope.proofs);
                     classes.put(rule.id(), emitted);
                 } catch (Refused rejected) {
                     refusal = rejected.reason;
@@ -53,7 +50,7 @@ public final class Compiler {
             }
             if (before == pending.size()) throw new IllegalArgumentException("UNRESOLVED_GRAPH");
         }
-        return new Resolution(program, plans, classes, proofs);
+        return new Resolution(program, plans, classes);
     }
 
     static Result run(Inputs inputs, List<Families.Family> rules) throws Exception {
@@ -66,7 +63,7 @@ public final class Compiler {
             classes.put(entry.getKey(), data);
         }
         if (!classes.isEmpty()) helpers(resolution.program, inputs, classes, outputs);
-        return new Result(List.copyOf(resolution.plans.values()), outputs, classes, resolution.proofs);
+        return new Result(List.copyOf(resolution.plans.values()), outputs, classes);
     }
 
     // Include exactly the transitive closure of Axial helper classes
@@ -110,9 +107,9 @@ public final class Compiler {
     private static void process(String... args) throws Exception {
         switch (args[0]) {
             case "deliver" -> {
-                var request = new Gson().fromJson(Files.readString(Path.of(args[2])), Inputs.Request.class);
+                var request = new Gson().fromJson(Files.readString(Path.of(args[1])), Inputs.Request.class);
                 var inputs = new Inputs(Path.of(""), request);
-                send(Delivery.make(args[1], request, inputs, run(inputs, Families.ALL)));
+                send(Delivery.make(request, inputs, run(inputs, Families.ALL)));
             }
             case "loader" -> {
                 byte[] source = Files.readAllBytes(Path.of(args[1]));
@@ -121,7 +118,7 @@ public final class Compiler {
             }
             case "watch" -> Watch.write(Path.of(args[1]), Path.of(args[2]));
             case "newer" -> Newer.check(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
-            case "table" -> Linked.table(Path.of(args[1]), Path.of(args[2]));
+            case "table" -> Linked.table(Path.of(args[1]), Path.of(args[2]), List.of(args[3].split(File.pathSeparator)));
             case "image" -> Linked.image(Path.of(args[1]), Path.of(args[2]), List.of(args[3].split(File.pathSeparator)),
                 List.of(args[4].split(File.pathSeparator)), Linked.sources(Integer.getInteger("axial.java")));
             default -> throw new IllegalArgumentException("USAGE");

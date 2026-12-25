@@ -143,13 +143,14 @@ public final class Jars {
             transform.setAccessible(true);
             Function<String, ?> source = finder;
             Method last = transform;
+            Link link = new Link();
             // The loader checks the signers of a class once. Transformers can still define this one, so its bytes come without that check.
             Link.Transform bytes = name -> {
                 Object found = first(source.apply(path(name)));
                 byte[] original = found == null ? new byte[0] : read((URL) found);
+                link.original = original;
                 return (byte[]) (last.getParameterTypes().length == 2 ? last.invoke(transformer, original, name) : last.invoke(transformer, original, name, "classloading"));
             };
-            Link link = new Link();
             Map<String, String> archives = new HashMap<>();
             link.origin = name -> {
                 Object found = signed.contains(name) ? null : first(source.apply(path(name)));

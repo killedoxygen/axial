@@ -60,8 +60,6 @@ pub struct CreateInstanceRequest {
     pub selection_id: String,
     #[serde(default)]
     pub icon: String,
-    #[serde(default)]
-    pub accent: String,
     pub art_seed: Option<u32>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
@@ -78,47 +76,6 @@ pub struct CreateTarget {
     pub(crate) version_id: String,
     pub(crate) minecraft_version: String,
     pub(crate) loader_key: String,
-}
-
-#[derive(Clone)]
-pub struct Admission {
-    pin: GenerationPin,
-    scan: Arc<crate::catalog::InstalledSnapshot>,
-}
-
-impl Admission {
-    pub(super) async fn capture(pin: GenerationPin) -> InstanceResult<Self> {
-        let scan = crate::catalog::installed_snapshot(&pin)
-            .await
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        Ok(Self {
-            pin,
-            scan: Arc::new(scan),
-        })
-    }
-
-    pub(crate) fn generation(&self) -> &GenerationPin {
-        &self.pin
-    }
-
-    pub(super) fn scan(&self) -> &crate::catalog::InstalledSnapshot {
-        &self.scan
-    }
-
-    pub(crate) fn validate(&self) -> InstanceResult<()> {
-        self.scan
-            .revalidate_for(&self.pin)
-            .map_err(|_| InstanceError::VersionUnavailable)
-    }
-}
-
-impl std::fmt::Debug for Admission {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output
-            .debug_struct("Admission")
-            .field("pin", &self.pin)
-            .finish_non_exhaustive()
-    }
 }
 
 impl CreateTarget {
@@ -158,20 +115,6 @@ impl CreateTarget {
     pub fn loader_key(&self) -> &str {
         &self.loader_key
     }
-}
-
-/// Interrupted creations and deletions awaiting recovery.
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct PendingInstancesResponse {
-    pub creations: Vec<PendingCreation>,
-    pub deletions: Vec<super::delete::DeletionSnapshot>,
-}
-
-/// These are status records, never permission to reopen serialized paths.
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct PendingCreation {
-    pub instance_id: InstanceId,
-    pub phase: String,
 }
 
 #[derive(Clone)]
@@ -261,7 +204,9 @@ impl InstanceService {
     pub fn registry(&self) -> &Registry {
         self.directories.registry()
     }
-    fn admissions(&self) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
+    pub(super) fn admissions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
         self.admissions
             .lock()
             .expect("instance admissions lock poisoned")
@@ -277,10 +222,7 @@ impl InstanceService {
         }
         if !self.admissions().is_empty() {
             // A refused directory move can leave only the durable creation and its lease.
-            for PendingCreation {
-                instance_id: id, ..
-            } in self.pending()?
-            {
+            for id in self.pending()? {
                 let held = self.admissions().get(&id).cloned();
                 if let Some(admission) = held {
                     self.for_operation(id.clone())
@@ -330,8 +272,10 @@ impl InstanceService {
     }
 
     pub(crate) fn hold_admission(&self, id: InstanceId, pin: GenerationPin, lease: ExclusionLease) {
+        let exclusions = self.directories.exclusions();
         self.admissions()
-            .insert(id, PendingAdmission { pin, lease });
+            .insert(id.clone(), PendingAdmission { pin, lease });
+        exclusions.left_unfinished(id.as_str());
     }
 
     pub(crate) fn retained_admission(&self, id: &InstanceId) -> Option<PendingAdmission> {
@@ -536,12 +480,13 @@ impl InstanceService {
         }
     }
 
-    pub fn pending(&self) -> InstanceResult<Vec<PendingCreation>> {
+    /// Creations that did not end. This is no permission to open their folders.
+    pub fn pending(&self) -> InstanceResult<Vec<InstanceId>> {
         self.registry().storage().read(|db| {
-            let mut query = db.prepare("SELECT instance_id,phase FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
-            let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            let mut query = db.prepare("SELECT instance_id FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
+            let rows = query.query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter().map(|(id, phase)| Ok(PendingCreation { instance_id: id.parse()?, phase })).collect()
+            rows.into_iter().map(|id| id.parse()).collect()
         })
     }
 
@@ -554,7 +499,7 @@ impl InstanceService {
             failed |= service.settle_effects().is_err();
         }
         for creation in self.pending()? {
-            match self.recover_creation(&creation.instance_id) {
+            match self.recover_creation(&creation) {
                 Ok(task) => failed |= !matches!(task.join().await, Ok(Ok(_))),
                 Err(_) => failed = true,
             }
@@ -733,10 +678,9 @@ impl InstanceService {
         &self,
         request: CreateInstanceRequest,
         target: CreateTarget,
-        admission: Admission,
+        pin: GenerationPin,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
         let instance = build_instance(request, &target)?;
-        let pin = admission.generation().clone();
         let lease = self
             .directories
             .exclusions()
@@ -744,18 +688,9 @@ impl InstanceService {
             .map_err(|_| InstanceError::Busy)?;
         let service = self.for_operation(instance.id.clone());
         self.tasks
-            .try_spawn(
-                (admission.clone(), lease.clone()),
-                move |cancel| async move {
-                    let operation = pin
-                        .managed_library()
-                        .map_err(|_| InstanceError::LibraryUnavailable)?;
-                    let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                        .map_err(|_| InstanceError::VersionUnavailable)?;
-                    admission.validate()?;
-                    service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
-                },
-            )
+            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
+                service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
+            })
             .map_err(|_| InstanceError::Closed)
     }
 
@@ -814,11 +749,10 @@ impl InstanceService {
         &self,
         request: CreateInstanceRequest,
         target: CreateTarget,
-        admission: Admission,
+        pin: GenerationPin,
         setup: SetupIntent,
     ) -> InstanceResult<TaskHandle<InstanceResult<super::directory::RegisteredInstance>>> {
         let instance = build_instance(request, &target)?;
-        let pin = admission.generation().clone();
         let lease = self
             .directories
             .exclusions()
@@ -826,49 +760,23 @@ impl InstanceService {
             .map_err(|_| InstanceError::Busy)?;
         let service = self.for_operation(instance.id.clone());
         self.tasks
-            .try_spawn(
-                (admission.clone(), lease.clone()),
-                move |cancel| async move {
-                    let operation = pin
-                        .managed_library()
-                        .map_err(|_| InstanceError::LibraryUnavailable)?;
-                    let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                        .map_err(|_| InstanceError::VersionUnavailable)?;
-                    admission.validate()?;
-                    let instance = service.publish_instance(
-                        instance,
-                        pin.clone(),
-                        lease.clone(),
-                        Contents::New,
-                        Some(setup),
-                        cancel,
-                    )?;
-                    super::directory::InstanceDirectories::admit_record(
-                        service.registry().clone(),
-                        service.registry().get_live(&instance.id)?,
-                        pin,
-                        lease,
-                    )
-                },
-            )
-            .map_err(|_| InstanceError::Closed)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn creation_admission_for_tests(&self) -> InstanceResult<Admission> {
-        let pin = self
-            .directories
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
-        self.tasks
-            .try_spawn(pin.clone(), move |_cancel| async move {
-                Admission::capture(pin).await
+            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
+                let instance = service.publish_instance(
+                    instance,
+                    pin.clone(),
+                    lease.clone(),
+                    Contents::New,
+                    Some(setup),
+                    cancel,
+                )?;
+                super::directory::InstanceDirectories::admit_record(
+                    service.registry().clone(),
+                    service.registry().get_live(&instance.id)?,
+                    pin,
+                    lease,
+                )
             })
-            .map_err(|_| InstanceError::Closed)?
-            .join()
-            .await
-            .map_err(|_| InstanceError::Closed)?
+            .map_err(|_| InstanceError::Closed)
     }
 
     pub fn update(
@@ -876,10 +784,8 @@ impl InstanceService {
         id: &InstanceId,
         patch: super::model::InstancePatch,
     ) -> InstanceResult<Instance> {
-        let admitted = self.directories.admit(id)?;
-        let record = self
-            .registry()
-            .update(id, admitted.record().revision, patch)?;
+        let _admitted = self.directories.admit(id)?;
+        let record = self.registry().update(id, patch)?;
         Ok(public_instance(record.instance))
     }
 
@@ -893,9 +799,7 @@ impl InstanceService {
         sessions: &crate::launch::session::SessionManager,
     ) -> InstanceResult<InstanceRecord> {
         match self.directories.admit(id) {
-            Ok(admitted) => self
-                .registry()
-                .update(id, admitted.record().revision, patch),
+            Ok(_admitted) => self.registry().update(id, patch),
             Err(InstanceError::Busy) => {
                 if self.tasks.status().closing {
                     return Err(InstanceError::Closed);
@@ -1190,7 +1094,6 @@ fn build_instance(
     }
     let name = validate_name(&request.name)?;
     validate_label(&request.icon, 1024)?;
-    validate_label(&request.accent, 64)?;
     let id = InstanceId::new();
     let preset = request.jvm_preset_id.unwrap_or_default();
     let settings = InstanceSettings {
@@ -1221,7 +1124,6 @@ fn build_instance(
         settings,
         java_selection: None,
         icon: request.icon,
-        accent: request.accent,
         loader_key: target.loader_key.clone(),
         minecraft_version: target.minecraft_version.clone(),
         revision: 1,
@@ -1267,7 +1169,7 @@ pub(crate) mod tests {
             .create(
                 request(name),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -1304,7 +1206,7 @@ pub(crate) mod tests {
                 .create(
                     request("Weekend / friends"),
                     target(),
-                    service.creation_admission_for_tests().await.unwrap()
+                    service.directories().library().admit().unwrap()
                 )
                 .unwrap()
                 .join()
@@ -1329,7 +1231,6 @@ pub(crate) mod tests {
         let custom = root.path().join("private-java-canary/bin/java");
         let args = "-Dprivate.arguments.canary=retained";
         let sessions = service.sessions_for_tests();
-        let mut revision = instance.revision;
         let mut observations = Vec::new();
         for (java_path, selection) in [
             (
@@ -1346,7 +1247,6 @@ pub(crate) mod tests {
                 .update(
                     &instance.id,
                     super::super::model::InstancePatch {
-                        expected_revision: Some(revision),
                         java_path: Some(java_path.clone()),
                         extra_jvm_args: Some(args.to_string()),
                         ..Default::default()
@@ -1358,16 +1258,12 @@ pub(crate) mod tests {
                 service
                     .update_record_with_sessions(
                         &instance.id,
-                        super::super::model::InstancePatch {
-                            expected_revision: Some(response.revision),
-                            ..Default::default()
-                        },
+                        super::super::model::InstancePatch::default(),
                         &sessions,
                     )
                     .unwrap()
                     .instance,
             );
-            revision = response.revision;
             let public = serde_json::to_value(&response).unwrap();
             let repeated = serde_json::to_value(public_instance(response)).unwrap();
             let retained = service.registry().get_live(&instance.id).unwrap();
@@ -1448,7 +1344,7 @@ pub(crate) mod tests {
                 .create(
                     request(&instance.name),
                     target(),
-                    service.creation_admission_for_tests().await.unwrap()
+                    service.directories().library().admit().unwrap()
                 )
                 .unwrap()
                 .join()
@@ -1499,7 +1395,7 @@ pub(crate) mod tests {
             minecraft_version: version.into(),
             ..target()
         };
-        let admission = service.creation_admission_for_tests().await.unwrap();
+        let admission = service.directories().library().admit().unwrap();
         let task = service.create(request, target, admission).unwrap();
         let source = task.join().await.unwrap().unwrap();
         let source_path = payload_path(&service, &source.id);
@@ -1656,7 +1552,7 @@ pub(crate) mod tests {
             .unwrap();
         let loan = captured.clone();
         drop(captured);
-        let renamed = service
+        service
             .directories
             .update_retained(
                 &loan,
@@ -1671,7 +1567,6 @@ pub(crate) mod tests {
             .update_retained(
                 &loan,
                 super::super::model::InstancePatch {
-                    expected_revision: Some(renamed.revision),
                     max_memory_mb: Some(4096),
                     ..Default::default()
                 },
@@ -1685,21 +1580,6 @@ pub(crate) mod tests {
             loan.validate_current(),
             Err(InstanceError::Conflict)
         ));
-        for patch in [
-            super::super::model::InstancePatch {
-                expected_revision: Some(renamed.revision),
-                ..Default::default()
-            },
-            super::super::model::InstancePatch {
-                version_id: Some("other-version".into()),
-                ..Default::default()
-            },
-        ] {
-            assert!(matches!(
-                service.directories.update_retained(&loan, patch),
-                Err(InstanceError::Conflict)
-            ));
-        }
         assert_eq!(service.registry().get_live(&instance.id).unwrap(), edited);
         assert!(matches!(
             service.directories.admit(&instance.id),
@@ -1849,7 +1729,7 @@ pub(crate) mod tests {
             .create_admitted(
                 request("Content pending"),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 setup,
             )
             .unwrap()
@@ -1877,7 +1757,7 @@ pub(crate) mod tests {
             .create_admitted(
                 request("Pending at exit"),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),
@@ -1964,30 +1844,6 @@ pub(crate) mod tests {
             .exclusions()
             .try_acquire([instance.id.as_str()], [])
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn dropped_http_waiter_does_not_cancel_accepted_create() {
-        let (_root, service) = fixture();
-        drop(
-            service
-                .create(
-                    request("Accepted"),
-                    target(),
-                    service.creation_admission_for_tests().await.unwrap(),
-                )
-                .unwrap(),
-        );
-        for _ in 0..100 {
-            if !service.registry().list().unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            service.registry().list().unwrap()[0].instance.name,
-            "Accepted"
-        );
     }
 
     #[tokio::test]

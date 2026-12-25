@@ -1,18 +1,14 @@
 //! Minecraft catalog projections and exact provider descriptors.
 //!
-//! Structural metadata, installed scans, and loader identities remain the proven Minecraft leaf.
+//! Structural metadata and loader identities remain the proven Minecraft leaf.
 //! This boundary owns freshness and safe transport errors, without a second version parser.
 
-mod installed;
 mod model;
-mod service;
 
-pub(crate) use installed::{InstalledSnapshot, installed_snapshot};
-pub use installed::{VersionScanViewModel, VersionsResponse, installed_versions};
 pub use model::{
-    CatalogError, CatalogFailure, CatalogSnapshot, CatalogState, CatalogStateId, VersionDescriptor,
+    CatalogError, CatalogFailure, CatalogSnapshot, CatalogState, CatalogStateId, CatalogVersion,
+    VersionDescriptor,
 };
-pub use service::CatalogService;
 
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
@@ -57,14 +53,6 @@ impl Catalog {
                 lookup.cache_hit,
                 lookup.failure,
             ),
-            Err(error) => snapshot_from(None, false, false, Some(error.failure())),
-        }
-    }
-
-    /// Offline enrichment never waits on a network request or modifies the cache.
-    pub async fn cached_snapshot(&self, operation: &ManagedLibraryOperation) -> CatalogSnapshot {
-        match read_cache(operation).await {
-            Ok((manifest, fresh)) => snapshot_from(Some(&manifest), fresh, true, None),
             Err(error) => snapshot_from(None, false, false, Some(error.failure())),
         }
     }

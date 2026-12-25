@@ -286,7 +286,7 @@ final class TestPasses {
             for (String name : duplicates) game.put("copy/" + name, type(Class.forName(TestPasses.class.getName() + "$" + name), "copy/" + name));
             for (var entry : LIBRARY.entrySet()) library.put(entry.getValue(), type(entry.getKey(), entry.getValue()));
             var libraries = jar(root, library);
-            var inputs = new Inputs(root, new Inputs.Request(17, jar(root, game), List.of(), List.of(libraries), null));
+            var inputs = new Inputs(root, new Inputs.Request(17, jar(root, game), List.of(libraries)));
             assert Startup.BRIDGE.match(new Program(inputs)).isEmpty();
             // The fixture takes the place of the archive whose native code was read.
             var families = Families.ALL.stream().map(family -> new Families.Family(family.id(), family.requires(), family.passes().stream()
@@ -372,16 +372,9 @@ final class TestPasses {
         assert (boolean) type.getMethod("matches", File.class, String.class).invoke(null, new File("x/../name"), "name");
     }
 
-    /** A loader that serves the classes of every proof, or changed ones. */
-    private static Client loader(Client client, boolean unchanged) throws Exception {
-        var expect = client.loadClass("axial.runtime.Startup").getMethod("expect", String.class, Callable.class);
-        expect.invoke(null, "window_bridge", (Callable<Boolean>) () -> unchanged);
-        return client;
-    }
-
-    // The game loads its library on the entry thread. Initializers only leave it when every class is the one that the proof read.
-    private static void startup(Client client, boolean later, boolean proven) throws Exception {
-        proven &= Runtime.getRuntime().availableProcessors() > 1;
+    // The game loads its library on the entry thread.
+    private static void startup(Client client, boolean later) throws Exception {
+        boolean beside = Runtime.getRuntime().availableProcessors() > 1;
         var entry = Thread.currentThread();
         client.loadClass(Startup.MAIN.replace('/', '.')).getMethod("main", String[].class).invoke(null, (Object) new String[0]);
         assert client.loadClass("game.Natives").getField("loaded").get(null) == (later ? entry : null);
@@ -392,7 +385,7 @@ final class TestPasses {
         var fixers = client.loadClass("game.Game").getField("fixers").get(null);
         var update = client.loadClass("com.mojang.datafixers.DataFixer").getMethod("update", String.class, Object.class, int.class, int.class);
         assert update.invoke(fixers, "level", entry, 2, 2) == entry && client.count(rules, "started") == 0;
-        if (proven) assert update.invoke(fixers, "level", entry, 1, 2).equals("updated") && client.count(rules, "started") == 1;
+        if (beside) assert update.invoke(fixers, "level", entry, 1, 2).equals("updated") && client.count(rules, "started") == 1;
         var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
         assert written.isEmpty();
         client.loadClass("axial.runtime.Fixers").getMethod("resume").invoke(null);
@@ -404,9 +397,9 @@ final class TestPasses {
         var messages = (List<?>) client.loadClass("ca.weblite.objc.Runtime").getField("INSTANCE").get(null);
         var show = client.loadClass("game.Icon").getMethod("show", boolean.class);
         show.invoke(null, false);
-        assert proven || messages.isEmpty();
+        assert beside || messages.isEmpty();
         for (int i = 0; i < 2; i++) show.invoke(null, true);
-        int early = proven ? 1 : 0;
+        int early = beside ? 1 : 0;
         assert messages.subList(early, messages.size()).equals(Arrays.asList(entry, null, null)) && (early == 0 || messages.get(0) != entry);
     }
 
@@ -427,9 +420,7 @@ final class TestPasses {
             "/axial/runtime/Presentation.class").readAllBytes());
         fixers(client);
         audio(client);
-        startup(new Client(root, Speaker.class), true, false);
-        for (var main : List.of(Main.class, Early.class)) for (boolean unchanged : new boolean[]{false, true})
-            startup(loader(new Client(root, main, Speaker.class, Sound.class), unchanged), main == Main.class, unchanged);
+        for (var main : List.of(Main.class, Early.class)) startup(new Client(root, main, Speaker.class, Sound.class), main == Main.class);
         files(client);
         devices(root, null);
         devices(root, "headphones");

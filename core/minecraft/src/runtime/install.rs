@@ -2521,7 +2521,7 @@ impl ManagedRuntimeCache {
         // Legacy Java comes from an archive that must be expanded to identify its files.
         java.major_version != 0
             && component != super::zulu::COMPONENT
-            && matches!(self.observe_missing_component(&component), Ok(Some(_)))
+            && matches!(self.admit_component(&component), Ok(None))
     }
 }
 

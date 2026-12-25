@@ -1,6 +1,7 @@
 package axial.load;
 
 import java.io.*;
+import java.net.MalformedURLException;
 import java.nio.*;
 import java.nio.channels.*;
 import java.nio.file.*;
@@ -13,7 +14,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * this class.
  */
 public final class Contents {
-    static final String QUESTION = "contents ", ROOT = "assets/";
+    static final String QUESTION = "contents ", ROOT = "assets/", DETAILS = ".mcmeta";
+    /** In the address of a file of the game, the folder in which the game runs. A loader keeps its own copy of the client there. */
+    private static final String HERE = "jar:./";
     private static final Contents NONE = new Contents(ByteBuffer.allocate(12));
     private static final Map<String, Contents> known = new ConcurrentHashMap<>();
 
@@ -77,6 +80,11 @@ public final class Contents {
         ByteBuffer found = find(file);
         return found == null ? Files.newByteChannel(file, options) : new Channel(found);
     }
+
+    private static String here() throws MalformedURLException { return "jar:" + Paths.get("").toAbsolutePath().toUri().toURL(); }
+
+    static String here(String address) throws MalformedURLException { return address.startsWith(here()) ? HERE + address.substring(here().length()) : address; }
+    static String there(String address) throws MalformedURLException { return address.startsWith(HERE) ? here() + address.substring(HERE.length()) : address; }
 
     static long hash(String name) {
         long hash = 0;

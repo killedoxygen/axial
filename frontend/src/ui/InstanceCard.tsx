@@ -6,6 +6,7 @@ import { Icon } from './Icons';
 import { SelectionCheckbox } from './SelectionActionTray';
 import { selectionToggleLabel } from './selection';
 import { navigate, openCreate } from '../app/route';
+import { launchActionOf } from '../launch/action';
 import { launchSessions } from '../launch/state';
 import { instanceInstallStatus } from '../install/status';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -32,7 +33,7 @@ export function InstanceCard({
   const session = launchSessions.value[inst.id];
   const install = instanceInstallStatus(inst);
   const installLabel = install.state === 'queued' ? install.queuedItem?.title || install.label : 'Installing';
-  const action = inst.launch_action.primary_action;
+  const action = launchActionOf(inst).primary_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
   const hue = useTileHue(inst);
   return (
@@ -62,7 +63,7 @@ export function InstanceCard({
         )}
         {!install.installing && !session && (
           <span class="cp-cover-play" data-action={action} aria-hidden="true">
-            <Icon name={action === 'launch' ? 'play' : action === 'install' ? 'download' : 'alert'} size={12} />
+            <Icon name={action === 'launch' ? 'play' : action === 'wait' ? 'clock' : 'download'} size={12} />
           </span>
         )}
       </div>

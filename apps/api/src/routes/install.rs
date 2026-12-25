@@ -1,9 +1,7 @@
 use super::error::{ApiResult, Extracted};
 use axial_app::{
     install::{
-        model::{
-            InstallEvent, InstallQueueRequest, InstallQueueStateResponse, InstallStartResponse,
-        },
+        model::{InstallAccepted, InstallQueueRequest},
         queue::{InstallError, InstallQueue},
     },
     instances::setup::SetupService,
@@ -11,20 +9,16 @@ use axial_app::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
-    response::sse::{Event, KeepAlive, Sse},
-    routing::{delete, get, post},
+    routing::{delete, post},
 };
-use futures_util::{Stream, stream};
-use std::{convert::Infallible, sync::Arc};
+use std::sync::Arc;
 
 /// Mount beneath the composition owner's capability and stream-ticket checks.
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
     Router::new()
         .route("/api/v1/install/prepare", post(prepare))
-        .route("/api/v1/install/queue", get(snapshot).post(enqueue))
-        .route("/api/v1/install/queue/events", get(queue_events))
+        .route("/api/v1/install/queue", post(enqueue))
         .route("/api/v1/install/queue/{id}", delete(remove))
-        .route("/api/v1/install/queue/{id}/status", get(progress))
         .route(
             "/api/v1/install/queue/failures/{operation_id}",
             delete(dismiss_failure),
@@ -36,16 +30,6 @@ pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
                 .with_state((queue, setup)),
         )
         .layer(DefaultBodyLimit::max(64 << 10))
-}
-
-async fn snapshot(State(queue): State<Arc<InstallQueue>>) -> Json<InstallQueueStateResponse> {
-    Json(queue.snapshot())
-}
-async fn progress(
-    State(queue): State<Arc<InstallQueue>>,
-    Path(id): Path<String>,
-) -> ApiResult<InstallStartResponse> {
-    Ok(Json(queue.progress_view(&id)?))
 }
 
 async fn prepare(
@@ -60,65 +44,33 @@ async fn prepare(
 async fn enqueue(
     State(queue): State<Arc<InstallQueue>>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    Ok(Json(queue.enqueue(request).await?))
+    Ok(Json(queue.enqueue(request).await?.into()))
 }
 async fn retry(
     State((queue, setup)): State<(Arc<InstallQueue>, Arc<SetupService>)>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    if let Some(response) = setup.retry_queued_setup(&request).await? {
-        return Ok(Json(response));
+    if setup.retry_queued_setup(&request).await? {
+        return Ok(Json(InstallAccepted::default()));
     }
-    Ok(Json(queue.retry(request).await?))
+    Ok(Json(queue.retry(request).await?.into()))
 }
 async fn remove(
     State(queue): State<Arc<InstallQueue>>,
     Path(id): Path<String>,
-) -> ApiResult<InstallQueueStateResponse> {
-    Ok(Json(queue.remove(&id).await?))
+) -> ApiResult<InstallAccepted> {
+    Ok(Json(queue.remove(&id).await?.into()))
 }
 async fn dismiss_failure(
     State(queue): State<Arc<InstallQueue>>,
     Path(operation_id): Path<String>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let operation_id = axial_app::public::OperationId::parse(&operation_id)
         .map_err(|_| InstallError::InvalidRequest)?;
-    Ok(Json(queue.dismiss_failure(&operation_id)))
-}
-async fn queue_events(
-    State(queue): State<Arc<InstallQueue>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let (snapshot, receiver) = queue.subscribe();
-    Sse::new(stream::unfold(
-        (Some(snapshot), receiver, queue),
-        |(initial, mut receiver, queue)| async move {
-            if queue.events_closed() {
-                return None;
-            }
-            let value = match initial {
-                Some(value) => value,
-                None => {
-                    receiver.changed().await.ok()?;
-                    receiver.borrow_and_update().clone()
-                }
-            };
-            if queue.events_closed() {
-                return None;
-            }
-            let event = Event::default()
-                .id(value.revision.to_string())
-                .json_data(InstallEvent {
-                    revision: value.revision,
-                    value,
-                })
-                .ok()?;
-            Some((Ok(event), (None, receiver, queue)))
-        },
-    ))
-    .keep_alive(KeepAlive::default())
+    Ok(Json(queue.dismiss_failure(&operation_id).into()))
 }
 #[cfg(test)]
 mod tests {
@@ -208,17 +160,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(response["items"][0]["install_item"]["version_id"], "retry");
-        assert_eq!(
-            response["items"][1]["install_item"]["version_id"],
-            "pending"
-        );
-        for item in response["items"].as_array().unwrap() {
-            services
-                .installs
-                .remove(item["queue_id"].as_str().unwrap())
-                .await
-                .unwrap();
+        let waiting = services.installs.snapshot().items;
+        let versions: Vec<_> = waiting
+            .iter()
+            .map(|item| item.install_item.version_id.as_str())
+            .collect();
+        assert_eq!(versions, ["retry", "pending"]);
+        for item in &waiting {
+            services.installs.remove(&item.queue_id).await.unwrap();
         }
         gate.add_permits(32);
         services.server.shutdown().await.unwrap();
@@ -246,7 +195,7 @@ mod tests {
                 id: id.clone(), name:"Pending fixture".into(), version_id:"1.21.4".into(),
                 created_at:"2026-01-01T00:00:00Z".into(), last_played_at:String::new(),
                 art_seed:0, settings:InstanceSettings::default(), java_selection:None, icon:String::new(),
-                accent:String::new(), loader_key:"vanilla".into(), minecraft_version:"1.21.4".into(), revision:1,
+                loader_key:"vanilla".into(), minecraft_version:"1.21.4".into(), revision:1,
             }, &library_id)?;
             // This rejection fixture intentionally has no filesystem authority.
             // Changed retry intent must fail before directory admission.

@@ -1,9 +1,8 @@
-//! Revisioned preferences and feature flags. Instance records own their overrides;
+//! Preferences and feature flags; the last write wins. Instance records own their overrides;
 //! library lifecycle owns every root selection and its filesystem authority.
 
 mod flags;
 mod model;
-mod preferences;
 mod service;
 
 pub use flags::{
@@ -11,19 +10,14 @@ pub use flags::{
 };
 pub use model::{
     AUTOMATIC_HEAP_MB, ConfigJvmPreset, ConfigLaunchAuthMode, ConfigPatch, ConfigPerformanceMode,
-    ConfigTheme, ConfigView, EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HEAP_MAX_MB, HEAP_MIN_MB,
-    HeapChoice, INITIAL_HEAP_MIN_MB, InstanceSettings, NullablePatch, validate_username,
-};
-pub use preferences::{
-    InterfacePreferences, InterfacePreferencesChange, InterfacePreferencesReceipt,
-    InterfacePreferencesSnapshot, InterfacePreferencesUpdate, InterfaceRoute, LocalPreferences,
-    MAX_INTERFACE_PREFERENCES_BYTES, OverlayPosition, ShortcutBinding,
+    ConfigView, EffectiveLaunchSettings, GLOBAL_HEAP_MAX_MB, HEAP_MAX_MB, HEAP_MIN_MB, HeapChoice,
+    INITIAL_HEAP_MIN_MB, InstanceSettings, validate_username,
 };
 pub use service::SettingsService;
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use crate::storage::{
@@ -43,8 +37,17 @@ pub const SETTINGS_MIGRATION: Migration = Migration {
     );",
 };
 
+/// What the interface remembers for itself, such as its theme and the open page. Only the interface reads it, so it
+/// stays the JSON it sent.
+const INTERFACE_MIGRATION: Migration = Migration {
+    id: "settings_interface_v1",
+    sql: "CREATE TABLE settings_interface (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        document TEXT NOT NULL
+    );",
+};
+
 const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
-const MAX_STORED_DOCUMENT_BYTES: usize = MAX_DOCUMENT_BYTES + MAX_INTERFACE_PREFERENCES_BYTES + 256;
 const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -75,24 +78,18 @@ struct Document {
     config: ConfigView,
     feature_overrides: BTreeMap<String, bool>,
     telemetry_install_id: Option<String>,
-    interface_preferences_revision: u64,
-    interface_preferences: Option<InterfacePreferences>,
 }
 
 impl Document {
     fn validate(&self) -> Result<(), SettingsError> {
         self.config.validate().map_err(|_| SettingsError::Corrupt)?;
         if self.config.revision > MAX_REVISION
-            || self.interface_preferences_revision > MAX_REVISION
             || self
                 .feature_overrides
                 .keys()
                 .any(|key| !flags::known_flag(key))
         {
             return Err(SettingsError::Corrupt);
-        }
-        if let Some(preferences) = &self.interface_preferences {
-            preferences.validate().map_err(|_| SettingsError::Corrupt)?;
         }
         match (self.config.telemetry_enabled, &self.telemetry_install_id) {
             (true, Some(id))
@@ -133,7 +130,7 @@ impl SettingsStore {
         metadata: Arc<MetadataStore>,
         exporter_configured: bool,
     ) -> Result<Self, SettingsError> {
-        metadata.migrate(&[SETTINGS_MIGRATION])?;
+        metadata.migrate(&[SETTINGS_MIGRATION, INTERFACE_MIGRATION])?;
         let config = metadata.transaction(|tx| -> Result<_, SettingsError> {
             match read_document(tx)? {
                 Some(mut document) => {
@@ -141,9 +138,8 @@ impl SettingsStore {
                         && document.config.telemetry_enabled
                         && document.telemetry_install_id.is_none()
                     {
-                        let revision = document.config.revision;
                         document.telemetry_install_id = Some(uuid::Uuid::new_v4().to_string());
-                        write_updated_document(tx, &mut document, revision)?;
+                        write_updated_document(tx, &mut document)?;
                     }
                     Ok(document.config)
                 }
@@ -205,15 +201,10 @@ impl SettingsStore {
         }
     }
 
-    /// Read and subscribe under the same mutation gate. The receiver starts with
-    /// the latest committed revision and coalesces later snapshots without gaps.
-    pub fn subscribe(&self) -> Result<watch::Receiver<ConfigView>, SettingsError> {
-        let changes = self
-            .changes
-            .lock()
-            .map_err(|_| SettingsError::Unavailable)?;
-        changes.send_replace(self.current()?);
-        Ok(changes.subscribe())
+    /// Holds what was saved last.
+    pub fn subscribe(&self) -> watch::Receiver<ConfigView> {
+        let changes = self.changes.lock();
+        changes.unwrap_or_else(PoisonError::into_inner).subscribe()
     }
 
     pub fn update(&self, patch: ConfigPatch) -> Result<ConfigView, SettingsError> {
@@ -229,7 +220,7 @@ impl SettingsStore {
             &mut ConfigView,
         ) -> Result<(), SettingsError>,
     ) -> Result<SettingsCommit, SettingsError> {
-        self.mutate(patch.expected_revision, |tx, document| {
+        self.mutate(|tx, document| {
             patch.apply(&mut document.config)?;
             owner_update(tx, &mut document.config)?;
             document.config.validate()?;
@@ -255,6 +246,36 @@ impl SettingsStore {
             .read(|connection| Ok(required_document(connection)?.telemetry_install_id))
     }
 
+    /// `None` until the interface has saved something.
+    pub fn interface_preferences(&self) -> Result<Option<serde_json::Value>, SettingsError> {
+        self.metadata.read(|connection| {
+            let document: Option<String> = connection
+                .query_row(
+                    "SELECT document FROM settings_interface WHERE singleton = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            document
+                .map(|document| serde_json::from_str(&document).map_err(|_| SettingsError::Corrupt))
+                .transpose()
+        })
+    }
+
+    pub fn save_interface_preferences(
+        &self,
+        preferences: &serde_json::Value,
+    ) -> Result<(), SettingsError> {
+        self.metadata.transaction(|transaction| {
+            transaction.execute(
+                "INSERT INTO settings_interface(singleton, document) VALUES(1, ?1)
+                 ON CONFLICT(singleton) DO UPDATE SET document = excluded.document",
+                [preferences.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn list_flags(&self) -> Result<FlagsResponse, SettingsError> {
         self.list_flags_for_build(cfg!(debug_assertions))
     }
@@ -266,7 +287,6 @@ impl SettingsStore {
         self.metadata.read(|connection| {
             let document = required_document(connection)?;
             Ok(flags::project(
-                document.config.revision,
                 &document.feature_overrides,
                 development_build,
             ))
@@ -290,7 +310,7 @@ impl SettingsStore {
         if !flags::flag_visible(key, development_build) {
             return Err(SettingsError::UnknownFlag);
         }
-        let document = self.mutate(patch.expected_revision, |_, document| {
+        let document = self.mutate(|_, document| {
             if let Some(enabled) = patch.enabled {
                 document.feature_overrides.insert(key.into(), enabled);
             } else {
@@ -299,7 +319,6 @@ impl SettingsStore {
             Ok(())
         })?;
         Ok(flags::project(
-            document.config.revision,
             &document.feature_overrides,
             development_build,
         ))
@@ -307,7 +326,6 @@ impl SettingsStore {
 
     fn mutate(
         &self,
-        expected_revision: u64,
         apply: impl FnOnce(&rusqlite::Transaction<'_>, &mut Document) -> Result<(), SettingsError>,
     ) -> Result<Document, SettingsError> {
         let changes = self
@@ -318,11 +336,8 @@ impl SettingsStore {
             .metadata
             .transaction(|tx| -> Result<_, SettingsError> {
                 let mut document = required_document(tx)?;
-                if document.config.revision != expected_revision {
-                    return Err(SettingsError::Conflict);
-                }
                 apply(tx, &mut document)?;
-                write_updated_document(tx, &mut document, expected_revision)?;
+                write_updated_document(tx, &mut document)?;
                 Ok(document)
             })?;
         changes.send_replace(document.config.clone());
@@ -333,13 +348,13 @@ impl SettingsStore {
 fn write_updated_document(
     transaction: &rusqlite::Transaction<'_>,
     document: &mut Document,
-    expected_revision: u64,
 ) -> Result<(), SettingsError> {
-    document.config.revision = next_revision(expected_revision)?;
+    let current = document.config.revision;
+    document.config.revision = next_revision(current)?;
     document.validate()?;
     let changed = transaction.execute(
         "UPDATE settings_config SET revision = ?1, document = ?2 WHERE singleton = 1 AND revision = ?3",
-        params![document.config.revision, encode(document)?, expected_revision],
+        params![document.config.revision, encode(document)?, current],
     )?;
     if changed != 1 {
         return Err(SettingsError::Conflict);
@@ -359,12 +374,12 @@ fn read_document(connection: &rusqlite::Connection) -> Result<Option<Document>, 
     // length(blob) counts bytes, including embedded NULs.
     let row = connection.query_row(
         "SELECT revision, length(CAST(document AS BLOB)), CASE WHEN length(CAST(document AS BLOB)) <= ?1 THEN document END FROM settings_config WHERE singleton = 1",
-        [MAX_STORED_DOCUMENT_BYTES], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
+        [MAX_DOCUMENT_BYTES], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
     ).optional()?;
     let Some((revision, length, encoded)) = row else {
         return Ok(None);
     };
-    if revision < 0 || length < 0 || length as usize > MAX_STORED_DOCUMENT_BYTES {
+    if revision < 0 || length < 0 || length as usize > MAX_DOCUMENT_BYTES {
         return Err(SettingsError::Corrupt);
     }
     let document: Document = serde_json::from_str(&encoded.ok_or(SettingsError::Corrupt)?)
@@ -393,7 +408,7 @@ fn required_document(connection: &rusqlite::Connection) -> Result<Document, Sett
 
 fn encode(document: &Document) -> Result<String, SettingsError> {
     let value = serde_json::to_string(document).map_err(|_| SettingsError::Unavailable)?;
-    if value.len() > MAX_STORED_DOCUMENT_BYTES {
+    if value.len() > MAX_DOCUMENT_BYTES {
         return Err(SettingsError::Unavailable);
     }
     Ok(value)

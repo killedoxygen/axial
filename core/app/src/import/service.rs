@@ -14,11 +14,10 @@ use crate::{
     instances::{
         copy::Room,
         create::{ImportedInstance, InstanceService},
-        directory::instances_parent,
         model::{InstanceError, InstanceId, InstanceResult},
         setup::SetupService,
     },
-    library::{ApplicationRootPin, GenerationPin},
+    library::GenerationPin,
     tasks::{CancellationToken, SpawnError, TaskHandle},
 };
 use axial_minecraft::download::has_install_space;
@@ -31,6 +30,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use tokio::sync::watch;
 use ts_rs::TS;
 
 const MAX_INSTANCES: usize = 4096;
@@ -125,6 +125,7 @@ struct Candidate {
 
 #[derive(Default)]
 struct State {
+    asked: bool,
     work: Option<Work>,
     next_id: u32,
     candidates: Vec<Candidate>,
@@ -146,6 +147,7 @@ struct Inner {
     content: Arc<ContentService>,
     places: Vec<Place>,
     state: Mutex<State>,
+    started: watch::Sender<()>,
 }
 
 /// Whatever ends the work, nothing keeps waiting for it.
@@ -193,24 +195,32 @@ impl ImportService {
             content,
             places,
             state: Mutex::default(),
+            started: watch::Sender::new(()),
         }))
     }
 
-    pub fn snapshot(&self) -> ImportState {
-        self.0.state().view()
+    /// Absent until someone looked for instances.
+    pub fn snapshot(&self) -> Option<ImportState> {
+        let state = self.0.state();
+        state.asked.then(|| state.view())
+    }
+
+    /// Resolves when a search or an import starts. Until it ends, its state changes all the time.
+    pub fn starts(&self) -> watch::Receiver<()> {
+        self.0.started.subscribe()
     }
 
     /// The launchers that have something to bring over. This is quick, asks the
     /// player nothing and leaves the list alone.
     pub fn launchers(&self) -> Result<Vec<ImportLauncher>, ImportError> {
-        let (root, _) = self.0.admit()?;
+        let pin = self.0.admit()?;
         let (asking, open) = self
             .0
             .places
             .iter()
             .filter(|place| place.has_reason())
             .partition::<Vec<_>, _>(|place| place.asks());
-        let (found, _) = search(&root, open, &CancellationToken::new());
+        let (found, _) = search(&pin, open, &CancellationToken::new());
         let found = found
             .iter()
             .filter(|found| found.version.is_ok())
@@ -230,12 +240,12 @@ impl ImportService {
             .find(|candidate| candidate.view.id == id)
             .and_then(|candidate| candidate.found.picture.clone())
             .ok_or(ImportError::NoPicture)?;
-        let (root, _) = self.0.admit()?;
+        let pin = self.0.admit()?;
         picture
             .parent()
             .zip(picture.file_name().and_then(|name| name.to_str()))
             .and_then(|(folder, name)| {
-                let folder = Outside::reopen(&root, folder).ok()?;
+                let folder = Outside::reopen(&pin, folder).ok()?;
                 folder.read(name, PICTURE_LIMIT).ok()
             })
             .and_then(|bytes| Some((image_type(&bytes)?, bytes)))
@@ -244,12 +254,12 @@ impl ImportService {
 
     /// Looks again in every known place, and the previous list and its results
     /// go, or adds what is in a folder the player chose.
-    pub fn look(&self, folder: Option<PathBuf>) -> Result<ImportState, ImportError> {
-        let (root, pin) = self.0.admit()?;
+    pub fn look(&self, folder: Option<PathBuf>) -> Result<(), ImportError> {
+        let pin = self.0.admit()?;
         let mut state = self.0.state();
         match &state.work {
             Some(work) if work.copying || folder.is_some() => return Err(ImportError::Busy),
-            Some(_) => return Ok(state.view()),
+            Some(_) => return Ok(()),
             None => {}
         }
         let inner = self.0.clone();
@@ -261,13 +271,13 @@ impl ImportService {
             .try_observe((), move |cancel| async move {
                 let _working = Working(inner.clone());
                 let search = {
-                    let (inner, root, cancel) = (inner.clone(), root.clone(), cancel.clone());
-                    move || inner.find(folder, &root, &cancel)
+                    let (inner, pin, cancel) = (inner.clone(), pin.clone(), cancel.clone());
+                    move || inner.find(folder, &pin, &cancel)
                 };
                 blocking(search).await;
                 let measure = {
                     let (inner, pin, cancel) = (inner.clone(), pin.clone(), cancel.clone());
-                    move || inner.measure(&root, &pin, &cancel)
+                    move || inner.measure(&pin, &cancel)
                 };
                 tokio::join!(inner.check_versions(&pin, &cancel), blocking(measure));
             });
@@ -275,12 +285,14 @@ impl ImportService {
             copying: false,
             task: task.map_err(closed)?,
         });
-        Ok(state.view())
+        state.asked = true;
+        self.0.started.send_replace(());
+        Ok(())
     }
 
     /// Accepts the chosen instances; they are copied in the order of the list.
-    pub fn start(&self, request: StartImportRequest) -> Result<ImportState, ImportError> {
-        let (root, pin) = self.0.admit()?;
+    pub fn start(&self, request: StartImportRequest) -> Result<(), ImportError> {
+        let pin = self.0.admit()?;
         let mut state = self.0.state();
         if state.work.is_some() {
             return Err(ImportError::Busy);
@@ -316,7 +328,7 @@ impl ImportService {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    let ended = inner.bring(id, found, &selection, &root, &pin, &cancel);
+                    let ended = inner.bring(id, found, &selection, &pin, &cancel);
                     let ended = ended.await;
                     inner.update(id, |candidate| {
                         let view = &mut candidate.view;
@@ -345,17 +357,16 @@ impl ImportService {
                 candidate.view.problem = None;
             }
         }
-        Ok(state.view())
+        self.0.started.send_replace(());
+        Ok(())
     }
 
     /// Ends the current copy without a trace and does not begin the next one.
     /// Finished instances stay.
-    pub fn stop(&self) -> ImportState {
-        let state = self.0.state();
-        if let Some(work) = &state.work {
+    pub fn stop(&self) {
+        if let Some(work) = &self.0.state().work {
             work.task.cancel();
         }
-        state.view()
     }
 }
 
@@ -372,17 +383,15 @@ impl Inner {
         }
     }
 
-    fn admit(&self) -> Result<(ApplicationRootPin, GenerationPin), ImportError> {
+    fn admit(&self) -> Result<GenerationPin, ImportError> {
         let library = self.instances.directories.library();
-        let root = library.admit_application_root();
-        root.and_then(|root| Ok((root, library.admit()?)))
-            .map_err(|_| ImportError::LibraryUnavailable)
+        library.admit().map_err(|_| ImportError::LibraryUnavailable)
     }
 
-    fn find(&self, folder: Option<PathBuf>, root: &ApplicationRootPin, cancel: &CancellationToken) {
+    fn find(&self, folder: Option<PathBuf>, pin: &GenerationPin, cancel: &CancellationToken) {
         let Some(folder) = folder else {
             let places = self.places.iter().filter(|place| place.has_reason());
-            let (found, problems) = search(root, places, cancel);
+            let (found, problems) = search(pin, places, cancel);
             let mut state = self.state();
             state.candidates.clear();
             state.problems = problems;
@@ -390,7 +399,7 @@ impl Inner {
             state.add(found);
             return;
         };
-        let found = Outside::open(root, &folder).map(|folder| chosen(&folder));
+        let found = Outside::open(pin, &folder).map(|folder| chosen(&folder));
         let found = found.unwrap_or_default();
         let mut state = self.state();
         state.folder_problem = found.is_empty().then(|| {
@@ -435,7 +444,7 @@ impl Inner {
         }
     }
 
-    fn measure(&self, root: &ApplicationRootPin, pin: &GenerationPin, cancel: &CancellationToken) {
+    fn measure(&self, pin: &GenerationPin, cancel: &CancellationToken) {
         self.state().free_bytes = free_bytes(pin);
         let open = self
             .state()
@@ -445,8 +454,7 @@ impl Inner {
             .map(|candidate| (candidate.view.id, candidate.found.clone()))
             .collect::<Vec<_>>();
         for (id, found) in open {
-            match payload(root, &found).and_then(|payload| payload.survey(&self.instances, cancel))
-            {
+            match payload(pin, &found).and_then(|payload| payload.survey(&self.instances, cancel)) {
                 Ok(survey) => self.update(id, |Candidate { view, .. }| {
                     view.bytes = Some(survey.bytes);
                     view.mods = survey.mods;
@@ -465,11 +473,10 @@ impl Inner {
         id: u32,
         found: Found,
         selection: &str,
-        root: &ApplicationRootPin,
         pin: &GenerationPin,
         cancel: &CancellationToken,
     ) -> Result<(InstanceId, Vec<Note>), Option<Problem>> {
-        let mut payload = payload(root, &found).map_err(|_| Some(Problem::NoGameFolder))?;
+        let mut payload = payload(pin, &found).map_err(|_| Some(Problem::NoGameFolder))?;
         let prepared = {
             let (payload, instances) = (payload.clone(), self.instances.clone());
             let (pin, cancel) = (pin.clone(), cancel.clone());
@@ -613,15 +620,15 @@ fn launchers(
         .collect()
 }
 
-fn payload(root: &ApplicationRootPin, found: &Found) -> InstanceResult<Payload> {
-    let source = Outside::reopen(root, &found.path)?;
+fn payload(pin: &GenerationPin, found: &Found) -> InstanceResult<Payload> {
+    let source = Outside::reopen(pin, &found.path)?;
     let version = found.version.as_ref();
     let with_mods = version.is_ok_and(|version| version.loader.is_some());
     Ok(Payload::new(source, found.shared.clone(), with_mods))
 }
 
 fn free_bytes(pin: &GenerationPin) -> Option<u64> {
-    instances_parent(pin).ok()?.capability().available_bytes()
+    pin.directory().ok()?.available_bytes()
 }
 
 fn problem(

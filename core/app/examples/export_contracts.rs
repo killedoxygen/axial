@@ -4,7 +4,6 @@ use axial_app::{
     accounts::view::{
         AccountCommandResponse, AccountListResponse, AccountRemovedResponse, ProfileRefreshResponse,
     },
-    catalog::VersionsResponse,
     content::{
         model::{ContentDetail, Page},
         packs::ModpackFilesPlan,
@@ -16,21 +15,21 @@ use axial_app::{
     },
     faults::model::Activity,
     import::{ImportState, StartImportRequest},
-    install::model::{InstallQueueRequest, InstallQueueStateResponse},
+    install::model::{InstallAccepted, InstallQueueRequest, InstallQueueStateResponse},
     instances::{
-        create::{CreateInstanceRequest, PendingInstancesResponse},
-        delete::{DeletionResponse, DeletionSnapshot},
+        create::CreateInstanceRequest,
+        delete::DeletionSnapshot,
         from_pack::ModpackTarget,
         model::{EnrichedInstance, InstancePatch, JavaSelection},
         setup::{
             CreateInstanceResponse, CreateLoaderBuildsView, CreateView, InstanceSetupPlanResponse,
-            ListResponse, SetupStatusResponse,
         },
     },
     launch::{
-        coordinator::{LaunchErrorResponse, LaunchIntentView, LaunchRequest},
-        session::{SessionLogsResponse, SessionSnapshot, SessionsResponse},
+        coordinator::{LaunchIntentView, LaunchRequest},
+        session::{SessionLogsResponse, SessionSnapshot},
     },
+    live::Change,
     music::MusicStatusResponse,
     public::{ApplicationStatus, ErrorResponse, OperationId, StatusResponse, Tone},
     resources::{
@@ -39,14 +38,10 @@ use axial_app::{
         packs::InstancePackInfo,
     },
     runtime::model::JavaRuntimesResponse,
-    settings::{
-        ConfigPatch, ConfigView, FlagsResponse, InterfacePreferencesReceipt,
-        InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
-    },
+    settings::{ConfigPatch, ConfigView, FlagsResponse},
     skins::{
         library::SkinNormalizeResponse,
         lookup::UsernameProfile,
-        profile_change::SavedSkinsResponse,
         view::{ProfileResetResponse, SkinApplyResponse, SkinCancelResponse, SkinFlushResponse},
     },
     system::SystemResourceResponse,
@@ -100,14 +95,15 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
     export!(&config;
         // Shared
         ErrorResponse, OperationId, StatusResponse, ApplicationStatus, Tone,
+        // What the stream tells
+        Change,
         // Settings and system
-        ConfigView, ConfigPatch, InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
-        InterfacePreferencesReceipt, FlagsResponse, SystemResourceResponse, MusicStatusResponse,
+        ConfigView, ConfigPatch, FlagsResponse, SystemResourceResponse, MusicStatusResponse,
         JavaRuntimesResponse, UpdateInfo, UpdateFlow, UpdateSnapshot,
         // Instances
-        ListResponse, EnrichedInstance, InstancePatch, CreateInstanceRequest, JavaSelection, CreateView, CreateLoaderBuildsView,
-        CreateInstanceResponse, InstanceSetupPlanResponse, SetupStatusResponse,
-        PendingInstancesResponse, DeletionSnapshot, DeletionResponse, VersionsResponse,
+        EnrichedInstance, InstancePatch, CreateInstanceRequest, JavaSelection, CreateView, CreateLoaderBuildsView,
+        CreateInstanceResponse, InstanceSetupPlanResponse,
+        DeletionSnapshot,
         // Resources
         InstanceResourcesResponse, InstanceLogTailResponse, InstanceModMetadata, InstancePackInfo,
         ModImportResponse, ResourceCommand,
@@ -115,15 +111,15 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Page<SearchItem>, ContentDetail, ResolutionPlan, TargetRef, CompatibilityResponse,
         InstalledContent, ArtResponse, UpdatesResponse, ModpackTarget, ModpackFilesPlan, RequiredRefusal,
         // Installation
-        InstallQueueStateResponse, InstallQueueRequest,
+        InstallQueueStateResponse, InstallQueueRequest, InstallAccepted,
         // Moving in from other launchers
         ImportState, StartImportRequest,
         // Launch
-        LaunchRequest, LaunchErrorResponse, SessionSnapshot, SessionsResponse, SessionLogsResponse,
+        LaunchRequest, SessionSnapshot, SessionLogsResponse,
         LaunchIntentView, Activity,
         // Accounts and skins
         AccountListResponse, AccountCommandResponse, AccountRemovedResponse,
-        ProfileRefreshResponse, SavedSkinsResponse, SkinNormalizeResponse, SkinApplyResponse,
+        ProfileRefreshResponse, SkinNormalizeResponse, SkinApplyResponse,
         SkinFlushResponse, SkinCancelResponse, ProfileResetResponse, UsernameProfile,
     );
     Ok(())

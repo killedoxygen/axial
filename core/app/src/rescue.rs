@@ -15,7 +15,7 @@ use crate::{
         found::{Adopted, Folders},
         model::InstanceError,
     },
-    library::{ApplicationRootPin, LibraryLifecycle},
+    library::{GenerationPin, LibraryLifecycle},
     profile::Profile,
     settings::{SettingsError, SettingsStore},
     storage::{
@@ -106,9 +106,7 @@ pub fn open(
     library: &LibraryLifecycle,
     telemetry_exported: bool,
 ) -> Result<Records, String> {
-    let root = library
-        .admit_application_root()
-        .map_err(|error| error.to_string())?;
+    let root = library.admit().map_err(|error| error.to_string())?;
     let open = || attempt(profile.root(), &root, library, telemetry_exported);
     let result = open()
         .or_else(|failure| match failure {
@@ -146,7 +144,7 @@ pub fn open(
 
 fn attempt(
     path: &Path,
-    root: &ApplicationRootPin,
+    root: &GenerationPin,
     library: &LibraryLifecycle,
     telemetry_exported: bool,
 ) -> Result<Records, Failure> {
@@ -180,7 +178,7 @@ fn attempt(
     })
 }
 
-fn put_aside(root: &ApplicationRootPin) -> Result<(), Failure> {
+fn put_aside(root: &GenerationPin) -> Result<(), Failure> {
     let moment = crate::timestamp::now().replace([':', '+'], "-");
     let name = LeafName::new(&format!("{DAMAGED}{moment}.sqlite")).expect("portable name");
     let root = root.directory()?;
@@ -195,7 +193,7 @@ fn put_aside(root: &ApplicationRootPin) -> Result<(), Failure> {
     }
 }
 
-fn damaged(root: &ApplicationRootPin) -> std::io::Result<Option<String>> {
+fn damaged(root: &GenerationPin) -> std::io::Result<Option<String>> {
     let entries = root.directory()?.entries(MAX_ENTRIES)?;
     let names = entries
         .entries()
@@ -352,7 +350,6 @@ mod tests {
             panic!("the test profile is in use");
         };
         profile.bind(&library).unwrap();
-        library.restore_startup_selection(id).unwrap();
         let result = use_records(open(&profile, &library, false));
         library.try_preserve().unwrap();
         result

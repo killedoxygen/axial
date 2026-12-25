@@ -2,13 +2,7 @@ import { signal } from '@preact/signals';
 import type { VersionRowModel } from '../create/versions';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
-import { ROUTE_PREFERENCES_KEY, parseRoutePreference } from './preferences/local';
-import { hasNativeDesktopRuntime } from '../platform/native';
-import { canEditPreferences, saveNativeRoute } from './preferences/persistence';
-
-import type { InterfaceRoute } from '../generated/InterfaceRoute';
-
-export const ROUTE_STORAGE_KEY = ROUTE_PREFERENCES_KEY;
+import { local, saveLocalState, type InterfaceRoute } from './local-state';
 
 export const route = signal<InterfaceRoute>({ name: 'home' });
 
@@ -198,20 +192,13 @@ export function resetViewScroll(): void {
 }
 
 function setRoute(r: InterfaceRoute): void {
-  if (!canEditPreferences()) return;
   cancelViewScrollRestore();
   route.value = r;
-  if (hasNativeDesktopRuntime()) {
-    saveNativeRoute(r);
-    return;
-  }
-  try {
-    localStorage.setItem(ROUTE_STORAGE_KEY, JSON.stringify(r));
-  } catch {}
+  local.route = r;
+  saveLocalState();
 }
 
 export function navigate(r: InterfaceRoute): void {
-  if (!canEditPreferences()) return;
   if (sameRoute(route.value, r)) return;
   rememberViewScroll();
   routeBackStack.push(route.value);
@@ -220,7 +207,6 @@ export function navigate(r: InterfaceRoute): void {
 }
 
 export function goBack(): void {
-  if (!canEditPreferences()) return;
   const previous = routeBackStack.pop();
   if (!previous) return;
   rememberViewScroll();
@@ -229,21 +215,11 @@ export function goBack(): void {
 }
 
 export function goForward(): void {
-  if (!canEditPreferences()) return;
   const next = routeForwardStack.pop();
   if (!next) return;
   rememberViewScroll();
   routeBackStack.push(route.value);
   setRoute(next);
-}
-
-export function restoreRoute(): void {
-  if (hasNativeDesktopRuntime()) return;
-  try {
-    const raw = localStorage.getItem(ROUTE_STORAGE_KEY);
-    if (!raw) return;
-    setRoute(parseRoutePreference(JSON.parse(raw) as unknown));
-  } catch {}
 }
 
 export const commandPaletteOpen = signal(false);

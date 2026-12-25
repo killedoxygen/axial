@@ -18,13 +18,9 @@ import java.util.zip.*;
  * mods answered for every file in the run that linked it.
  */
 public final class Assets {
-    private static final String ROOT = "assets/";
+    private static final String ROOT = Contents.ROOT;
     private static final int END = 0x06054b50, ENTRY = 0x02014b50, TAIL = 22, HEADER = 46;
-    /** In an answer, the folder in which the game runs. A loader keeps its own copy of the client there. */
-    private static final String HERE = "jar:./";
-    /** One of these is in the archive of every client. The older one has no other mark. */
-    private static final String[] MARKS = {ROOT + ".mcassetsroot", ROOT + "minecraft/lang/en_US.lang"};
-    private static final String DETAILS = ".mcmeta";
+    private static final String DETAILS = Contents.DETAILS;
     private static final Map<String, String> parents = new HashMap<>();
     private static volatile Index index;
 
@@ -225,7 +221,7 @@ public final class Assets {
         if (known == null) synchronized (Assets.class) {
             if ((known = index) == null) {
                 Map<String, Archive> files = null;
-                ByteBuffer found = Found.about("files");
+                ByteBuffer found = Found.about(Found.FILES);
                 try { files = found == null ? read(type.getClassLoader()) : answered(found); }
                 catch (IOException | URISyntaxException | RuntimeException unavailable) { /* The loader answers instead. */ }
                 index = known = new Index(files, found == null);
@@ -236,49 +232,10 @@ public final class Assets {
 
     private static Map<String, Archive> answered(ByteBuffer found) throws IOException, URISyntaxException {
         Map<String, Archive> files = new HashMap<>(1 << 14);
-        String root = Found.text(found);
-        Archive archive = Archive.at(root.startsWith(HERE) ? here() + root.substring(HERE.length()) : root);
+        Archive archive = Archive.at(Contents.there(Found.text(found)));
         if (archive.file != null && !archive.file.isFile()) throw new FileNotFoundException();
         for (String name : Found.text(found).split("\n")) files.put(name, archive);
         return files;
-    }
-
-    private static String here() throws MalformedURLException { return "jar:" + Paths.get("").toAbsolutePath().toUri().toURL(); }
-
-    /** What the loader answers for every game file. Whatever it answers differently, it has to answer again during Play. */
-    static byte[] survey(Class<?> type) throws IOException, URISyntaxException {
-        for (String mark : MARKS) {
-            URL first = type.getResource("/" + mark);
-            if (first == null || !first.toString().endsWith("/" + mark)) continue;
-            String root = first.toString().substring(0, first.toString().length() - mark.length());
-            Archive archive = Archive.at(root);
-            FileSystem opened = null;
-            List<String> files;
-            try {
-                Path place;
-                try { place = Paths.get(first.toURI()); }
-                catch (FileSystemNotFoundException closed) { place = (opened = FileSystems.newFileSystem(first.toURI(), Collections.emptyMap())).getPath("/" + mark); }
-                try (Stream<Path> all = Files.walk(place.getFileSystem().getPath("/" + ROOT))) {
-                    // A loader's own file system can name them without the first slash.
-                    files = all.filter(Files::isRegularFile).map(file -> "/" + file.toString().replaceFirst("^/", "")).filter(Assets::plain).collect(Collectors.toList());
-                }
-            } finally {
-                if (opened != null) opened.close();
-            }
-            files = files.parallelStream().filter(name -> same(archive, type, name) && (type.getResource(name + DETAILS) == null || same(archive, type, name + DETAILS)))
-                .map(name -> name.substring(1)).sorted().collect(Collectors.toList());
-            ByteArrayOutputStream answer = new ByteArrayOutputStream();
-            Found.text(new DataOutputStream(answer), root.startsWith(here()) ? HERE + root.substring(here().length()) : root);
-            Found.text(new DataOutputStream(answer), String.join("\n", files));
-            return answer.toByteArray();
-        }
-        return new byte[0];
-    }
-
-    private static boolean same(Archive archive, Class<?> type, String name) {
-        URL found = type.getResource(name);
-        try { return found != null && found.toString().equals(new URL(archive.root, name.substring(1)).toString()); }
-        catch (MalformedURLException unknown) { return false; }
     }
 
     private static Map<String, Archive> read(ClassLoader loader) throws IOException, URISyntaxException {

@@ -74,9 +74,6 @@ final class Plugins {
         return plugin == null || Class.forName(INTERFACE, false, config.getClass().getClassLoader()).isInstance(plugin) ? config : plugin;
     }
 
-    /** Axial's own plugin only prepares edits, which a linked class already has. */
-    private static boolean own(Object plugin) { return plugin.getClass().getName().startsWith("axial.link."); }
-
     void listen(Object environment, Object processor) throws ReflectiveOperationException {
         locked(environment, processor, () -> {
             List<?> selected = select(environment, processor);
@@ -85,7 +82,7 @@ final class Plugins {
             for (int i = 0; i < selected.size(); i++) {
                 int config = i;
                 Object owner = owner(selected.get(i)), plugin = Decisions.field(owner, "plugin");
-                if (plugin == null || own(plugin) || replaced.putIfAbsent(owner, plugin) != null) continue;
+                if (plugin == null || replaced.putIfAbsent(owner, plugin) != null) continue;
                 Class<?> type = Class.forName(INTERFACE, false, owner.getClass().getClassLoader());
                 set(owner, Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, arguments) -> ask(config, plugin, method, arguments)));
             }

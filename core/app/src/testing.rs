@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::Arc,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -158,14 +158,11 @@ impl Builder {
 
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
-const HOLD_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Reply {
     status: u16,
     headers: String,
     body: Vec<u8>,
-    hold: bool,
-    may_disconnect: bool,
 }
 
 impl Reply {
@@ -182,26 +179,11 @@ impl Reply {
             status,
             headers: String::new(),
             body: body.into(),
-            hold: false,
-            may_disconnect: false,
         }
     }
 
     pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push_str(&format!("{name}: {value}\r\n"));
-        self
-    }
-
-    /// Sends the head, reports the request, then waits for `Server::release`
-    /// before writing the body.
-    pub(crate) fn held(mut self) -> Self {
-        self.hold = true;
-        self
-    }
-
-    /// Tolerates a client that departs before the body is written.
-    pub(crate) fn may_disconnect(mut self) -> Self {
-        self.may_disconnect = true;
         self
     }
 }
@@ -222,15 +204,11 @@ impl Request {
 /// paused or blocked test runtimes cannot stall it. Every request is captured.
 pub(crate) struct Server {
     pub origin: String,
-    requests: tokio::sync::mpsc::UnboundedReceiver<Request>,
-    release: mpsc::Sender<()>,
     thread: JoinHandle<Served>,
 }
 
 pub(crate) struct Served {
     pub requests: Vec<Request>,
-    /// False when a `may_disconnect` client departed before its body.
-    pub delivered: bool,
 }
 
 impl Server {
@@ -238,45 +216,20 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let (observe, requests) = tokio::sync::mpsc::unbounded_channel();
-        let (release, released) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let mut served = Served {
-                requests: Vec::new(),
-                delivered: true,
-            };
+            let mut requests = Vec::new();
             for reply in replies {
                 let mut stream = accept(&listener);
-                let request = read_request(&mut stream);
-                served.requests.push(request.clone());
-                served.delivered &= respond(&mut stream, reply, &released, || {
-                    let _ = observe.send(request);
-                });
+                requests.push(read_request(&mut stream));
+                respond(&mut stream, reply);
             }
-            served
+            Served { requests }
         });
-        Self {
-            origin,
-            requests,
-            release,
-            thread,
-        }
+        Self { origin, thread }
     }
 
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
-    }
-
-    /// The next request, observed after its reply head was written, for a
-    /// thread outside any async runtime.
-    pub(crate) fn blocking_request(&mut self) -> Request {
-        self.requests
-            .blocking_recv()
-            .expect("scripted server stopped")
-    }
-
-    pub(crate) fn release(&self) {
-        self.release.send(()).unwrap();
     }
 
     /// Joins the server once every scripted reply was served. Call it after the
@@ -339,38 +292,13 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
-fn respond(
-    stream: &mut TcpStream,
-    reply: Reply,
-    released: &mpsc::Receiver<()>,
-    observed: impl FnOnce(),
-) -> bool {
+fn respond(stream: &mut TcpStream, reply: Reply) {
     let head = format!(
         "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
         reply.status,
         reply.body.len(),
         reply.headers
     );
-    let written = stream.write_all(head.as_bytes()).and_then(|()| {
-        observed();
-        if reply.hold {
-            released
-                .recv_timeout(HOLD_TIMEOUT)
-                .expect("held body was not released");
-        }
-        stream.write_all(&reply.body)
-    });
-    match written {
-        Ok(()) => true,
-        Err(error)
-            if reply.may_disconnect
-                && matches!(
-                    error.kind(),
-                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-                ) =>
-        {
-            false
-        }
-        Err(error) => panic!("scripted reply failed: {error}"),
-    }
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(&reply.body).unwrap();
 }

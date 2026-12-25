@@ -2113,28 +2113,6 @@ impl ManagedDir {
         Ok(revision)
     }
 
-    pub(crate) fn validate_passive_revision(
-        &self,
-        revision: &axial_fs::DirectoryRevision,
-    ) -> Result<(), LoaderError> {
-        self.revalidate()?;
-        self.inner.directory.validate_revision(revision)?;
-        self.revalidate()
-    }
-
-    pub(crate) fn validate_passive_file_revision(
-        &self,
-        name: &str,
-        revision: &ManagedPassiveFileRevision,
-    ) -> Result<(), LoaderError> {
-        let name = leaf(name)?;
-        self.revalidate()?;
-        self.inner
-            .directory
-            .validate_file_revision_observation(&name, &revision.0)?;
-        self.revalidate()
-    }
-
     pub(crate) fn portable_child_names(&self) -> Result<ManagedChildNames, LoaderError> {
         let entries = self.entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)?;
         let mut names = HashMap::new();
@@ -5170,13 +5148,6 @@ impl ManagedLibraryOperation {
         Ok(())
     }
 
-    /// Serialize setup with local installation writers, including before the
-    /// first publication lane exists. Callers still need the native read lease.
-    pub async fn reserve_publication(&self) -> Result<impl Send + use<>, LoaderError> {
-        let mutex = self.managed_directory()?.publication_mutex()?;
-        Ok(mutex.lock_owned().await)
-    }
-
     pub(crate) fn managed_directory(&self) -> Result<ManagedDir, LoaderError> {
         self.revalidate().map_err(LoaderError::Io)?;
         let directory = self
@@ -5207,49 +5178,6 @@ pub struct ManagedLibraryFileBatch {
     object_shards: Option<(DirectoryRevision, ManagedChildNames)>,
 }
 
-/// An admitted observation, not permission to create or replace a file.
-pub enum FileObservation {
-    Present(ManagedLibraryFile),
-    Missing(FileAbsence),
-}
-
-/// Retains the original namespace observation at the first missing component.
-pub struct FileAbsence {
-    operation: ManagedLibraryOperation,
-    parent: FileBatchParent,
-    name: String,
-    revision: DirectoryRevision,
-}
-
-impl FileAbsence {
-    pub fn revalidate(&self) -> io::Result<()> {
-        self.operation.revalidate()?;
-        // Cursor refreshes authenticate the retained children, never replace
-        // this proof's original revisions.
-        let mut parent = self.parent.clone();
-        parent.revalidate()?;
-        parent
-            .directory
-            .validate_passive_revision(&self.revision)
-            .map_err(loader_io)?;
-        if parent
-            .directory
-            .exact_entry_kind(&self.name)
-            .map_err(loader_io)?
-            .is_some()
-        {
-            return Err(io::Error::other("observed library absence changed"));
-        }
-        parent.revalidate()?;
-        parent
-            .directory
-            .validate_passive_revision(&self.revision)
-            .map_err(loader_io)?;
-        self.operation.revalidate()
-    }
-}
-
-#[derive(Clone)]
 struct FileBatchParent {
     relative: String,
     directory: ManagedDir,
@@ -5481,7 +5409,7 @@ impl ManagedLibraryFileBatch {
             .peekable();
         let result = (|| {
             while let Some(&(parent_path, _, _)) = files.peek() {
-                if self.prepare_parent(parent_path)?.is_some() {
+                if !self.prepare_parent(parent_path)? {
                     return Err(io::Error::from(io::ErrorKind::NotFound));
                 }
                 let parent = self.parent.as_mut().expect("observed parent chain");
@@ -5506,28 +5434,16 @@ impl ManagedLibraryFileBatch {
         &mut self,
         relative: &PortableRelativePath,
     ) -> io::Result<Option<ManagedLibraryFile>> {
-        self.observe_file_with_absence(relative)
-            .map(|observation| match observation {
-                FileObservation::Present(file) => Some(file),
-                FileObservation::Missing(_) => None,
-            })
-    }
-
-    pub fn observe_file_with_absence(
-        &mut self,
-        relative: &PortableRelativePath,
-    ) -> io::Result<FileObservation> {
-        self.observe_file_sha1(relative, None)
-            .map(|(observation, _)| observation)
+        self.observe_file_sha1(relative, None).map(|(file, _)| file)
     }
 
     /// Hash through the observation's open file only when its size matches
-    /// the requested bound. Missing and wrong-sized files keep their evidence.
+    /// the requested bound.
     pub fn observe_file_sha1(
         &mut self,
         relative: &PortableRelativePath,
         hash_size: Option<u64>,
-    ) -> io::Result<(FileObservation, Option<[u8; 20]>)> {
+    ) -> io::Result<(Option<ManagedLibraryFile>, Option<[u8; 20]>)> {
         let result = self.observe(relative, hash_size);
         if result.is_err() {
             self.parent = None;
@@ -5539,13 +5455,13 @@ impl ManagedLibraryFileBatch {
         &mut self,
         relative: &PortableRelativePath,
         hash_size: Option<u64>,
-    ) -> io::Result<(FileObservation, Option<[u8; 20]>)> {
+    ) -> io::Result<(Option<ManagedLibraryFile>, Option<[u8; 20]>)> {
         let (parent_path, name) = relative
             .as_str()
             .rsplit_once('/')
             .unwrap_or(("", relative.as_str()));
-        if let Some(absence) = self.prepare_parent(parent_path)? {
-            return Ok((FileObservation::Missing(absence), None));
+        if !self.prepare_parent(parent_path)? {
+            return Ok((None, None));
         }
         let parent = self.parent.as_mut().expect("observed parent chain");
         parent.revalidate()?;
@@ -5566,14 +5482,7 @@ impl ManagedLibraryFileBatch {
         parent.finish_observation(&revision, [(name, check)])?;
         self.operation.revalidate()?;
         let Some((guard, digest)) = observed else {
-            let absence = FileAbsence {
-                operation: self.operation.clone(),
-                parent: parent.clone(),
-                name: name.to_owned(),
-                revision,
-            };
-            absence.revalidate()?;
-            return Ok((FileObservation::Missing(absence), None));
+            return Ok((None, None));
         };
         let file = ManagedLibraryFile {
             operation: self.operation.clone(),
@@ -5581,17 +5490,18 @@ impl ManagedLibraryFileBatch {
             name: name.to_owned(),
             guard,
         };
-        Ok((FileObservation::Present(file), digest))
+        Ok((Some(file), digest))
     }
 
-    fn prepare_parent(&mut self, parent_path: &str) -> io::Result<Option<FileAbsence>> {
+    /// Whether the folder exists.
+    fn prepare_parent(&mut self, parent_path: &str) -> io::Result<bool> {
         if self
             .parent
             .as_ref()
             .is_some_and(|parent| parent.relative == parent_path)
         {
             self.operation.revalidate()?;
-            return Ok(None);
+            return Ok(true);
         }
         let mut parent = match self.parent.take() {
             Some(mut parent) => {
@@ -5660,14 +5570,7 @@ impl ManagedLibraryFileBatch {
             }
             .map_err(loader_io)?;
             let Some(child) = child else {
-                let absence = FileAbsence {
-                    operation: self.operation.clone(),
-                    parent,
-                    name: segment.to_owned(),
-                    revision,
-                };
-                absence.revalidate()?;
-                return Ok(Some(absence));
+                return Ok(false);
             };
             revalidate_batch_child(&parent.directory, &child, segment, &mut revision)?;
             parent.revisions.push((parent.directory, revision));
@@ -5678,7 +5581,7 @@ impl ManagedLibraryFileBatch {
             parent.relative.push_str(segment);
         }
         self.parent = Some(parent);
-        Ok(None)
+        Ok(true)
     }
 }
 
@@ -6906,127 +6809,6 @@ mod library_lifecycle_tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn file_absence_refuses_invalid_ancestor_namespace() {
-        let (temporary, _root, operation) = file_batch_fixture();
-        let path = batch_path("missing");
-        let FileObservation::Missing(absence) = operation
-            .file_batch()
-            .observe_file_with_absence(&path)
-            .unwrap()
-        else {
-            panic!("fixture file must be absent");
-        };
-        absence.revalidate().unwrap();
-        let ancestor = operation.managed_directory().unwrap();
-        let revision = ancestor.passive_revision().unwrap();
-        std::fs::create_dir(temporary.path().join("unsafe:name")).unwrap();
-        require_changed_directory_revision(&ancestor, revision, temporary.path());
-        assert!(operation.file_batch().observe_file(&path).is_err());
-        assert!(absence.revalidate().is_err());
-        assert_eq!(
-            std::fs::read(temporary.path().join("assets/objects/aa/first")).unwrap(),
-            b"first payload"
-        );
-    }
-
-    #[test]
-    fn file_absence_refuses_a_distinct_portable_ancestor_alias() {
-        let (temporary, _root, operation) = file_batch_fixture();
-        let path = batch_path("missing");
-        let FileObservation::Missing(absence) = operation
-            .file_batch()
-            .observe_file_with_absence(&path)
-            .unwrap()
-        else {
-            panic!("fixture file must be absent");
-        };
-        let ancestor = operation.managed_directory().unwrap();
-        let revision = ancestor.passive_revision().unwrap();
-        match std::fs::create_dir(temporary.path().join("Assets")) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                assert_eq!(
-                    std::fs::canonicalize(temporary.path().join("assets")).unwrap(),
-                    std::fs::canonicalize(temporary.path().join("Assets")).unwrap(),
-                );
-                return;
-            }
-            Err(error) => panic!("create distinct portable alias: {error}"),
-        }
-        require_changed_directory_revision(&ancestor, revision, temporary.path());
-        assert!(operation.file_batch().observe_file(&path).is_err());
-        assert!(absence.revalidate().is_err());
-    }
-
-    #[test]
-    fn file_absence_retains_missing_components_across_ancestor_churn() {
-        for relative in ["assets/objects/aa/missing", "assets/missing/leaf"] {
-            let (temporary, _root, operation) = file_batch_fixture();
-            let path = PortableRelativePath::new_exact(relative).unwrap();
-            let FileObservation::Missing(absence) = operation
-                .file_batch()
-                .observe_file_with_absence(&path)
-                .unwrap()
-            else {
-                panic!("fixture component must be absent");
-            };
-            let ancestor = operation.managed_directory().unwrap();
-            let revision = ancestor.passive_revision().unwrap();
-            std::fs::create_dir(temporary.path().join("unrelated")).unwrap();
-            require_changed_directory_revision(&ancestor, revision, temporary.path());
-            absence.revalidate().unwrap();
-            absence.revalidate().unwrap();
-            std::fs::create_dir_all(temporary.path().join(relative).parent().unwrap()).unwrap();
-            std::fs::write(temporary.path().join(relative), b"appeared").unwrap();
-            assert!(absence.revalidate().is_err());
-            assert_eq!(
-                std::fs::read(temporary.path().join(relative)).unwrap(),
-                b"appeared"
-            );
-        }
-    }
-
-    #[test]
-    fn file_absence_refuses_replaced_parent() {
-        let (temporary, _root, operation) = file_batch_fixture();
-        let path = batch_path("missing");
-        let FileObservation::Missing(absence) = operation
-            .file_batch()
-            .observe_file_with_absence(&path)
-            .unwrap()
-        else {
-            panic!("fixture file must be absent");
-        };
-        absence.revalidate().unwrap();
-        let parent = temporary.path().join("assets/objects/aa");
-        let previous = temporary.path().join("assets/objects/previous-aa");
-        std::fs::rename(&parent, &previous).unwrap();
-        std::fs::create_dir(&parent).unwrap();
-        std::fs::write(parent.join("replacement"), b"replacement payload").unwrap();
-
-        assert!(absence.revalidate().is_err());
-        let FileObservation::Missing(fresh) = operation
-            .file_batch()
-            .observe_file_with_absence(&path)
-            .unwrap()
-        else {
-            panic!("replacement parent must still lack the fixture file");
-        };
-        fresh.revalidate().unwrap();
-        for (name, bytes) in [
-            ("first", &b"first payload"[..]),
-            ("second", &b"second payload"[..]),
-        ] {
-            assert_eq!(std::fs::read(previous.join(name)).unwrap(), bytes);
-        }
-        assert_eq!(
-            std::fs::read(parent.join("replacement")).unwrap(),
-            b"replacement payload"
-        );
-    }
-
     #[test]
     fn guarded_sha1_allows_concurrent_manifest_publication() {
         const CHILD_ROOT: &str = "AXIAL_GUARDED_SHA1_PUBLICATION_CHILD_ROOT";
@@ -7475,24 +7257,22 @@ mod library_lifecycle_tests {
         let mut batch = operation.file_batch();
         batch.observe_file(&batch_path("first")).unwrap().unwrap();
         let path = PortableRelativePath::new_exact("assets/objects/bb/next").unwrap();
-        let observation = batch.observe_file_with_absence(&path).unwrap();
-        let valid_absence = matches!(&observation, FileObservation::Missing(absence) if absence.revalidate().is_ok());
+        let missing = batch.observe_file(&path).unwrap().is_none();
         std::fs::create_dir(temporary.path().join("assets/objects/bb")).unwrap();
         std::fs::write(temporary.path().join(path.as_str()), b"next").unwrap();
-        let stale_absence_refused = matches!(&observation, FileObservation::Missing(absence) if absence.revalidate().is_err());
         let observed = batch
             .observe_file(&path)
             .ok()
             .flatten()
             .is_some_and(|file| file.read_bounded(32).is_ok_and(|bytes| bytes == b"next"));
-        drop((observation, batch, operation, root));
-        if !valid_absence || !stale_absence_refused || !observed {
+        drop((batch, operation, root));
+        if !missing || !observed {
             eprintln!(
                 "sibling absence fixture retained at {}",
                 temporary.keep().display()
             );
         }
-        assert!(valid_absence && stale_absence_refused && observed);
+        assert!(missing && observed);
     }
 
     #[test]
@@ -7832,7 +7612,11 @@ mod library_lifecycle_tests {
             let result = revalidate_batch_child(&directory, &child, "assets", &mut revision);
             assert_eq!(result.is_ok(), !replace_child);
             if !replace_child {
-                directory.validate_passive_revision(&revision).unwrap();
+                directory
+                    .inner
+                    .directory
+                    .validate_revision(&revision)
+                    .unwrap();
                 child.revalidate().unwrap();
             }
         }
@@ -8011,10 +7795,7 @@ mod library_lifecycle_tests {
         let path = batch_path("first");
         let inspect = |batch: &mut ManagedLibraryFileBatch, size| {
             let (observed, digest) = batch.observe_file_sha1(&path, Some(size)).unwrap();
-            let FileObservation::Present(file) = observed else {
-                panic!("expected fixture file")
-            };
-            (file.revision_observation(), digest)
+            (observed.unwrap().revision_observation(), digest)
         };
         let mut batch = operation.file_batch();
         assert!([12, 14].map(|size| inspect(&mut batch, size).1) == [None, None]);

@@ -2037,22 +2037,6 @@ pub async fn publish_managed_install_fixture_for_test(
     publish_prepared_managed_install(managed_root, prepared).await
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn publish_managed_install_fixture_with_client_for_test(
-    managed_root: ManagedLibraryOperation,
-    version_id: &str,
-    client_bytes: Vec<u8>,
-) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    let (authority, version_json, client_jar, log_config) =
-        crate::known_good::managed_version_bundle_client_fixture_parts_for_test(
-            version_id,
-            &client_bytes,
-        )?;
-    let prepared =
-        prepare_local_managed_install(authority, version_json, client_jar, log_config, Vec::new())?;
-    publish_prepared_managed_install(managed_root, prepared).await
-}
-
 #[cfg(test)]
 static MANAGED_INSTALL_LEASE_WAIT_OBSERVERS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,

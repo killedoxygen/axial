@@ -1,13 +1,14 @@
 import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Empty, IconButton, Notice, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
 import { instances, selectInstance } from '../state';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
+import { launchActionOf } from '../../launch/action';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
 import { handleInstallClick } from '../../install/queue';
 import { PlayClock } from '../../launch/PlayClock';
@@ -15,7 +16,6 @@ import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
-import { refreshInstanceReadiness } from '../readiness';
 import { resumeInstanceSetup } from '../setup';
 import {
   launchActionPresentation,
@@ -90,13 +90,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     if (!inst || (quiet && readingResources.current)) return;
     readingResources.current = true;
     const request = ++resourceRequest.current;
-    if (!quiet) {
-      setResources((current) => ({ status: 'loading', data: current.data ?? null }));
-      void refreshInstanceReadiness(inst.id, {
-        isCurrent: () => request === resourceRequest.current,
-        retry: false,
-      }).catch(() => {});
-    }
+    if (!quiet) setResources((current) => ({ status: 'loading', data: current.data ?? null }));
     const keep = readListing(inst.id, 'resources');
     void fetchInstanceResources(inst.id)
       .then((data) => {
@@ -116,7 +110,10 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       });
   };
 
-  const warmId = inst?.launch_action.launchable && !Object.keys(launchSessions.value).length ? inst.id : undefined;
+  const warmId =
+    inst && launchActionOf(inst).primary_action === 'launch' && !Object.keys(launchSessions.value).length
+      ? inst.id
+      : undefined;
   useEffect(() => warmGame(warmId), [warmId, inst?.version_id, inst?.revision]);
 
   // Setup and install hold the instance directory, so reread once the launch state settles.
@@ -165,14 +162,14 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const modTabs: Tab[] = ['mods', 'shaderpacks'];
   const activeTab: Tab = !showModsTab && modTabs.includes(currentTab) ? 'worlds' : currentTab;
   const visibleTabs = showModsTab ? TABS : TABS.filter((t) => !modTabs.includes(t.id));
-  const launchAction = inst.launch_action;
+  const launchAction = launchActionOf(inst);
   const installStatus = instanceInstallStatus(inst);
   const installTarget = installStatus.target;
   // Between an install ending and the instance being re-read, its readiness is from before the install: the
   // button keeps working rather than flashing that stale answer.
   const installProgress =
     installStatus.progress ??
-    (installStatus.settling && !inst.launch_action.launchable ? { pct: 0, label: 'Finishing up' } : null);
+    (installStatus.settling && launchAction.primary_action === 'install' ? { pct: 0, label: 'Finishing up' } : null);
   const installQueued = installStatus.state === 'queued';
   const installQueuedView = installStatus.queuedItem;
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
@@ -186,7 +183,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     installProgress,
     preparing,
   });
-  const blocked = launchPresentation.blocked && !sessionActive && !launchPresentation.progress && !installQueued;
   const recovery =
     installLocked && matchingInstallFailure && !launchPresentation.progress ? (
       <RetryInstall failure={matchingInstallFailure} size="lg" />
@@ -197,7 +193,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const status = session ? (
     playing ? (
       <Status tone="accent">
-        {sessionLabel} <PlayClock since={session.launchedAt} />
+        {sessionLabel} <PlayClock since={session.launched_at} />
       </Status>
     ) : (
       <Status busy>{sessionLabel}</Status>
@@ -223,11 +219,11 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const tabCount = (t: Tab): number | undefined => {
     if (t === 'mods') {
       if (!showModsTab) return undefined;
-      const n = resources.data?.mods_count ?? inst.mods_count ?? 0;
+      const n = resources.data?.mods_count ?? 0;
       return n > 0 ? n : undefined;
     }
     if (t === 'worlds') {
-      const n = resources.data?.worlds_count ?? inst.saves_count ?? 0;
+      const n = resources.data?.worlds_count ?? 0;
       return n > 0 ? n : undefined;
     }
     if (t === 'screenshots') {
@@ -268,7 +264,13 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         <div class="cp-instance-actions">
           {sessionActive
             ? canStop && (
-                <Button size="lg" variant="secondary" icon="stop" disabled={session?.stopping} onClick={onStop}>
+                <Button
+                  size="lg"
+                  variant="secondary"
+                  icon="stop"
+                  disabled={session?.phase === 'stopping'}
+                  onClick={onStop}
+                >
                   Stop
                 </Button>
               )
@@ -333,9 +335,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         <FaultNotice inst={inst} fault={fault} onOpenSettings={() => selectTab('settings')} />
       ) : (
         launchNotice && <LaunchOutcomeNotice inst={inst} notice={launchNotice} />
-      )}
-      {blocked && launchAction.disabled_reason && (
-        <Notice tone={launchAction.tone} title={launchAction.disabled_reason} />
       )}
 
       {installLocked ? (

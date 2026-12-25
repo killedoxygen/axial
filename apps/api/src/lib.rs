@@ -31,6 +31,7 @@ use axial_app::{
     },
     launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
+    live::Live,
     music::MusicService,
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
@@ -281,7 +282,6 @@ impl ServerHandle {
             );
         }
         self.settle_files().await?;
-        self.installs.close_events();
         self.shutdown.send_replace(true);
         let http = self.wait().await;
         let telemetry = Self::join_owned(
@@ -543,8 +543,6 @@ async fn start_profile_inner(
         }
         let retained_library = library.clone();
         (|| {
-        library.restore_startup_selection(library_id)
-            .map_err(|error| error.to_string())?;
         let axial_app::rescue::Records { metadata, settings, accounts, warnings } =
             axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
         let consent = settings.current().map_err(|error| error.to_string())?.telemetry_enabled;
@@ -583,7 +581,6 @@ async fn start_profile_inner(
         instances,
         installs,
         runtimes,
-        catalog,
         skins,
         reports,
         sessions,
@@ -670,9 +667,7 @@ async fn start_profile_inner(
                     mutations: content_mutations.as_ref().clone(),
                     queue: installs.clone(),
                 });
-                let root_pin = library
-                    .admit_application_root()
-                    .map_err(|error| error.to_string())?;
+                let root_pin = library.admit().map_err(|error| error.to_string())?;
                 let skin_library = Arc::new(SavedSkinLibrary::new(
                     SavedSkinStore::new(metadata.clone()),
                     root_pin.clone(),
@@ -712,10 +707,9 @@ async fn start_profile_inner(
                 let setup = Arc::new(
                     SetupService::new(
                         instances.clone(),
-                        catalog.clone(),
+                        catalog,
                         installs.clone(),
                         settings.clone(),
-                        launch.clone(),
                     )
                     .with_content(content.clone(), content_mutations.clone()),
                 );
@@ -724,7 +718,6 @@ async fn start_profile_inner(
                     instances,
                     installs,
                     runtimes,
-                    catalog,
                     skins,
                     reports,
                     sessions,
@@ -793,19 +786,25 @@ async fn start_profile_inner(
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
-    let catalogs =
-        axial_app::catalog::CatalogService::new(library.clone(), catalog.clone(), tasks.clone());
     let folders = Arc::new(FolderService::new(
         instances.clone(),
         tasks.clone(),
         Arc::new(player_programs::PlatformFolderOpener),
     ));
+    let (shutdown, receiver) = watch::channel(false);
+    let live = Live {
+        installs: installs.clone(),
+        setup: setup.clone(),
+        sessions: sessions.clone(),
+        finder: finder.clone(),
+        skins: skins.clone(),
+        updates: updates.clone(),
+        import: import.clone(),
+        accounts: accounts.clone(),
+    };
     let router = Router::new()
-        .merge(routes::status_router(
-            settings.clone(),
-            library.clone(),
-            warnings,
-        ))
+        .merge(routes::status_router(warnings))
+        .merge(routes::events::router(live, receiver.clone()))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
         .merge(routes::telemetry::router(telemetry.clone()))
@@ -817,7 +816,6 @@ async fn start_profile_inner(
         ))
         .merge(routes::install::router(installs.clone(), setup.clone()))
         .merge(routes::import::router(import.clone()))
-        .merge(routes::versions::router(catalogs))
         .merge(routes::java::router(runtimes))
         .merge(routes::launch::router(
             launch.as_ref().clone(),
@@ -844,7 +842,6 @@ async fn start_profile_inner(
     telemetry.emit(TelemetryEvent::AppStarted {
         state_inspector: inspector_override,
     });
-    let (shutdown, receiver) = watch::channel(false);
     let telemetry_worker = {
         let telemetry = telemetry.clone();
         let receiver = receiver.clone();
@@ -1126,7 +1123,7 @@ mod tests {
         let updated: serde_json::Value = client
             .put(&url)
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision": 0, "theme": "nether"}))
+            .json(&serde_json::json!({"music_track": 1}))
             .send()
             .await
             .unwrap()
@@ -1136,7 +1133,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated["revision"], 1);
-        assert_eq!(updated["theme"], "nether");
+        assert_eq!(updated["music_track"], 1);
         let account: serde_json::Value = client
             .post(format!("{}/api/v1/accounts/offline", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
@@ -1157,10 +1154,7 @@ mod tests {
         let reopened = start_in_profile(root, None).await.unwrap();
         assert_ne!(bootstrap.capability, reopened.server.bootstrap().capability);
         assert_eq!(reopened.settings.current().unwrap().revision, 1);
-        assert_eq!(
-            reopened.settings.current().unwrap().theme.as_str(),
-            "nether"
-        );
+        assert_eq!(reopened.settings.current().unwrap().music_track, 1);
         assert_eq!(
             reopened.accounts.capture_selected().unwrap().display_name(),
             "FixturePlayer"
@@ -1295,7 +1289,7 @@ mod tests {
         reqwest::Client::new()
             .put(format!("{}/api/v1/config", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":true}))
+            .json(&serde_json::json!({"telemetry_enabled":true}))
             .send()
             .await
             .unwrap()
@@ -1362,7 +1356,7 @@ mod tests {
             reqwest::Client::new()
                 .put(format!("{}/api/v1/config", bootstrap.base_url))
                 .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-                .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":enabled}))
+                .json(&serde_json::json!({"telemetry_enabled":enabled}))
                 .send()
                 .await
                 .unwrap()
@@ -1509,7 +1503,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn real_queue_stream_uses_one_use_ticket_and_closes_on_shutdown() {
+    async fn the_event_stream_uses_a_one_use_ticket_and_closes_on_shutdown() {
         let temporary = tempfile::tempdir().unwrap();
         let services = start_in_profile(
             temporary.path().join("replacement"),
@@ -1534,7 +1528,7 @@ mod tests {
         let ticket: serde_json::Value = client
             .post(format!("{}/api/v1/transport/tickets", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"audience":"stream","target":"/api/v1/install/queue/events"}))
+            .json(&serde_json::json!({"audience":"stream","target":"/api/v1/events"}))
             .send()
             .await
             .unwrap()
@@ -1544,7 +1538,7 @@ mod tests {
             .await
             .unwrap();
         let url = format!(
-            "{}/api/v1/install/queue/events?axial_ticket={}",
+            "{}/api/v1/events?axial_ticket={}",
             bootstrap.base_url,
             ticket["ticket"].as_str().unwrap()
         );
@@ -1565,16 +1559,7 @@ mod tests {
         .await
         .unwrap();
         let initial = String::from_utf8(initial).unwrap();
-        let data = initial
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("data: ")
-                    .or_else(|| line.strip_prefix("data:"))
-            })
-            .unwrap();
-        let event: serde_json::Value = serde_json::from_str(data).unwrap();
-        assert_eq!(event["revision"], services.installs.snapshot().revision);
-        assert_eq!(event["value"]["active"], serde_json::Value::Null);
+        assert!(initial.starts_with("data:"), "{initial}");
         assert_eq!(
             client.get(&url).send().await.unwrap().status(),
             reqwest::StatusCode::UNAUTHORIZED

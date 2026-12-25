@@ -57,9 +57,7 @@ function ListRow({
         {inst.version_display.loader_version_label ? ` ${inst.version_display.loader_version_label}` : ''}
       </span>
       <span class="cp-library-num">{inst.version_display.minecraft_label}</span>
-      <span class="cp-library-cell">
-        {inst.version_display.supports_mods && inst.counts_available === true ? inst.mods_count : null}
-      </span>
+      <span class="cp-library-cell" />
       <span class="cp-library-cell">{inst.last_played_at ? fmtRelative(inst.last_played_at) : null}</span>
       <span class="cp-library-acts">
         <InstanceAction inst={inst} />

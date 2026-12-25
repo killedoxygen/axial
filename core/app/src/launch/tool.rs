@@ -15,6 +15,8 @@ use tokio::{
 pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 const MAX_OUTPUT: u64 = 100 << 20;
+/// Only ends a tool that hangs. A slow computer can need many minutes for a large pack.
+const LIMIT: Duration = Duration::from_secs(3600);
 
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
@@ -44,7 +46,7 @@ pub(crate) fn several<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + S
 }
 
 /// What the tool printed. Every way out settles its whole process tree first.
-pub(super) async fn run(command: Command, limit: Duration, stop: &Stop) -> io::Result<Vec<u8>> {
+pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
     let began = Instant::now();
     let (mut process, output) = match OwnedProcess::spawn(command) {
         Ok(started) => started,
@@ -76,7 +78,7 @@ pub(super) async fn run(command: Command, limit: Duration, stop: &Stop) -> io::R
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         } => Err(io::ErrorKind::Interrupted.into()),
-        () = tokio::time::sleep(limit) => Err(io::ErrorKind::TimedOut.into()),
+        () = tokio::time::sleep(LIMIT) => Err(io::ErrorKind::TimedOut.into()),
     };
     process.settle().await;
     tracing::debug!(
@@ -105,18 +107,22 @@ async fn collect(mut pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
 pub(super) fn reason(report: &str) -> String {
     // The VM names the missing file first.
     const MISSING: &str = "CDS dump aborted";
-    let mut words = report.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-    let code = words.clone().find(|word| {
+    let words = |text| str::split(text, |c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let code = words(report).find(|word| {
         word.len() > 5
             && word.contains('_')
             && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
     });
+    // The log before it can show failures that nobody minded.
+    let last = report
+        .rfind("Exception in thread")
+        .map_or(0, |at| at + "Exception ".len());
     let failure =
         |word: &&str| word.ends_with("Exception") || word.len() > 5 && word.ends_with("Error");
     code.map(str::to_owned)
         .or_else(|| vm_reason(report))
         .or_else(|| report.contains(MISSING).then(|| MISSING.into()))
-        .or_else(|| words.find(failure).map(str::to_owned))
+        .or_else(|| words(&report[last..]).find(failure).map(str::to_owned))
         .unwrap_or_else(|| "UNKNOWN".into())
 }
 
@@ -144,6 +150,10 @@ mod tests {
         for (report, expected) in [
             (
                 "java.lang.IllegalStateException: /home/name",
+                "IllegalStateException",
+            ),
+            (
+                "[WARN] java.lang.ClassNotFoundException: a.Mod\nException in thread \"main\" java.lang.IllegalStateException\n",
                 "IllegalStateException",
             ),
             ("Error: UNBOUND_SOURCE a mod.jar", "UNBOUND_SOURCE"),
@@ -186,9 +196,7 @@ mod tests {
             .arg(&started);
         let file = started.clone();
         let stop: Stop = Arc::new(move || file.exists());
-        let error = run(command, Duration::from_secs(60), &stop)
-            .await
-            .unwrap_err();
+        let error = run(command, &stop).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         let id: i32 = std::fs::read_to_string(started)
             .unwrap()
