@@ -811,9 +811,14 @@ impl ManagedRoot {
         Ok(())
     }
 
+    /// Clears first what an earlier call left. One refused file fails its own install, not
+    /// everything after it.
     fn require_settled(self: &Arc<Self>) -> Result<(), LoaderError> {
         let transition = self.transition();
-        self.require_settled_locked(&transition)
+        if self.require_settled_locked(&transition).is_ok() {
+            return Ok(());
+        }
+        self.settle_locked(&transition)
     }
 
     fn require_settled_locked(
@@ -8607,7 +8612,7 @@ mod library_lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn retained_root_refuses_displaced_bindings_and_unsettled_effects() {
+    async fn retained_root_refuses_displaced_bindings_and_clears_what_is_left() {
         for ancestor in [false, true] {
             let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
             let parent = temporary.path().join("parent");
@@ -8658,14 +8663,14 @@ mod library_lifecycle_tests {
                     },
                 );
             }
-            assert!(root.revalidate().is_err());
-            assert!(operation.revalidate().is_err());
+            root.revalidate().unwrap();
+            operation.revalidate().unwrap();
+            assert!(!path.join("stage").exists());
             let witness = root.witness();
             drop((stage, directory, file, operation));
             root.settle().unwrap();
             drop(root);
             assert!(witness.try_acquire().is_err());
-            assert!(!path.join("stage").exists());
             assert_eq!(
                 std::fs::read(path.join("artifact.bin")).unwrap(),
                 b"original"
