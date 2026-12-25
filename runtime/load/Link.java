@@ -19,6 +19,8 @@ public final class Link {
     /** Whether the loader gives a class with these final bytes any signers. */
     static final BiPredicate<String, byte[]> UNSIGNED = (name, bytes) -> false;
 
+    /** No transformer sees this class. */
+    private static final int PLAIN = 1;
     /** Mixin made this class. A later launch can make another one with its name. */
     private static final int GENERATED = 4;
     /** Something changed this class of the game. What the archive has follows it, or nothing where the loader does not say. */
@@ -130,12 +132,12 @@ public final class Link {
             absent.add(name);
             return;
         }
-        record(name, bytes, (plain ? 1 : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0)
+        record(name, bytes, (plain ? PLAIN : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0)
             | (!plain && game(name) && !Arrays.equals(original, bytes) ? CHANGED : 0));
     }
 
     /** Whether a class can belong to the game. Some libraries have such names too. */
-    private static boolean game(String name) { return name.startsWith("net.minecraft.") || name.startsWith("com.mojang."); }
+    static boolean game(String name) { return name.startsWith("net.minecraft.") || name.startsWith("com.mojang."); }
 
     /** What the path of a loader has for a class. */
     static byte[] found(ClassLoader loader, String name) throws IOException {
@@ -229,26 +231,36 @@ public final class Link {
         absent.removeAll(known.keySet());
         for (Iterator<String> names = absent.iterator(); names.hasNext();) if (game.getResource(names.next().replace('.', '/') + ".class") != null) names.remove();
         out.flush();
-        if (!absent.isEmpty()) try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(part), 1 << 20))) {
+        // What a transformer made for one class comes only with that class.
+        while (!absent.isEmpty() && drops(game)) { /* The next one can name it. */ }
+    }
+
+    /** Whether it dropped a class that no archive has. */
+    private boolean drops(ClassLoader game) throws IOException {
+        boolean made = false;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(part), 1 << 20))) {
             for (int i = 0; i < written; i++) {
                 byte[] name = new byte[in.readUnsignedShort()];
                 in.readFully(name);
-                boolean changed = (in.readByte() & CHANGED) != 0;
+                int kind = in.readByte();
                 in.readUnsignedShort();
                 byte[] bytes = new byte[in.readInt()];
                 in.readFully(bytes);
-                if (changed) in.readFully(new byte[in.readInt()]);
+                if ((kind & CHANGED) != 0) in.readFully(new byte[in.readInt()]);
+                if ((kind & PLAIN) != 0) continue;
                 Set<String> missing = references(bytes);
                 missing.retainAll(absent);
                 if (missing.isEmpty()) continue;
                 String type = new String(name, StandardCharsets.ISO_8859_1);
                 // Mods name the classes of others that this game may not have.
-                try (InputStream original = game.getResourceAsStream(type.replace('.', '/') + ".class")) {
-                    if (original != null) missing.removeAll(references(all(original)));
-                }
-                if (!missing.isEmpty() && dropped.add(type)) System.err.println("Axial: " + type + " keeps its own path for " + missing);
+                byte[] original = found(game, type);
+                if (original != null) missing.removeAll(references(original));
+                if (missing.isEmpty() || !dropped.add(type)) continue;
+                System.err.println("Axial: " + type + " keeps its own path for " + missing);
+                if (original == null) made |= absent.add(type);
             }
         }
+        return made;
     }
 
     private static byte[] all(InputStream in) throws IOException {

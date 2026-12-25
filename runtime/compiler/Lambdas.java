@@ -24,12 +24,14 @@ final class Lambdas {
     /** The order in which the client starts its classes. Generated ones follow the class that uses them. */
     final List<String> order = new ArrayList<>();
     private final Program program;
+    /** Whether mods can be in it. */
+    private final boolean linked;
     private final Map<String, Map<String, Integer>> members = new HashMap<>();
-    private final Map<String, String> hosts = new HashMap<>();
     private int size;
 
     Lambdas(Inputs inputs, Map<String, byte[]> edited) {
         program = new Program(inputs);
+        linked = false;
         if (!edited.containsKey(Startup.MAIN)) return;
         write(ClassOrder.from(inputs, Startup.MAIN, Startup.ENTRY), name -> edited.getOrDefault(name, inputs.definition(name).bytes()), LIMIT);
     }
@@ -37,11 +39,11 @@ final class Lambdas {
     /** Every lambda of a linked game. The final definitions already include every edit. */
     Lambdas(Inputs linked) {
         program = new Program(linked);
+        this.linked = true;
         write(linked.types(), name -> linked.definition(name).bytes(), Integer.MAX_VALUE);
     }
 
     private void write(Collection<String> names, Function<String, byte[]> source, int limit) {
-        var nests = new TreeMap<String, List<String>>();
         for (String name : names) {
             order.add(name);
             if (!program.game(name) || size > limit) continue;
@@ -49,25 +51,16 @@ final class Lambdas {
             if (!Facts.named(new ClassReader(bytes)).contains(FACTORY)) continue;
             var type = new ClassNode();
             new ClassReader(bytes).accept(type, 0);
-            if (type.nestHostClass != null && !program.game(type.nestHostClass)) continue;
             var groups = groups(type);
             for (var group : groups) {
                 classes.put(group.type.name, group.bytes);
                 order.add(group.type.name);
-                if (nested(type)) nests.computeIfAbsent(group.type.nestHostClass, n -> new ArrayList<>()).add(group.type.name);
             }
             if (groups.isEmpty()) continue;
             var writer = new ClassWriter(0);
             type.accept(writer);
             classes.put(name, writer.toByteArray());
         }
-        nests.forEach((host, added) -> {
-            var reader = new ClassReader(classes.getOrDefault(host, source.apply(host)));
-            var writer = new ClassWriter(reader, 0);
-            reader.accept(writer, 0);
-            added.forEach(writer::visitNestMember);
-            classes.put(host, writer.toByteArray());
-        });
     }
 
     /** Forget every lambda. The class order still stands. */
@@ -86,21 +79,19 @@ final class Lambdas {
 
     private record Call(MethodNode method, InvokeDynamicInsnNode site, AbstractInsnNode replacement) {}
 
-    // Private members open up to a nest. Older classes have none, so there a private static body loses the modifier.
-    private static boolean nested(ClassNode type) { return (type.version & 0xffff) >= V11; }
-
     private List<Group> groups(ClassNode type) {
         var groups = new ArrayList<Group>();
         var shared = new HashMap<String, Group>();
-        String host = type.nestHostClass != null ? type.nestHostClass : type.name;
+        var uses = uses(type);
         for (var method : type.methods) for (var node : method.instructions) {
-            if (!(node instanceof InvokeDynamicInsnNode site) || !site.bsm.getOwner().equals(FACTORY) || !site.bsm.getName().equals("metafactory")
-                    || !callable(type, host, (Handle) site.bsmArgs[1])) continue;
+            if (!(node instanceof InvokeDynamicInsnNode site) || !site.bsm.getOwner().equals(FACTORY) || !site.bsm.getName().equals("metafactory")) continue;
+            var target = target(type, (Handle) site.bsmArgs[1]);
+            if (target == null) continue;
             boolean single = Type.getArgumentCount(site.desc) == 0;
-            String key = single && method.name.equals("<clinit>") ? site.desc + site.name + site.bsmArgs[0] : null;
+            String key = single && method.name.equals("<clinit>") ? shape(type, site) : null;
             var group = shared.get(key);
-            if (group == null || group.bodies.size() == GROUP) group = open(type, host, groups.size(), site);
-            var body = body(group.type.name, site);
+            if (group == null || group.bodies.size() == GROUP) group = open(type, groups.size(), site);
+            var body = body(group.type.name, site, target);
             if (body == null) continue;
             if (group.bodies.isEmpty()) {
                 groups.add(group);
@@ -112,24 +103,76 @@ final class Lambdas {
             group.bodies.add(body);
         }
         groups.removeIf(group -> !finish(group));
+        // A body that becomes static can answer no other caller. Each of its sites has a class of its own.
+        var turned = new HashMap<String, Integer>();
+        do {
+            turned.clear();
+            for (var group : groups) for (var call : group.calls) turned.merge(key(call), 1, Integer::sum);
+        } while (groups.removeIf(group -> group.calls.stream().anyMatch(call -> turns(type, call) && !turned.get(key(call)).equals(uses.get(key(call))))));
         var opened = new HashSet<String>();
         for (var group : groups) for (var call : group.calls) {
             call.method.instructions.set(call.site, call.replacement);
-            var body = (Handle) call.site.bsmArgs[1];
-            if (!nested(type) && body.getOwner().equals(type.name)) opened.add(body.getName() + body.getDesc());
+            if (((Handle) call.site.bsmArgs[1]).getOwner().equals(type.name)) opened.add(key(call));
         }
-        for (var method : type.methods) if (opened.contains(method.name + method.desc)) method.access &= ~ACC_PRIVATE;
+        for (var method : type.methods) if (opened.contains(method.name + method.desc) && (method.access & ACC_PRIVATE) != 0) {
+            method.access &= ~ACC_PRIVATE;
+            // An interface has no members that only its package sees.
+            if ((type.access & ACC_INTERFACE) != 0) method.access |= ACC_PUBLIC;
+            if ((method.access & ACC_STATIC) != 0 || method.name.equals("<init>")) continue;
+            method.access |= ACC_STATIC;
+            method.desc = "(L" + type.name + ";" + method.desc.substring(1);
+            method.signature = null;
+            method.parameters = null;
+        }
         return groups;
     }
 
-    /** Whether a class beside the caller may make the same call. */
-    private boolean callable(ClassNode caller, String host, Handle body) {
+    private static String key(Call call) { return ((Handle) call.site.bsmArgs[1]).getName() + ((Handle) call.site.bsmArgs[1]).getDesc(); }
+
+    private boolean turns(ClassNode type, Call call) {
+        var body = (Handle) call.site.bsmArgs[1];
+        return body.getOwner().equals(type.name) && body.getTag() != H_INVOKESTATIC && body.getTag() != H_NEWINVOKESPECIAL && (find(type.name, key(call)).access & ACC_PRIVATE) != 0;
+    }
+
+    /** How often a class names each of its own methods. */
+    private static Map<String, Integer> uses(ClassNode type) {
+        var uses = new HashMap<String, Integer>();
+        for (var method : type.methods) for (var node : method.instructions) {
+            if (node instanceof MethodInsnNode call && call.owner.equals(type.name)) uses.merge(call.name + call.desc, 1, Integer::sum);
+            var constants = node instanceof InvokeDynamicInsnNode site ? site.bsmArgs : node instanceof LdcInsnNode load ? new Object[]{load.cst} : new Object[0];
+            for (var constant : constants) if (constant instanceof Handle handle && handle.getOwner().equals(type.name)) uses.merge(handle.getName() + handle.getDesc(), 1, Integer::sum);
+        }
+        return uses;
+    }
+
+    /**
+     * Sites of one shape share a class. Mods can read the types of a lambda from its class, or tell two of them apart by
+     * it. So each one of theirs has its own, and the game's share one only where the types are the same.
+     */
+    private String shape(ClassNode caller, InvokeDynamicInsnNode site) {
+        String shape = site.desc + site.name + site.bsmArgs[0];
+        if (!linked) return shape;
+        var body = (Handle) site.bsmArgs[1];
+        return caller.name.startsWith("net/minecraft/") || caller.name.startsWith("com/mojang/")
+            ? shape + site.bsmArgs[2] + body.getTag() + body.getOwner() + body.getDesc() : null;
+    }
+
+    /**
+     * What a class beside the caller can call instead of this body, or null. It relies on nothing but the caller, whose
+     * private body opens to its package. One that belongs to an instance also turns into a static one, so that no
+     * subclass can override it.
+     */
+    private Handle target(ClassNode caller, Handle body) {
         var member = find(body.getOwner(), body.getName() + body.getDesc());
-        if (member == null) return false;
-        if ((member.access & ACC_PRIVATE) != 0) return nested(caller) ? nestmate(member.owner, host)
-            : member.owner.equals(caller.name) && body.getTag() == H_INVOKESTATIC && (caller.access & ACC_INTERFACE) == 0;
+        if (member == null) return null;
+        if ((member.access & ACC_PRIVATE) != 0) {
+            if (!member.owner.equals(caller.name)) return null;
+            if (body.getTag() == H_INVOKESTATIC || body.getTag() == H_NEWINVOKESPECIAL) return body;
+            return (member.access & ACC_SYNTHETIC) == 0 || !body.getName().startsWith("lambda$") ? null
+                : new Handle(H_INVOKESTATIC, body.getOwner(), body.getName(), "(L" + body.getOwner() + ";" + body.getDesc().substring(1), body.isInterface());
+        }
         return body.getTag() != H_INVOKESPECIAL && ((member.access & ACC_PUBLIC) != 0 || beside(member.owner, caller.name))
-            && (beside(body.getOwner(), caller.name) || (program.type(body.getOwner()).access() & ACC_PUBLIC) != 0);
+            && (beside(body.getOwner(), caller.name) || (program.type(body.getOwner()).access() & ACC_PUBLIC) != 0) ? body : null;
     }
 
     private record Member(String owner, int access) {}
@@ -148,29 +191,17 @@ final class Lambdas {
         return found;
     }
 
-    private boolean nestmate(String type, String host) {
-        if (!program.game(type)) return false;
-        return host.equals(hosts.computeIfAbsent(type, name -> {
-            var own = new String[]{name};
-            new ClassReader(program.bytes(name)).accept(new ClassVisitor(ASM9) {
-                @Override public void visitNestHost(String declared) { own[0] = declared; }
-            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            return own[0];
-        }));
-    }
-
     private static boolean beside(String a, String b) {
         return Program.packageOf(a).equals(Program.packageOf(b));
     }
 
-    private static Group open(ClassNode caller, String host, int number, InvokeDynamicInsnNode site) {
+    private static Group open(ClassNode caller, int number, InvokeDynamicInsnNode site) {
         var group = new Group();
         group.type.version = caller.version;
         group.type.access = ACC_FINAL | ACC_SUPER | ACC_SYNTHETIC;
         group.type.name = caller.name + "$axial$" + number;
         group.type.superName = "java/lang/Object";
         group.type.interfaces = List.of(Type.getReturnType(site.desc).getInternalName());
-        if (nested(caller)) group.type.nestHostClass = host;
         group.type.methods.add(new MethodNode(ACC_PUBLIC, site.name, ((Type) site.bsmArgs[0]).getDescriptor(), null, null));
         var captured = Type.getArgumentTypes(site.desc);
         for (int i = 0; i < captured.length; i++)
@@ -179,9 +210,8 @@ final class Lambdas {
     }
 
     /** What the platform generates for one site: load the captures and convert each argument and the result. */
-    private static InsnList body(String self, InvokeDynamicInsnNode site) {
+    private static InsnList body(String self, InvokeDynamicInsnNode site, Handle target) {
         Type erased = (Type) site.bsmArgs[0], actual = (Type) site.bsmArgs[2];
-        var target = (Handle) site.bsmArgs[1];
         boolean creates = target.getTag() == H_NEWINVOKESPECIAL;
         var code = new InsnList();
         if (creates) {

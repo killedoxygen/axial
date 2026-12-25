@@ -33,6 +33,7 @@ final class TestLoading {
         test.archives();
         test.records();
         test.generated();
+        test.accessors();
         test.sound();
         test.library();
         test.image();
@@ -186,7 +187,11 @@ final class TestLoading {
                 edited++;
                 var node = new ClassNode();
                 new ClassReader(entry.getValue()).accept(node, 0);
-                for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                for (var method : node.methods) {
+                    new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                    // Two threads could wait for each other in it.
+                    assert !method.name.equals("isClassLoaded") || Arrays.stream(method.instructions.toArray()).noneMatch(code -> code.getOpcode() == MONITORENTER) : node.name;
+                }
             }
             assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
@@ -267,6 +272,22 @@ final class TestLoading {
         new ClassReader(classes.get("game/User")).accept(user, 0);
         assert user.methods.get(0).desc.equals("()L" + kept + ";") && ((TypeInsnNode) user.methods.get(0).instructions.getFirst()).desc.equals(kept);
         assert new ClassReader(classes.get(kept)).getClassName().equals(kept);
+    }
+
+    /** Mixin also names some methods anew in every launch. The class that calls one stays with the class that has it. */
+    private void accessors() throws Exception {
+        String method = "getMap$mod_$md$1690ce$1";
+        byte[] accessor = type(V17, "mod/Accessor", node -> {
+            node.access |= ACC_INTERFACE | ACC_ABSTRACT;
+            var code = node.visitMethod(ACC_PUBLIC | ACC_STATIC, "getMap", "()V", null, null);
+            code.visitMethodInsn(INVOKESTATIC, "game/Target", method, "()V", false);
+            code.visitInsn(RETURN);
+        }), target = type(V17, "game/Target", node -> node.visitMethod(ACC_PUBLIC | ACC_STATIC, method, "()V", null, null).visitInsn(RETURN)), other = type(V17, "game/Other", node -> {});
+        Path both = folder.resolve("accessor-table"), one = folder.resolve("accessor-alone-table");
+        table(record("accessor", List.of(0, 0, 0), accessor, target, other), both);
+        assert Linked.read(both).size() == 3 && new String(Files.readAllBytes(both), StandardCharsets.ISO_8859_1).contains("game.Target mod.Accessor");
+        table(record("accessor-alone", List.of(0, 0), accessor, other), one);
+        assert Linked.read(one).keySet().equals(Set.of("game/Other"));
     }
 
     /** The device of the game's old sound library, which opens once. */

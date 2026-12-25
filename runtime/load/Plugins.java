@@ -31,6 +31,43 @@ final class Plugins {
         @Override public boolean remove(Object name) { return all().remove(name); }
     }
 
+    /**
+     * What a plugin of this launch answered. Mixin gets it once it reads its classes after all. No game asks a plugin
+     * twice, and its code would run while other threads already load the game.
+     */
+    private static final class Answers implements InvocationHandler {
+        private final Object owner, plugin;
+        private final Map<Object, Object> given = new HashMap<>();
+        private int left;
+
+        Answers(Object owner) throws ReflectiveOperationException {
+            this.owner = owner;
+            plugin = Decisions.field(owner, "plugin");
+        }
+
+        private static Object question(Method method, Object[] arguments) { return method.getName().equals("shouldApplyMixin") ? Arrays.asList(arguments) : method.getName(); }
+
+        Object ask(Method method, Object... arguments) throws ReflectiveOperationException {
+            Object answer = method.invoke(plugin, arguments);
+            given.put(question(method, arguments), answer);
+            Class<?> type = method.getDeclaringClass();
+            if (left++ == 0) set(owner, Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, this));
+            return answer;
+        }
+
+        @Override public Object invoke(Object proxy, Method method, Object[] arguments) throws Throwable {
+            Object question = question(method, arguments);
+            if (!given.containsKey(question)) try {
+                return method.invoke(plugin, arguments);
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+            // Mixin knows everything now. A mod can have put something else here.
+            if (--left == 0 && Decisions.field(owner, "plugin") == proxy) set(owner, plugin);
+            return given.get(question);
+        }
+    }
+
     private final List<Object[]> asked = new ArrayList<>();
     /** The owner of each replaced field with the plugin that belongs there. */
     private final Map<Object, Object> replaced = new IdentityHashMap<>();
@@ -181,19 +218,25 @@ final class Plugins {
                 if (!texts(in).equals(Decisions.transformers) || !texts(in).equals(names(selected))) return false;
                 Class<?> type = Class.forName(INTERFACE, false, processor.getClass().getClassLoader());
                 Method applies = type.getMethod("shouldApplyMixin", String.class, String.class), brings = type.getMethod("getMixins"), accepts = type.getMethod("acceptTargets", Set.class, Set.class);
+                List<Answers> plugins = new ArrayList<>();
+                for (Object config : selected) plugins.add(new Answers(owner(config)));
                 for (int i = in.readInt(); i > 0; i--) {
-                    Object plugin = Decisions.field(owner(selected.get(in.readInt())), "plugin");
+                    Answers plugin = plugins.get(in.readInt());
                     switch (in.readByte()) {
                         case APPLIES:
-                            if (!applies.invoke(plugin, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
+                            if (!plugin.ask(applies, in.readUTF(), in.readUTF()).equals(in.readBoolean())) return false;
                             break;
                         case BRINGS:
-                            if (!Objects.equals(brings.invoke(plugin), in.readBoolean() ? texts(in) : null)) return false;
+                            if (!Objects.equals(plugin.ask(brings), in.readBoolean() ? texts(in) : null)) return false;
                             break;
                         default:
                             Targets mine = new Targets(new HashSet<>()), others = new Targets(new HashSet<>());
-                            accepts.invoke(plugin, mine, others);
-                            if (mine.read || others.read) return false;
+                            plugin.ask(accepts, mine, others);
+                            if (mine.read || others.read) {
+                                // Only Mixin can answer that one.
+                                plugin.given.remove(accepts.getName());
+                                return false;
+                            }
                     }
                 }
                 return true;
