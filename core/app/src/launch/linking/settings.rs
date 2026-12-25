@@ -31,7 +31,7 @@ const LEFT: [&str; 6] = [
 const MAX_FILES: usize = 4096;
 /// Some mods keep libraries that they downloaded in the game folder.
 const MAX_FILE: u64 = 64 << 20;
-/// A larger folder holds data, not settings.
+/// A larger folder holds data.
 const MAX_FOLDER: u64 = 256 << 20;
 const MAX_PATHS: usize = 8192;
 
@@ -208,11 +208,21 @@ fn observe(
     }
 }
 
+/// The bytes in a folder, or nothing when it has too many files to be settings.
+fn size(source: &Path, folder: &ScopedDirectory) -> Option<u64> {
+    let mut size = 0;
+    let count = folder.walk(MAX_FILES, &mut |path, _, _| {
+        size += fs::metadata(source.join(path))?.len();
+        Ok(())
+    });
+    count.is_ok().then_some(size)
+}
+
 pub(super) struct Copy {
     folder: PathBuf,
     /// The revision that each copied file had.
     files: BTreeMap<String, Option<String>>,
-    /// Folders whose contents stayed behind.
+    /// Files and contents of folders that stayed behind.
     left: BTreeSet<String>,
 }
 
@@ -244,14 +254,11 @@ impl Copy {
                 }
                 axial_fs::EntryKind::Directory if !is_private(name) || name == "mods" => {
                     fs::create_dir(copy.folder.join(name))?;
-                    let folder = game.open_directory(&leaf)?;
-                    if name != "mods" && !Self::holds_settings(&source.join(name), name, &folder) {
+                    if LEFT.contains(&name) {
                         copy.left.insert(name.to_owned());
-                        continue;
+                    } else {
+                        copy.add_folder(&source, name, &game.open_directory(&leaf)?)?;
                     }
-                    folder.walk(MAX_FILES, &mut |path, folder, leaf| {
-                        copy.add(&source, format!("{name}/{path}"), folder, leaf)
-                    })?;
                 }
                 _ => {}
             }
@@ -262,16 +269,59 @@ impl Copy {
         Ok(copy)
     }
 
-    fn holds_settings(source: &Path, name: &str, folder: &ScopedDirectory) -> bool {
-        let mut size = 0;
-        !LEFT.contains(&name)
-            && folder
-                .walk(MAX_FILES, &mut |path, _, _| {
-                    size += fs::metadata(source.join(path))?.len();
-                    Ok(())
-                })
-                .is_ok()
-            && size <= MAX_FOLDER
+    /// A large folder can have settings beside its data. Then its own files and its
+    /// smaller folders come along, as long as there is room for them.
+    fn add_folder(
+        &mut self,
+        source: &Path,
+        name: &str,
+        folder: &ScopedDirectory,
+    ) -> io::Result<()> {
+        if name == "mods" || size(&source.join(name), folder).is_some_and(|size| size <= MAX_FOLDER)
+        {
+            return self.add_all(source, name, folder);
+        }
+        let mut room = MAX_FOLDER;
+        let listing = folder.entries(axial_fs::MAX_DIRECTORY_LIST_ENTRIES)?;
+        for entry in listing.entries() {
+            let Some(leaf) = entry.utf8_name().filter(|leaf| !leaf.starts_with('.')) else {
+                continue;
+            };
+            let path = format!("{name}/{leaf}");
+            let Ok(leaf) = PortableName::new_exact(leaf) else {
+                continue;
+            };
+            let inner = match entry.kind() {
+                axial_fs::EntryKind::File => None,
+                axial_fs::EntryKind::Directory => {
+                    fs::create_dir(self.folder.join(&path))?;
+                    Some(folder.open_directory(&leaf)?)
+                }
+                _ => continue,
+            };
+            let size = match &inner {
+                Some(inner) => size(&source.join(&path), inner),
+                None => {
+                    Some(fs::metadata(source.join(&path))?.len()).filter(|&size| size <= MAX_FILE)
+                }
+            };
+            let Some(rest) = size.and_then(|size| room.checked_sub(size)) else {
+                self.left.insert(path);
+                continue;
+            };
+            room = rest;
+            match inner {
+                Some(inner) => self.add_all(source, &path, &inner)?,
+                None => self.add(source, path, folder, &leaf)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn add_all(&mut self, source: &Path, name: &str, folder: &ScopedDirectory) -> io::Result<()> {
+        folder.walk(MAX_FILES, &mut |path, folder, leaf| {
+            self.add(source, format!("{name}/{path}"), folder, leaf)
+        })
     }
 
     fn add(
@@ -321,10 +371,15 @@ impl Copy {
             let Some((after, _)) = observe(&copy, &path, seen, None)? else {
                 return Err(refused());
             };
-            let top = path.split('/').next().unwrap_or_default();
-            let unseen = self.left.contains(top) && before != after && before != State::Absent;
+            let mut ends = path
+                .match_indices('/')
+                .map(|(end, _)| end)
+                .chain([path.len()]);
+            let unseen = ends.any(|end| self.left.contains(&path[..end]))
+                && before != after
+                && before != State::Absent;
             if unseen {
-                tracing::debug!("A loader read a folder that was left behind");
+                tracing::debug!("A loader read what was left behind");
                 return Err(refused());
             }
             if let State::File(_) = before
@@ -443,6 +498,7 @@ mod tests {
                 "config/plain.properties",
                 "#Mon Dec 21 16:59:35 CET 2026\nkey=a\\\n#b",
             ),
+            ("config/media/film.toml", "data"),
             ("mods/one.jar", "mod"),
             ("options.txt", "options"),
             ("saves/world/level.dat", "world"),
@@ -452,6 +508,8 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+        let film = fs::File::create(folder.join("config/media/film")).unwrap();
+        film.set_len(MAX_FOLDER).unwrap();
         let LibraryOpenOutcome::Ready(owner) = LibraryLifecycle::open(temp.path()) else {
             panic!("could not open fixture");
         };
@@ -571,23 +629,25 @@ mod tests {
 
     #[test]
     fn a_loader_cannot_depend_on_what_the_copy_left_out() {
-        let looks = ["psaves", "rsaves/world/level.dat"];
+        let known = ["psaves", "nconfig", "pconfig/media", "rconfig/read.toml"];
         linked_settings(
             false,
             |_| {},
-            &looks[..1],
+            &known,
             |_, _, settings| {
                 assert!(settings.is_ok());
             },
         );
-        linked_settings(
-            false,
-            |_| {},
-            &looks,
-            |_, _, settings| {
-                assert!(settings.is_err());
-            },
-        );
+        for left in ["rsaves/world/level.dat", "rconfig/media/film.toml"] {
+            linked_settings(
+                false,
+                |_| {},
+                &[left],
+                |_, _, settings| {
+                    assert!(settings.is_err(), "{left}");
+                },
+            );
+        }
     }
 
     #[test]
