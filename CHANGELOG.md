@@ -15,6 +15,7 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 ### Launch speed
 - Minecraft starts two to three times as fast on most versions, also on slow computers, from the first Play on. After an install or a change of mods, Axial does the loader's work once in the background, and Play reads the finished result
 - Measured on Windows and Linux with two processor cores and no graphics card: vanilla in 2.2 to 2.8 s instead of 6.5 to 8.8 s, Fabric 1.21.1 with 13 mods in 3.2 to 4.5 s instead of 9.6 to 15.1 s, NeoForge 1.21.1 with 12 mods in 3.2 to 8.6 s instead of 10.0 to 25.4 s, and Forge 1.20.1 with 12 mods in 4.0 to 8.6 s instead of 13.0 to 25.5 s
+- Later work took another 19 to 53 % off on Windows, compared on the same machine: Forge 1.16.5 with 8 mods from 4.9 to 2.7 s, Forge 1.18.2 with 11 mods from 6.9 to 3.2 s, Fabric 1.21.1 with 13 mods from 4.5 to 3.3 s, Forge 1.20.1 with 12 mods from 8.1 to 5.0 s, and NeoForge 1.21.1 with 12 mods from 7.1 to 5.8 s
 - On an M4 Mac, Fabric 1.21.1 with 13 mods starts in 2.0 s instead of 5.0 s and NeoForge 1.21.1 with 12 mods in 2.6 s instead of 5.9 s
 - Forge for 1.14 to 1.16.5 now gets everything that newer versions get. With 8 mods, 1.16.5 needs about a fifth of the processor time
 - Forge for 1.12.2 and older gains less, and a pack with 268 mods still takes about 21 s instead of 27 s
@@ -23,6 +24,11 @@ This candidate covers everything since rc.6. The rc.7 build was never published.
 - Large packs start reliably once prepared, also with mods like C2ME that use many threads while the game loads
 - The first Play of versions up to 1.7.2 no longer spends seconds on copying and checking sounds
 - Files prepared for older launches are removed when nothing uses them any more
+
+### Moving in and mods
+- Bring instances over from 22 other launchers with their worlds, mods and settings. Axial copies them and leaves the originals alone. Setup offers it when it finds another launcher
+- When a mod breaks a game, Axial names it, or looks for it with short test starts and lets you switch it off
+- Axial looks at every mod file before its code can run. A file that shows signs of stealing logins or loading foreign code, and that doesn't come from Modrinth or CurseForge, waits until you allow or disable it. The check can't recognize everything
 
 ### Java and versions
 - Every version runs on Java made for your processor. Apple silicon no longer needs Rosetta or an Intel Java, and Axial no longer asks for either

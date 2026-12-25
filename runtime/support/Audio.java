@@ -40,13 +40,12 @@ public final class Audio {
                 throw new AssertionError(failure);
             }
         });
-        Thread worker = new Thread(() -> {
-            task.run();
-            expire(UNUSED);
-        }, "Prepare sound device");
-        worker.setDaemon(true);
         try {
-            worker.start();
+            Threads.start("Prepare sound device", () -> {
+                task.run();
+                expire(UNUSED);
+                return null;
+            });
             device = task;
         } catch (OutOfMemoryError unavailable) {
             // The original call opens the device instead.

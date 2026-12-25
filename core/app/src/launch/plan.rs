@@ -18,9 +18,7 @@ use axial_minecraft::{
     launch::{PATH_SEPARATOR, java_path_argument},
     resolve_arguments, resolve_libraries,
 };
-use axial_resource::{
-    PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkParallelism, PhysicalWorkRequest,
-};
+use axial_resource::{PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkRequest};
 use std::path::Path;
 
 /// Builds the command in one admitted worker, off the async executor. Waiting
@@ -39,7 +37,7 @@ pub(crate) async fn build_admitted(
         }
     };
     admission
-        .run_parallel(move |_, workers| build(request, &workers))
+        .run(move |_| build(request))
         .await
         .map_err(physical_work_error)?
         .map_err(|error| {
@@ -58,10 +56,8 @@ pub(super) fn environment(custom_resolution: bool) -> axial_minecraft::rules::En
     environment
 }
 
-pub(crate) fn build(
-    request: LaunchPlanRequest,
-    workers: &PhysicalWorkParallelism,
-) -> Result<ValidatedLaunchCommand, LaunchPlanError> {
+/// The files that a command names are checked once, right before Java starts.
+pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand, LaunchPlanError> {
     request
         .library_operation
         .validate_read_projection(&request.library_dir)
@@ -227,7 +223,7 @@ pub(crate) fn build(
     {
         return Err(LaunchPlanError::InvalidCommand);
     }
-    let command = ValidatedLaunchCommand {
+    Ok(ValidatedLaunchCommand {
         delivery,
         linked: None,
         start: None,
@@ -244,9 +240,7 @@ pub(crate) fn build(
         runtime: request.runtime,
         managed_launch: request.managed_launch,
         newer: request.newer,
-    };
-    command.revalidate(workers)?;
-    Ok(command)
+    })
 }
 
 fn check_natives<'a>(

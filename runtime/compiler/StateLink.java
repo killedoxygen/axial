@@ -122,12 +122,10 @@ final class StateLink {
         boolean codec = args.length == 4, indexed = create.desc.contains("[" + VALUE), identity = create.desc.contains(ref(IDENTITY));
         var sources = new ArrayList<>(List.of(!codec ? "Plain" : indexed ? "Indexed" : "Tables", "StateSpace"));
         if (!indexed) {
+            sources.add(neighbours(p, type).descriptor().equals(ref(COLLECT + "Table")) ? "GridNeighbours" : "Lookup");
             boolean sized = p.members(IMMUTABLE).stream().anyMatch(m -> m.name.equals("builderWithExpectedSize"));
-            // A state that keeps its transitions in a table accepts a finished one through a variable handle.
-            boolean grid = codec && type.version >= V9 && (identity || sized) && neighbours(p, type).descriptor().equals(ref(COLLECT + "Table"));
-            sources.add(grid ? "GridNeighbours" : "Lookup");
             if (identity) sources.add("ByIdentity");
-            else sources.addAll(grid ? List.of("ByValue") : codec ? List.of("ImmutableValues", "ByMap") : List.of("ImmutableValues"));
+            else sources.addAll(codec && sized ? List.of("ByValue") : codec ? List.of("ImmutableValues", "ByMap") : List.of("ImmutableValues"));
         }
         var template = states(p, type, sources.toArray(String[]::new)).type("Factory", factory)
             .member("Factory.create", new Symbol(factory, create.name, create.desc))

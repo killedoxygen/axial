@@ -47,6 +47,8 @@ final class Contracts {
         if (site.proof() != null) proofs.computeIfAbsent(site.owner(), owner -> new ArrayList<>()).add(site.proof());
         if (site.template() != null) symbols.addAll(site.template().evidence());
         for (var symbol : symbols) {
+            // Mods can change a class that the edit only names, and none can change the platform.
+            if (symbol.name().isEmpty() || symbol.owner().startsWith("java/")) continue;
             var type = type(symbol.owner());
             for (var m : type.methods)
                 if (m.name.equals(symbol.name()) && m.desc.equals(symbol.descriptor())) record(type.name, new Member(m.name, m.desc, m.access));

@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.*;
 import java.util.jar.*;
@@ -188,7 +189,7 @@ final class TestLoading {
                 new ClassReader(entry.getValue()).accept(node, 0);
                 for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
             }
-            assert edited == (List.of("LaunchClassLoader", "Knot").contains(loader.getSimpleName()) ? 2 : 1) : loader + " " + edited;
+            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
             // Forge reads every class next to LaunchWrapper with a library from the time of Java 7.
             if (loader == LaunchClassLoader.class) for (var entry : patched.entrySet())
@@ -273,13 +274,12 @@ final class TestLoading {
     /** The device of the game's old sound library, which opens once. */
     public static final class Device {
         public static int opened;
-        private static boolean created;
+        private static final AtomicBoolean created = new AtomicBoolean();
 
-        public static boolean isCreated() { return created; }
+        public static boolean isCreated() { return created.get(); }
 
         public static void create() throws InterruptedException {
-            if (created) throw new IllegalStateException();
-            created = true;
+            if (!created.compareAndSet(false, true)) throw new IllegalStateException();
             opened++;
             Thread.sleep(50);
         }
@@ -352,17 +352,27 @@ final class TestLoading {
         Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
         System.setProperty("axial.home", System.getProperty("java.home"));
         var path = List.of(library.toString());
-        Path other = Files.createDirectory(folder.resolve("without-sources"));
-        Linked.image(table, other, path, path, false);
-        var list = Files.readString(other.resolve("classes.lst"));
-        assert list.contains("library/Type id: ") && !list.contains("linked/") && !list.contains("source:");
         Linked.image(table, image, path, path, true);
-        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:dump", "-Xlog:cds",
-            "-XX:SharedClassListFile=" + image.resolve("classes.lst"), "-XX:SharedArchiveFile=" + image.resolve("image"), "-cp", library.toString())
-            .directory(image.toFile()).redirectErrorStream(true).start();
-        String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
-        assert process.waitFor() == 0 && Files.size(image.resolve("image")) > 0 : log;
-        assert log.matches("(?s).*unregistered +(classes +)?= +2\\b.*") : log;
+        assert run(image, "-Xshare:dump", "-Xlog:cds", "-XX:SharedClassListFile=classes.lst", "-XX:SharedArchiveFile=image", "-cp", library.toString())
+            .matches("(?s).*unregistered +(classes +)?= +2\\b.*") : log;
+
+        Path other = Files.createDirectory(folder.resolve("two-runs"));
+        Linked.image(table, other, path, path, false);
+        assert Files.readAllLines(other.resolve("second.lst")).contains("library.Type") && !Files.readString(other.resolve("classes.lst")).contains("library/");
+        Files.write(other.resolve("start.jar"), zip(Map.of("start/Type.class", type(V17, "start/Type", node -> {}))));
+        Files.write(other.resolve("loader.jar"), archive(Image.class));
+        run(other, "-Xshare:dump", "-XX:SharedClassListFile=classes.lst", "-XX:SharedArchiveFile=image", "-cp", "loader.jar");
+        run(other, "-Xbootclasspath/a:start.jar", "-XX:SharedArchiveFile=image", "-XX:ArchiveClassesAtExit=second", "-cp", "loader.jar", "axial.load.Image", "linked.jar", "second.lst");
+        assert Files.size(other.resolve("second")) > 0 : log;
+    }
+
+    private String run(Path folder, String... options) throws Exception {
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
+        command.addAll(List.of(options));
+        var process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+        log = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        assert process.waitFor() == 0 : log;
+        return log;
     }
 
     /** Java 17 finds the class path of an image in a folder with a space only under plain addresses. */
@@ -373,7 +383,7 @@ final class TestLoading {
         Files.write(library, zip(Map.of("library/Type.class", type(V17, "library/Type", node -> {}))));
         Files.write(compiler, archive(Origins.class));
         System.setProperty("axial.home", System.getProperty("java.home"));
-        Linked.image(own.resolve("no-table"), own, List.of(library.toString()), List.of(library.toString()), false);
+        Linked.image(own.resolve("no-table"), own, List.of(library.toString()), List.of(library.toString()), true);
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         for (var command : List.of(
                 List.of(java, "-Xshare:dump", "--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED", "-Djava.system.class.loader=axial.Origins",

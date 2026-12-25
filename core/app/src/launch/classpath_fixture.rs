@@ -192,7 +192,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         prepared_natives: None,
         game_assets: None,
     };
-    let command = admitted(|workers| super::build(request, workers)).unwrap();
+    let command = super::build(request).unwrap();
     let classpath_index = command
         .args()
         .iter()

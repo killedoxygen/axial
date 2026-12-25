@@ -30,6 +30,11 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         new LdcInsnNode(Type.getObjectType(site.owner())),
         Edit.helper("PackIndex", "find", LIST.replace(")", "Ljava/lang/Class;)"))));
 
+    /** Every file of an open archive goes through one method that leaves reading it to its caller. */
+    static final Pass PACK_READS = movable("pack_reads", ONE, p -> p.facts().calls(FILES, "newInputStream", "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;").stream()
+        .filter(call -> (p.type(call.owner()).access() & ACC_INTERFACE) != 0 && call.method().desc.startsWith("(Ljava/nio/file/Path;)"))
+        .map(call -> new Site(call.owner(), List.of(call), List.of())).toList(), (site, e) -> e.redirect(site.points().get(0), "Contents"));
+
     static final Pass TEXTURE_IO = movable("texture_io", EACH, Edges::images,
         (site, e) -> site.points().forEach(point -> e.redirect(point, "Images")));
 
@@ -105,10 +110,12 @@ record Edges(String id, Pass.Cardinality expects, Function<Program, List<Pass.Si
         if (Stream.of("/assets/", "assets").allMatch(name -> p.facts().literal(name).isEmpty())) return List.of();
         var lookups = Stream.concat(p.facts().calls("java/lang/Class", "getResource", "(Ljava/lang/String;)Ljava/net/URL;").stream(),
             p.facts().calls("java/lang/Class", "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;").stream())
-            .filter(call -> !(p.flow(call).definition(call.at(), 1) instanceof LdcInsnNode));
+            .filter(call -> !(p.flow(call).definition(call.at(), 1) instanceof LdcInsnNode)).toList();
+        // Later versions open the archive themselves and only ask where it is.
+        if (lookups.stream().noneMatch(call -> call.method().desc.endsWith(")Ljava/io/InputStream;"))) return List.of();
         var checks = p.facts().calls("java/io/File", "getCanonicalPath", "()Ljava/lang/String;").stream()
             .filter(call -> (call.method().access & ACC_STATIC) != 0 && call.method().desc.equals("(Ljava/io/File;Ljava/lang/String;)Z"));
-        return grouped(Stream.concat(lookups, checks).filter(call -> p.code(call.owner()).version < V9).toList());
+        return grouped(Stream.concat(lookups.stream(), checks).toList());
     }
 
     // The compiler returns a buffer that its caller frees. A record of texts answers every request the same way.

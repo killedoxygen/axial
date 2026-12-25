@@ -71,8 +71,7 @@ impl PreparedSession {
             stages,
             activity,
         };
-        // Command construction just validated its retained file evidence.
-        // The process actor repeats that proof at the actual spawn boundary.
+        // The process actor checks the files of the command at the actual spawn boundary.
         prepared.validate_context()?;
         Ok(prepared)
     }
