@@ -29,7 +29,7 @@ def extract(folder):
 
 def install(src):
     assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
-    assert os.environ['GITHUB_REF'] == 'refs/heads/check/slow'
+    assert os.environ['GITHUB_REF'] in ('refs/heads/check/slow','refs/heads/check/trace')
     dest = Path(os.environ['SystemRoot']) / 'System32'
     gl = dest / 'opengl32.dll'
     for f in src.glob('*.dll'):
