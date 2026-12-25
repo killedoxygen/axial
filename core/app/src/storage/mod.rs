@@ -77,8 +77,10 @@ pub enum StorageError {
 impl StorageError {
     /// What the player can do about it.
     pub fn trouble(&self) -> FileTrouble {
-        let Self::Sqlite(error) = self else {
-            return FileTrouble::Unknown;
+        let error = match self {
+            Self::Sqlite(error) => error,
+            Self::Busy => return FileTrouble::InUse,
+            _ => return FileTrouble::Unknown,
         };
         match error.sqlite_error_code() {
             Some(rusqlite::ErrorCode::DiskFull) => FileTrouble::DiskFull,
@@ -116,7 +118,7 @@ impl Default for StorageLimits {
     fn default() -> Self {
         Self {
             busy_timeout: Duration::from_millis(750),
-            execution_timeout: Duration::from_secs(5),
+            execution_timeout: Duration::from_secs(30),
             max_vm_instructions: 100_000_000,
         }
     }
@@ -198,7 +200,7 @@ impl MetadataStore {
 
     fn configure(connection: &Connection, memory: bool) -> StorageResult<()> {
         // Validate before any pragma that could persistently alter an existing
-        // database. Corruption is an error, never a cue to rename/delete/rebuild.
+        // database. What happens to a damaged one is up to `rescue`.
         verify_integrity(connection)?;
         let application_id: i64 =
             connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
@@ -366,29 +368,41 @@ impl MetadataStore {
                 return Err(StorageError::InvalidMigration(migration.id.to_owned()));
             }
         }
-        self.transaction(|transaction| -> StorageResult<()> {
-            transaction.execute_batch(MIGRATION_TABLE)?;
-            for migration in migrations {
-                let applied: Option<String> = transaction
-                    .query_row(
-                        "SELECT sql FROM _axial_schema_migrations WHERE id = ?1",
-                        [migration.id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                match applied {
-                    Some(sql) if sql == migration.sql => continue,
-                    Some(_) => return Err(StorageError::InvalidMigration(migration.id.to_owned())),
-                    None => {}
-                }
-                transaction.execute_batch(migration.sql)?;
-                transaction.execute(
-                    "INSERT INTO _axial_schema_migrations (id, sql) VALUES (?1, ?2)",
-                    (migration.id, migration.sql),
-                )?;
+        self.transaction(|transaction| Self::migrate_in(transaction, migrations))
+    }
+
+    /// No schema was ever applied.
+    pub(crate) fn is_new(&self) -> StorageResult<bool> {
+        let schema = "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = '_axial_schema_migrations')";
+        self.read(|connection| Ok(connection.query_row(schema, [], |row| row.get(0))?))
+    }
+
+    /// The caller's transaction applies the schema together with its first rows.
+    pub(crate) fn migrate_in(
+        transaction: &Transaction<'_>,
+        migrations: &[Migration],
+    ) -> StorageResult<()> {
+        transaction.execute_batch(MIGRATION_TABLE)?;
+        for migration in migrations {
+            let applied: Option<String> = transaction
+                .query_row(
+                    "SELECT sql FROM _axial_schema_migrations WHERE id = ?1",
+                    [migration.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match applied {
+                Some(sql) if sql == migration.sql => continue,
+                Some(_) => return Err(StorageError::InvalidMigration(migration.id.to_owned())),
+                None => {}
             }
-            Ok(())
-        })
+            transaction.execute_batch(migration.sql)?;
+            transaction.execute(
+                "INSERT INTO _axial_schema_migrations (id, sql) VALUES (?1, ?2)",
+                (migration.id, migration.sql),
+            )?;
+        }
+        Ok(())
     }
 
     fn check_after_failed_callback(&self, connection: &mut Connection) {

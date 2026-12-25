@@ -16,6 +16,7 @@ pub mod music;
 pub mod network;
 pub mod profile;
 pub mod public;
+pub mod rescue;
 pub mod resources;
 pub mod runtime;
 pub mod settings;

@@ -3,6 +3,7 @@ pub mod create;
 pub mod delete;
 pub mod directory;
 pub mod duplicate;
+pub(crate) mod found;
 pub mod from_pack;
 pub mod model;
 pub mod setup;
