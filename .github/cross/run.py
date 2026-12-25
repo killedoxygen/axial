@@ -37,6 +37,7 @@ class Launcher:
         self.cap=None
         self.proc=None
     def open(self):
+        self.base=self.cap=None
         env={k:v for k,v in os.environ.items() if not re.search('TOKEN|SECRET|PASSWORD|ACTIONS_|GITHUB_|^INPUT_|^RUNNER_|^JAVA_HOME|^JDK_',k,re.I)}
         env.update(AXIAL_PROFILE=str(root),NO_COLOR='1',RUST_LOG='axial_api=info,axial_app=debug,axial_minecraft=info')
         opts={}

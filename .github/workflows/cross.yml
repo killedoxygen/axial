@@ -16,7 +16,7 @@ jobs:
       matrix: &kinds
         include:
           - kind: one
-            ref: 8db3e8a0ddf8ee1013c5e352906de01e8d006797
+            ref: d75c3bb35d32c3ee64180c5a20b2cc8ce4c4c751
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,7 +45,7 @@ jobs:
         os: [windows-2025, ubuntu-24.04]
         include:
           - kind: one
-            ref: 8db3e8a0ddf8ee1013c5e352906de01e8d006797
+            ref: d75c3bb35d32c3ee64180c5a20b2cc8ce4c4c751
     env:
       AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
       CARGO_PROFILE_RELEASE_LTO: 'off'

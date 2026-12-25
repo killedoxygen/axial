@@ -1,6 +1,7 @@
 /* A plain hard disk for nbdkit: one request at a time, 9 ms for each jump, 110 MB/s. Writes cost nothing. */
 #define NBDKIT_API_VERSION 2
 #include <nbdkit-plugin.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
