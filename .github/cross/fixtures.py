@@ -1,0 +1,36 @@
+from pathlib import Path
+import gzip
+import json
+import hashlib
+import time
+import struct
+import urllib.request
+import urllib.error
+from urllib.parse import urlparse
+
+def download(url):
+    for attempt in range(3):
+        try:
+            request=urllib.request.Request(url,headers={'User-Agent':'Launcher-compatibility-check/1.0'})
+            with urllib.request.urlopen(request,timeout=35) as response:
+                return response.read(100<<20)
+        except OSError as err:
+            if attempt==2 or getattr(err,'code',0)==404:raise
+            time.sleep(3)
+
+def mods(case,folder,emit):
+    pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(case,{})
+    if not pack:return
+    folder.mkdir()
+    for name,digest in pack.items():
+        try:
+            data=json.loads(download('https://api.modrinth.com/v2/version_file/'+digest+'?algorithm=sha1'))
+            url=next(f['url'] for f in data['files'] if f['hashes']['sha1']==digest)
+            assert urlparse(url).hostname=='cdn.modrinth.com' and url.startswith('https://')
+            body=download(url)
+            assert hashlib.sha1(body).hexdigest()==digest
+            (folder/name).write_bytes(body)
+        except Exception as e:
+            emit('mod_unavailable',name=name,sha1=digest,error=type(e).__name__,status=getattr(e,'code',None))
+        time.sleep(.45)
+    emit('mods',verified=sorted(p.name for p in folder.iterdir()),expected=len(pack))

@@ -1,0 +1,16 @@
+{
+  "mingw-w64-x86_64-mesa-26.3.2-1-any.pkg.tar.zst": "d72225d058d45402cb3b1efe1e6c641439b1b5d1379a09f3814894ade58cd7e5",
+  "mingw-w64-x86_64-libffi-3.8.3-1-any.pkg.tar.zst": "760633a988e63c378ca854e3d3fa474d4506efd6fca3c5f820128d8d83d965bf",
+  "mingw-w64-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst": "50e915aa36fdbe6c84acc8954e939275609ba051cdb4eeeff3884453c28efde0",
+  "mingw-w64-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst": "ea20a54127fe2a606ef0f2bef62b1abef77710840b661b832a933b4020bfe316",
+  "mingw-w64-x86_64-libtre-0.9.0-2-any.pkg.tar.zst": "c4051508d063258e1e02dd29615edb7d73c5c5f582ae42795fdd92e7ddce506b",
+  "mingw-w64-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst": "d91352e827624a80a91a11bc164453156ff51ef5628098c33ddb4d5316134d07",
+  "mingw-w64-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst": "5939674e6519082e2cb990f70ff0156a08876f85722d1178a3fdd7839fc38fb3",
+  "mingw-w64-x86_64-llvm-libs-23.1.8-1-any.pkg.tar.zst": "c6a376a898f2f1643ee2e64be327c78271cb77008a7593bfc5b4e0131fb4305d",
+  "mingw-w64-x86_64-spirv-tools-3~1.4.370.0-1-any.pkg.tar.zst": "4ed86b9ccfd5394e54e0b6bea458d7192a3ef043e915da1d57f7d70566c2d65f",
+  "mingw-w64-x86_64-zlib-1.4-3-any.pkg.tar.zst": "5b9d8501886814d21a621635c28855737218c21dac97701a71b66e4ae8cd5e7e",
+  "mingw-w64-x86_64-zstd-1.6.0-1-any.pkg.tar.zst": "a923bc374cafd840cc05d7a35cafe84b3a8623469afe47c847ebc77509f82d7d",
+  "mingw-w64-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst": "be68d7f260633284b910c588c6d82ee304a81c8817a686d2cd9df83f872c27af",
+  "mingw-w64-x86_64-libgcc-16.2.0-8-any.pkg.tar.zst": "15382b2634c7030243ef66a285b0d207767e7b47ac3ceda026bc93faf69ad292",
+  "mingw-w64-x86_64-libstdc++-16.2.0-8-any.pkg.tar.zst": "d8470fa69d06e7a13ee03990c9c76a26913aaac1f54ac999aed446e6dbde4476"
+}
