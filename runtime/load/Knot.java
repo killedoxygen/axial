@@ -74,9 +74,6 @@ public final class Knot {
         }
     }
 
-    /** Whether the loader found its libraries in order when it linked this launch, which has the same ones. */
-    public static boolean verified() { return Found.about(Found.SAME) != null; }
-
     /** Fabric reads the names of all classes and members only to learn that there are any. */
     public static boolean named() { return Found.about(NAMES) != null; }
 

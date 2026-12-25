@@ -43,7 +43,6 @@ final class Loaders {
     /** Edits for the versions of a loader that have these classes in a known shape. */
     private static final Map<String, Edit> OPTIONAL = Map.of(
         "cpw/mods/modlauncher/TransformingClassLoader$DelegatedClassLoader.class", Loaders::classes,
-        "net/fabricmc/loader/impl/util/LoaderUtil.class", Loaders::libraries,
         "net/fabricmc/loader/impl/launch/MappingConfiguration.class", Loaders::names,
         "net/fabricmc/loader/impl/FabricLoaderImpl.class", Loaders::tweakers,
         "net/fabricmc/loader/impl/game/patch/GameTransformer.class", Loaders::patches,
@@ -82,15 +81,6 @@ final class Loaders {
         start.add(left == null ? new FrameNode(F_SAME, 0, null, 0, null) : new FrameNode(F_SAME1, 0, null, 1, new Object[]{left}));
         if (left != null) start.add(new InsnNode(POP));
         code.insert(start);
-    }
-
-    /** The first thing that the loader does is to look for the same class in every archive. */
-    private static boolean libraries(ClassNode type) {
-        for (var method : type.methods) if (method.name.equals("verifyClasspath") && method.desc.equals("()V")) {
-            unless(method.instructions, IFEQ, null, List.of(knot("verified", "()Z")), new InsnNode(RETURN));
-            return true;
-        }
-        return false;
     }
 
     /** Whether there are names for the game takes reading all of them. */

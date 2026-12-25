@@ -60,8 +60,6 @@ public final class Main extends Thread {
     @Override public void run() {
         try {
             try {
-                // Every loader soon looks for something in all archives of its class path. This opens them meanwhile.
-                ClassLoader.getSystemClassLoader().getResource("axial");
                 if (compile != null) signatures();
                 hold();
             } finally {

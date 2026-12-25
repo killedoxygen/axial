@@ -189,7 +189,7 @@ final class TestLoading {
                 new ClassReader(entry.getValue()).accept(node, 0);
                 for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
             }
-            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 8).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
+            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
             // Forge reads every class next to LaunchWrapper with a library from the time of Java 7.
             if (loader == LaunchClassLoader.class) for (var entry : patched.entrySet())
