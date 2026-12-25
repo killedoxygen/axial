@@ -45,16 +45,23 @@ def options(folder,distance,**more):
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
     (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
 
-def crashes(d,tag):
-    """What Java writes about its own crash, without the command line and the environment."""
+def crashes(d,tag,args):
+    """What Java writes when it breaks itself: its report without the command line and the environment, and the data to compile the same method again."""
+    private=[args[n+1] for n,v in enumerate(args[:-1]) if v in('--accessToken','--clientId','--xuid') and len(args[n+1])>4]
+    def text(file):
+        found=file.read_text(encoding='utf8',errors='replace'); file.unlink()
+        for v in private:found=found.replace(v,'…')
+        return found
     for n,file in enumerate(sorted(d.glob('hs_err*.log'))):
         rows=[]; skip=False
-        for l in file.read_text(encoding='utf8',errors='replace').splitlines():
-            if re.match(r'(Environment Variables|JNI global|VM Arguments|\[Global flags\]|Signal Handlers|/proc/|OS:|Dynamic libraries)',l):skip=not l.startswith(('OS:','Signal','JNI')) 
-            if skip and l.startswith(('Signal Handlers','JNI global','---------------','Events','Compilation events','GC Heap History','Deoptimization events')):skip=False
-            if not skip and not re.match(r'(Command Line|jvm_args|java_command|java_class_path|Host|USERNAME|PATH)',l) and not re.search('token|password|secret|--',l.replace('-----',''),re.I):rows.append(re.sub(r'(/home|[A-Z]:\\)[^ :]*[/\\]','…/',l)[:400])
-        (out/f'{tag}.crash{n}.txt').write_text('\n'.join(rows[:1500]),encoding='utf8'); file.unlink(); emit('crash',tag=tag,rows=[r for r in rows if r.startswith('#') and len(r)>3][:12])
-    for file in d.glob('replay_pid*.log'):file.unlink()
+        for l in text(file).splitlines():
+            # A section ends at the next line that starts like a heading.
+            if re.match(r'(Environment Variables|VM Arguments|/proc/self/environ)',l):skip=True
+            elif skip and re.match(r'(\[Global flags\]|Active Locale|Signal Handlers|Periodic native|-{5}|Logging|Release file|JNI global)',l):skip=False
+            if not skip and not re.match(r'(Command Line|jvm_args|java_command|java_class_path|Host:|USERNAME|PATH)',l):rows.append(l[:600])
+        (out/f'{tag}.crash{n}.txt').write_text('\n'.join(rows),encoding='utf8'); emit('crash',tag=tag,rows=[r for r in rows if r.startswith('#') and len(r)>3][:12])
+    for n,file in enumerate(sorted(d.glob('replay_pid*.log'))):
+        with gzip.open(out/f'{tag}.replay{n}.gz','wt',encoding='utf8') as f:f.write(text(file))
 
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={}):
     value=kinds[kind]; a=list(value['args']); d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
@@ -98,7 +105,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         try:p.wait(90)
         except sp.TimeoutExpired:pass
     timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
-    crashes(d,tag)
+    crashes(d,tag,a)
     if (d/'options.txt').exists() and mode!='speed':shutil.copy(d/'options.txt',out/f'{tag}.options.txt')
     if old is not None:(d/'options.txt').write_bytes(old)
     hide=re.compile('token|session|password|secret',re.I)
@@ -118,7 +125,7 @@ def bare(kind):
         if m:found[m[1]]=m[2]; continue
         lines.append(l); atlases+=bool(re.search('Created: .*atlas',l))
         if atlases==kinds[kind]['atlases'] and end is None:end=threading.Timer(8,p.kill); end.start()
-    timer.cancel(); p.wait(); hide=re.compile('token|session|password|secret',re.I); game=re.compile(r'(net\.minecraft|com\.mojang\.(blaze3d|math|realmsclient))\.')
+    timer.cancel(); p.wait(); crashes(d,f'bare-{kind}',a); hide=re.compile('token|session|password|secret',re.I); game=re.compile(r'(net\.minecraft|com\.mojang\.(blaze3d|math|realmsclient))\.')
     if kind=='off':(work/'loaded.txt').write_text('\n'.join(sorted(n for n in found if game.match(n) and '$$' not in n and '/' not in n)))
     with gzip.open(out/f'bare-{kind}.log.gz','wt',encoding='utf8') as f:f.write('\n'.join(l[:400] for l in lines if not hide.search(l)))
     with gzip.open(out/f'bare-{kind}.classes.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{n}\t{"image" if "shared objects" in v else "made" if v.startswith(("__","jrt")) is False and "/" not in v else "file"}' for n,v in found.items()))
