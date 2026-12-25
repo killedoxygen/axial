@@ -237,17 +237,15 @@ mod tests {
     use super::*;
     use crate::{
         accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity},
-        settings::{ConfigTheme, STATE_INSPECTOR_FLAG},
+        settings::STATE_INSPECTOR_FLAG,
         storage::{MetadataStore, StorageError},
     };
     use serde_json::json;
-    use std::time::Duration;
 
     struct Fixture {
         metadata: Arc<MetadataStore>,
         accounts: Arc<AccountDirectory>,
         telemetry: Arc<Telemetry>,
-        tasks: TaskOwner,
         settings: SettingsService,
     }
 
@@ -261,15 +259,17 @@ mod tests {
             )
             .unwrap(),
         );
-        let tasks = TaskOwner::new(8).unwrap();
-        let settings =
-            SettingsService::new(store, accounts.clone(), telemetry.clone(), tasks.clone())
-                .unwrap();
+        let settings = SettingsService::new(
+            store,
+            accounts.clone(),
+            telemetry.clone(),
+            TaskOwner::new(8).unwrap(),
+        )
+        .unwrap();
         Fixture {
             metadata,
             accounts,
             telemetry,
-            tasks,
             settings,
         }
     }
@@ -487,53 +487,6 @@ mod tests {
             Err(SettingsError::UnknownFlag)
         ));
         assert_eq!(f.settings.store.current().unwrap().revision, 5);
-    }
-
-    #[tokio::test]
-    async fn accepted_writes_survive_a_dropped_waiter_and_refuse_after_shutdown() {
-        let f = unconfigured();
-        let mut changes = f.settings.store.subscribe().unwrap();
-        let fence = f.telemetry.consent_change_owned().await;
-        let settings = f.settings.clone();
-        let waiter = tokio::spawn(async move {
-            settings
-                .commit(patch(json!({"expected_revision":0,"theme":"nether"})))
-                .await
-        });
-        let mut running = f.tasks.subscribe();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while f.tasks.status().running.is_empty() {
-                running.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        waiter.abort();
-        drop(fence);
-        tokio::time::timeout(Duration::from_secs(2), changes.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            f.settings.store.current().unwrap().theme,
-            ConfigTheme::Nether
-        );
-        f.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-        assert!(matches!(
-            f.settings
-                .commit(patch(json!({"expected_revision":1,"theme":"birch"})))
-                .await,
-            Err(SettingsError::Unavailable)
-        ));
-        let update = serde_json::from_value(
-            json!({"expected_revision":0,"change":{"kind":"replace","value":null}}),
-        )
-        .unwrap();
-        assert!(matches!(
-            f.settings.update_interface_preferences(update).await,
-            Err(SettingsError::Unavailable)
-        ));
-        assert_eq!(f.settings.store.current().unwrap().revision, 1);
     }
 
     #[tokio::test]

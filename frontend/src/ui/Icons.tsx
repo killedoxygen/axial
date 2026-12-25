@@ -130,12 +130,6 @@ const REGISTRY = {
 
 export type IconName = keyof typeof REGISTRY;
 
-export const ICON_NAMES: readonly IconName[] = Object.freeze(Object.keys(REGISTRY) as IconName[]);
-
-export function isIconName(value: string): value is IconName {
-  return Object.prototype.hasOwnProperty.call(REGISTRY, value);
-}
-
 export interface IconProps {
   name: IconName;
   size?: number;

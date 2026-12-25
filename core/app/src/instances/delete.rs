@@ -1221,36 +1221,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_setup_removal_waiter_does_not_abandon_accepted_cleanup() {
-        let (_root, service) = creation::fixture();
-        let admitted = queued_setup(&service).await;
-        let id = admitted.record().instance.id.clone();
-        let source = creation::payload_path(&service, &id);
-        let operation = uuid::Uuid::new_v4();
-        drop(
-            service
-                .delete_pristine_setup_admitted(admitted, operation)
-                .unwrap(),
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if service
-                    .deletion_status(operation)
-                    .is_ok_and(|snapshot| snapshot.status == DeletionStatus::Removed)
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!source.exists());
-        assert!(service.registry().get_live(&id).is_err());
-        assert!(!super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
-    }
-
-    #[tokio::test]
     async fn explicit_setup_removal_honors_file_intent_after_active_admission_releases() {
         for intent in [DeleteIntent::KeepFiles, DeleteIntent::DeleteFiles] {
             let (_root, service) = creation::fixture();

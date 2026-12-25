@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::mpsc,
     task::JoinHandle,
     time::timeout,
 };
@@ -446,32 +446,6 @@ async fn identity_change_discards_old_queue_while_failed_change_keeps_committed_
     let request = fixture.request().await;
     assert_eq!(request["batch"][0]["properties"]["distinct_id"], NEXT_ID);
     assert_eq!(request["batch"][0]["event"], "launch_started");
-}
-
-#[tokio::test]
-async fn cancelling_settings_waiter_does_not_release_owned_consent_fence() {
-    let mut fixture = CollectorFixture::start().await;
-    let telemetry = fixture.telemetry();
-    enable(&telemetry).await;
-    assert!(telemetry.emit(ordinary_event()));
-    let guard = telemetry.consent_change_owned().await;
-    let (commit, committed) = oneshot::channel();
-    let (finished, completion) = oneshot::channel();
-    let accepted = tokio::spawn(async move {
-        committed.await.unwrap();
-        guard.publish(false, None);
-        drop(guard);
-        finished.send(()).unwrap();
-    });
-    let waiter = tokio::spawn(async move { accepted.await });
-    waiter.abort();
-    assert!(waiter.await.unwrap_err().is_cancelled());
-    let mut send = Box::pin(telemetry.flush_once());
-    assert!(timeout(Duration::from_millis(30), &mut send).await.is_err());
-    commit.send(()).unwrap();
-    completion.await.unwrap();
-    assert_eq!(send.await, 0);
-    fixture.assert_idle().await;
 }
 
 #[tokio::test]

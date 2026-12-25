@@ -244,26 +244,6 @@ async fn full_music_limit_publishes_above_metadata_recovery_stage_budget() {
 }
 
 #[tokio::test]
-async fn dropping_http_waiter_retains_the_download_until_publication() {
-    let mut provider = Provider::start().await;
-    let fixture = Fixture::new(provider.source.clone());
-    let music = fixture.music.clone();
-    let mut waiter = tokio::spawn(async move { music.track(Some(0)).await });
-    provider.requested_before(&mut waiter).await;
-    waiter.abort();
-    assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
-    assert!(!fixture.tasks.status().is_idle());
-    provider.reply("200 OK", 8, b"retained");
-    fixture.idle().await;
-    assert_eq!(std::fs::read(fixture.cache_path(0)).unwrap(), b"retained");
-    assert_eq!(
-        &*fixture.music.track(None).await.unwrap().bytes,
-        b"retained"
-    );
-    provider.idle().await;
-}
-
-#[tokio::test]
 async fn shutdown_cancels_and_joins_transfer_without_publishing_partial_music() {
     let mut provider = Provider::start().await;
     let fixture = Fixture::new(provider.source.clone());

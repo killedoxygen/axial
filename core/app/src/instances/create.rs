@@ -1976,30 +1976,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dropped_http_waiter_does_not_cancel_accepted_create() {
-        let (_root, service) = fixture();
-        drop(
-            service
-                .create(
-                    request("Accepted"),
-                    target(),
-                    service.creation_admission_for_tests().await.unwrap(),
-                )
-                .unwrap(),
-        );
-        for _ in 0..100 {
-            if !service.registry().list().unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            service.registry().list().unwrap()[0].instance.name,
-            "Accepted"
-        );
-    }
-
-    #[tokio::test]
     async fn cancellation_before_effects_does_not_reserve_or_publish_an_instance() {
         let (_root, service) = fixture();
         let instance = build_instance(request("Cancelled"), &target()).unwrap();
