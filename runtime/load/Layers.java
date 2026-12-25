@@ -7,7 +7,6 @@ import java.nio.file.*;
 import java.security.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.jar.Manifest;
 
 /** ModLauncher, where one loader serves each layer of modules and only the last one transforms. */
@@ -26,7 +25,10 @@ public final class Layers {
 
     public static byte[] get(ClassLoader loader, String name) {
         if (plain(loader)) return Table.plain(name);
-        Decisions.mixins = loader;
+        if (Decisions.mixins != loader) {
+            Decisions.mixins = loader;
+            Table.enter(loader);
+        }
         if (linking.get() && Decisions.ready() && linking.getAndSet(false)) link(loader);
         return Table.get(name);
     }
@@ -45,48 +47,24 @@ public final class Layers {
     public static Set<String> packages(Object archive, String... without) {
         String question = packagesOf(archive, without);
         var answer = question == null ? null : Found.about(question);
-        if (answer == null) return null;
+        if (answer == null) {
+            Unions.answered = question == null ? null : Thread.currentThread();
+            return null;
+        }
         var packages = new HashSet<String>();
         for (int i = answer.getInt(); i > 0; i--) packages.add(Found.text(answer));
         return packages;
     }
 
     public static void packages(Set<String> found, Object archive, String... without) throws IOException {
+        Unions.answered = null;
         String question = Table.linking() ? packagesOf(archive, without) : null;
         if (question == null) return;
         var bytes = new ByteArrayOutputStream();
         var answer = new DataOutputStream(bytes);
         answer.writeInt(found.size());
         for (String name : new TreeSet<>(found)) Found.text(answer, name);
-        Link.fact(question, bytes.toByteArray());
-    }
-
-    /** What the scanner of mods needs from each of them. */
-    private static void scans(ClassLoader game) throws ReflectiveOperationException, IOException {
-        for (String list : List.of("net.neoforged.fml.loading.LoadingModList", "net.minecraftforge.fml.loading.LoadingModList")) try {
-            Object mods = Class.forName(list, true, game).getMethod("get").invoke(null);
-            for (Object info : (Collection<?>) mods.getClass().getMethod("getModFiles").invoke(mods)) {
-                Object mod = info.getClass().getMethod("getFile").invoke(info);
-                var bytes = new ByteArrayOutputStream();
-                var types = new DataOutputStream(bytes);
-                Consumer<Path> scanner = path -> {
-                    try {
-                        byte[] type = Outline.of(Files.readAllBytes(path));
-                        types.writeInt(type.length);
-                        types.write(type);
-                    } catch (IOException failure) {
-                        throw new UncheckedIOException(failure);
-                    }
-                };
-                mod.getClass().getMethod("scanFile", Consumer.class).invoke(mod, scanner);
-                var security = Scans.security(mod);
-                Object status = security == null ? null : security.get(mod);
-                var answer = new ByteArrayOutputStream();
-                Found.text(new DataOutputStream(answer), status == null ? "" : status.toString());
-                bytes.writeTo(answer);
-                Link.fact(Scans.QUESTION + ((Path) mod.getClass().getMethod("getFilePath").invoke(mod)).getFileName(), answer.toByteArray());
-            }
-        } catch (ClassNotFoundException | NoSuchMethodException other) { /* Another loader, or one that scans in another way. */ }
+        Learned.fact(question, bytes.toByteArray());
     }
 
     @SuppressWarnings("unchecked")
@@ -97,6 +75,7 @@ public final class Layers {
     }
 
     private static void link(ClassLoader game) {
+        Unions.linked = true;
         try {
             Link.bind();
             Class<?> type = null;
@@ -124,12 +103,24 @@ public final class Layers {
                     }, loader != game, (name, bytes) -> signed(signatures, name, bytes));
                 }
             }
-            scans(game);
+            Learned.mods(game);
+            names();
+            Archives.record();
             link.finish(name -> ClassLoader.getPlatformClassLoader().getResource(name.replace('.', '/') + ".class") != null ? null : (byte[]) any.invoke(game, name, null), game);
             Link.end(null);
         } catch (Throwable failure) {
             Link.end(failure);
         }
+    }
+
+    /** The loader starts with the name of every archive on this path. */
+    private static void names() throws ReflectiveOperationException, IOException {
+        for (String path : System.getProperty("legacyClassPath", "").split(File.pathSeparator)) if (path.endsWith(".jar") && Files.isRegularFile(Path.of(path))) try {
+            var archive = Path.of(path);
+            var answer = new ByteArrayOutputStream();
+            Found.text(new DataOutputStream(answer), (String) secure("name", Class.forName(SECURE_JAR).getMethod("from", Path[].class).invoke(null, (Object) new Path[]{archive})));
+            Learned.fact(Names.question(archive), answer.toByteArray());
+        } catch (InvocationTargetException unreadable) { /* The loader leaves this one out. */ }
     }
 
     /** Nothing for a module without an archive of its own, such as one of the platform. */

@@ -13,6 +13,7 @@ use crate::{
         compiler::{self, Output, java_home, java_path},
         model::ValidatedLaunchCommand,
         mods::ModSet,
+        start,
         tool::{self, Stop, blocking},
     },
     storage::MetadataStore,
@@ -84,15 +85,23 @@ fn finds_archive(java: u32, archive: &str) -> bool {
     }
 }
 
+/// Java 17 on Windows takes no list with classes of a loader. A second run loads
+/// them and puts them on top of an image that must know no modules.
+const TWO_RUNS: bool = cfg!(windows);
+
 /// What decides the contents of a class image and whether the VM accepts it.
 pub(super) struct Dump {
     pub(super) inputs: String,
     pub(super) class_path: String,
     pub(super) options: Vec<String>,
+    /// The class path and the options of a second run.
+    pub(super) second: Option<(String, Vec<String>)>,
     /// Every archive that the image can take a class from.
     pub(super) archives: String,
     /// The class path before the loader took over its libraries.
     pub(super) libraries: String,
+    /// The entry point, which every start adds to the classes of Java itself.
+    entry: String,
 }
 
 impl Dump {
@@ -109,25 +118,23 @@ impl Dump {
         );
         let class_path = class_path(&args).ok_or_else(refused)?;
         let libraries = args[class_path].clone();
-        if let (Some(classes), Some(original)) = (classes, &launch.loader) {
-            let patched = classes.loader.path(library, "jar")?;
-            replace(&mut args, original, &patched)?;
+        if let Some(classes) = classes {
+            for (original, patched) in launch.loaders.iter().zip(&classes.loaders) {
+                replace(&mut args, original, &patched.path(library, "jar")?)?;
+            }
             if !launch.shares_libraries {
-                args[class_path] = own_classes(&args[class_path], &patched);
+                let loader = classes.loaders.first().ok_or_else(refused)?;
+                args[class_path] = own_classes(&args[class_path], &loader.path(library, "jar")?);
             }
         }
-        // A module that is not found ends the dump, while an image without modules works.
-        let has_modules = module_paths(&args)
-            .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
-            .all(|archive| finds_archive(launch.java, archive));
         let mut options = Vec::new();
-        for (i, flag) in module_paths(&args).filter(|_| has_modules) {
+        for (i, flag) in module_paths(&args) {
             if flag == 0 {
                 options.push(args[i - 1].clone());
             }
             options.push(args[i].clone());
         }
-        for (i, arg) in args.iter().enumerate().filter(|_| has_modules) {
+        for (i, arg) in args.iter().enumerate() {
             match arg.split_once('=') {
                 Some((name, _)) if MODULE_OPTIONS.contains(&name) => options.push(arg.clone()),
                 None if MODULE_OPTIONS.contains(&arg.as_str()) => {
@@ -137,14 +144,27 @@ impl Dump {
             }
         }
         let mut class_path = args[class_path].clone();
-        let archives = if has_modules {
-            archives(&args)
+        let second = (TWO_RUNS && launch.java == 17 && classes.is_some())
+            .then(|| (class_path.clone(), options.clone()));
+        // A module that is not found ends the dump, while an image without modules works.
+        let has_modules = second.is_none()
+            && module_paths(&args)
+                .flat_map(|(i, flag)| args[i][flag..].split(PATH_SEPARATOR))
+                .all(|archive| finds_archive(launch.java, archive));
+        if !has_modules {
+            options.clear();
+        }
+        let all = archives(&args);
+        let entry = start::path(library)?;
+        let mut archives = if has_modules {
+            all.clone()
         } else {
             class_path
                 .split(PATH_SEPARATOR)
                 .map(str::to_owned)
                 .collect()
         };
+        archives.push(entry.clone());
         // The class path is in the same library as the compiler. Under plain addresses
         // an older Java finds what Java 21 finds.
         let compiler = compiler::path(library)?;
@@ -158,9 +178,15 @@ impl Dump {
         for part in [
             launch.program.as_os_str().as_encoded_bytes(),
             class_path.as_bytes(),
+            entry.as_bytes(),
         ]
         .into_iter()
         .chain(options.iter().map(String::as_bytes))
+        .chain(
+            second
+                .iter()
+                .flat_map(|(_, options)| options.iter().map(String::as_bytes)),
+        )
         .chain(classes.map(|classes| classes.table.sha256.as_bytes()))
         .chain(launch.layout.iter().map(String::as_bytes))
         .chain(BASE.map(str::as_bytes))
@@ -176,7 +202,11 @@ impl Dump {
             Some([file.len(), time.as_secs()])
         };
         let java = Path::new(&java_home(&launch.program)?).join("lib/modules");
-        for file in archives.iter().map(Path::new).chain([java.as_path()]) {
+        for file in all
+            .iter()
+            .map(Path::new)
+            .chain([Path::new(&entry), java.as_path()])
+        {
             for part in stamp(file).unwrap_or_default() {
                 inputs.update(part.to_le_bytes());
             }
@@ -187,6 +217,8 @@ impl Dump {
             libraries,
             class_path,
             options,
+            second,
+            entry,
         })
     }
 }
@@ -295,13 +327,13 @@ impl Preparation {
         let mut record = match record {
             Some(record) => record,
             None => {
-                let classes = match &this.1.loader {
-                    Some(loader) => Some(
-                        Self::link(this.clone(), workspace.clone(), loader.clone())
+                let classes = match this.1.loaders.is_empty() {
+                    false => Some(
+                        Self::link(this.clone(), workspace.clone())
                             .await
                             .inspect_err(|error| tracing::debug!(%error, "Linking ended"))?,
                     ),
-                    None => None,
+                    true => None,
                 };
                 Record {
                     compiler: compiler::digest().into(),
@@ -326,8 +358,8 @@ impl Preparation {
                 let (source, wanted) = (this.clone(), dump.inputs.clone());
                 blocking(move || {
                     Ok(images.into_iter().find(|image| {
-                        matches!(image, Image::Ready { inputs, output }
-                            if *inputs == wanted && output.open(source.0.library(), "jsa").is_ok())
+                        matches!(image, Image::Ready { inputs, outputs }
+                            if *inputs == wanted && outputs.iter().all(|output| output.open(source.0.library(), "jsa").is_ok()))
                     }))
                 })
                 .await?
@@ -404,7 +436,6 @@ impl Preparation {
     async fn link(
         this: Arc<(Self, Launch)>,
         workspace: Arc<ManagedWorkspace>,
-        original: String,
     ) -> io::Result<Classes> {
         let (own, launch) = &*this;
         let source = this.clone();
@@ -415,34 +446,39 @@ impl Preparation {
         let game = folder.join("game");
         let source = this.clone();
         let target = game.clone();
-        let jar = PathBuf::from(&original);
         let opens_window = ["securejarhandler", "securemodules", "fancymodloader"]
             .iter()
-            .any(|loader| original.contains(loader));
-        let (copy, digest) = blocking(move || {
+            .any(|loader| launch.loaders[0].contains(loader));
+        let (copy, digests) = blocking(move || {
             let copy = settings::Copy::of(&source.0.game, target, opens_window)?;
-            Ok((copy, hex::encode(Sha256::digest(fs::read(jar)?))))
+            let digest = |jar| io::Result::Ok(hex::encode(Sha256::digest(fs::read(jar)?)));
+            let digests: io::Result<Vec<_>> = source.1.loaders.iter().map(digest).collect();
+            Ok((copy, digests?))
         })
         .await?;
 
-        let mut command = own.compiler(512, &[])?;
-        command.args(["loader", &original, &digest]);
-        let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
-        let source = this.clone();
-        let loader = blocking(move || {
-            let jar = compiler::printed(&frame)?;
-            let (sha, file) = source.0.library().publish_compiled(jar, "jar")?;
-            Output::of(hex::encode(sha), &file)
-        })
-        .await?;
+        let mut args = launch.args.clone();
+        let mut loaders = Vec::new();
+        for (original, digest) in launch.loaders.iter().zip(&digests) {
+            let mut command = own.compiler(512, &[])?;
+            command.args(["loader", original, digest]);
+            let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
+            let source = this.clone();
+            let patched = blocking(move || {
+                let jar = compiler::printed(&frame)?;
+                let (sha, file) = source.0.library().publish_compiled(jar, "jar")?;
+                Output::of(hex::encode(sha), &file)
+            })
+            .await?;
+            replace(&mut args, original, &patched.path(&library, "jar")?)?;
+            loaders.push(patched);
+        }
 
         let mut command = own.compiler(512, &[])?;
         let watch = java_path(&folder.join("watch.jar"))?;
         command.args(["watch", &java_home(&launch.program)?, &watch]);
         tool::run(command, Duration::from_secs(30), &own.stop).await?;
 
-        let mut args = launch.args.clone();
-        replace(&mut args, &original, &loader.path(&library, "jar")?)?;
         let path = |path: PathBuf| java_path(&path);
         let sources = [
             library.join("libraries"),
@@ -517,7 +553,7 @@ impl Preparation {
             let mods = source.0.mods.as_ref();
             Ok(Classes {
                 mods: mods.map_or_else(Default::default, |mods| mods.files().clone()),
-                loader,
+                loaders,
                 table: Output::of(sha, &file)?,
                 settings,
             })
@@ -571,6 +607,7 @@ impl Preparation {
             &dump.libraries,
         ]);
         tool::run(command, Duration::from_secs(120), &own.stop).await?;
+        let image = java_path(&folder.join("image"))?;
         let mut command = process::java(&launch.program);
         command
             // The list names its archive from here.
@@ -578,23 +615,43 @@ impl Preparation {
             .arg("-Xshare:dump")
             .arg(format!("-Xmx{}m", own.memory_mb))
             .args(BASE)
+            .arg(start::option(&dump.entry))
             .args(&launch.layout)
             .args(dump.options)
             .arg(format!(
                 "-XX:SharedClassListFile={}",
                 java_path(&folder.join("classes.lst"))?
             ))
-            .arg(format!(
-                "-XX:SharedArchiveFile={}",
-                java_path(&folder.join("image"))?
-            ))
+            .arg(format!("-XX:SharedArchiveFile={image}"))
             .args(["-cp", &dump.class_path]);
         tool::run(command, Duration::from_secs(600), &own.stop).await?;
+        let mut names = vec!["image"];
+        if let Some((class_path, options)) = dump.second {
+            let mut command = process::java(&launch.program);
+            command
+                .current_dir(java_path(&folder)?)
+                .arg(format!("-Xmx{}m", own.memory_mb))
+                .arg(start::option(&dump.entry))
+                .args(&launch.layout)
+                .args(options)
+                .arg(format!("-XX:SharedArchiveFile={image}"))
+                .arg(format!(
+                    "-XX:ArchiveClassesAtExit={}",
+                    java_path(&folder.join("second"))?
+                ))
+                .args(["-cp", &class_path, "axial.load.Image", "linked.jar"]);
+            tool::run(command, Duration::from_secs(600), &own.stop).await?;
+            names.push("second");
+        }
         blocking(move || {
-            let (sha, file) = workspace.publish("image", "jsa")?;
+            let publish = |name| {
+                let (sha, file) = workspace.publish(name, "jsa")?;
+                Output::of(sha, &file)
+            };
+            let outputs = names.into_iter().map(publish).collect::<io::Result<_>>()?;
             Ok(Image::Ready {
                 inputs: dump.inputs,
-                output: Output::of(sha, &file)?,
+                outputs,
             })
         })
         .await

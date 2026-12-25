@@ -192,10 +192,9 @@ final class Delivery {
                             out.writeUTF(member.descriptor());
                         }
                     }
-                    // Widening cannot affect dispatch of a public static helper.
+                    // Wider access changes nothing for a member that is public already.
                     var publicApi = needed.stream()
-                        .filter(e -> e.getValue().members().values().stream().allMatch(member ->
-                            member.descriptor().startsWith("(") && (member.access() & (ACC_PUBLIC | ACC_STATIC)) == (ACC_PUBLIC | ACC_STATIC)))
+                        .filter(e -> e.getValue().members().values().stream().allMatch(member -> (member.access() & ACC_PUBLIC) != 0))
                         .map(Map.Entry::getKey).toList();
                     out.writeInt(publicApi.size());
                     for (String name : publicApi) out.writeUTF(name);
@@ -221,21 +220,28 @@ final class Delivery {
             content.put("fabric.mod.json", """
                 {"schemaVersion":1,"id":"axial_runtime","version":"1.0.0","environment":"client","mixins":["axial.mixins.json"]}
                 """.getBytes(StandardCharsets.UTF_8));
-            content.put("axial.mixins.json", """
+            // A mixin only takes targets of its own kind.
+            var names = new ArrayList<String>();
+            for (int kind : new int[] {0, ACC_INTERFACE}) {
+                var owners = plans.stream().flatMap(plan -> plan.ownedClasses().stream())
+                    .filter(owner -> (new ClassReader(result.classes().get(owner)).getAccess() & ACC_INTERFACE) == kind).toList();
+                if (owners.isEmpty()) continue;
+                String name = kind == 0 ? "Classes" : "Interfaces";
+                var writer = new ClassWriter(0);
+                writer.visit(V1_8, ACC_PUBLIC | ACC_ABSTRACT | (kind == 0 ? ACC_SUPER : kind), "axial/boundary/" + name, null, "java/lang/Object", null);
+                var mixin = writer.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false);
+                var targets = mixin.visitArray("value");
+                for (String owner : owners) targets.visit(null, Type.getObjectType(owner));
+                targets.visitEnd();
+                mixin.visit("remap", false);
+                mixin.visitEnd();
+                writer.visitEnd();
+                content.put("axial/boundary/" + name + ".class", writer.toByteArray());
+                names.add("\"" + name + "\"");
+            }
+            content.put("axial.mixins.json", ("""
                 {"required":false,"minVersion":"0.8","package":"axial.boundary","plugin":"axial.link.Knot",
-                 "compatibilityLevel":"JAVA_8","priority":1,"mixins":["Bindings"]}
-                """.getBytes(StandardCharsets.UTF_8));
-            var writer = new ClassWriter(0);
-            writer.visit(V1_8, ACC_PUBLIC | ACC_ABSTRACT | ACC_SUPER, "axial/boundary/Bindings", null, "java/lang/Object", null);
-            var mixin = writer.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false);
-            var targets = mixin.visitArray("value");
-            for (var plan : plans)
-                for (String owner : plan.ownedClasses()) targets.visit(null, Type.getObjectType(owner));
-            targets.visitEnd();
-            mixin.visit("remap", false);
-            mixin.visitEnd();
-            writer.visitEnd();
-            content.put("axial/boundary/Bindings.class", writer.toByteArray());
+                 "compatibilityLevel":"JAVA_8","priority":1,"mixins":[""" + String.join(",", names) + "]}\n").getBytes(StandardCharsets.UTF_8));
         } else {
             content.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nAutomatic-Module-Name: axial.runtime\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             content.put("META-INF/services/" + service.replace('/', '.'), ("axial.link." + adapter + "\n").getBytes(StandardCharsets.US_ASCII));

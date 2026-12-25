@@ -16,7 +16,8 @@ import static org.objectweb.asm.Opcodes.*;
  */
 final class Loaders {
     private static final String LOAD = "axial/load/", TABLE = LOAD + "Table", BYTES = "(Ljava/lang/String;)[B", LOADER = "Ljava/lang/ClassLoader;";
-    private static final String JAR = "cpw/mods/jarhandling/impl/Jar";
+    private static final String JAR = "cpw/mods/jarhandling/impl/Jar", UNION = "cpw/mods/niofs/union/UnionFileSystem.class";
+    private static final String STARTER = "cpw/mods/bootstraplauncher/", NAMED = STARTER + "Named", SECURE_JAR = "cpw/mods/jarhandling/SecureJar", PATH = "Ljava/nio/file/Path;";
     private static final int LIMIT = 64 << 20;
 
     private interface Edit { boolean apply(ClassNode type); }
@@ -27,19 +28,127 @@ final class Loaders {
         knot("net/fabricmc/loader/"),
         knot("org/quiltmc/loader/impl/"),
         // This one still ships the class that it replaces.
-        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::packages),
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::packages),
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::packages),
+        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::contents, UNION, Loaders::files),
+        // This one describes a module in a single pass over its archive.
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::signatures, UNION, Loaders::files,
+            "cpw/mods/jarhandling/impl/ModuleDescriptorFactory.class", type -> true),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::contents, UNION, Loaders::files),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::contents, UNION, Loaders::files),
         Map.of("net/neoforged/fml/classloading/ModuleClassLoader.class", Loaders::layers),
-        Map.of("cpw/mods/modlauncher/ClassTransformer.class", Loaders::jars),
+        Map.of("cpw/mods/modlauncher/ClassTransformer.class", Loaders::jars, "cpw/mods/modlauncher/Launcher.class", Loaders::launcher),
         Map.of(
             "net/minecraft/launchwrapper/LaunchClassLoader.class", Loaders::wrapper,
             "net/minecraft/launchwrapper/Launch.class", Loaders::launch));
 
+    /** Edits for the versions of a loader that have these classes in a known shape. */
+    private static final Map<String, Edit> OPTIONAL = Map.of(
+        "cpw/mods/modlauncher/TransformingClassLoader$DelegatedClassLoader.class", Loaders::classes,
+        "net/fabricmc/loader/impl/util/LoaderUtil.class", Loaders::libraries,
+        "net/fabricmc/loader/impl/launch/MappingConfiguration.class", Loaders::names,
+        "net/fabricmc/loader/impl/FabricLoaderImpl.class", Loaders::tweakers,
+        "net/fabricmc/loader/impl/game/patch/GameTransformer.class", Loaders::patches,
+        "net/fabricmc/loader/impl/launch/knot/MixinServiceKnot.class", Loaders::resources,
+        "org/quiltmc/loader/impl/launch/knot/MixinServiceKnot.class", Loaders::resources,
+        "net/fabricmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log,
+        "org/quiltmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log);
+
     private static Map<String, Edit> knot(String root) {
         return Map.of(root + "launch/knot/KnotClassDelegate.class", Loaders::delegate,
             root + "launch/knot/Knot.class", type -> loaded(type) && enter(type, root + "game/GameProvider", "launch",
-                new InsnNode(DUP), new MethodInsnNode(INVOKESTATIC, LOAD + "Knot", "enter", "(" + LOADER + ")V", false)));
+                new InsnNode(DUP), knot("enter", "(" + LOADER + ")V")));
+    }
+
+    /** The loader starts the log of the game, which another thread can do. */
+    private static boolean log(ClassNode type) {
+        int edited = 0;
+        for (var method : type.methods) for (var call : calls(method, type.name, "setupLogHandler")) {
+            if (call.getOpcode() != INVOKESPECIAL || !call.desc.matches("\\(L[^;]+;Z\\)V")) return false;
+            method.instructions.set(call, knot("log", "(Ljava/lang/Object;Ljava/lang/Object;Z)V"));
+            edited++;
+        }
+        return edited > 0;
+    }
+
+    private static MethodInsnNode knot(String name, String descriptor) { return new MethodInsnNode(INVOKESTATIC, LOAD + "Knot", name, descriptor, false); }
+
+    /** Starts a method with an answer, unless the test jumps to its own code. What the test leaves behind goes. */
+    private static void unless(InsnList code, int jump, String left, List<AbstractInsnNode> test, AbstractInsnNode... answer) {
+        var own = new LabelNode();
+        var start = new InsnList();
+        test.forEach(start::add);
+        start.add(new JumpInsnNode(jump, own));
+        for (var node : answer) start.add(node);
+        start.add(own);
+        start.add(left == null ? new FrameNode(F_SAME, 0, null, 0, null) : new FrameNode(F_SAME1, 0, null, 1, new Object[]{left}));
+        if (left != null) start.add(new InsnNode(POP));
+        code.insert(start);
+    }
+
+    /** The first thing that the loader does is to look for the same class in every archive. */
+    private static boolean libraries(ClassNode type) {
+        for (var method : type.methods) if (method.name.equals("verifyClasspath") && method.desc.equals("()V")) {
+            unless(method.instructions, IFEQ, null, List.of(knot("verified", "()Z")), new InsnNode(RETURN));
+            return true;
+        }
+        return false;
+    }
+
+    /** Whether there are names for the game takes reading all of them. */
+    private static boolean names(ClassNode type) {
+        for (var method : type.methods) if (method.name.equals("hasAnyMappings") && method.desc.equals("()Z")) {
+            var code = method.instructions;
+            for (var node : code.toArray()) if (node.getOpcode() == IRETURN) code.insertBefore(node, knot("named", "(Z)Z"));
+            unless(code, IFEQ, null, List.of(knot("named", "()Z")), new InsnNode(ICONST_1), new InsnNode(IRETURN));
+            return true;
+        }
+        return false;
+    }
+
+    /** Mixin reads the settings of every mod, and from a signed archive only after checking who signed it. */
+    private static boolean resources(ClassNode type) {
+        String stream = "Ljava/io/InputStream;";
+        for (var method : type.methods) if (method.name.equals("getResourceAsStream") && method.desc.equals("(Ljava/lang/String;)" + stream)) {
+            var code = method.instructions;
+            for (var node : code.toArray()) if (node.getOpcode() == ARETURN) {
+                code.insertBefore(node, new VarInsnNode(ALOAD, 1));
+                code.insertBefore(node, knot("resource", "(" + stream + "Ljava/lang/String;)" + stream));
+            }
+            unless(code, IFNULL, "java/io/InputStream", List.of(new VarInsnNode(ALOAD, 1), knot("resource", "(Ljava/lang/String;)" + stream), new InsnNode(DUP)), new InsnNode(ARETURN));
+            return true;
+        }
+        return false;
+    }
+
+    /** The loader opens every mod that gives access to more of the game, to read one small file. */
+    private static boolean tweakers(ClassNode type) {
+        for (var method : type.methods) if (method.name.equals("loadClassTweakers")) {
+            var paths = calls(method, "net/fabricmc/loader/api/ModContainer", "findPath");
+            var readers = calls(method, "java/nio/file/Files", "newBufferedReader");
+            if (paths.size() != 1 || readers.size() != 1 || !readers.get(0).desc.equals("(Ljava/nio/file/Path;)Ljava/io/BufferedReader;")) return false;
+            method.instructions.set(paths.get(0), knot("tweaker", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/util/Optional;"));
+            method.instructions.set(readers.get(0), knot("tweaker", readers.get(0).desc));
+            return true;
+        }
+        return false;
+    }
+
+    /** The loader changes the entry point of the game, which the table has with that change. */
+    private static boolean patches(ClassNode type) {
+        MethodNode locate = null, transform = null;
+        for (var method : type.methods) {
+            if (method.name.equals("locateEntrypoints") && method.desc.matches("\\(L[^;]+;L[^;]+;\\)V")) locate = method;
+            if (method.name.equals("transform") && method.desc.equals(BYTES)) transform = method;
+        }
+        if (locate == null || transform == null || type.fields.stream().noneMatch(field -> field.name.equals("patchedClasses") && field.desc.equals("Ljava/util/Map;"))) return false;
+        for (var node : locate.instructions.toArray()) if (node.getOpcode() == RETURN) {
+            locate.instructions.insertBefore(node, new VarInsnNode(ALOAD, 0));
+            locate.instructions.insertBefore(node, new FieldInsnNode(GETFIELD, type.name, "patchedClasses", "Ljava/util/Map;"));
+            locate.instructions.insertBefore(node, knot("patched", "(Ljava/util/Map;)V"));
+        }
+        unless(locate.instructions, IFEQ, null, List.of(new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, 1), new VarInsnNode(ALOAD, 2),
+            knot("later", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z")), new InsnNode(RETURN));
+        unless(transform.instructions, IFEQ, null, List.of(new VarInsnNode(ALOAD, 1), knot("unpatched", "(Ljava/lang/String;)Z")), new InsnNode(ACONST_NULL), new InsnNode(ARETURN));
+        return true;
     }
 
     /** The first versions keep the loader in the object that starts the game. */
@@ -72,7 +181,10 @@ final class Loaders {
                 if ((size += data.length) >= 4L * LIMIT || entries.putIfAbsent(entry.getName(), data) != null) throw new IOException("INVALID_ARCHIVE");
             }
         }
-        var edits = SHAPES.stream().filter(shape -> entries.keySet().containsAll(shape.keySet())).findFirst().orElseThrow(() -> new IOException("UNSUPPORTED_LOADER"));
+        if (entries.containsKey(STARTER + "BootstrapLauncher.class")) return starter(entries);
+        var shape = SHAPES.stream().filter(edits -> entries.keySet().containsAll(edits.keySet())).findFirst().orElseThrow(() -> new IOException("UNSUPPORTED_LOADER"));
+        var edits = new HashMap<>(shape);
+        OPTIONAL.forEach((name, edit) -> { if (entries.containsKey(name)) edits.put(name, edit); });
         if (entries.keySet().stream().anyMatch(name -> name.startsWith(LOAD))) throw new IOException("UNSUPPORTED_LOADER");
         int oldest = Integer.MAX_VALUE;
         for (var edit : edits.entrySet()) {
@@ -83,7 +195,10 @@ final class Loaders {
             var type = new ClassNode();
             new ClassReader(source).accept(type, 0);
             oldest = Math.min(oldest, type.version);
-            if (!edit.getValue().apply(type)) throw new IOException("UNSUPPORTED_LOADER");
+            if (!edit.getValue().apply(type)) {
+                if (shape.containsKey(name)) throw new IOException("UNSUPPORTED_LOADER");
+                continue;
+            }
             var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             type.accept(writer);
             entries.put(name, writer.toByteArray());
@@ -91,7 +206,7 @@ final class Loaders {
         entries.keySet().removeIf(name -> name.matches(Delivery.SIGNATURE));
         entries.computeIfPresent(JarFile.MANIFEST_NAME, (name, data) -> unsigned(data));
         // Forge looks for mods in this archive as well, and versions of that time read no class newer than Java 7.
-        var helpers = new ArrayDeque<String>();
+        var helpers = new ArrayDeque<>(List.of(LOAD + "Image"));
         for (String edited : new TreeSet<>(edits.keySet())) helpers.addAll(helpers(entries.get(edited)));
         while (!helpers.isEmpty()) {
             String helper = helpers.pop() + ".class";
@@ -104,6 +219,10 @@ final class Loaders {
                 helpers.addAll(helpers(type));
             }
         }
+        return archive(entries);
+    }
+
+    private static byte[] archive(Map<String, byte[]> entries) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(bytes)) {
             for (var entry : entries.entrySet()) if (!entry.getKey().endsWith("/")) Delivery.write(zip, entry.getKey(), entry.getValue(), false);
@@ -111,7 +230,97 @@ final class Loaders {
         return bytes.toByteArray();
     }
 
-    private static Set<String> helpers(byte[] type) {
+    /**
+     * The archive that starts a loader of modules. It opens every archive of the class path to learn which module that
+     * is. A version with another shape stays as it is.
+     */
+    private static byte[] starter(Map<String, byte[]> entries) throws IOException {
+        var type = new ClassNode();
+        new ClassReader(entries.get(STARTER + "BootstrapLauncher.class")).accept(type, 0);
+        for (var method : type.methods) if (method.name.equals("main") || method.name.equals("run")) {
+            if (!asks(method) && !makes(method)) continue;
+            var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            type.accept(writer);
+            entries.put(type.name + ".class", writer.toByteArray());
+            entries.put(NAMED + ".class", named());
+            for (String helper : List.of("Names", "Found")) try (var source = Loaders.class.getResourceAsStream("/" + LOAD + helper + ".class")) {
+                entries.put(STARTER + "Axial" + helper + ".class", Library.renamed(source.readAllBytes(), STARTER + "Axial"));
+            }
+            return archive(entries);
+        }
+        return archive(entries);
+    }
+
+    private static MethodInsnNode module() { return new MethodInsnNode(INVOKESTATIC, STARTER + "AxialNames", "of", "(" + PATH + ")Ljava/lang/String;", false); }
+
+    /** Newer versions open an archive, ask for its name and close it again. A known name goes to where that ends. */
+    private static boolean asks(MethodNode method) {
+        for (var open : calls(method, "cpw/mods/jarhandling/JarContents", "of")) {
+            if (!open.desc.startsWith("(" + PATH + ")") || !(open.getPrevious() instanceof VarInsnNode path)) continue;
+            VarInsnNode name = null;
+            for (var node = open.getNext(); node != null; node = node.getNext()) {
+                if (name == null && node instanceof MethodInsnNode ask && ask.name.equals("name") && node.getNext() instanceof VarInsnNode kept) name = kept;
+                if (name == null || !(node instanceof JumpInsnNode end) || end.getOpcode() != IFNULL) continue;
+                var known = new InsnList();
+                for (var step : List.of(new VarInsnNode(ALOAD, path.var), module(), new InsnNode(DUP), new VarInsnNode(ASTORE, name.var), new JumpInsnNode(IFNONNULL, end.label))) known.add(step);
+                method.instructions.insertBefore(path, known);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Older ones make a module of the archive and then use nothing but its name. */
+    private static boolean makes(MethodNode method) {
+        for (var make : calls(method, SECURE_JAR, "from")) if (make.desc.equals("([" + PATH + ")L" + SECURE_JAR + ";")) {
+            make.owner = NAMED;
+            make.itf = false;
+            return true;
+        }
+        return false;
+    }
+
+    /** A module of which only the name matters, or the whole one while that is unknown. */
+    private static byte[] named() {
+        var type = new ClassNode();
+        type.visit(V16, ACC_FINAL | ACC_SUPER, NAMED, null, "java/lang/Object", new String[]{SECURE_JAR});
+        type.visitField(ACC_PRIVATE | ACC_FINAL, "name", "Ljava/lang/String;", null, null);
+        var create = type.visitMethod(ACC_PRIVATE, "<init>", "(Ljava/lang/String;)V", null, null);
+        create.visitVarInsn(ALOAD, 0);
+        create.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        create.visitVarInsn(ALOAD, 0);
+        create.visitVarInsn(ALOAD, 1);
+        create.visitFieldInsn(PUTFIELD, NAMED, "name", "Ljava/lang/String;");
+        create.visitInsn(RETURN);
+        var name = type.visitMethod(ACC_PUBLIC, "name", "()Ljava/lang/String;", null, null);
+        name.visitVarInsn(ALOAD, 0);
+        name.visitFieldInsn(GETFIELD, NAMED, "name", "Ljava/lang/String;");
+        name.visitInsn(ARETURN);
+        var from = type.visitMethod(ACC_STATIC, "from", "([" + PATH + ")L" + SECURE_JAR + ";", null, null);
+        var own = new Label();
+        from.visitVarInsn(ALOAD, 0);
+        from.visitInsn(ICONST_0);
+        from.visitInsn(AALOAD);
+        from.visitMethodInsn(INVOKESTATIC, STARTER + "AxialNames", "of", module().desc, false);
+        from.visitVarInsn(ASTORE, 1);
+        from.visitVarInsn(ALOAD, 1);
+        from.visitJumpInsn(IFNULL, own);
+        from.visitTypeInsn(NEW, NAMED);
+        from.visitInsn(DUP);
+        from.visitVarInsn(ALOAD, 1);
+        from.visitMethodInsn(INVOKESPECIAL, NAMED, "<init>", "(Ljava/lang/String;)V", false);
+        from.visitInsn(ARETURN);
+        from.visitLabel(own);
+        from.visitFrame(F_APPEND, 1, new Object[]{"java/lang/String"}, 0, null);
+        from.visitVarInsn(ALOAD, 0);
+        from.visitMethodInsn(INVOKESTATIC, SECURE_JAR, "from", "([" + PATH + ")L" + SECURE_JAR + ";", true);
+        from.visitInsn(ARETURN);
+        var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        type.accept(writer);
+        return writer.toByteArray();
+    }
+
+    static Set<String> helpers(byte[] type) {
         var names = new TreeSet<String>();
         new ClassReader(type).accept(new ClassRemapper(new ClassNode(), new Remapper(ASM9) {
             @Override public String map(String name) {
@@ -137,7 +346,7 @@ final class Loaders {
 
     private static MethodInsnNode table(String name, String descriptor) { return new MethodInsnNode(INVOKESTATIC, TABLE, name, descriptor, false); }
 
-    /** Return the linked class first. Report what the original method returns otherwise. */
+    /** Return the linked class first. Report what the original method returns otherwise. A call that is not ready only asks for the original. */
     private static void serve(ClassNode type, MethodNode original, String owner, int name, AbstractInsnNode... ready) {
         var method = new MethodNode(original.access, original.name, original.desc, null, original.exceptions.toArray(String[]::new));
         original.name = "axial$" + original.name;
@@ -145,9 +354,9 @@ final class Loaders {
         var parameters = Type.getArgumentTypes(method.desc);
         int found = 1;
         for (var parameter : parameters) found += parameter.getSize();
-        var own = new Label();
+        Label own = new Label(), other = new Label();
         for (var node : ready) method.instructions.add(node);
-        if (ready.length > 0) method.visitJumpInsn(IFEQ, own);
+        if (ready.length > 0) method.visitJumpInsn(IFEQ, other);
         method.visitVarInsn(ALOAD, name);
         method.visitMethodInsn(INVOKESTATIC, owner, "get", BYTES, false);
         method.visitVarInsn(ASTORE, found);
@@ -155,18 +364,22 @@ final class Loaders {
         method.visitJumpInsn(IFNULL, own);
         method.visitVarInsn(ALOAD, found);
         method.visitInsn(ARETURN);
-        method.visitLabel(own);
-        method.visitFrame(F_SAME, 0, null, 0, null);
-        method.visitVarInsn(ALOAD, 0);
-        int slot = 1;
-        for (var parameter : parameters) {
-            method.visitVarInsn(parameter.getOpcode(ILOAD), slot);
-            slot += parameter.getSize();
+        for (var path : ready.length == 0 ? List.of(own) : List.of(own, other)) {
+            method.visitLabel(path);
+            method.visitFrame(F_SAME, 0, null, 0, null);
+            method.visitVarInsn(ALOAD, 0);
+            int slot = 1;
+            for (var parameter : parameters) {
+                method.visitVarInsn(parameter.getOpcode(ILOAD), slot);
+                slot += parameter.getSize();
+            }
+            method.visitMethodInsn(INVOKESPECIAL, type.name, original.name, original.desc, false);
+            if (path == own) {
+                method.visitVarInsn(ALOAD, name);
+                method.visitMethodInsn(INVOKESTATIC, owner, "put", "([BLjava/lang/String;)[B", false);
+            }
+            method.visitInsn(ARETURN);
         }
-        method.visitMethodInsn(INVOKESPECIAL, type.name, original.name, original.desc, false);
-        method.visitVarInsn(ALOAD, name);
-        method.visitMethodInsn(INVOKESTATIC, owner, "put", "([BLjava/lang/String;)[B", false);
-        method.visitInsn(ARETURN);
         type.methods.add(method);
     }
 
@@ -208,6 +421,10 @@ final class Loaders {
         int edited = 0;
         if (type.fields.stream().noneMatch(field -> field.name.equals("transformInitialized") && field.desc.equals("Z"))) return false;
         for (var method : List.copyOf(type.methods)) {
+            if (method.name.equals("initializeTransformers") && method.desc.equals("()V")) {
+                method.instructions.insert(knot("logged", "()V"));
+                edited++;
+            }
             var parameters = Type.getArgumentTypes(method.desc);
             if (method.name.equals("getPostMixinClassByteArray") && calls(method, null, "transformClassBytes").size() == 1) {
                 int name = parameters[0].getClassName().equals("java.lang.String") ? 1 : 2;
@@ -226,7 +443,7 @@ final class Loaders {
                 edited++;
             }
         }
-        return edited == 2;
+        return edited == 3;
     }
 
     private static boolean layers(ClassNode type) {
@@ -278,6 +495,75 @@ final class Loaders {
         transforms.get(0).name = keep.name;
         transforms.get(0).setOpcode(INVOKESPECIAL);
         return true;
+    }
+
+    /** Another thread can open an archive before the loader asks for it. */
+    private static boolean files(ClassNode type) {
+        int edited = 0;
+        for (var method : type.methods) for (var call : calls(method, "java/nio/file/FileSystems", "newFileSystem")) {
+            if (!call.desc.equals("(Ljava/nio/file/Path;)Ljava/nio/file/FileSystem;")) continue;
+            method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, LOAD + "Archives", "open", call.desc, false));
+            edited++;
+        }
+        for (var method : type.methods) for (var call : calls(method, "java/nio/file/Files", "newByteChannel"))
+            method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, LOAD + "Contents", "newByteChannel", call.desc, false));
+        return edited == 1 && unions(type);
+    }
+
+    /** The loader opens every archive as it learns of it. Each question about a file goes to all of them. */
+    private static boolean unions(ClassNode type) {
+        String unions = LOAD + "Unions", path = "Ljava/nio/file/Path;", list = "Ljava/util/List;", map = "Ljava/util/Map;", bases = "basepaths";
+        int archives = 0, opened = 0, asked = 0, first = 0;
+        for (var method : type.methods) {
+            if (method.desc.equals("(" + path + ")Z") && !calls(method, "java/nio/file/Files", "isDirectory").isEmpty()) {
+                for (var node : method.instructions.toArray()) if (node.getOpcode() == IRETURN) {
+                    method.instructions.insertBefore(node, new VarInsnNode(ALOAD, 0));
+                    method.instructions.insertBefore(node, new MethodInsnNode(INVOKESTATIC, unions, "now", "(Z" + path + ")Z", false));
+                    archives++;
+                }
+            }
+            boolean asks = method.desc.startsWith("(Lcpw/mods/niofs/union/UnionPath;");
+            for (var node : method.instructions.toArray()) if (node instanceof FieldInsnNode field && field.owner.equals(type.name)) {
+                if (field.getOpcode() == PUTFIELD && field.desc.equals(map)) {
+                    for (var own : List.of(new VarInsnNode(ALOAD, 0), new FieldInsnNode(GETFIELD, type.name, bases, list),
+                        new MethodInsnNode(INVOKESTATIC, unions, "open", "(" + map + list + ")" + map, false))) method.instructions.insertBefore(node, own);
+                    opened++;
+                } else if (asks && field.name.equals(bases) && node.getNext() instanceof MethodInsnNode loop && loop.name.equals("iterator")) {
+                    method.instructions.insertBefore(loop, new VarInsnNode(ALOAD, 1));
+                    method.instructions.insertBefore(loop, new MethodInsnNode(INVOKESTATIC, unions, "having", "(" + list + path + ")" + list, false));
+                    asked++;
+                }
+            }
+            if (asks && method.name.equals("findFirstFiltered") && method.desc.endsWith(")Ljava/util/Optional;")) {
+                var own = new LabelNode();
+                var start = new InsnList();
+                for (var node : List.of(new VarInsnNode(ALOAD, 0), new FieldInsnNode(GETFIELD, type.name, bases, list), new VarInsnNode(ALOAD, 1),
+                    new MethodInsnNode(INVOKESTATIC, unions, "having", "(" + list + path + ")" + list, false), new MethodInsnNode(INVOKEINTERFACE, "java/util/List", "isEmpty", "()Z", true),
+                    new JumpInsnNode(IFEQ, own), new MethodInsnNode(INVOKESTATIC, "java/util/Optional", "empty", "()Ljava/util/Optional;", false), new InsnNode(ARETURN),
+                    own, new FrameNode(F_SAME, 0, null, 0, null))) start.add(node);
+                method.instructions.insert(start);
+                first++;
+            }
+        }
+        return archives == 1 && opened == 1 && asked > 0 && first == 1;
+    }
+
+    private static boolean contents(ClassNode type) { return packages(type) && signatures(type); }
+
+    /** The same for the stream that reads its signature. */
+    private static boolean signatures(ClassNode type) {
+        String stream = "java/util/jar/JarInputStream";
+        int edited = 0;
+        for (var method : type.methods) for (var start : calls(method, stream, "<init>")) {
+            if (!(start.getPrevious() instanceof MethodInsnNode open) || !open.owner.equals("java/nio/file/Files") || !open.name.equals("newInputStream")) return false;
+            AbstractInsnNode copy = open;
+            while (copy != null && copy.getOpcode() != DUP) copy = copy.getPrevious();
+            if (copy == null || !(copy.getPrevious() instanceof TypeInsnNode made) || made.getOpcode() != NEW || !made.desc.equals(stream)) return false;
+            method.instructions.set(open, new MethodInsnNode(INVOKESTATIC, LOAD + "Archives", "read", open.desc.replace("java/io/InputStream", stream), false));
+            for (var gone : List.of(made, copy, start)) method.instructions.remove(gone);
+            edited++;
+        }
+        return edited == 1;
     }
 
     /** The method that walks through all files of an archive to find its packages. */
@@ -334,6 +620,44 @@ final class Loaders {
         else if (desc.equals("([B" + text + text + ")[B")) serve(type, transform.get(0), LOAD + "Jars", 2, new LdcInsnNode("classloading"), new VarInsnNode(ALOAD, 3),
             new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Object", "equals", "(Ljava/lang/Object;)Z", false));
         else return false;
+        return true;
+    }
+
+    /** Every class sends this loader through the files of all mods, only to find what the table replaces. */
+    private static boolean classes(ClassNode type) {
+        String text = "Ljava/lang/String;", asks = "(" + text + "Ljava/util/function/Function;" + text + ")";
+        var find = type.methods.stream().filter(method -> method.name.equals("findClass") && method.desc.startsWith(asks)).toList();
+        if (find.size() != 1) return false;
+        var original = find.get(0);
+        var method = new MethodNode(original.access, original.name, original.desc, null, original.exceptions.toArray(String[]::new));
+        var result = Type.getReturnType(method.desc);
+        if (!List.of("[B", "Ljava/util/Map$Entry;").contains(result.getDescriptor())) return false;
+        original.name = "axial$findClass";
+        original.access = original.access & ~(ACC_PUBLIC | ACC_PROTECTED) | ACC_PRIVATE | ACC_SYNTHETIC;
+        var own = new Label();
+        method.visitVarInsn(ALOAD, 1);
+        method.visitVarInsn(ALOAD, 3);
+        method.visitMethodInsn(INVOKESTATIC, LOAD + "Jars", result.getSort() == Type.ARRAY ? "bytes" : "entry", "(" + text + text + ")" + result, false);
+        method.visitInsn(DUP);
+        method.visitJumpInsn(IFNULL, own);
+        method.visitInsn(ARETURN);
+        method.visitLabel(own);
+        method.visitFrame(F_SAME1, 0, null, 1, new Object[]{result.getInternalName()});
+        method.visitInsn(POP);
+        for (int slot : new int[]{0, 1, 2, 3}) method.visitVarInsn(ALOAD, slot);
+        method.visitMethodInsn(INVOKESPECIAL, type.name, original.name, original.desc, false);
+        method.visitVarInsn(ALOAD, 1);
+        method.visitVarInsn(ALOAD, 3);
+        method.visitMethodInsn(INVOKESTATIC, LOAD + "Jars", "found", "(" + result + text + text + ")" + result, false);
+        method.visitInsn(ARETURN);
+        type.methods.add(method);
+        return true;
+    }
+
+    private static boolean launcher(ClassNode type) {
+        var main = type.methods.stream().filter(method -> method.name.equals("main") && method.desc.equals("([Ljava/lang/String;)V")).toList();
+        if (main.size() != 1) return false;
+        main.get(0).instructions.insert(new MethodInsnNode(INVOKESTATIC, LOAD + "Jars", "enter", "()V", false));
         return true;
     }
 

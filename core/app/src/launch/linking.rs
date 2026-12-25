@@ -20,9 +20,11 @@ use crate::{
     instances::model::InstanceId,
     storage::{MetadataStore, Migration, StorageError},
 };
-pub(super) use arguments::class_path;
-use arguments::{SHARED_LIBRARIES, archives, arguments, layout, loader, replace};
-use axial_minecraft::managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse};
+use arguments::{SHARED_LIBRARIES, archives, arguments, layout, loader, replace, starter};
+use axial_minecraft::{
+    launch::PATH_SEPARATOR,
+    managed_path::{ManagedLibraryFile, ManagedLibraryOperation, PublishedUse},
+};
 pub(super) use prepare::{LOADER_CACHES, Preparation, folder, has_other_java};
 use records::{REFUSED, Record, Store};
 use sha2::Digest;
@@ -60,7 +62,8 @@ struct Launch {
     main: String,
     args: Vec<String>,
     folders: Vec<String>,
-    loader: Option<String>,
+    /// The archive that loads the classes, and the one that starts it.
+    loaders: Vec<String>,
     shares_libraries: bool,
     layout: Vec<String>,
     arguments: [u8; 32],
@@ -85,8 +88,9 @@ impl Launch {
         let libraries = java_path(&command.library_dir.join("libraries"))?;
         let jvm = args.iter().position(|arg| *arg == main);
         let jvm = jvm.ok_or_else(refused)?;
+        let archives = archives(&args[..jvm]);
         let loader = match mods {
-            Some(_) => loader(archives(&args[..jvm]), &libraries)?,
+            Some(_) => loader(&archives, &libraries)?,
             None => None,
         };
         if loader.is_none() && java < 17 {
@@ -95,7 +99,8 @@ impl Launch {
         let shares_libraries = loader
             .as_ref()
             .is_some_and(|(kind, _)| *kind == SHARED_LIBRARIES);
-        let loader = loader.map(|(_, path)| path);
+        let starter = loader.as_ref().and_then(|_| starter(&archives, &libraries));
+        let loaders = loader.map(|(_, path)| path).into_iter().chain(starter);
         let arguments = arguments(&args, &main, &folders);
         let mut inputs = compiler::key("linked launch", &command.installed, None);
         inputs.update(program.as_os_str().as_encoded_bytes());
@@ -114,7 +119,7 @@ impl Launch {
             main,
             args: args.into_owned(),
             folders,
-            loader,
+            loaders: loaders.collect(),
             shares_libraries,
             layout,
             arguments,
@@ -131,7 +136,8 @@ pub(crate) struct Linked {
     main: String,
     folders: Vec<String>,
     arguments: [u8; 32],
-    loader: Option<(String, String)>,
+    /// Every archive that has a patched one, and that one.
+    loaders: Vec<(String, String)>,
     properties: Vec<String>,
     /// The table holds the classes as exactly these mods changed them.
     mods: Option<ModSet>,
@@ -267,15 +273,21 @@ impl Linked {
         let files = Arc::new(record.open(op).ok()?);
         let image = record.image(&launch, library);
         let mut properties = Vec::new();
-        let mut loader = None;
+        let mut loaders = Vec::new();
         if let Some(classes) = &record.classes {
             let table = classes.table.path(library, "tab").ok()?;
             properties.push(format!("-Daxial.table={table}"));
-            loader = Some((launch.loader?, classes.loader.path(library, "jar").ok()?));
+            for (original, patched) in launch.loaders.iter().zip(&classes.loaders) {
+                loaders.push((original.clone(), patched.path(library, "jar").ok()?));
+            }
         }
         if let Some(image) = image {
-            let image = image.path(library, "jsa").ok()?;
-            properties.push(format!("-XX:SharedArchiveFile={image}"));
+            let paths = image.iter().map(|image| image.path(library, "jsa"));
+            let paths = paths.collect::<io::Result<Vec<_>>>().ok()?;
+            properties.push(format!(
+                "-XX:SharedArchiveFile={}",
+                paths.join(PATH_SEPARATOR)
+            ));
             // Otherwise the VM moves the image to a random address, which copies
             // nearly all of it into the memory of the game.
             if launch.java <= LAST_KNOWN_JAVA {
@@ -300,7 +312,7 @@ impl Linked {
             main: launch.main,
             folders: launch.folders,
             arguments: launch.arguments,
-            loader,
+            loaders,
             properties,
             mods,
             files,
@@ -317,10 +329,10 @@ impl Linked {
             return (false, stock);
         }
         let mut args = stock.to_vec();
-        if let Some((original, patched)) = &self.loader
-            && replace(&mut args, original, patched).is_err()
-        {
-            return (false, stock);
+        for (original, patched) in &self.loaders {
+            if replace(&mut args, original, patched).is_err() {
+                return (false, stock);
+            }
         }
         args.splice(0..0, self.properties.iter().cloned());
         (true, Cow::Owned(args))

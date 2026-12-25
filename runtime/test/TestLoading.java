@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.*;
 import java.util.jar.*;
@@ -188,7 +189,7 @@ final class TestLoading {
                 new ClassReader(entry.getValue()).accept(node, 0);
                 for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
             }
-            assert edited == (List.of("LaunchClassLoader", "Knot").contains(loader.getSimpleName()) ? 2 : 1) : loader + " " + edited;
+            assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 8).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");
             // Forge reads every class next to LaunchWrapper with a library from the time of Java 7.
             if (loader == LaunchClassLoader.class) for (var entry : patched.entrySet())
@@ -273,13 +274,12 @@ final class TestLoading {
     /** The device of the game's old sound library, which opens once. */
     public static final class Device {
         public static int opened;
-        private static boolean created;
+        private static final AtomicBoolean created = new AtomicBoolean();
 
-        public static boolean isCreated() { return created; }
+        public static boolean isCreated() { return created.get(); }
 
         public static void create() throws InterruptedException {
-            if (created) throw new IllegalStateException();
-            created = true;
+            if (!created.compareAndSet(false, true)) throw new IllegalStateException();
             opened++;
             Thread.sleep(50);
         }

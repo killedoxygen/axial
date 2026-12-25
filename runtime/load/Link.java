@@ -33,13 +33,8 @@ public final class Link {
     private final Path target = Paths.get(Table.RECORD), part = target.resolveSibling(target.getFileName() + ".part");
     private final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(part), 1 << 20));
     private int written;
-    /** Answers to questions about archives. A question with two answers has none. */
-    private static final Map<String, byte[]> facts = new TreeMap<>();
-
-    static synchronized void fact(String question, byte[] answer) {
-        byte[] prior = facts.putIfAbsent(question, answer);
-        if (prior != null && !Arrays.equals(prior, answer)) facts.put(question, new byte[0]);
-    }
+    /** The classes of the game that look for its files. */
+    private final Set<String> askers = new TreeSet<>(), opening = new TreeSet<>();
 
     Link() throws IOException {}
 
@@ -59,7 +54,10 @@ public final class Link {
         // Loaders keep what they unpack from a bound archive in memory.
         else if (!text.startsWith("file:")) return;
         Path real = source.toRealPath();
-        for (Path root : bound) if (real.startsWith(root)) return;
+        for (Path root : bound) if (real.startsWith(root)) {
+            Learned.contents(real.toFile());
+            return;
+        }
         throw new IOException("UNBOUND_SOURCE " + real.getFileName());
     }
 
@@ -120,7 +118,11 @@ public final class Link {
             Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
             if (!(cause instanceof ClassNotFoundException)) return;
         }
-        if (!plain) Table.put(bytes, name);
+        if (!plain) {
+            Table.put(bytes, name);
+            byte[] before = Table.defined.remove(name);
+            if (before != null) bytes = before;
+        }
         if (bytes == null || bytes.length < 10) {
             absent.add(name);
             return;
@@ -147,7 +149,11 @@ public final class Link {
         out.writeInt(bytes.length);
         out.write(bytes);
         written++;
-        for (String used : references(bytes)) if (!names.contains(used)) pending.add(used);
+        if (Arrays.equals(bytes, Table.early.get(name))) opening.add(name);
+        for (String used : references(bytes)) {
+            if (!names.contains(used)) pending.add(used);
+            if (Learned.asks(name, used)) askers.add(name);
+        }
     }
 
     /** A number for each archive, or zero for a class that has to ask during Play. */
@@ -263,13 +269,9 @@ public final class Link {
         out.writeUTF(proofs(game));
         out.writeInt(Table.answers.length);
         out.write(Table.answers);
-        facts.values().removeIf(answer -> answer.length == 0);
-        out.writeInt(facts.entrySet().stream().mapToInt(fact -> fact.getKey().getBytes(StandardCharsets.UTF_8).length + fact.getValue().length + 8).sum());
-        for (Map.Entry<String, byte[]> fact : facts.entrySet()) {
-            Found.text(out, fact.getKey());
-            out.writeInt(fact.getValue().length);
-            out.write(fact.getValue());
-        }
+        Learned.files(game, askers);
+        Learned.fact(Learned.OPENING, String.join("\n", opening).getBytes(StandardCharsets.UTF_8));
+        Learned.write(out);
         out.close();
         new File("axial-lookups:" + target + ".lookups").exists();
         Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);

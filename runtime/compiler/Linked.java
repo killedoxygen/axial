@@ -1,6 +1,6 @@
 package axial;
 
-import axial.load.Link;
+import axial.load.*;
 import java.io.*;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -8,9 +8,11 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.stream.Collectors;
 import java.util.zip.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.commons.*;
+import org.objectweb.asm.tree.analysis.AnalyzerException;
 
 import static axial.load.Table.*;
 import static java.nio.file.StandardOpenOption.*;
@@ -63,9 +65,10 @@ final class Linked {
     static void table(Path record, Path output) throws IOException {
         var linked = new Linked(record);
         linked.classes.computeIfPresent(Sound.LIBRARY, (name, bytes) -> Sound.share(bytes));
-        linked.scanner();
+        var edited = Library.edit(linked.classes, linked.plain);
         int java = Integer.getInteger("axial.java");
         if (java > 8) {
+            linked.raise(new Program(new Inputs(java, linked.classes)));
             var open = new TreeMap<>(linked.classes);
             // The loader gives a generated class no signers, so it cannot join a signed package.
             open.keySet().removeAll(linked.signed);
@@ -77,26 +80,55 @@ final class Linked {
                 linked.classes.put(name, entry.getValue());
             }
         }
+        linked.order(new Inputs(java, linked.classes));
+        linked.learn("edited", linked.classes.keySet().stream().filter(name -> edited.containsKey(source(name))).map(name -> name + " " + edited.get(source(name))).collect(Collectors.joining("\n")));
         linked.write(output);
         System.out.println(linked.classes.size());
     }
 
-    /** The scanner of mods gets its helpers in its own package. No other one is open to it. */
-    private void scanner() throws IOException {
-        for (String folder : List.of("net/neoforged/fml/loading/modscan/", "net/neoforged/fml/loading/moddiscovery/", "net/minecraftforge/fml/loading/moddiscovery/")) {
-            byte[] scanner = classes.get(folder + "Scanner"), edited = scanner == null ? null : Scan.edit(scanner, folder + Scan.HELPER);
-            if (edited == null) continue;
-            classes.put(folder + "Scanner", edited);
-            var names = new Remapper(ASM9) {
-                @Override public String map(String name) { return name.startsWith("axial/load/") ? folder + "Axial" + name.substring(11) : name; }
+    /** A class image holds no class older than Java 6. That format only adds what the platform otherwise infers at each start. */
+    private void raise(Program program) {
+        classes.replaceAll((name, bytes) -> {
+            if (new ClassReader(bytes).readUnsignedShort(6) >= Opcodes.V1_6) return bytes;
+            var writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
+                @Override protected String getCommonSuperClass(String a, String b) { return program.common(a, b); }
             };
-            for (String helper : List.of("Scans", "Found")) try (var source = Linked.class.getResourceAsStream("/axial/load/" + helper + ".class")) {
-                var writer = new ClassWriter(0);
-                new ClassReader(source).accept(new ClassRemapper(writer, names), 0);
-                classes.put(folder + "Axial" + helper, writer.toByteArray());
-                plain.add(folder + "Axial" + helper);
+            try {
+                new ClassReader(bytes).accept(new ClassVisitor(ASM9, writer) {
+                    @Override public void visit(int version, int access, String type, String signature, String parent, String[] interfaces) {
+                        super.visit(Opcodes.V1_6, access, type, signature, parent, interfaces);
+                    }
+
+                    @Override public MethodVisitor visitMethod(int access, String method, String desc, String signature, String[] thrown) {
+                        return new JSRInlinerAdapter(super.visitMethod(access, method, desc, signature, thrown), access, method, desc, signature, thrown);
+                    }
+                }, ClassReader.SKIP_FRAMES);
+                byte[] raised = writer.toByteArray();
+                return Emitter.verify(program, raised, method -> true).isEmpty() ? raised : bytes;
+            } catch (AnalyzerException | RuntimeException unproven) {
+                return bytes;
             }
-        }
+        });
+    }
+
+    /** The classes in the order in which the game starts them, and then those of the mods. */
+    private void order(Inputs inputs) throws IOException {
+        var order = new ClassOrder(inputs);
+        learn("order", String.join("\n", order.from(GAME, "main([Ljava/lang/String;)V")));
+        learn("order of mods", String.join("\n", order.mods()));
+    }
+
+    private void learn(String question, String answer) throws IOException {
+        if (answer.isEmpty()) return;
+        var all = new ByteArrayOutputStream();
+        all.write(facts);
+        var out = new DataOutputStream(all);
+        byte[] text = answer.replace('/', '.').getBytes(StandardCharsets.UTF_8);
+        Found.text(out, question);
+        out.writeInt(text.length + 4);
+        out.writeInt(text.length);
+        out.write(text);
+        facts = all.toByteArray();
     }
 
     private void write(Path output) throws IOException {
@@ -168,7 +200,7 @@ final class Linked {
         }
     }
 
-    /** Whether a VM takes the classes of a loader into its image. On Windows, Java 17 refuses a whole list that names one. */
+    /** Whether a list may name the classes of a loader. On Windows, Java 17 refuses it and {@link Image} loads them. */
     static boolean sources(int java) { return File.separatorChar == '/' || java > 17; }
 
     /** Relative to the folder of the list, because the platform ends this name at its first space. */
@@ -262,7 +294,7 @@ final class Linked {
             if (bytes != null) {
                 var reader = new ClassReader(bytes);
                 // The platform parses older classes only when they load.
-                if (reader.readUnsignedShort(6) < 50 || !add(reader.getSuperName())) return false;
+                if (reader.readUnsignedShort(6) < Opcodes.V1_6 || !add(reader.getSuperName())) return false;
                 for (String api : reader.getInterfaces()) if (!add(api)) return false;
                 line += ids.size() + " super: " + ids.get(reader.getSuperName());
                 if (reader.getInterfaces().length > 0) line += " interfaces:";

@@ -1,6 +1,6 @@
 package schema;
 
-import java.lang.invoke.*;
+import axial.runtime.Neighbours;
 import java.util.*;
 import java.util.function.*;
 
@@ -22,36 +22,17 @@ final class Tables {
 }
 
 final class GridNeighbours {
-    static void axial$connect(List<State> states, Property[] keys,
-                               int[] stride, Comparable<?>[][] domains) {
-        if (states.isEmpty()) return;
-        // The private table belongs to StateHolder. Resolve its exact mapped field once
-        // per definition and leave every transition lookup in Minecraft unchanged.
-        VarHandle field;
-        try {
-            var lookup = MethodHandles.privateLookupIn(State.class, MethodHandles.lookup());
-            field = lookup.findVarHandle(State.class, "State.neighbours", Table.class);
-            Class<?> type = states.get(0).getClass();
-            if (type.getMethod("State.populateNeighbours", Map.class).getDeclaringClass() != State.class)
-                field = null;
-            for (State state : states) {
-                if (field == null || state.getClass() != type || field.get(state) != null) {
-                    field = null;
-                    break;
-                }
-            }
-        } catch (ReflectiveOperationException | SecurityException unavailable) {
-            field = null;
-        }
-        if (field == null || keys.length == 0) {
-            Map<Object, State> index = new HashMap<>();
-            // Match the exact key semantics used by the original population method.
+    static void axial$connect(List<State> states, Property[] keys, int[] stride, Comparable<?>[][] domains) {
+        // The private table belongs to the state. Every lookup of a transition stays as Minecraft wrote it.
+        var tables = keys.length == 0 ? null : Neighbours.tables(states.get(0), State.class, "State.neighbours", Table.class, "State.populateNeighbours");
+        if (tables == null) {
+            Map<Object, State> index = new LinkedHashMap<>();
             for (State state : states) index.put(state.getValues(), state);
             for (State state : states) state.populateNeighbours(index);
             return;
         }
 
-        // ArrayTable copies its immutable key indices. Keep each state's cells private.
+        // The table copies its immutable key indices. Keep each state's cells private.
         var columns = new LinkedHashMap<Comparable<?>, Integer>();
         int[][] column = new int[keys.length][];
         for (int d = 0; d < keys.length; d++) {
@@ -72,7 +53,7 @@ final class GridNeighbours {
                         table.set(d, column[d][k], states.get(i + (k - current) * stride[d]));
                 }
             }
-            field.set(states.get(i), table);
+            Neighbours.set(tables, states.get(i), table);
         }
     }
 }

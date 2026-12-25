@@ -76,6 +76,12 @@ final class Facts {
     /** Members declared with this descriptor prefix. A field descriptor is always complete. */
     Set<Symbol> declared(String desc) { return union(members, desc); }
 
+    /** Members whose whole descriptor has this shape. */
+    List<Symbol> shaped(String pattern) {
+        var shape = java.util.regex.Pattern.compile(pattern).asMatchPredicate();
+        return members.entrySet().stream().filter(entry -> shape.test(entry.getKey())).flatMap(entry -> entry.getValue().stream()).toList();
+    }
+
     List<String> implementors(String api) { return implementors.getOrDefault(api, List.of()); }
 
     /** Direct subclasses, including those that a loader adds. */

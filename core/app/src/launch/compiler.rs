@@ -25,9 +25,10 @@ pub(super) fn digest() -> &'static str {
     DIGEST.trim()
 }
 
-/// Puts the compiler where Java can start it.
+/// Puts the compiler, and the entry point that it carries, where Java finds them.
 pub(super) fn publish(op: &ManagedLibraryOperation) -> io::Result<()> {
-    op.publish_compiled(JAR, "jar").map(drop)
+    op.publish_compiled(JAR, "jar")?;
+    super::start::publish(op)
 }
 
 /// Where `publish` left the compiler.

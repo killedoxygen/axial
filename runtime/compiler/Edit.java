@@ -73,7 +73,7 @@ final class Edit {
 
     private List<Span> spans(MethodNode method, Set<AbstractInsnNode> points) {
         var flow = program.flow(type.name, method);
-        var before = code(method);
+        var before = Flow.code(method);
         var covered = new BitSet();
         for (var point : points) {
             // A constant means nothing without the instruction that reads it.
@@ -84,7 +84,7 @@ final class Edit {
             if (first == null) return null;
             covered.set(before.indexOf(first), before.indexOf(last) + 1);
         }
-        var after = code(find(method.name, method.desc));
+        var after = Flow.code(find(method.name, method.desc));
         var spans = new ArrayList<Span>();
         if (entered.contains(method)) {
             int stop = after.indexOf(copy(method, before.get(0)));
@@ -103,10 +103,6 @@ final class Edit {
 
     /** A branch needs its own labels and can skip what a mod added, so it only fits the whole method. */
     private static boolean branches(List<AbstractInsnNode> added) { return added.stream().anyMatch(JumpInsnNode.class::isInstance); }
-
-    private static List<AbstractInsnNode> code(MethodNode method) {
-        return Arrays.stream(method.instructions.toArray()).filter(node -> node.getOpcode() >= 0).toList();
-    }
 
     private AbstractInsnNode copy(MethodNode method, AbstractInsnNode node) {
         return copies.get(method)[method.instructions.indexOf(node)];
@@ -127,6 +123,29 @@ final class Edit {
     void replace(Program.Point point, AbstractInsnNode... added) {
         before(point, added);
         code(point).remove(copy(point));
+    }
+
+    /** Give a stretch of code that leaves nothing on the stack a method of its own. In its place, the helper receives the class and that name. */
+    void extract(Program.Point from, Program.Point to, String name, String helper, String call) {
+        var original = method(from);
+        var own = new MethodNode(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, name, "()V", null, null);
+        AbstractInsnNode node = new LabelNode(), last = copy(to);
+        original.instructions.insertBefore(copy(from), node);
+        for (var moved = node.getNext(); own.instructions.getLast() != last;) {
+            var next = moved.getNext();
+            if (moved.getOpcode() >= 0) {
+                original.instructions.remove(moved);
+                own.instructions.add(moved);
+            }
+            moved = next;
+        }
+        own.instructions.add(new InsnNode(RETURN));
+        own.maxLocals = original.maxLocals;
+        own.maxStack = original.maxStack;
+        type.methods.add(own);
+        locals(original);
+        // A class of the first releases can hold no handle.
+        for (var told : tell(helper, call, Type.getObjectType(type.name), name)) original.instructions.insertBefore(node, told);
     }
 
     /** End the method after this point. The match proved that all later code depends on it. */
@@ -257,11 +276,17 @@ final class Edit {
 
     /** Call a pristine method the way its declaration requires. */
     MethodInsnNode call(Symbol method) {
-        int access = program.method(method).access;
+        int access = method.owner().startsWith("java/") ? ACC_PUBLIC : program.method(method).access;
         boolean api = program.type(method.owner()).isInterface();
         int opcode = (access & ACC_STATIC) != 0 ? INVOKESTATIC : (access & ACC_PRIVATE) != 0 || method.name().equals("<init>")
             ? INVOKESPECIAL : api ? INVOKEINTERFACE : INVOKEVIRTUAL;
         return new MethodInsnNode(opcode, method.owner(), method.name(), method.descriptor(), api);
+    }
+
+    /** A handle to a pristine field or method. */
+    LdcInsnNode reader(Symbol member) {
+        return new LdcInsnNode(member.descriptor().startsWith("(") ? handle(call(member))
+            : new Handle(H_GETFIELD, member.owner(), member.name(), member.descriptor(), false));
     }
 
     static MethodInsnNode helper(String owner, String name, String desc) {

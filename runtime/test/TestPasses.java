@@ -423,7 +423,7 @@ final class TestPasses {
                     assert Double.compare(Gamma.pow(value, power), Math.pow(value, power)) == 0;
         }
         var client = new Client(root, Speaker.class);
-        assert client.refusal("multipart_predicates") == null;
+        assert client.refusal("model_roots") == null;
         var selector = client.loadClass("game.Selector").getConstructor().newInstance();
         assert (boolean) selector.getClass().getMethod("matches").invoke(selector);
         speech(client, true);
