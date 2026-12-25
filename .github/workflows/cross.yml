@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       from: ${{ steps.read.outputs.from }}
+      main: ${{ steps.read.outputs.main }}
       new: ${{ steps.read.outputs.new }}
       jobs: ${{ steps.read.outputs.jobs }}
       systems: ${{ steps.read.outputs.systems }}
@@ -31,9 +32,9 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'END'
           import json
           plan=json.load(open('.github/cross/plan.json'))
-          for name in('from','new','parallel'):print(f'{name}={plan[name]}')
+          for name in('from','main','new','parallel'):print(f'{name}={plan[name]}')
           print('jobs='+json.dumps(plan['jobs']))
-          print('systems='+json.dumps(sorted({j['os'] for j in plan['jobs']})))
+          print('systems='+json.dumps(sorted({j['os'] for j in plan['jobs']}) or ['ubuntu-24.04','windows-2025']))
           END
 
   compiler:
@@ -43,14 +44,14 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        kind: [main, new]
+        kind: [new]
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ matrix.kind == 'main' && '705c9647859ea5b9f222ab0ea3964a5927694710' || needs.plan.outputs.new }}
+          ref: ${{ needs.plan.outputs.new }}
       - run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
           python3 -B runtime/build.py bundle || python3 -B runtime/build.py bundle
@@ -67,8 +68,9 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        kind: [main, new]
+        kind: [new]
         os: ${{ fromJSON(needs.plan.outputs.systems) }}
     env:
       AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
@@ -106,7 +108,7 @@ jobs:
 
   play:
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.from != '') }}
+    if: ${{ !cancelled() && needs.plan.outputs.jobs != '[]' && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.from != '') }}
     timeout-minutes: 355
     strategy:
       fail-fast: false
@@ -133,7 +135,7 @@ jobs:
         with:
           name: launcher-main-${{ matrix.job.os }}
           path: bin-main
-          run-id: ${{ needs.plan.outputs.from || github.run_id }}
+          run-id: ${{ needs.plan.outputs.main }}
           github-token: ${{ github.token }}
       - uses: *download
         with:
