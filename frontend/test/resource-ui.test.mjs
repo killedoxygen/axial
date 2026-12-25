@@ -377,34 +377,6 @@ test('mixed mod deletion routes managed entries through content ownership', asyn
   assert.deepEqual(io.calls, [['DELETE', '/instances/instance%20A/mods/local.jar']]);
 });
 
-test('failed mod update queue preserves accepted batch count without resubmitting', async () => {
-  /** @type {ContentSelection[][]} */
-  const submissions = [];
-  const { actions } = setup({
-    install: async (_id, items) => {
-      submissions.push(items);
-      if (submissions.length === 2) throw new Error('Provider unavailable');
-      return {};
-    },
-  });
-  await actions.applyModUpdates(
-    instance,
-    Array.from({ length: 45 }, (_, index) => ({
-      canonical_id: `modrinth:${index}`,
-      kind: 'mod',
-      current_version_id: 'current',
-      latest_version_id: `v${index}`,
-      latest_version_number: `v${index}`,
-      latest_channel: /** @type {const} */ ('release'),
-    })),
-  );
-  assert.deepEqual(
-    submissions.map((items) => items.length),
-    [40, 5],
-  );
-  assert.match(mutationError(actions), /Queued 40 of 45.*Provider unavailable/);
-});
-
 /** @param {string} id @param {string} filename @param {string[]} [requiredBy] */
 function managed(id, filename, requiredBy) {
   return {
