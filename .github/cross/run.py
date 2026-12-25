@@ -1,7 +1,7 @@
 from pathlib import Path
 import json, os, re, shutil, subprocess as sp, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from time import sleep, monotonic
-import fixtures, host, study
+import fixtures, host, launcher, study
 
 case=sys.argv[1]
 unicode_path=case.startswith('wide-')
@@ -24,108 +24,16 @@ emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk
 loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
 source=dict(vanilla='vanilla',forge='net.minecraftforge',neoforge='net.neoforged',fabric='net.fabricmc.fabric-loader',quilt='org.quiltmc.quilt-loader')[loader]
 if not (root.parent/'verified').exists():fixtures.mods(case,root.parent/'verified',emit)
-initial=set(host.inventory())
-def javas():return sorted(set(host.inventory())-initial)
+def javas():return app.javas()
 def files():return sorted(p.relative_to(root/'compiled').as_posix() for p in (root/'compiled').rglob('*') if p.is_file() and 'workspace' not in p.parts)
-def clean(line):
-    return re.sub(r'\x1b\[[0-9;]*m','',line.strip())[:500]
-class Launcher:
-    def __init__(self):
-        self.lines=[]
-        self.base=None
-        self.cap=None
-        self.proc=None
-    def open(self):
-        env={k:v for k,v in os.environ.items() if not re.search('TOKEN|SECRET|PASSWORD|ACTIONS_|GITHUB_|^INPUT_|^RUNNER_|^JAVA_HOME|^JDK_',k,re.I)}
-        env.update(AXIAL_PROFILE=str(root),NO_COLOR='1',RUST_LOG='axial_api=info,axial_app=debug,axial_minecraft=info')
-        opts={}
-        if host.win:
-            si=sp.STARTUPINFO()
-            si.dwFlags|=sp.STARTF_USESHOWWINDOW
-            opts.update(creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=si)
-        command=[sys.executable,host.__file__,'console',exe] if host.win else [exe]
-        self.proc=sp.Popen(command,stdin=sp.PIPE if host.win else sp.DEVNULL,stderr=sp.STDOUT,stdout=sp.PIPE,env=env,**opts)
-        def output():
-            for raw in self.proc.stdout:
-                line=clean(raw.decode('utf8','replace'))
-                match=re.search(r'http://127\.0\.0\.1:\d+',line)
-                if match and not self.base:self.base=match[0]
-                self.lines.append(line)
-                if re.search('launch::(ahead|linking|tool)|prepared=|original classes|WARN|ERROR|panicked|blocked|newer Java|rejected',line) and ('PROBE' in line or not re.search('capability|password|token|command.line|://|bearer',line,re.I)):
-                    emit('api',line=line)
-        self.reader=threading.Thread(target=output,daemon=True)
-        self.reader.start()
-        for _ in range(500):
-            if self.base or self.proc.poll()!=None:break
-            sleep(.1)
-        if not self.base:raise RuntimeError('No listener, exit '+str(self.proc.poll()))
-        self.cap=self.api('transport/bootstrap','POST')['capability']
-        if self.api('status')['setup_required']:self.api('setup/init','POST',{})
-        acc=self.api('accounts')
-        if not acc['accounts']:self.api('accounts/offline','POST',dict(username='LabUser',expected_selection_revision=acc['selection_revision']))
-        cfg=self.api('config')
-        if not cfg['onboarding_done']:self.api('config','PUT',dict(expected_revision=cfg['revision'],onboarding_done=True,music_enabled=False,discord_rpc_enabled=False,telemetry_enabled=False))
-        emit('ready')
-    def close(self):
-        if not self.proc:return
-        t=monotonic()
-        try:
-            if self.proc.poll()==None:host.interrupt(self.proc)
-            self.proc.wait(timeout=45)
-        finally:
-            if self.proc.poll()==None:
-                emit('interruption')
-                self.proc.kill()
-                self.proc.wait()
-            self.reader.join(5)
-            elapsed=round(monotonic()-t,3)
-            emit('exit',code=self.proc.returncode,seconds=elapsed,java=javas())
-            self.proc=None
-    def api(self,path,method='GET',data=None):
-        headers={'Origin':self.base,'Content-Type':'application/json'}
-        if self.cap:headers['X-Axial-Capability']=self.cap
-        req=urllib.request.Request(self.base+'/api/v1/'+path,method=method,headers=headers,data=None if data is None else json.dumps(data).encode())
-        try:
-            with urllib.request.urlopen(req,timeout=150) as r:
-                body=r.read()
-                return json.loads(body) if body and 'json' in r.headers.get('Content-Type','') else None
-        except urllib.error.HTTPError as err:
-            msg=err.read().decode(errors='replace')[:320]
-            raise RuntimeError(f'{method} {path} {err.code} {msg}') from None
-
-app=Launcher()
+app=launcher.Launcher(exe,root,emit); call=app.api; clean=launcher.clean
 replay={}
-def call(*args):
-    try:return app.api(*args)
-    except (ConnectionError,urllib.error.URLError):
-        if len(args)!=1:raise
-        sleep(.3)
-        return app.api(*args)
-def current():return call('instances/'+iid)
-def patch(**settings):
-    call('instances/'+iid,'PUT',dict(expected_revision=current()['revision'],**settings))
-    emit('settings',**settings)
+def current():return app.instance(iid)
+def patch(**settings):app.patch(iid,**settings)
 
 def create():
     global iid, game
-    for attempt in range(3):
-        try:
-            view=call('instances/create-view?source='+source)
-            row=next((v for v in view['versions'] if v['minecraft_version_id']==version),None)
-            if not row or not row['create_enabled']:raise ValueError('version unavailable')
-            sel=row['selection_id']
-            if loader!='vanilla':
-                builds=call('instances/create-view/loader-builds?source='+source+'&minecraft_version='+version)['builds']
-                build=next((b for b in builds if b.get('recommended')),builds[0])
-                emit('build',label=build['label'])
-                sel=build['selection_id']
-            break
-        except Exception as e:
-            emit('catalog',error=str(e))
-            if attempt==2:raise
-            sleep(6)
-    result=call('instances','POST',dict(name='Trial',selection_id=sel,icon='stack',accent='',auto_optimize=kind!='off',**({'max_memory_mb':6144} if heavy else {})))
-    iid=result['id']
+    iid=app.create(loader,version,auto_optimize=kind!='off',**({'max_memory_mb':6144} if heavy else {}))
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
@@ -134,29 +42,7 @@ def create():
     if version in ('1.20.1','1.21.1','26.4.1'):
         data={'1.20.1':3465,'1.21.1':3955,'26.4.1':3955}[version]
         (game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
-    for attempt in range(3):
-        for n in range(240):
-            q=call('install/queue')
-            if not q.get('active') and not q.get('items'):break
-            if n%30==0:emit('queue',label=(q.get('active') or {}).get('label'))
-            sleep(1)
-        else:
-            emit('stuck',queue=json.dumps(q)[:900],log=[re.sub(r'https?://\S+','(address)',l)[:220] for l in app.lines if not re.search('token|password|secret|capability|bearer|command.line',l,re.I)][-12:])
-            raise TimeoutError('installation')
-        i=current()
-        for _ in range(60):
-            if i['launch_action']['state_id']!='blocked':break
-            sleep(1)
-            i=current()
-        emit('installation',launchable=i['launch_action']['launchable'],detail=i['status_detail'],major=i['java_major'],mods=i['mods_count'],action=i['launch_action'])
-        if i['launch_action']['launchable']:return
-        stage=root/'cache/assets'
-        emit('install_failed',failures=[f['failure_view_model'] for f in q.get('failures',[])],canonical=(root/'assets').exists(),staged=sum(1 for f in stage.glob('objects/*/*')),indexes=[f.name for f in stage.glob('indexes/*')])
-        t=i.get('install_target')
-        if attempt==2 or not t:raise ValueError('not installed')
-        sleep(20)
-        body=dict(kind='loader',component_id=t['loader']['component_id'],build_id=t['loader']['build_id']) if t.get('loader') else dict(kind='vanilla',version_id=t['version_id'])
-        call('install/queue','POST',body)
+    app.install(iid,240)
 
 def settle(mark,limit=300):
     if heavy:limit*=4
@@ -232,7 +118,7 @@ def play(label,world=False,change=False):
     except RuntimeError as err:
         emit('refusal',label=label,message=str(err))
         return len(app.lines)
-    session='launch/'+s['session_id']
+    sid=s['session_id']; session='launch/'+sid
     pid=None
     seen={}
     last_size=-1
@@ -279,7 +165,7 @@ def play(label,world=False,change=False):
                 try:call('launch/prepare/'+iid,'POST')
                 except Exception as e:emit('warm_request',result=str(e))
                 sleep(3)
-                emit('changed_live',old=old,during=files(),before_stop=call(session+'/status')['process_alive'])
+                emit('changed_live',old=old,during=files(),before_stop=app.session(sid)['process_alive'])
             mark=len(app.lines)
             emit('stop',label=label,elapsed=elapsed(),seen=seen)
             stopped=True
@@ -288,7 +174,7 @@ def play(label,world=False,change=False):
                 emit('stop_response_lost',error=str(e))
         if elapsed()>(500000 if heavy else 230000):raise TimeoutError('session did not settle')
         sleep(.05 if not stopped else .2)
-        s=call(session+'/status')
+        s=app.session(sid)
     for _ in range(40):
         try:
             report=call('launch/reports/'+s['session_id'])

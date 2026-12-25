@@ -94,9 +94,12 @@ final class Old {
             Thread.sleep(1500);
             String file = new File(Look.out).getName() + "." + name + "." + copy + ".png";
             File folder = new File("look-pictures");
+            // The game makes only the last folder itself.
+            folder.mkdirs();
             Object told = on(game, () -> inside(c("net.minecraft.util.ScreenShotHelper"), null, "func_148259_a", folder, file, get(game, "field_71443_c"), get(game, "field_71440_d"), call(game, "func_147110_a")));
             File made = new File(folder, "screenshots/" + file);
             for (int i = 0; i < 100 && made.length() == 0; i++) Thread.sleep(100);
+            if (made.length() == 0) Look.say("no picture " + told + " " + (told == null ? "" : call(told, "func_150260_c")));
             Thread.sleep(1500);
             java.nio.file.Files.move(made.toPath(), new File(Look.out + "." + name + "." + copy + ".png").toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             Look.say("picture " + name + " " + copy + " " + get(game, "field_71443_c") + "x" + get(game, "field_71440_d"));
