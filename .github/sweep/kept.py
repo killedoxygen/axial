@@ -32,7 +32,7 @@ def read(path):
     return all
 
 # What changes classes itself has less to do in a prepared start, and Java's own objects say nothing about the game.
-TOOLS=re.compile(r'\[*L?(org\.spongepowered\.|net\.fabricmc\.(loader|tinyremapper|mappingio|accesswidener|classtweaker)|org\.quiltmc\.(loader|parsers)|org\.objectweb\.asm|com\.llamalad7\.mixinextras|com\.bawnorton\.mixinsquared|oshi\.|java\.|javax\.|sun\.|jdk\.|com\.sun\.|axial\.|cpw\.mods\.(modlauncher|securejarhandler|bootstraplauncher|jarhandling|cl|niofs)|net\.minecraft\.launchwrapper|org\.sinytra\.(adapter|connector\.transformer)|reloc\.net\.minecraftforge|org\.openjdk\.nashorn|net\.minecraftforge\.(accesstransformer|coremod|srgutils|fart|eventbus\.Names|fml\.common\.asm)|com\.google\.gson|(\w+\.)*Axial[A-Z])|^\[*[BCDFIJSZ]$')
+TOOLS=re.compile(r'\[*L?(org\.spongepowered\.|net\.fabricmc\.(loader|tinyremapper|mappingio|accesswidener|classtweaker)|org\.quiltmc\.(loader|parsers)|org\.objectweb\.asm|com\.llamalad7\.mixinextras|com\.bawnorton\.mixinsquared|oshi\.|java\.|javax\.|sun\.|jdk\.|com\.sun\.|axial\.|cpw\.mods\.(modlauncher|securejarhandler|bootstraplauncher|jarhandling|cl|niofs)|net\.minecraft\.launchwrapper|org\.sinytra\.(adapter|connector\.transformer)|reloc\.net\.minecraftforge|org\.openjdk\.nashorn|net\.neoforged\.(accesstransformer|art|srgutils|coremod)|net\.minecraftforge\.(accesstransformer|coremod|srgutils|fart|eventbus\.Names|fml\.common\.asm)|com\.google\.gson|(\w+\.)*Axial[A-Z])|^\[*[BCDFIJSZ]$')
 def idle(kind,key,thing):
     if key[0]!='#':return '$$Lambda' in key or bool(TOOLS.match(key))
     # A class can be loaded earlier or stand ready in more places. Lambdas share classes there.

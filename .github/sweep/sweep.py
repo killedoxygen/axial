@@ -65,8 +65,8 @@ def refused(text,files):
             if m[2]!='requires' and b and (not a or len(dependants(b,files))<len(dependants(a,files))):a=b
             if a and not library(a):gone|=dependants(a,files)
             elif b and not library(b):gone|=dependants(b,files)
-        m=re.search(r"The mod .* \(([\w-]+)\) requires mod",l)
-        if m and by(m[1]):gone|=dependants(by(m[1]),files)
+        m=re.search(r"The mod .* \(([\w-]+)\) requires mod|Failed to create mod instance\. ModID: ([\w-]+)",l)
+        if m and by(m[1] or m[2]):gone|=dependants(by(m[1] or m[2]),files)
         m=re.search(r"Mod ID: '([\w-]+)', Requested by: '([\w-]+)'",l)
         if m and by(m[2]):gone|=dependants(by(m[2]),files)
     return gone
