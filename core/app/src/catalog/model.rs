@@ -60,7 +60,7 @@ pub enum CatalogError {
     UnknownVersion,
     #[error("The version request was cancelled.")]
     Cancelled,
-    #[error("Could not verify installed versions. Check the library folder and try again.")]
+    #[error("The installed game versions couldn't be read. Restart Axial and try again.")]
     InstalledUnavailable,
     #[error("Axial is still finishing an installation.")]
     Busy,

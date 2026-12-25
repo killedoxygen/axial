@@ -3,6 +3,7 @@
 //! Transport authentication remains at the API boundary. Filesystem authority is
 //! obtained from the registered instance, never from a name supplied by a client.
 
+use super::ResourceError;
 use crate::files::{PortableName, ScopedDirectory};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -35,26 +36,6 @@ pub struct ScreenshotMedia {
 }
 
 /// Closed, sanitized failures; no filesystem paths or native diagnostic text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ScreenshotError {
-    #[error("invalid screenshot filename")]
-    InvalidName,
-    #[error("screenshot file type cannot change")]
-    FileTypeChange,
-    #[error("screenshot not found")]
-    NotFound,
-    #[error("screenshot changed; refresh and try again")]
-    Changed,
-    #[error("screenshot file is too large")]
-    TooLarge,
-    #[error("instance resources exceed safe scan limits")]
-    ScanLimit,
-    #[error("instance resources contain unsupported filesystem entries")]
-    UnsupportedEntry,
-    #[error("Could not read screenshot files. Check instance folder permissions and try again.")]
-    Read,
-}
-
 // The caller first validates the complete portable leaf name. MIME selection
 // only examines the supported suffix and does not decode user content.
 fn content_type_for_valid_name(name: &str) -> Option<&'static str> {
@@ -70,26 +51,26 @@ fn content_type_for_valid_name(name: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn screenshot_name(name: &str) -> Result<PortableName, ScreenshotError> {
-    let name = PortableName::new_exact(name).map_err(|_| ScreenshotError::InvalidName)?;
-    content_type_for_valid_name(name.as_str()).ok_or(ScreenshotError::InvalidName)?;
+pub(crate) fn screenshot_name(name: &str) -> Result<PortableName, ResourceError> {
+    let name = PortableName::new_exact(name).map_err(|_| ResourceError::InvalidName)?;
+    content_type_for_valid_name(name.as_str()).ok_or(ResourceError::InvalidName)?;
     Ok(name)
 }
 
 pub(crate) fn list_screenshots(
     game: &ScopedDirectory,
-) -> Result<Vec<InstanceScreenshotInfo>, ScreenshotError> {
+) -> Result<Vec<InstanceScreenshotInfo>, ResourceError> {
     let directory =
         match game.open_directory(&PortableName::new_exact("screenshots").expect("fixed name")) {
             Ok(directory) => directory,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(ScreenshotError::Read),
+            Err(error) => return Err(ResourceError::Files(error.into())),
         };
     let listing = directory
         .entries(SCREENSHOT_SCAN_MAX_ENTRIES)
-        .map_err(|_| ScreenshotError::Read)?;
+        .map_err(|error| ResourceError::Files(error.into()))?;
     if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(ScreenshotError::ScanLimit);
+        return Err(ResourceError::Limit);
     }
     let mut total = 0_u64;
     let mut names = std::collections::HashSet::new();
@@ -105,16 +86,16 @@ pub(crate) fn list_screenshots(
             continue;
         };
         if !names.insert(name.key()) {
-            return Err(ScreenshotError::UnsupportedEntry);
+            return Err(ResourceError::Unsupported);
         }
         let file = directory
             .open_file(&name)
-            .map_err(|_| ScreenshotError::Changed)?;
-        let revision = file.revision().map_err(|_| ScreenshotError::Changed)?;
+            .map_err(|_| ResourceError::Conflict)?;
+        let revision = file.revision().map_err(|_| ResourceError::Conflict)?;
         total = total
             .checked_add(revision.size())
             .filter(|total| *total <= SCREENSHOT_SCAN_MAX_BYTES)
-            .ok_or(ScreenshotError::ScanLimit)?;
+            .ok_or(ResourceError::Limit)?;
         result.push(InstanceScreenshotInfo {
             name: name.as_str().into(),
             size: revision.size(),
@@ -136,16 +117,16 @@ pub(crate) fn list_screenshots(
 pub(crate) fn screenshot_media(
     game: &ScopedDirectory,
     name: &str,
-) -> Result<ScreenshotMedia, ScreenshotError> {
+) -> Result<ScreenshotMedia, ResourceError> {
     let name = screenshot_name(name)?;
     let path = crate::files::ScopedPath::new_exact(&format!("screenshots/{}", name.as_str()))
-        .map_err(|_| ScreenshotError::InvalidName)?;
+        .map_err(|_| ResourceError::InvalidName)?;
     let bytes = game
         .read_bounded(&path, SCREENSHOT_FILE_MAX_BYTES)
         .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => ScreenshotError::NotFound,
-            io::ErrorKind::InvalidData => ScreenshotError::TooLarge,
-            _ => ScreenshotError::Read,
+            io::ErrorKind::NotFound => ResourceError::NotFound,
+            io::ErrorKind::InvalidData => ResourceError::Limit,
+            _ => ResourceError::Files(error.into()),
         })?;
     Ok(ScreenshotMedia {
         bytes,
@@ -156,11 +137,11 @@ pub(crate) fn screenshot_media(
 pub(crate) fn validate_rename(
     from: &str,
     to: &str,
-) -> Result<(PortableName, PortableName), ScreenshotError> {
+) -> Result<(PortableName, PortableName), ResourceError> {
     let from = screenshot_name(from)?;
     let to = screenshot_name(to)?;
     if content_type_for_valid_name(from.as_str()) != content_type_for_valid_name(to.as_str()) {
-        return Err(ScreenshotError::FileTypeChange);
+        return Err(ResourceError::InvalidName);
     }
     Ok((from, to))
 }

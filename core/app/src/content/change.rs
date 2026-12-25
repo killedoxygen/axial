@@ -7,7 +7,6 @@
 //! change is complete, and otherwise undoes it.
 
 use super::{
-    catalog::ContentError,
     install::{
         JarScreen, MAX_CONTENT_FILE_BYTES, MutationError, Proof, alternate_path, is_direct_content,
         observe_path, read_path,
@@ -20,10 +19,10 @@ use crate::{
     instances::{directory::RegisteredInstance, model::InstanceId},
     tasks::CancellationToken,
 };
-use axial_fs::{inside, move_new, remove_tree};
+use axial_fs::{FileTrouble, inside, move_new, remove_tree};
 use axial_minecraft::{
     DownloadProgress,
-    download::{has_install_space, is_storage_full},
+    download::has_install_space,
     fetch::{self, FetchError, Hash, Want},
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -137,9 +136,8 @@ pub(super) type Report = Arc<dyn Fn(DownloadProgress) + Send + Sync>;
 impl From<io::Error> for MutationError {
     fn from(error: io::Error) -> Self {
         match error.kind() {
-            kind if is_storage_full(kind) => Self::StorageFull,
             io::ErrorKind::AlreadyExists => Self::Conflict,
-            _ => Self::Files,
+            _ => Self::Files(error.into()),
         }
     }
 }
@@ -151,7 +149,7 @@ impl From<FetchError> for MutationError {
             FetchError::WrongHash | FetchError::WrongSize { .. } | FetchError::TooLarge { .. } => {
                 Self::Integrity
             }
-            error => ContentError::from(error).into(),
+            _ => Self::Download,
         }
     }
 }
@@ -233,7 +231,7 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
         .capability()
         .available_bytes();
     if progress.bytes > 0 && free.is_some_and(|free| !has_install_space(free, progress.bytes)) {
-        return Err(MutationError::StorageFull);
+        return Err(MutationError::Files(FileTrouble::DiskFull));
     }
     let loading = folder.join(LOADING);
     let mut near = Vec::new();

@@ -187,7 +187,7 @@ impl ScopedDirectory {
                     started: written,
                 })
             }
-            axial_fs::FileCreateOutcome::NoEffect(_) => StageCreateOutcome::NoEffect,
+            axial_fs::FileCreateOutcome::NoEffect(error) => StageCreateOutcome::NoEffect(error),
             axial_fs::FileCreateOutcome::AppliedUnverified(obligation) => {
                 StageCreateOutcome::Unresolved {
                     obligation: Retained::new(obligation, self.pin.clone()),
@@ -321,7 +321,7 @@ impl ScopedFile {
 #[derive(Debug)]
 pub(crate) enum StageCreateOutcome {
     Created(StagedFile),
-    NoEffect,
+    NoEffect(io::Error),
     Unresolved {
         obligation: Retained<axial_fs::FileCreateObligation>,
         parent: ScopedDirectory,

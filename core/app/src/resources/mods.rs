@@ -3,7 +3,9 @@
 //! Resource mutations are executed by the content transaction owner so that a
 //! rename and its provenance update share one settlement obligation.
 
+use super::ResourceError;
 use crate::files::ScopedDirectory;
+use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::{
     PortableFileName, managed_content_name_is_reserved, managed_content_name_key,
 };
@@ -62,14 +64,14 @@ pub enum ModImportError {
     Repeated(String),
     #[error("{0} is already in this instance.")]
     Duplicate(String),
-    #[error("Another launch or content operation is using this instance.")]
+    #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,
-    #[error("Mod changes require settlement before another operation can proceed.")]
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
-    #[error("Mod files changed; refresh and try again.")]
+    #[error("The mods of this instance changed meanwhile. Try again.")]
     Changed,
-    #[error("Could not add mod files; check instance folder permissions and try again.")]
-    Files,
+    #[error(transparent)]
+    Files(FileTrouble),
 }
 
 /// An enabled `.jar` selector whose bytes are a readable zip archive.
@@ -94,23 +96,9 @@ pub(crate) fn validate_import(
 }
 
 /// Public failures contain no native paths or provider diagnostic text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ModFilesError {
-    #[error("invalid mod filename")]
-    InvalidName,
-    #[error("mod files changed; refresh and try again")]
-    Changed,
-    #[error("instance resources exceed safe scan limits")]
-    ScanLimit,
-    #[error("instance resources contain unsupported filesystem entries")]
-    UnsupportedEntry,
-    #[error("could not read mod files; check instance folder permissions and try again")]
-    Read,
-}
-
 /// Lists only the fixed `mods` resource directory below a scoped game root.
 /// The caller retains its registered-instance admission during this read.
-pub(crate) fn list_mods(game: &ScopedDirectory) -> Result<Vec<InstanceModInfo>, ModFilesError> {
+pub(crate) fn list_mods(game: &ScopedDirectory) -> Result<Vec<InstanceModInfo>, ResourceError> {
     let mods_name = PortableFileName::new_exact("mods").expect("fixed portable name");
     let mods = match game.open_directory(&mods_name) {
         Ok(mods) => mods,
@@ -119,14 +107,14 @@ pub(crate) fn list_mods(game: &ScopedDirectory) -> Result<Vec<InstanceModInfo>, 
     };
     let listing = mods.entries(MOD_SCAN_MAX_ENTRIES).map_err(read_error)?;
     if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(ModFilesError::ScanLimit);
+        return Err(ResourceError::Limit);
     }
     let mut entries = Vec::new();
     for entry in listing.entries() {
         match entry.kind() {
             axial_fs::EntryKind::Directory => continue,
             axial_fs::EntryKind::Link | axial_fs::EntryKind::Other => {
-                return Err(ModFilesError::UnsupportedEntry);
+                return Err(ResourceError::Unsupported);
             }
             axial_fs::EntryKind::File => {}
         }
@@ -149,21 +137,21 @@ pub(crate) fn list_mods(game: &ScopedDirectory) -> Result<Vec<InstanceModInfo>, 
     collect_mods(entries)
 }
 
-fn read_error(error: io::Error) -> ModFilesError {
+fn read_error(error: io::Error) -> ResourceError {
     match error.kind() {
-        io::ErrorKind::NotFound => ModFilesError::Changed,
+        io::ErrorKind::NotFound => ResourceError::Conflict,
         io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory => {
-            ModFilesError::UnsupportedEntry
+            ResourceError::Unsupported
         }
-        _ => ModFilesError::Read,
+        _ => ResourceError::Files(error.into()),
     }
 }
 
 /// Validate the client's selector. A valid selector still grants no file access.
-pub fn validate_mod_filename(name: &str) -> Result<(), ModFilesError> {
-    let portable = listed_mod_name(name).ok_or(ModFilesError::InvalidName)?;
+pub fn validate_mod_filename(name: &str) -> Result<(), ResourceError> {
+    let portable = listed_mod_name(name).ok_or(ResourceError::InvalidName)?;
     if managed_content_name_is_reserved(&portable) {
-        return Err(ModFilesError::InvalidName);
+        return Err(ResourceError::InvalidName);
     }
     Ok(())
 }
@@ -181,7 +169,7 @@ fn listed_mod_name(name: &str) -> Option<PortableFileName> {
 /// Shares the enabled/disabled collision namespace used by content ownership.
 fn collect_mods(
     entries: impl IntoIterator<Item = InstanceModInfo>,
-) -> Result<Vec<InstanceModInfo>, ModFilesError> {
+) -> Result<Vec<InstanceModInfo>, ResourceError> {
     let mut mods = BTreeMap::new();
     let mut total_bytes = 0_u64;
     for entry in entries {
@@ -191,7 +179,7 @@ fn collect_mods(
         total_bytes = total_bytes
             .checked_add(entry.size)
             .filter(|size| *size <= MOD_SCAN_MAX_BYTES)
-            .ok_or(ModFilesError::ScanLimit)?;
+            .ok_or(ResourceError::Limit)?;
         let enabled = name.key().as_str().ends_with(".jar");
         if mods
             .insert(
@@ -200,10 +188,10 @@ fn collect_mods(
             )
             .is_some()
         {
-            return Err(ModFilesError::UnsupportedEntry);
+            return Err(ResourceError::Unsupported);
         }
         if mods.len() > MOD_SCAN_MAX_ENTRIES {
-            return Err(ModFilesError::ScanLimit);
+            return Err(ResourceError::Limit);
         }
     }
     Ok(mods.into_values().collect())
@@ -270,9 +258,8 @@ mod tests {
             "notes.txt",
             "mod.disabled",
         ] {
-            assert_eq!(
-                validate_mod_filename(name),
-                Err(ModFilesError::InvalidName),
+            assert!(
+                matches!(validate_mod_filename(name), Err(ResourceError::InvalidName)),
                 "{name}"
             );
         }
@@ -284,10 +271,10 @@ mod tests {
             ["Straße.jar", "STRASSE.JAR"],
             ["sodium.jar", "SODIUM.jar.disabled"],
         ] {
-            assert_eq!(
+            assert!(matches!(
                 collect_mods(names.map(|name| entry(name, 1))),
-                Err(ModFilesError::UnsupportedEntry)
-            );
+                Err(ResourceError::Unsupported)
+            ));
         }
     }
 
@@ -301,10 +288,10 @@ mod tests {
                 "modified_at": "2026-09-08T12:34:56+00:00", "enabled": true
             }])
         );
-        assert_eq!(
+        assert!(matches!(
             collect_mods([entry("a.jar", MOD_SCAN_MAX_BYTES), entry("b.jar", 1)]),
-            Err(ModFilesError::ScanLimit)
-        );
+            Err(ResourceError::Limit)
+        ));
     }
 
     #[test]
@@ -353,7 +340,7 @@ mod tests {
             let mods = path.join("mods");
             std::fs::create_dir(&mods).unwrap();
             std::os::unix::fs::symlink(&secret, mods.join("linked.jar")).unwrap();
-            assert_eq!(list_mods(root), Err(ModFilesError::UnsupportedEntry));
+            assert!(matches!(list_mods(root), Err(ResourceError::Unsupported)));
             assert_eq!(std::fs::read(secret).unwrap(), b"outside bytes");
         });
     }

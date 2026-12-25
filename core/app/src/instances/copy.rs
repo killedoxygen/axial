@@ -10,7 +10,7 @@ use crate::{
     files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
     tasks::CancellationToken,
 };
-use axial_fs::{EntryKind, SyncMode};
+use axial_fs::{EntryKind, FileTrouble, SyncMode};
 use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
 use std::{
     collections::HashSet,
@@ -125,7 +125,7 @@ impl<'a> Copier<'a> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     self.service.fresh_directory(stage, &name)?;
                 }
-                Err(_) => return Err(InstanceError::DirectoryUnavailable),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
@@ -152,7 +152,7 @@ impl<'a> Copier<'a> {
         let (revision, listing) = source
             .revision()
             .and_then(|revision| Ok((revision, source.entries(limit)?)))
-            .map_err(|_| self.unreadable(path))?;
+            .map_err(|error| self.unreadable(path, error.into()))?;
         if listing.state() != axial_fs::DirectoryListingState::Complete {
             return Err(InstanceError::InvalidInput);
         }
@@ -183,7 +183,7 @@ impl<'a> Copier<'a> {
                 EntryKind::Directory => {
                     let child = source
                         .open_observed_directory(entry)
-                        .map_err(|_| self.unreadable(&path))?;
+                        .map_err(|error| self.unreadable(&path, error.into()))?;
                     let target = destination
                         .map(|parent| self.service.fresh_directory(parent, &name))
                         .transpose()?;
@@ -192,7 +192,7 @@ impl<'a> Copier<'a> {
                 EntryKind::File => {
                     self.found_file(source, entry, destination, &name).map_err(
                         |error| match error {
-                            InstanceError::DirectoryUnavailable => self.unreadable(&path),
+                            InstanceError::Files(trouble) => self.unreadable(&path, trouble),
                             error => error,
                         },
                     )?;
@@ -205,9 +205,9 @@ impl<'a> Copier<'a> {
             .map_err(|_| InstanceError::Conflict)
     }
 
-    fn unreadable(&mut self, path: &str) -> InstanceError {
+    fn unreadable(&mut self, path: &str, trouble: FileTrouble) -> InstanceError {
         self.leave_out.unreadable(path);
-        InstanceError::DirectoryUnavailable
+        trouble.into()
     }
 
     fn found_file(
@@ -219,16 +219,11 @@ impl<'a> Copier<'a> {
     ) -> InstanceResult<()> {
         let leaf =
             axial_fs::LeafName::new(entry.name()).map_err(|_| InstanceError::InvalidInput)?;
-        let file = source
-            .open_source(&leaf)
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
+        let file = source.open_source(&leaf)?;
         if let Some(destination) = destination {
             return self.write(&file, destination, name);
         }
-        let size = file
-            .revision()
-            .map_err(|_| InstanceError::DirectoryUnavailable)?
-            .size();
+        let size = file.revision()?.size();
         self.bytes = self
             .bytes
             .checked_sub(size)
@@ -245,12 +240,10 @@ impl<'a> Copier<'a> {
     ) -> InstanceResult<()> {
         let service = self.service;
         let cancel = self.cancel;
-        let revision = file
-            .revision()
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
+        let revision = file.revision()?;
         let limit = self.bytes.min(MAX_FILE_BYTES);
         if revision.size() > limit {
-            return Err(InstanceError::DirectoryUnavailable);
+            return Err(FileTrouble::Unknown.into());
         }
         let mut stage = created_stage(service, destination.stage_copy_in_build(name, file))?;
         let filled = if stage.is_clone() {
@@ -267,12 +260,11 @@ impl<'a> Copier<'a> {
         match kept {
             Ok(()) if !cancel.is_cancelled() => {}
             result => {
-                let stopped = result.is_ok() || cancel.is_cancelled();
-                return Err(discarded(service, stage).unwrap_or(if stopped {
-                    InstanceError::Cancelled
-                } else {
-                    InstanceError::DirectoryUnavailable
-                }));
+                let problem = match result {
+                    Err(error) if !cancel.is_cancelled() => error.into(),
+                    _ => InstanceError::Cancelled,
+                };
+                return Err(discarded(service, stage).unwrap_or(problem));
             }
         };
         publish(service, stage, SyncMode::Never)?;
@@ -309,10 +301,7 @@ impl<'a> Copier<'a> {
 
 /// The one flush of a copy, before its record says that it is complete.
 pub(crate) fn flush(stage: &ScopedDirectory) -> InstanceResult<()> {
-    stage
-        .capability()
-        .sync()
-        .map_err(|_| InstanceError::DirectoryUnavailable)
+    Ok(stage.capability().sync()?)
 }
 
 /// The portable spelling of a name that is still free in its directory.
@@ -330,7 +319,7 @@ fn created_stage(
 ) -> InstanceResult<StagedFile> {
     match created {
         StageCreateOutcome::Created(stage) => Ok(stage),
-        StageCreateOutcome::NoEffect => Err(InstanceError::DirectoryUnavailable),
+        StageCreateOutcome::NoEffect(error) => Err(error.into()),
         unresolved => {
             service.retain(NativeEffect::StageCreate(unresolved));
             Err(InstanceError::SettlementRequired)
@@ -345,9 +334,8 @@ pub(crate) fn write_file(
     bytes: &[u8],
 ) -> InstanceResult<()> {
     let mut stage = created_stage(service, destination.stage_in_build(name))?;
-    if stage.write_all(bytes).is_err() {
-        let problem = discarded(service, stage);
-        return Err(problem.unwrap_or(InstanceError::DirectoryUnavailable));
+    if let Err(error) = stage.write_all(bytes) {
+        return Err(discarded(service, stage).unwrap_or(error.into()));
     }
     publish(service, stage, SyncMode::Full)
 }

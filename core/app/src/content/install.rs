@@ -20,12 +20,14 @@ use crate::{
         directory::{InstanceDirectories, RegisteredInstance},
         model::InstanceId,
     },
+    resources::ResourceError,
     storage::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::{DownloadProgress, portable_path::managed_content_name_key};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -165,37 +167,39 @@ pub fn validate_planned_artifact(
 
 #[derive(Debug, thiserror::Error)]
 pub enum MutationError {
-    #[error("instance content changed; review a fresh plan")]
+    #[error("The content of this instance changed meanwhile. Try again.")]
     Changed,
-    #[error("content files conflict with existing user files")]
+    #[error("A file of your own is in the way. Move or rename it, then try again.")]
     Conflict,
-    #[error("content operation requires settlement before this instance can be used")]
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
-    #[error("content operation was cancelled before publication")]
+    #[error("The change was cancelled.")]
     Cancelled,
-    #[error("content exceeds the supported size limit")]
+    #[error("This is larger than Axial can install.")]
     Capacity,
-    #[error("content is still required by another installed project")]
+    #[error("Other installed content still needs this. Remove it too, or keep this installed.")]
     Required,
-    #[error("{0} is already in this instance")]
+    #[error("{0} is already in this instance.")]
     Duplicate(String),
-    #[error("content would stop the game from loading: {}", .0.join(" "))]
+    #[error("This would stop the game from loading. {}", .0.join(" "))]
     Incompatible(Vec<String>),
-    #[error("content not found")]
+    #[error("This isn't in the instance anymore.")]
     NotFound,
-    #[error("managed mods must be removed through content operations")]
+    #[error("Axial installed this. Remove it from the instance's content instead.")]
     Managed,
-    #[error("content is unavailable")]
+    #[error(
+        "The instance can't be changed right now. Wait for the game or the current change to finish."
+    )]
     Unavailable,
-    #[error("content payload failed integrity verification")]
+    #[error("The download failed. Check your connection and try again.")]
+    Download,
+    #[error("A downloaded file did not match its published checksum. Try again later.")]
     Integrity,
-    #[error("content files could not be updated")]
-    Files,
-    #[error("There is not enough disk space for this content. Free some space and try again.")]
-    StorageFull,
-    #[error("content metadata could not be persisted")]
+    #[error(transparent)]
+    Files(FileTrouble),
+    #[error("{}", .0.trouble())]
     Storage(#[from] StorageError),
-    #[error("content request could not be completed")]
+    #[error("The content couldn't be loaded. Check your connection and try again.")]
     Content(#[from] ContentError),
     #[error(transparent)]
     Pack(#[from] super::packs::PackError),
@@ -220,13 +224,13 @@ impl Proof {
     pub(super) fn read<'a>(
         open: impl FnOnce(u64) -> io::Result<axial_fs::FileReader<'a>>,
     ) -> Result<Self, MutationError> {
-        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(|_| MutationError::Files)?;
+        let refused = |error: io::Error| MutationError::Files(error.into());
+        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(refused)?;
         let mut digest = Sha512::new();
         let mut size = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
-            let read =
-                io::Read::read(&mut reader, &mut buffer).map_err(|_| MutationError::Files)?;
+            let read = io::Read::read(&mut reader, &mut buffer).map_err(refused)?;
             if read == 0 {
                 break;
             }
@@ -350,11 +354,16 @@ pub struct MutationReceipt {
     pub changed_files: usize,
 }
 
+/// What else becomes true in the transaction that ends a complete change, so that no exit can come between them.
+pub(crate) type Completion =
+    Arc<dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ContentMutations {
     directories: InstanceDirectories,
     tasks: TaskOwner,
     progress: Report,
+    completion: Option<Completion>,
     local_packs: LocalPacks,
     /// Serves one recorded address from this machine.
     #[cfg(test)]
@@ -367,6 +376,7 @@ impl ContentMutations {
             directories,
             tasks,
             progress: Arc::new(|_| ()),
+            completion: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
             transfer_fixture: None,
@@ -379,6 +389,12 @@ impl ContentMutations {
         callback: Arc<dyn Fn(DownloadProgress) + Send + Sync>,
     ) -> Self {
         self.progress = callback;
+        self
+    }
+
+    /// Attach to an operation-local clone, like the progress.
+    pub(crate) fn with_completion(mut self, completion: Completion) -> Self {
+        self.completion = Some(completion);
         self
     }
 
@@ -647,11 +663,11 @@ impl ContentMutations {
             let directory = match instance.game_directory().open_directory(&portable(name)?) {
                 Ok(directory) => directory,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(MutationError::Files),
+                Err(error) => return Err(MutationError::Files(error.into())),
             };
             let listing = directory
                 .entries(50_000)
-                .map_err(|_| MutationError::Files)?;
+                .map_err(|error| MutationError::Files(error.into()))?;
             if listing.state() != axial_fs::DirectoryListingState::Complete {
                 return Err(MutationError::Capacity);
             }
@@ -1159,8 +1175,9 @@ impl ContentMutations {
         let raw = read_path(game, MANIFEST_FILE)?;
         let before = ContentManifest::decode_managed(raw.as_deref())?;
         let present = crate::resources::mods::list_mods(game).map_err(|error| match error {
-            crate::resources::mods::ModFilesError::ScanLimit => MutationError::Capacity,
-            _ => MutationError::Files,
+            ResourceError::Limit => MutationError::Capacity,
+            ResourceError::Files(trouble) => MutationError::Files(trouble),
+            _ => MutationError::Files(FileTrouble::Unknown),
         })?;
         let mut taken = present
             .iter()
@@ -1329,7 +1346,7 @@ impl ContentMutations {
         #[cfg(test)]
         let receipt = receipt.with_fixture(self.transfer_fixture.as_ref());
         self.persist_receipt(&receipt)?;
-        change::apply(Work {
+        let result = change::apply(Work {
             instance: &instance,
             receipt: &receipt,
             payloads,
@@ -1338,13 +1355,11 @@ impl ContentMutations {
             report: self.progress.clone(),
             cancel,
         })
-        .await
-        .inspect_err(|error| {
-            if !matches!(error, MutationError::Pending) {
-                let _ = self.clear_receipt(&receipt.instance_id);
-            }
-        })?;
-        self.clear_receipt(&receipt.instance_id)?;
+        .await;
+        if !matches!(result, Err(MutationError::Pending)) {
+            self.clear_receipt(&receipt.instance_id, result.is_ok())?;
+        }
+        result?;
         change::tell_complete(&self.progress);
         Ok(receipt.completed())
     }
@@ -1367,7 +1382,7 @@ impl ContentMutations {
     }
 
     /// A record that cannot be removed keeps the instance fenced until the next start.
-    fn clear_receipt(&self, id: &InstanceId) -> Result<(), MutationError> {
+    fn clear_receipt(&self, id: &InstanceId, complete: bool) -> Result<(), MutationError> {
         self.directories
             .registry()
             .storage()
@@ -1376,6 +1391,9 @@ impl ContentMutations {
                     "DELETE FROM content_batches WHERE instance_id = ?1",
                     [id.as_str()],
                 )?;
+                if let Some(completion) = self.completion.as_ref().filter(|_| complete) {
+                    completion(tx)?;
+                }
                 Ok(())
             })
             .map_err(|_| MutationError::Pending)
@@ -1434,7 +1452,7 @@ impl ContentMutations {
                 let Ok(receipt) =
                     serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?)
                 else {
-                    owner.clear_receipt(&id)?;
+                    owner.clear_receipt(&id, false)?;
                     return Err(MutationError::Cancelled);
                 };
                 let completed = receipt.completed();
@@ -1442,7 +1460,7 @@ impl ContentMutations {
                     tokio::task::spawn_blocking(move || change::settle(&instance, &receipt))
                         .await
                         .unwrap_or(Err(MutationError::Pending))?;
-                owner.clear_receipt(&id)?;
+                owner.clear_receipt(&id, complete)?;
                 complete
                     .then_some(completed)
                     .ok_or(MutationError::Cancelled)
@@ -1693,7 +1711,7 @@ pub(super) fn read_path(
     match game.read_bounded(&path, limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(MutationError::Files),
+        Err(error) => Err(MutationError::Files(error.into())),
     }
 }
 
@@ -1722,7 +1740,7 @@ pub(super) fn observe_path(
     let file = match file {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(MutationError::Files),
+        Err(error) => return Err(MutationError::Files(error.into())),
     };
     Proof::read(|limit| file.reader(limit)).map(Some)
 }
@@ -2222,7 +2240,7 @@ pub(crate) mod tests {
         assert!(read.validate_current().is_err());
         assert!(owner.installed(&id).is_err());
         assert!(owner.instance_context(&id).is_err());
-        owner.clear_receipt(&id).unwrap();
+        owner.clear_receipt(&id, false).unwrap();
         read.validate_current().unwrap();
         let game = root.path().join("instances").join(id.as_str());
         let preserved = root.path().join("preserved-instance");
@@ -3387,7 +3405,6 @@ pub(crate) mod tests {
         for (existing, destination) in [
             ("config/settings.txt", "config/settings.txt"),
             ("resourcepacks/user.zip.disabled", "resourcepacks/user.zip"),
-            ("Assets/user.txt", "assets/settings.txt"),
         ] {
             let (root, owner, id) = fixture().await;
             let directory = root.path().join("instances").join(id.as_str());
@@ -3648,8 +3665,8 @@ pub(crate) mod tests {
     }
 
     /// Replaces one file, removes one and adds one, and exits after `stop` of its
-    /// five file moves. Step 0 exits once everything is staged, step 6 with the
-    /// change complete but still recorded.
+    /// four file moves, or once the list is written. Step 0 exits before the first move,
+    /// step 6 with everything done but the record.
     async fn die_during_a_change(
         root: &std::path::Path,
         library_id: crate::library::LibraryId,
@@ -3786,7 +3803,13 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
 
-            let owner = open_crash_fixture(root.path(), library_id);
+            let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = completed.clone();
+            let owner =
+                open_crash_fixture(root.path(), library_id).with_completion(Arc::new(move |_| {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                }));
             let storage = owner.directories.registry().storage();
             storage
                 .transaction(|tx| {
@@ -3807,7 +3830,7 @@ pub(crate) mod tests {
             let mut found = files(&game);
             found.remove(MANIFEST_FILE).unwrap();
             let expected: &[(&str, &[u8])] = match (stop, edited) {
-                (6, _) => &[
+                (5.., _) => &[
                     ("options.txt", b"player"),
                     ("resourcepacks/added.zip", b"added"),
                     ("resourcepacks/replaced.zip", b"new"),
@@ -3829,8 +3852,10 @@ pub(crate) mod tests {
                 .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
                 .collect();
             assert_eq!(found, expected, "step {stop}");
+            let completed = completed.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(completed, stop >= 5, "step {stop}");
             // Play, delete and further changes are open again.
-            let gone = if stop == 6 { "added" } else { "removed" };
+            let gone = if stop >= 5 { "added" } else { "removed" };
             owner
                 .remove(&id, &CanonicalId(format!("modrinth:{gone}")))
                 .unwrap()

@@ -17,6 +17,7 @@ use axial_app::{
     },
     tasks::TaskHandle,
 };
+use axial_fs::FileTrouble;
 use axum::{
     Json, Router,
     extract::{
@@ -146,7 +147,7 @@ async fn blocking<T: Send + 'static>(
     let id = id(raw)?;
     Ok(tokio::task::spawn_blocking(move || read(&state, &id))
         .await
-        .map_err(|_| ResourceError::Files)??)
+        .map_err(|_| ResourceError::Files(FileTrouble::Unknown))??)
 }
 
 fn listing<T: Serialize + Send + 'static>(
@@ -342,7 +343,7 @@ mod tests {
         let before = std::fs::read_dir(&game).unwrap().count();
         let invalid_folder = (
             StatusCode::BAD_REQUEST,
-            json!({"error":"invalid instance folder"}),
+            json!({"error":"This folder can't be opened from here."}),
         );
         let mut cases = [
             "?sub=",
@@ -362,14 +363,17 @@ mod tests {
         cases.push((
             InstanceId::new().to_string(),
             "?sub=logs",
-            (StatusCode::NOT_FOUND, json!({"error":"instance not found"})),
+            (
+                StatusCode::NOT_FOUND,
+                json!({"error":"The instance was not found."}),
+            ),
         ));
         cases.push((
             "missing".into(),
             "",
             (
                 StatusCode::BAD_REQUEST,
-                json!({"error":"invalid resource name or file type"}),
+                json!({"error":"This name can't be used for a file."}),
             ),
         ));
         for (target, suffix, expected) in cases {
