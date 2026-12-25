@@ -6,14 +6,14 @@ The compiler resolves each capability independently against verified inputs. Des
 
 Use Python 3.10+ and a JDK 17 or newer. Set `JAVA_HOME` to the compiler JDK if necessary. Run from the repository root.
 
-The compiler runs on Java 17 or later. The request's `java` field identifies the **game** VM (8 through 25). It controls multi-release library selection and the maximum classfile version for every resolved contract. Emitted owners retain their original major and minor versions. Helpers, the Knot adapter and the classes that serve linked games target Java 8. The adapters for modules require Java 16 or 17.
+The compiler runs on Java 17 or later. The request's `java` field identifies the **game** VM (8 through 25). It controls multi-release library selection and the maximum classfile version for every resolved contract. Emitted owners retain their original major and minor versions. Helpers and the classes that serve linked games target Java 8. Those for loaders with modules need Java 16.
 
 ```sh
 python3 -B runtime/build.py test
 python3 -B runtime/build.py build
 ```
 
-[build.py](build.py) checks downloaded dependencies against SHA-256 pins. The compiler JAR includes the templates, loader adapters, ASM, Gson, TinyRemapper and Mapping IO. ModLauncher and Mixin APIs are compile-only. No game classes ship in the bundle. The tests use generated archives with JVM verification.
+[build.py](build.py) checks downloaded dependencies against SHA-256 pins. The compiler JAR includes the templates, the classes that go into a loader, ASM and Gson. The ModLauncher and LaunchWrapper APIs are compile-only. No game classes ship in the bundle. The tests use generated archives with JVM verification.
 
 To build the API and desktop with the qualification bundle, select JDK 21 in `JAVA_HOME` and run
 
@@ -29,64 +29,53 @@ The [candidate workflow](../.github/workflows/release.yml) builds one bundle wit
 
 ## Request
 
-The request describes an already trusted installation. Each input must have a path relative to the request or an absolute path, and a lowercase SHA-256 digest from the caller. The compiler checks the bytes against those digests. The caller owns provenance. A minimal request has this shape.
+A game without a loader comes to the compiler as a request, which describes an already trusted installation. A game with a loader comes as [the classes that the loader made](#changes-after-the-mods). Each input must have a path relative to the request or an absolute path, and a lowercase SHA-256 digest from the caller. The compiler checks the bytes against those digests. The caller owns provenance. A minimal request has this shape.
 
 ```json
 {
   "java": 21,
   "client": {"path": "client.jar", "sha256": "<64 hex digits>"},
-  "patches": [],
   "libraries": [{"path": "library.jar", "sha256": "<64 hex digits>"}]
 }
 ```
 
-Supply the full required library set. For split clients, give the base as `client` and the ordered class overlays as `patches`. Later patches take precedence. A library with a conflicting class makes that name ambiguous. The indexer reads the selected Java platform's multi-release entries. It limits each archive to 192 MiB, each class to 8 MiB, and total archive, mapping and inflated bytes to 768 MiB. ZIP64 is outside the accepted input format.
+Supply the full required library set. A library with a conflicting class makes that name ambiguous. The indexer reads the selected Java platform's multi-release entries. It limits each archive to 192 MiB, each class to 8 MiB, and total archive and inflated bytes to 768 MiB. ZIP64 is outside the accepted input format.
 
-Fabric and Quilt rename an obfuscated client while it starts. For such a client the request adds `mappings`, the Intermediary JAR or its Tiny file, and the compiler renames the client the same way before it looks at anything.
-
-Every client resolves the same [capability list](compiler/Families.java) without reading a game name. Each [pass](compiler/Pass.java) starts from something that survives obfuscation, such as a library call, a text constant or a JDK type, and follows inheritance, descriptors and data flow from there. No pass reads Mojang's names. Only the verified client supplies candidates. A missing or ambiguous match excludes that capability and its dependents.
+Every client resolves the same [capability list](compiler/Families.java) without reading a game name. Each [pass](compiler/Pass.java) starts from something that survives obfuscation, such as a library call, a text constant or a JDK type, and follows inheritance, descriptors and data flow from there. No pass reads Mojang's names. Only the game's own classes supply candidates. A missing or ambiguous match excludes that capability and its dependents.
 
 The [mipmap adapter](support/Gamma.java) reuses the 256 exact byte-channel powers computed on the game's VM. Minecraft still blends the pixels, handles transparency and converts back to the output color space. Unrecognized inputs use the original calculation.
 
 Equal inputs and an equal compiler give equal bytes. Invalid inputs exit nonzero. A valid compilation can contain refusals and zero classes.
 
-A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. A loader companion carries what its guard needs: the prerequisites of each capability, its owned and supporting classes, their digests and the edits that the guard may repeat elsewhere. Support classes live under `axial/runtime`. Never mix signed and unsigned classes in one package.
+A capability is `resolved` or `refused`. Resolving includes emitting and verifying its classes, so a rejected edit reports `UNVERIFIED` and refuses only itself and its dependents. Support classes live under `axial/runtime`. Never mix signed and unsigned classes in one package.
 
 ## Delivery
 
-When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation, the compiler and the observed mod set. An unsupported client, a custom runtime or extra JVM arguments rule a delivery out. Unreadable or ambiguous mod directories also use the original path.
+A delivery is the changed client of a game without a loader. When **Optimize automatically** is off, Play uses the original command. When enabled in a bundled build, the coordinator looks for a receipt bound to the admitted installation and the compiler. An unsupported client, a custom runtime or extra JVM arguments rule a delivery out.
 
-A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then hashes the inputs, rechecks the inventory and runs the compiler. New game activity and shutdown end the compiler with its whole process tree. The metadata store retains the digests of up to 128 receipts. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved. A game that fails on its own with a delivery starts the plain way from then on, until its mods change.
+A missing or stale receipt allows the original game to start immediately. One optional task waits until no game is active, then hashes the inputs, rechecks the inventory and runs the compiler. New game activity and shutdown end the compiler with its whole process tree. The metadata store retains the digests of up to 128 receipts. A conflicting file at a content address stays untouched and prevents publication until the conflict is resolved. A game that fails on its own with a delivery starts the plain way from then on.
 
 Preparation uses the game's verified VM when it can run the compiler. For an older game, runtime discovery checks the installed managed VMs for a verified compiler host. If none qualifies, preparation installs Mojang's Java 17 once in the background. It never changes the executable used to play.
 
-The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties. The launch report's `runtime_selection` stage records `composed`, `linked` or `original` and the fallback reason when applicable. Individual loader capabilities can still yield.
+The final spawn check validates the selected files again. Only a selected runtime receives native dispatch properties. The launch report's `runtime_selection` stage records `composed` for a game with a delivery or `original`, with `_prelinked` for one that starts from [linked](#linking-ahead-of-play) classes, and the fallback reason when applicable.
 
-The [build](../core/app/src/launch/delivery/build.rs) writes the request into the private [workspace](../core/minecraft/src/managed/fs/workspace.rs) and runs `java -jar compiler.jar deliver <backend> <request>` offline. The compiler answers on standard output with the length of the JAR as a big-endian 32-bit integer, its SHA-256 and the JAR. It never writes into the installation.
+The [build](../core/app/src/launch/delivery/build.rs) writes the request into the private [workspace](../core/minecraft/src/managed/fs/workspace.rs) and runs `java -jar compiler.jar deliver <request>` offline. The compiler answers on standard output with the length of the JAR as a big-endian 32-bit integer, its SHA-256 and the JAR. It never writes into the installation.
 
 - The signed client must have the SHA-1 and size that the installed base version names.
 - [Vanilla](compiler/Delivery.java) requires one matching signer on every class of a signed archive. Incomplete signatures, mixed signers or a signature the JDK cannot verify leave Play on the original path. Only an authenticated unmapped Java 8 client with no signature files can qualify as unsigned. The separate local JAR preserves the game entry point, checks emitted bytes and class counts, stores classes uncompressed and compresses resources. Signature files are removed only in the derivative.
-- [Knot](link/Knot.java) loads a Mixin plugin through `fabric.addMods` or `loader.addMods`. [ModLauncher](link/LaunchPlugin.java) discovers a launch plugin on the classpath. Since Forge 1.17 it finds the other transformers through the [module layers](link/Modules.java). Forge 1.14–1.16.5 has none, so it reads them from ModLauncher itself. Forge 1.13 keeps its game code. Neither adapter writes to the user's mods directory.
 - [Managed publication](../core/minecraft/src/managed/fs.rs) uses create-only staging, synchronization and readback. The receipt names the archive and the filesystem revision of every input. Reopening requires the digest of the receipt from the metadata store and equal revisions of all files. Only background preparation hashes the inputs. A change after preparation disqualifies that selection at admission or the final check before spawn.
 
-### Loader decisions
+## Changes after the mods
 
-The compiler resolves prerequisites before delivery. The [guard](link/Guard.java) rejects known conflicts, opaque services and unverifiable dependencies. It decides for one class at a time, because a loader exposes one final definition at a time. A class can load before a prerequisite, so consumers also check live evidence when they run.
+Under a loader the same capabilities change the classes that the loader made, after every mod had its turn. Nothing of Axial takes part in the loader's work. The [table](compiler/Linked.java) of a linked launch holds the result, so Play decides nothing any more. The matches look at the classes as they really run, with every change of the mods in them. The link also keeps each class of the game as it was before the mods. By comparing both, [Contracts](compiler/Contracts.java) sees what a mod changed.
 
-The [member check](link/Members.java) works on the final class, after every other mod changed it, and applies all of an edit or nothing.
+- **Movable edits** depend on one call and its operands and keep everything around them, also what a mod added there. They apply wherever the match holds.
+- **Every other edit** replaces code. It applies only where that code, what it calls in its own class and what the match rests on are the same as before the mods.
+- An edit that takes over every read of a member yields when a mod uses that member too.
+- A capability that meets a change of a mod yields alone. The others apply.
+- Releases up to 1.12.2 never show the class before the mods. They get the movable edits only.
 
-- **Movable edits** depend on one call and its operands. The compiler records the exact straight-line code that each one replaces. The guard repeats the edit in the live method when that code occurs as often as before, no jump or handler range splits it and no variable it reads has a new write. An edit that adds a branch is never movable. Injections elsewhere in the method survive. A redirected, wrapped, removed or repeated call declines the edit, as does a changed argument.
-- **Every other edit** replaces its whole method. That method and the same-owner helpers it needs must match the compiler input.
-
-An edit that takes over every read of a field yields when a mod reads that field too or opens it to other classes.
-
-Widened visibility, removed final flags and unrelated members survive. Incompatible layouts and a collision with a generated member decline the replacement.
-
-On Fabric and Quilt the guard runs as the last Mixin extension. MixinExtras applies its wrappers after ordinary injectors, so an earlier check would accept a call that a mod is about to wrap. If another extension still follows, every remaining edit yields.
-
-For dependencies the [conflict check](link/Conflicts.java) compares the compiler's required members with pending and applied Mixin targets in the loader namespace. Unknown selectors, opaque plugins and unreadable targets cause that capability to yield. Enable `-Daxial.diagnostics=true` to see the decision for each encountered owner.
-
-Conflict checks read declarations and Mixin annotations. Only the merge needs full method bodies and expanded frames. The guard keeps up to eight verified inputs of at most 32 KiB each while another undecided group needs them. It reopens each resource and checks exact byte equality before reusing its digest and declarations. Access changes and Mixins are checked again at each definition. The last decision for an input releases it.
+The link prints one line per capability with its passes or the reason why it yields. The helpers move next to the entry point of the game, because a loader gives every class one owner. When a mod adds Mixin configs at Play that the link did not see, their targets take the loader's own path. If one of them was changed together with other classes, all of these do.
 
 ## Linking ahead of Play
 
@@ -110,7 +99,7 @@ A loader makes the same classes at every Play. [Linking](../docs/RUNTIME.md#m9-l
 
 The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `table` or `image` for these steps. Every step runs offline, and all of them write into a private folder that the [launcher](../core/app/src/launch/linking.rs) owns.
 
-- **Order.** The loader's own transformers do all the work, in their own order. Only [Sound](compiler/Sound.java) changes one library class afterwards. The edits of the compiler run among them, through the same [guard](link/Guard.java) as at Play. [Processor](link/Processor.java) is the adapter for NeoForge without ModLauncher.
+- **Order.** The loader's own transformers do all the work, in their own order. The compiler [changes](#changes-after-the-mods) what they returned.
 - **Decisions.** [Decisions](load/Decisions.java) stores what every Mixin config plugin answered. Equal answers at Play let the table serve before Mixin prepares anything. The first class that has no entry wakes the rest of Mixin.
 - **Names.** Classes that Mixin generates carry new numbers in each process. The table keeps its copies under a name that no loader uses.
 - **Lambdas.** A linked game never runs Mixin on a class again, so [Lambdas](compiler/Lambdas.java) also writes the lambda classes of the game under every loader.
@@ -118,9 +107,9 @@ The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `ta
 
 ## Implementation
 
-- [Inputs](compiler/Inputs.java) indexes byte snapshots. For Fabric and Quilt it first renames an obfuscated client in memory.
+- [Inputs](compiler/Inputs.java) indexes byte snapshots of a request, or the classes of a link.
 - [Program](compiler/Program.java) answers every type question from bytes, including the JDK's own classes, without defining a game class. [Facts](compiler/Facts.java) indexes constant pools to find candidate classes. [Flow](compiler/Flow.java) computes control and value flow for one candidate method on demand. Matches never depend on local slots or adjacent instructions.
-- [Pass](compiler/Pass.java) separates matching from rewriting. `match` reads the pristine program and returns sites. `rewrite` applies one site to a private [copy](compiler/Edit.java) and never searches. No match reports `MISSING`. More than one site where a pass expects one reports `AMBIGUOUS`. Nothing scores or guesses.
+- [Pass](compiler/Pass.java) separates matching from rewriting. `match` reads the unedited program and returns sites. `rewrite` applies one site to a private [copy](compiler/Edit.java) and never searches. No match reports `MISSING`. More than one site where a pass expects one reports `AMBIGUOUS`. Nothing scores or guesses.
 - [Emitter](compiler/Emitter.java) writes every edited class. Unedited methods keep their original bytes, frames and line numbers. It keeps the classfile version, computes frames from `Program` and checks the structure of the class and the types in changed methods before accepting it. An edit can repeat a type relation that the installed class already needed from an unlisted loader library. It cannot introduce one.
 - [Contracts](compiler/Contracts.java) records the classes and members that a capability matched. [Families](compiler/Families.java) declares the capabilities. [Compiler](compiler/Compiler.java) resolves dependencies, enforces one owner and collects the emitted classes.
 - [Template](compiler/Template.java) binds Java methods that were compiled against [placeholder types](template/Api.java) to what a match found. A placeholder without a binding refuses the edit.
@@ -131,8 +120,8 @@ The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `ta
 - [Shapes](template/Shapes.java): Minecraft works out the collision shape, the solid sides and the light of every block state while it starts, for about 25,000 states in 1.21. A state now does so when something first asks, through the game's own code. A request that arrives while the same state is being worked out gets the answer that the game gives at that point. A mod that changes how a state is prepared keeps the original.
 - [Startup](support/Startup.java) defines and links the entry point's classes on another thread without running an initializer. [ClassOrder](compiler/ClassOrder.java) lists them. Where a client loads its natives before it first uses the data fixers, [Overlap](compiler/Overlap.java) proves which initializers can run beside that call and which must come first. The crash report that the client writes and discards to load its reporting classes gets a third thread when the same proof separates it from both. Clients from 1.21 to 1.21.11 load no natives there, so only the report runs beside the fixers. The game continues once all of them have ended, and an error appears where the game first needed the result.
 - [Native access](compiler/Startup.java): clients from 26.4 ask for JNA before any other native library. Its initializer starts with the entry point on another thread. `Overlap.apart` shows that it stays in its own package, which the entry point never enters before that request, even on a failure path. The wrapped native load waits for it before LWJGL loads, and its error appears where the game asks for the library. A folder set through `jna.tmpdir` keeps the original order.
-- **Proofs under loaders.** [Graph](compiler/Graph.java) gives the overlap analysis dominators, so only work that every path starts counts as done. Each overlap records every class whose code it read. A loader companion carries these names and one digest per proof. The [guard](link/Guard.java) refuses a proof when a Mixin, access widener, access transformer or refused group reaches one of its classes. A background thread then compares the bytes that the loader serves with the digest. Anything short of a match keeps the original order.
-- [Window bridge](compiler/Startup.java): on macOS the client sends messages to its window through a library that extracts and loads native code at first use. `Startup.bridge` runs that one initializer beside the registries. `Overlap.isolated` proves that it waits for no other initializer, reads no field that can change and writes none. Native code is outside that proof, so the edit only accepts the archive that was [read by hand](../docs/RUNTIME.md#m86-startup-and-legacy-states). JNA stays on the entry thread because its initializers form cycles. Every message to AppKit also stays there. Opening a window replaces the exception handler that the library installs, so `Startup.bridged` installs it again where the game first used the library. A failed load reports its original error at that point. Under a loader it starts only when the proof holds. On Forge and NeoForge it starts before the entry point hands the registries to another thread.
+- [Graph](compiler/Graph.java) gives the overlap analysis dominators, so only work that every path starts counts as done.
+- [Window bridge](compiler/Startup.java): on macOS the client sends messages to its window through a library that extracts and loads native code at first use. `Startup.bridge` runs that one initializer beside the registries. `Overlap.isolated` proves that it waits for no other initializer, reads no field that can change and writes none. Native code is outside that proof, so the edit only accepts the archive that was [read by hand](../docs/RUNTIME.md#m86-startup-and-legacy-states). JNA stays on the entry thread because its initializers form cycles. Every message to AppKit also stays there. Opening a window replaces the exception handler that the library installs, so `Startup.bridged` installs it again where the game first used the library. A failed load reports its original error at that point. On Forge and NeoForge it starts before the entry point hands the registries to another thread.
 - [Edges](compiler/Edges.java) holds the passes anchored on library calls. [Fixers](support/Fixers.java) leaves out the library's optional bulk optimization, so a conversion compiles only its own rule, on first use. What else can wait runs on one low-priority thread once the title is up, or once a 1.13 client's start returns. [Archives](support/PackArchive.java) index one open ZIP to skip definite misses and share its entry listing, both dropped when the ZIP closes. [Audio](support/Audio.java) opens the default device while the game continues loading. Clients from 1.18 ask for a device by name, so preparation uses the default name that the game itself just read. The game receives that device once. If it asks for another, the prepared one closes first. A device that nobody asks for closes after a minute.
 - [Speech](compiler/Speech.java) binds the installed narrator API and delays the speech device until something can use it. With narration enabled, Minecraft checks the real device before opening packs. With it off, automatic screen narration can skip that check only where the skipped branch has no other effect. Explicit availability checks and speech requests still initialize the device.
 - [Presentation](compiler/Presentation.java) shortens the initial splash exit and title transition after the successful reload callback. Pack recovery, accessibility prompts and subsequent reloads retain the game’s control flow.
@@ -155,18 +144,17 @@ The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `ta
 
 ## Registry and gameplay proof
 
-Use a fresh directory per proof. The first command below runs vanilla. The second runs the existing isolated Apple Silicon fixture for a loader. It accepts `fabric`, `quilt`, `forge` or `neoforge` and requires the corresponding prepared profile and matching archive request. Run these serially.
+Use a fresh directory per proof. It runs a client without a loader.
 
 ```sh
 python3 -B runtime/proof.py request.json .run-logs/vanilla-proof --java /path/to/target/bin/java
-python3 -B acceptance/bench/game/states.py fabric fabric.json .run-logs/fabric-proof
 ```
 
-The proof tools name what they inspect, so their request also needs `namespace` and, unless that is `named`, the installed version's `official` ProGuard mappings. For the namespace `srg` it adds the MCP config ZIP as `srg`. The compiler ignores all three. [Names](proof/Names.java) reads them.
+The proof tools name what they inspect, so the request of an obfuscated client also needs the installed version's `official` ProGuard mappings. The compiler ignores them. [Names](proof/Names.java) reads them.
 
-Each proof compares two independent [compiles](proof/Emit.java) and runs stock and linked code with `-Xverify:all` on the target JVM. The test fixture uses a private archive copy. Loader trials run offline with empty mod folders, wait for the title screen, inspect registries on the game thread, and request a normal stop. No installed archive is changed.
+Each proof compares two independent [compiles](proof/Emit.java) and runs stock and linked code with `-Xverify:all` on the target JVM. The test fixture uses a private archive copy. No installed archive is changed.
 
-The [probe](proof/Registry.java) checks that the intended constructor ran. It compares a length-delimited transcript covering registry IDs and keys, every state and property in order, cycle and all forward and reverse transitions, missing-property errors and fallback, and cached collision boxes using raw coordinate bits. A second digest covers wall outlines, face support flags and the large and full collision shape flags. It replaces only the exact JVM identity suffix of an owner in exception text with a stable class reference. Results are comparable within a target. Different namespaces can legitimately produce different exception text.
+The [probe](proof/Registry.java) checks that the intended constructor ran. It compares a length-delimited transcript covering registry IDs and keys, every state and property in order, cycle and all forward and reverse transitions, missing-property errors and fallback, and cached collision boxes using raw coordinate bits. A second digest covers wall outlines, face support flags and the large and full collision shape flags. It replaces only the exact JVM identity suffix of an owner in exception text with a stable class reference. Results are comparable within a target.
 
 The registry tests establish state construction equivalence on those fixtures. See the [delivery matrix](../docs/RUNTIME.md#m3-verification-scope) for live coverage. Sustained gameplay and launch performance have separate gates.
 

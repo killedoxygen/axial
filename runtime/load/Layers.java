@@ -105,6 +105,7 @@ public final class Layers {
                 try (var reader = module.open()) {
                     for (var entry : entries(module, reader)) if (Link.code(entry)) link.add(Link.type(entry), name -> {
                         var bytes = own == module ? read.invoke(loader, reader, module, name) : read.invoke(null, own, name);
+                        link.original = (byte[]) bytes;
                         return (byte[]) transform.invoke(loader, bytes, name, null);
                     }, loader != game, (name, bytes) -> signed(signatures, name, bytes));
                 }

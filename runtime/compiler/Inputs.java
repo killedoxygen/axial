@@ -5,19 +5,16 @@ import java.nio.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
-import java.nio.charset.StandardCharsets;
+import java.util.function.Predicate;
+import java.util.jar.JarFile;
 import java.util.zip.*;
 
-import net.fabricmc.tinyremapper.TinyRemapper;
-import net.fabricmc.tinyremapper.TinyUtils;
 import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.tree.ClassNode;
 
-/** Immutable, digest-checked input bytes. Resolution never uses a game class loader. */
+/** Class files that nobody defined yet. Resolution never uses a game class loader. */
 final class Inputs {
     record FileSpec(String path, String sha256) {}
-    /** A loader that renames the client supplies its Tiny file, or the archive of it, as mappings. */
-    record Request(int java, FileSpec client, List<FileSpec> patches, List<FileSpec> libraries, FileSpec mappings) {}
+    record Request(int java, FileSpec client, List<FileSpec> libraries) {}
     /** Libraries are never game code, even where they share its packages. */
     record Definition(String archive, String sha256, byte[] bytes, boolean game) {}
 
@@ -27,57 +24,45 @@ final class Inputs {
     private int entries = 150_000;
     private final Map<String, Definition> classes = new TreeMap<>();
     private final Set<String> duplicates = new HashSet<>();
-    /** The digests of the libraries in their order. */
-    final List<String> libraries;
+    /** What the archives have for the classes that something changed. */
+    private final Map<String, byte[]> originals;
+    /** Where the classes are that a loader leaves to Java. */
+    private final Map<String, JarFile> archives = new HashMap<>();
     final int java;
 
     Inputs(Path root, Request request) throws IOException {
         java = request.java();
+        originals = Map.of();
         if (java < 8 || java > 25) throw new IOException("JAVA_TARGET");
-        if (request.patches.size() + request.libraries.size() > 512) throw new IOException("ARCHIVE_LIMIT");
-        index(root, request.client, Layer.CLIENT);
-        if (request.mappings != null) rename(root, request.client, mapping(root, request.mappings));
-        for (FileSpec patch : request.patches) index(root, patch, Layer.PATCH);
-        for (FileSpec lib : request.libraries) index(root, lib, Layer.LIBRARY);
-        libraries = request.libraries.stream().map(FileSpec::sha256).toList();
+        if (request.libraries.size() > 512) throw new IOException("ARCHIVE_LIMIT");
+        index(root, request.client, true);
+        for (FileSpec lib : request.libraries) index(root, lib, false);
         Definition main = classes.get("net/minecraft/client/main/Main");
         if (main == null) main = classes.get("net/minecraft/client/Minecraft");
         if (main != null && new ClassReader(main.bytes).readUnsignedShort(6) > java + 44)
             throw new IOException("JAVA_TARGET");
     }
 
-    /** Final definitions that a loader returned. They come from no archives. */
-    Inputs(int java, Map<String, byte[]> linked) {
+    /** Final definitions that a loader returned. */
+    Inputs(int java, Map<String, byte[]> linked) { this(java, linked, Map.of(), name -> true); }
+
+    /** No original means that the loader does not tell what a class was like. */
+    Inputs(int java, Map<String, byte[]> linked, Map<String, byte[]> originals, Predicate<String> game) {
         this.java = java;
-        linked.forEach((name, bytes) -> classes.put(name, new Definition("", "", bytes, true)));
-        libraries = List.of();
+        this.originals = originals;
+        linked.forEach((name, bytes) -> classes.put(name, new Definition("", "", bytes, game.test(name))));
     }
 
-    // Derive Knot's definitions from the verified client. The game's writable
-    // remap cache is never a compiler input. Guard still compares live bytes.
-    private void rename(Path root, FileSpec client, String tiny) throws IOException {
-        var mapping = TinyUtils.createTinyMappingProvider(new BufferedReader(new StringReader(tiny)),
-            "official", "intermediary");
-        var remap = TinyRemapper.newRemapper().withMappings(mapping).rebuildSourceFilenames(true)
-            .threads(Math.min(2, Runtime.getRuntime().availableProcessors())).build();
-        var output = new TreeMap<String, Definition>();
-        try {
-            remap.readInputs(root.resolve(client.path));
-            remap.apply((key, data) -> {
-                synchronized (output) {
-                    if (data.length > CLASS_LIMIT || output.size() >= classes.size() || output.containsKey(key)
-                            || !new ClassReader(data).getClassName().equals(key))
-                        throw new IllegalArgumentException("INVALID_INTERMEDIARY");
-                    output.put(key, new Definition(client.sha256, digest(data), data, true));
-                }
-            });
-        } finally {
-            remap.finish();
+    /** The first archive with a class provides it, unless the loader has one. */
+    Inputs behind(List<String> files) throws IOException {
+        for (String file : files) {
+            var jar = new JarFile(new File(file), false, ZipFile.OPEN_READ, Runtime.Version.parse(Integer.toString(Math.max(java, 8))));
+            for (var all = jar.entries(); all.hasMoreElements();) {
+                String name = all.nextElement().getName();
+                if (axial.load.Link.code(name)) archives.putIfAbsent(name.substring(0, name.length() - 6), jar);
+            }
         }
-        if (output.size() != classes.size()) throw new IOException("INCOMPLETE_INTERMEDIARY");
-        for (var definition : output.values()) charge(definition.bytes.length);
-        classes.clear();
-        classes.putAll(output);
+        return this;
     }
 
     static String digest(byte[] bytes) {
@@ -105,32 +90,6 @@ final class Inputs {
         }
     }
 
-    private String mapping(Path root, FileSpec item) throws IOException {
-        byte[] source = read(root, item, 48 * MIB);
-        if (source.length < 2 || source[0] != 'P' || source[1] != 'K')
-            return new String(source, StandardCharsets.UTF_8);
-        String result = null;
-        int count = entryCount(source);
-        if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
-        try (var zip = new ZipInputStream(new ByteArrayInputStream(source))) {
-            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
-                if (--count < 0) throw new IOException("INVALID_ARCHIVE");
-                int limit = (int) Math.min(remaining, 48 * MIB + 1);
-                byte[] data = zip.readNBytes(limit);
-                if (data.length == limit) throw new IOException("INPUT_LIMIT");
-                charge(data.length);
-                if (entry.getName().equals("mappings/mappings.tiny")) {
-                    if (result != null) throw new IOException("DUPLICATE_MAPPING");
-                    result = new String(data, StandardCharsets.UTF_8);
-                }
-            }
-        }
-        if (count != 0 || result == null) throw new IOException("INVALID_MAPPING_ARCHIVE");
-        return result;
-    }
-
-    private enum Layer { CLIENT, PATCH, LIBRARY }
-
     // ZipInputStream validates each payload but accepts a truncated central directory.
     private static int entryCount(byte[] source) throws IOException {
         var bytes = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
@@ -143,7 +102,7 @@ final class Inputs {
         throw new IOException("INVALID_ARCHIVE");
     }
 
-    private void index(Path root, FileSpec item, Layer layer) throws IOException {
+    private void index(Path root, FileSpec item, boolean game) throws IOException {
         byte[] source = read(root, item, 192 * MIB);
         int count = entryCount(source);
         if ((entries -= count) < 0) throw new IOException("ENTRY_LIMIT");
@@ -170,7 +129,6 @@ final class Inputs {
                 if (!isClass || name.endsWith("module-info.class")) continue;
                 byte[] prior = seen.putIfAbsent(name, data);
                 if (prior != null) {
-                    // Some builds of Forge pack the same file twice.
                     if (Arrays.equals(prior, data)) continue;
                     throw new IOException("DUPLICATE_DEFINITION");
                 }
@@ -188,7 +146,7 @@ final class Inputs {
                     throw new IOException("INVALID_CLASS_NAME");
                 var reader = new ClassReader(data);
                 if (!reader.getClassName().equals(key)) throw new IOException("CLASS_NAME_MISMATCH");
-                var definition = new Definition(item.sha256, digest(data), data, layer != Layer.LIBRARY);
+                var definition = new Definition(item.sha256, digest(data), data, game);
                 if (release == 0) {
                     selected.put(key, definition);
                 } else {
@@ -202,17 +160,44 @@ final class Inputs {
         }
         if (count != 0) throw new IOException("INVALID_ARCHIVE");
         if (multi) selected.putAll(versions);
-        if (layer != Layer.LIBRARY && selected.isEmpty()) throw new IOException("EMPTY_ARCHIVE");
+        if (game && selected.isEmpty()) throw new IOException("EMPTY_ARCHIVE");
         selected.forEach((name, value) -> {
-            if (layer == Layer.PATCH) classes.put(name, value);
-            else {
-                Definition prior = classes.putIfAbsent(name, value);
-                if (prior != null && !prior.sha256.equals(value.sha256)) duplicates.add(name);
-            }
+            Definition prior = classes.putIfAbsent(name, value);
+            if (prior != null && !prior.sha256.equals(value.sha256)) duplicates.add(name);
         });
     }
 
+    /** What the program itself consists of. */
     Set<String> types() { return classes.keySet(); }
-    Definition definition(String name) { return classes.get(name); }
     boolean ambiguous(String name) { return duplicates.contains(name); }
+
+    Definition definition(String name) {
+        var known = classes.get(name);
+        byte[] bytes = known == null ? packed(name) : null;
+        return bytes == null ? known : new Definition("", "", bytes, false);
+    }
+
+    private byte[] packed(String name) {
+        var jar = archives.get(name);
+        if (jar == null) return null;
+        try (var source = jar.getInputStream(jar.getJarEntry(name + ".class"))) {
+            return source.readAllBytes();
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
+    /** What the archive of the game has for a class, or null. */
+    byte[] original(String name) { return originals.containsKey(name) ? originals.get(name) : definition(name).bytes(); }
+
+    /** The digest of the archive that a class comes from as it is, or null when nothing defines it. */
+    String archive(String name) {
+        var definition = definition(name);
+        if (definition == null || !definition.archive.isEmpty() || !Arrays.equals(definition.bytes, packed(name))) return definition == null ? null : definition.archive;
+        try {
+            return digest(Files.readAllBytes(Path.of(archives.get(name).getName())));
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
 }

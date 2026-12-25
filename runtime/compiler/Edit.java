@@ -12,16 +12,15 @@ final class Edit {
     static final String HANDLE = "Ljava/lang/invoke/MethodHandle;";
     private static final String OBJECT = "Ljava/lang/Object;", HELPERS = "axial/runtime/";
     final ClassNode type = new ClassNode();
-    /** Instructions of a pristine method, from one to before another, and how many replace them. Labels do not count. */
-    record Span(int from, int end, int length) {}
-
     private final Map<MethodNode, AbstractInsnNode[]> copies = new IdentityHashMap<>();
     private final Map<MethodNode, Set<AbstractInsnNode>> changed = new IdentityHashMap<>(), movable = new IdentityHashMap<>();
     private final Set<MethodNode> entered = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Program program;
+    private final ClassNode pristine;
 
     Edit(Program program, ClassNode pristine, byte[] bytes) {
         this.program = program;
+        this.pristine = pristine;
         new ClassReader(bytes).accept(type, ClassReader.SKIP_FRAMES);
         for (int i = 0; i < pristine.methods.size(); i++)
             copies.put(pristine.methods.get(i), type.methods.get(i).instructions.toArray());
@@ -36,12 +35,10 @@ final class Edit {
         return copy(point.method(), point.at());
     }
 
-    private MethodNode find(String name, String desc) {
-        for (var method : type.methods) if (method.name.equals(name) && method.desc.equals(desc)) return method;
-        return null;
-    }
+    /** A method as it is now, or null. */
+    MethodNode method(String member) { return type.methods.stream().filter(method -> (method.name + method.desc).equals(member)).findFirst().orElse(null); }
 
-    private MethodNode method(Program.Point point) { return Objects.requireNonNull(find(point.method().name, point.method().desc)); }
+    private MethodNode method(Program.Point point) { return Objects.requireNonNull(method(point.method().name + point.method().desc)); }
 
     private InsnList code(Program.Point point) { return method(point).instructions; }
 
@@ -51,58 +48,62 @@ final class Edit {
         entered.add(point.method());
     }
 
-    /**
-     * The changes at these points hold for any operands and in any surroundings. A loader may repeat them in a
-     * method that a mod changed elsewhere.
-     */
+    /** The changes at these points hold for any operands and in any surroundings. */
     void movable(List<Program.Point> points) {
         for (var point : points) set(movable, point.method()).add(point.at());
     }
 
-    /** What a loader must find to repeat each change. A method with any other change has no entry. */
-    Map<String, List<Span>> spans() {
-        var result = new TreeMap<String, List<Span>>();
-        for (var method : copies.keySet()) {
+    /** Methods that keep all of their other code, whoever wrote it. */
+    Set<String> kept() {
+        var kept = new HashSet<String>();
+        for (var method : pristine.methods) {
             var points = set(movable, method);
-            if (points.isEmpty() && !entered.contains(method) || !points.containsAll(set(changed, method))) continue;
-            var spans = spans(method, points);
-            if (spans != null) result.put(method.name + method.desc, spans);
+            var now = method(method.name + method.desc);
+            if (now != null && (entered.contains(method) || !points.isEmpty()) && points.containsAll(set(changed, method)) && kept(method, points, now))
+                kept.add(method.name + method.desc);
         }
-        return result;
+        return kept;
     }
 
-    private List<Span> spans(MethodNode method, Set<AbstractInsnNode> points) {
-        var flow = program.flow(type.name, method);
-        var before = Flow.code(method);
-        var covered = new BitSet();
-        for (var point : points) {
-            // A constant means nothing without the instruction that reads it.
-            var last = point instanceof LdcInsnNode ? flow.use(point) : point;
-            // A return hands over whatever value arrives.
-            boolean leaves = last != null && last.getOpcode() >= IRETURN && last.getOpcode() <= RETURN;
-            var first = last == null || leaves ? last : flow.start(last);
-            if (first == null) return null;
-            covered.set(before.indexOf(first), before.indexOf(last) + 1);
+    /** A new branch can skip some. */
+    private boolean kept(MethodNode method, Set<AbstractInsnNode> points, MethodNode now) {
+        var known = Collections.newSetFromMap(new IdentityHashMap<AbstractInsnNode, Boolean>());
+        var left = Collections.newSetFromMap(new IdentityHashMap<AbstractInsnNode, Boolean>());
+        known.addAll(List.of(copies.get(method)));
+        left.addAll(List.of(now.instructions.toArray()));
+        for (int i = 0; i < method.instructions.size(); i++) {
+            var node = method.instructions.get(i);
+            if (node.getOpcode() >= 0 && !points.contains(node) && !left.contains(copies.get(method)[i])) return false;
         }
-        var after = Flow.code(find(method.name, method.desc));
-        var spans = new ArrayList<Span>();
-        if (entered.contains(method)) {
-            int stop = after.indexOf(copy(method, before.get(0)));
-            if (covered.get(0) || branches(after.subList(0, stop))) return null;
-            spans.add(new Span(0, 0, stop));
-        }
-        for (int from = covered.nextSetBit(0), end; from >= 0; from = covered.nextSetBit(end)) {
-            end = covered.nextClearBit(from);
-            int start = from == 0 ? 0 : after.indexOf(copy(method, before.get(from - 1))) + 1;
-            int stop = end == before.size() ? after.size() : after.indexOf(copy(method, before.get(end)));
-            if (branches(after.subList(start, stop))) return null;
-            spans.add(new Span(from, end, stop - start));
-        }
-        return spans;
+        return left.stream().noneMatch(node -> node instanceof JumpInsnNode && !known.contains(node));
     }
 
-    /** A branch needs its own labels and can skip what a mod added, so it only fits the whole method. */
-    private static boolean branches(List<AbstractInsnNode> added) { return added.stream().anyMatch(JumpInsnNode.class::isInstance); }
+    /** Methods that have other code now, in which something else can be missing. */
+    Set<String> replaced() {
+        var replaced = new HashSet<String>();
+        for (var method : pristine.methods) {
+            var now = method(method.name + method.desc);
+            if (now != null && !Emitter.equal(method, now)) replaced.add(method.name + method.desc);
+        }
+        replaced.removeAll(kept());
+        return replaced;
+    }
+
+    /** What is gone, and what the methods of the game no longer read. */
+    List<Symbol> abandoned(ClassNode game) {
+        var names = new HashSet<String>();
+        for (var method : game.methods) names.add(method.name + method.desc);
+        var before = pristine.methods.stream().filter(method -> names.contains(method.name + method.desc)).toList();
+        var after = type.methods.stream().filter(method -> names.contains(method.name + method.desc)).toList();
+        var found = new ArrayList<Symbol>();
+        for (var method : pristine.methods) if (method(method.name + method.desc) == null) found.add(new Symbol(type.name, method.name, method.desc));
+        for (var field : pristine.fields) {
+            var member = new Symbol(type.name, field.name, field.desc);
+            if (type.fields.stream().noneMatch(now -> now.name.equals(field.name) && now.desc.equals(field.desc))
+                || Contracts.uses(before, member) > 0 && Contracts.uses(after, member) == 0) found.add(member);
+        }
+        return found;
+    }
 
     private AbstractInsnNode copy(MethodNode method, AbstractInsnNode node) {
         return copies.get(method)[method.instructions.indexOf(node)];
@@ -159,7 +160,7 @@ final class Edit {
     /** Install a bound template. Its bodies replace those of the members they name and its helpers join the class. */
     void link(Template template) {
         for (var body : template.methods()) {
-            var original = find(body.name, body.desc);
+            var original = method(body.name + body.desc);
             if (original == null) {
                 type.methods.add(body);
                 continue;
@@ -242,7 +243,7 @@ final class Edit {
 
     /** A handle to a method that this class declares. */
     LdcInsnNode handle(Symbol symbol) {
-        var method = Objects.requireNonNull(find(symbol.name(), symbol.descriptor()));
+        var method = Objects.requireNonNull(method(symbol.name() + symbol.descriptor()));
         return new LdcInsnNode(new Handle((method.access & ACC_STATIC) != 0 ? H_INVOKESTATIC : H_INVOKEVIRTUAL,
             type.name, method.name, method.desc, false));
     }

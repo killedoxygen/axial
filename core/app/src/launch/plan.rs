@@ -179,28 +179,27 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
         args.extend(super::newer::opened());
     }
     args.extend(settings.extra_jvm_args.iter().cloned());
+    let is_plain = request.managed_launch.is_some() && settings.extra_jvm_args.is_empty();
     let delivery = settings
         .delivery
         .as_ref()
-        .filter(|_| request.managed_launch.is_some() && settings.extra_jvm_args.is_empty())
+        .filter(|_| is_plain)
         .and_then(|prepared| {
             prepared.admit(&request.library_operation, &request.library_dir, &args)
-        })
-        .map(|selection| {
-            let paths = request
-                .prepared_natives
-                .as_ref()
-                .map(|tree| tree.paths())
-                .unwrap_or_default();
-            let properties = native_properties(
-                &args,
-                &natives,
-                paths,
-                request.runtime.architecture(),
-                selection.vanilla(),
-            );
-            selection.with_properties(properties)
         });
+    let paths = request
+        .prepared_natives
+        .as_ref()
+        .filter(|_| is_plain)
+        .map(|tree| tree.paths())
+        .unwrap_or_default();
+    let natives = native_properties(
+        &args,
+        &natives,
+        paths,
+        request.runtime.architecture(),
+        delivery.is_some(),
+    );
     if version.main_class.is_empty()
         || version.main_class.starts_with('-')
         || !version
@@ -225,6 +224,7 @@ pub(crate) fn build(request: LaunchPlanRequest) -> Result<ValidatedLaunchCommand
     }
     Ok(ValidatedLaunchCommand {
         delivery,
+        natives,
         linked: None,
         start: None,
         quick_play: request.quick_play,

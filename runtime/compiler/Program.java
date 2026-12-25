@@ -56,17 +56,7 @@ final class Program {
     byte[] bytes(String name) { return inputs.definition(name).bytes(); }
 
     /** The archive that defines a class, or null when nothing does. */
-    String archive(String name) {
-        var definition = inputs.definition(name);
-        return definition == null ? null : definition.archive();
-    }
-
-    /** Every class from the archive that defines this one. */
-    Set<String> peers(String name) {
-        var found = new TreeSet<String>();
-        for (String type : inputs.types()) if (archive(type).equals(archive(name))) found.add(type);
-        return found;
-    }
+    String archive(String name) { return inputs.archive(name); }
 
     MethodNode method(Symbol symbol) {
         for (var method : code(symbol.owner()).methods)

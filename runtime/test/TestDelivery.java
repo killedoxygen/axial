@@ -81,7 +81,7 @@ final class TestDelivery {
 
     private static byte[] deliver(Path path, int version, boolean duplicate) throws Exception {
         var file = new Inputs.FileSpec(path.toString(), Inputs.digest(Files.readAllBytes(path)));
-        var request = new Inputs.Request(8, file, List.of(), List.of(), null);
+        var request = new Inputs.Request(8, file, List.of());
         var inputs = new Inputs(path.getParent(), request);
         var result = Compiler.run(inputs, Families.ALL);
         // Each archive owner is independent. One capability still owns them all.

@@ -30,8 +30,8 @@ impl Fixture {
             fs::write(&path, name).unwrap();
             path
         };
-        let (signed, library) = (file("signed.jar"), file("library.jar"));
-        let classpath = [&library, &signed].map(|path| java_path(path).unwrap());
+        let (client, library) = (file("client.jar"), file("library.jar"));
+        let classpath = [&library, &client].map(|path| java_path(path).unwrap());
         let classpath = std::env::join_paths(classpath).unwrap();
         let storage = Arc::new(MetadataStore::in_memory().unwrap());
         storage.migrate(&[MIGRATION]).unwrap();
@@ -40,19 +40,14 @@ impl Fixture {
             build: Build {
                 op: admitted.operation().clone(),
                 root,
-                backend: Backend::Vanilla,
                 java: 21,
                 published: DownloadEntry {
-                    sha1: hex::encode(Sha1::digest("signed.jar")),
+                    sha1: hex::encode(Sha1::digest("client.jar")),
                     size: 10,
                     url: String::new(),
                 },
-                client: signed.clone(),
-                signed,
-                patches: Vec::new(),
+                client,
                 libraries: vec![library],
-                loader_libraries: Vec::new(),
-                mappings: None,
                 slot: Slot::new(&storage, [2; 32]),
                 failure: Slot::new(&storage, [1; 32]),
             },
@@ -92,10 +87,10 @@ impl Fixture {
 
     fn selects(&self, selection: &Selection) -> bool {
         let execution = select(Some(selection), &self.stock);
-        if execution.backend == "original" {
+        if !execution.is_delivered {
             assert_eq!(execution.args.as_ref(), self.stock);
         }
-        execution.backend == "vanilla"
+        execution.is_delivered
     }
 
     fn artifact(&self) -> PathBuf {
@@ -122,19 +117,19 @@ fn a_finished_delivery_replaces_only_what_it_covers() {
 
     let stock = &fixture.stock;
     let original = Execution {
-        backend: "original",
+        is_delivered: false,
         args: Cow::Borrowed(stock),
     };
     assert_eq!(select(None, stock), original);
     let prepared = fixture.ready();
     let selection = fixture.admit(&prepared).unwrap();
-    let Execution { backend, args } = select(Some(&selection), stock);
-    assert_eq!(backend, "vanilla");
+    let Execution { is_delivered, args } = select(Some(&selection), stock);
+    assert!(is_delivered);
     let artifact = java_path(&fixture.artifact()).unwrap();
-    assert!(args[1].ends_with(&artifact) && stock[1].ends_with("signed.jar"));
+    assert!(args[1].ends_with(&artifact) && stock[1].ends_with("client.jar"));
 
     let mut conflict = stock.clone();
-    conflict.insert(0, "-Dfabric.addMods=custom.jar".into());
+    conflict.insert(0, "-javaagent:custom.jar".into());
     let (op, root) = (&fixture.build.op, &fixture.build.root);
     assert!(prepared.admit(op, root, &conflict).is_none());
     assert_eq!(select(Some(&selection), &conflict).args.as_ref(), conflict);
@@ -143,20 +138,8 @@ fn a_finished_delivery_replaces_only_what_it_covers() {
 #[test]
 fn an_equal_file_in_the_place_of_an_input_is_another_input() {
     let fixture = Fixture::made();
-    let properties = [
-        "-Djna.boot.library.path=managed",
-        "-Dorg.lwjgl.util.NoHashChecks=true",
-    ];
     let prepared = fixture.ready();
-    let selection = fixture
-        .admit(&prepared)
-        .unwrap()
-        .with_properties(properties.map(String::from).to_vec());
-    assert!(selection.vanilla());
-    assert_eq!(
-        select(Some(&selection), &fixture.stock).args[..2],
-        properties
-    );
+    let selection = fixture.admit(&prepared).unwrap();
     let library = &fixture.build.libraries[0];
     fs::rename(library, library.with_file_name("old.jar")).unwrap();
     fs::write(library, "library.jar").unwrap();
@@ -202,16 +185,6 @@ fn a_game_that_failed_gets_no_other_delivery() {
     let offer = fixture.offer();
     assert!(offer.ready.is_none() && offer.build.is_none());
     assert_eq!(offer.missing(), "failed");
-
-    // Other mods may still start with it.
-    let mut other = fixture.build.clone();
-    other.failure = Slot::new(fixture.build.slot.storage(), [4; 32]);
-    assert!(
-        admitted(|workers| Offer::of(other, workers))
-            .unwrap()
-            .ready
-            .is_some()
-    );
 }
 
 #[test]

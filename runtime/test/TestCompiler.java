@@ -5,6 +5,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import java.util.zip.*;
 
 import org.objectweb.asm.*;
@@ -84,9 +85,8 @@ public final class TestCompiler {
         return new Inputs.FileSpec(digest, digest);
     }
 
-    private Inputs index(int java, Inputs.FileSpec base, List<Inputs.FileSpec> patches,
-                         List<Inputs.FileSpec> libs) throws IOException {
-        return new Inputs(folder, new Inputs.Request(java, base, patches, libs, null));
+    private Inputs index(int java, Inputs.FileSpec base, List<Inputs.FileSpec> libs) throws IOException {
+        return new Inputs(folder, new Inputs.Request(java, base, libs));
     }
 
     private void check(boolean ok) {
@@ -111,29 +111,7 @@ public final class TestCompiler {
         }
     }
 
-    /** Whatever a loader renames, every definition arrives under the new name. */
-    private void mappings() throws Exception {
-        var jar = jar("", MAIN, "a/Owner");
-        Files.copy(folder.resolve(jar.path()), folder.resolve("client.jar"));
-        var client = new Inputs.FileSpec("client.jar", jar.sha256());
-        for (String text : List.of("v1\tofficial\tintermediary\nCLASS\ta/Owner\tb/Owner\n",
-                "tiny\t2\t0\tofficial\tintermediary\nc\ta/Owner\tb/Owner\n")) {
-            var bytes = new ByteArrayOutputStream();
-            try (var zip = new ZipOutputStream(bytes)) {
-                zip.putNextEntry(new ZipEntry("mappings/mappings.tiny"));
-                zip.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            for (byte[] mappings : List.of(text.getBytes(java.nio.charset.StandardCharsets.UTF_8), bytes.toByteArray())) {
-                var file = file(mappings);
-                var inputs = new Inputs(folder, new Inputs.Request(21, client, List.of(), List.of(), file));
-                check(inputs.types().equals(Set.of(MAIN, "b/Owner")));
-                check(new ClassReader(inputs.definition("b/Owner").bytes()).getClassName().equals("b/Owner"));
-            }
-        }
-    }
-
     private void test() throws Exception {
-        mappings();
         TestDelivery.verify(folder);
         TestPasses.verify(folder);
         TestStartup.verify(folder);
@@ -142,19 +120,14 @@ public final class TestCompiler {
         visibility();
         var base = jar("", MAIN, "a/Owner", "a/Next");
         var helper = List.of(jar("", "a/Helper"));
-        var inputs = index(21, base, List.of(), helper);
+        var inputs = index(21, base, helper);
         var plans = Compiler.resolve(inputs, RULES).plans();
-        check(plans.values().stream().allMatch(p -> p.status().equals("resolved")));
-        check(plans.get("read").dependencyClasses().equals(Set.of("a/Helper")));
-        refused(index(21, base, List.of(), List.of()), Reason.MISSING_CLASS);
+        check(plans.values().stream().allMatch(p -> p.refusalReason() == null));
+        refused(index(21, base, List.of()), Reason.MISSING_CLASS);
         var changed = jar("behavior", "a/Owner");
-        refused(index(21, base, List.of(), List.of(changed)), Reason.AMBIGUOUS_CLASS);
-        for (var entry : Map.of("ambiguous", Reason.AMBIGUOUS, "behavior", Reason.MISSING).entrySet()) {
-            var patch = jar(entry.getKey(), "a/Owner");
-            var patched = index(21, base, List.of(patch), helper);
-            check(patched.definition("a/Owner").archive().equals(patch.sha256()));
-            refused(patched, entry.getValue());
-        }
+        refused(index(21, base, List.of(changed)), Reason.AMBIGUOUS_CLASS);
+        for (var entry : Map.of("ambiguous", Reason.AMBIGUOUS, "behavior", Reason.MISSING).entrySet())
+            refused(index(21, jar(entry.getKey(), MAIN, "a/Owner", "a/Next"), helper), entry.getValue());
         var linked = Compiler.run(inputs, RULES);
         check(linked.emitted().keySet().equals(Set.of("a/Owner", "a/Next", MAIN)));
         // An edit that fails verification refuses itself and its dependents only.
@@ -168,42 +141,89 @@ public final class TestCompiler {
             check(result.capabilities().get(1).refusalReason().code() == Reason.MISSING_PREREQUISITE);
         }
 
-        // A loader can repeat straight-line code at the start of a method. A branch belongs to the method it was written for.
-        for (boolean branch : List.of(false, true)) {
-            var entry = new Family("entry", List.of(), List.of(new Edges("entry", ONE, p -> {
-                var method = p.code("a/Owner").methods.get(0);
-                return List.of(new Pass.Site("a/Owner", List.of(new Program.Point("a/Owner", method, Flow.entry(method))), List.of()));
-            }, (site, e) -> {
-                var rest = new LabelNode();
-                var begin = Edit.helper("Startup", "begin", "()V");
-                if (branch) e.enter(site.points().get(0), new InsnNode(ICONST_0), new JumpInsnNode(IFEQ, rest), begin, rest);
-                else e.enter(site.points().get(0), begin);
-            })));
-            var plan = Compiler.resolve(inputs, List.of(entry)).plans().get("entry");
-            check(plan.refusalReason() == null && plan.movable().get("a/Owner").isEmpty() == branch);
-        }
+        foreign();
 
         var competing = family("second", "a/Owner", List.of(), e -> {});
         check(Compiler.resolve(inputs, List.of(ROOT, competing)).plans().get("second").refusalReason().code()
              == Reason.OUTPUT_CONFLICT);
         invalid("UNRESOLVED_GRAPH", () -> Compiler.resolve(inputs, List.of(NEXT)));
         invalid("DUPLICATE_CAPABILITY", () -> Compiler.resolve(inputs, List.of(ROOT, ROOT)));
-        invalid("JAVA_TARGET", () -> index(17, base, List.of(), helper));
-        invalid("JAVA_TARGET", () -> index(26, base, List.of(), helper));
+        invalid("JAVA_TARGET", () -> index(17, base, helper));
+        invalid("JAVA_TARGET", () -> index(26, base, helper));
         for (int target : List.of(8, 16, 17)) {
             int major = target + 44;
             var old = jarAt(major, "", MAIN, "a/Owner", "a/Next");
-            var classic = index(target, old, List.of(), List.of(jarAt(major, "", "a/Helper")));
+            var classic = index(target, old, List.of(jarAt(major, "", "a/Helper")));
             check(Compiler.resolve(classic, RULES).plans().get("read").refusalReason() == null);
-            refused(index(target, old, List.of(), helper), Reason.JAVA_TARGET);
+            refused(index(target, old, helper), Reason.JAVA_TARGET);
             check(new ClassReader(Compiler.run(classic, RULES).classes().get("a/Owner")).readInt(4) == major);
-            invalid("JAVA_TARGET", () -> index(target - 1, old, List.of(), List.of()));
+            invalid("JAVA_TARGET", () -> index(target - 1, old, List.of()));
         }
-        invalid("DIGEST_MISMATCH", () -> index(21, new Inputs.FileSpec(base.path(), "bad"), List.of(), helper));
-        invalid("INVALID_ARCHIVE", () -> index(21, file(new byte[64]), List.of(), helper));
+        invalid("DIGEST_MISMATCH", () -> index(21, new Inputs.FileSpec(base.path(), "bad"), helper));
+        invalid("INVALID_ARCHIVE", () -> index(21, file(new byte[64]), helper));
         byte[] zip = Files.readAllBytes(folder.resolve(base.path()));
-        invalid("INVALID_ARCHIVE", () -> index(21, file(Arrays.copyOf(zip, zip.length-1)), List.of(), helper));
+        invalid("INVALID_ARCHIVE", () -> index(21, file(Arrays.copyOf(zip, zip.length-1)), helper));
         System.out.println("Compiler checks passed: " + checks);
+    }
+
+    /** One class of the game, which a mod changed. */
+    private static byte[] owner(Consumer<ClassNode> mod) {
+        var type = new ClassNode();
+        type.visit(V17, ACC_PUBLIC, "a/Owner", null, "java/lang/Object", null);
+        type.visitField(ACC_PRIVATE | ACC_STATIC, "value", "I", null, null);
+        for (String name : List.of("target", "helper", "unrelated")) {
+            var method = type.visitMethod(ACC_PRIVATE | ACC_STATIC, name, "()I", null, null);
+            if (name.equals("target")) method.visitMethodInsn(INVOKESTATIC, "a/Owner", "helper", "()I", false);
+            else if (name.equals("helper")) method.visitFieldInsn(GETSTATIC, "a/Owner", "value", "I");
+            else method.visitInsn(ICONST_0);
+            method.visitInsn(IRETURN);
+        }
+        mod.accept(type);
+        var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        type.accept(writer);
+        return writer.toByteArray();
+    }
+
+    private static Consumer<ClassNode> inject(int method) { return type -> type.methods.get(method).instructions.insert(new InsnNode(NOP)); }
+
+    private static List<Pass.Site> calls(Program p) {
+        return p.facts().calls("a/Owner", "helper", "()I").stream().map(call -> new Pass.Site("a/Owner", List.of(call), List.of())).toList();
+    }
+
+    /** Which passes the class still takes. Methods: 0 has the edit, 1 is what that calls and 2 is any other. */
+    private void taken(String passes, boolean told, Consumer<ClassNode> mod) {
+        var original = new HashMap<String, byte[]>();
+        original.put("a/Owner", told ? owner(type -> {}) : null);
+        var inputs = new Inputs(17, Map.of("a/Owner", owner(mod)), original, name -> true);
+        var before = Edges.movable("before", ONE, TestCompiler::calls, (site, e) -> e.before(site.points().get(0), Edit.helper("Startup", "settle", "()V")));
+        var instead = new Edges("instead", ONE, TestCompiler::calls, (site, e) -> e.replace(site.points().get(0), new InsnNode(ICONST_1)));
+        var reads = Edges.movable("reads", ONE, p -> p.code("a/Owner").methods.get(1).instructions.size() == 0 ? List.of() : List.of(new Pass.Site("a/Owner",
+            List.of(new Program.Point("a/Owner", p.code("a/Owner").methods.get(1), Stream.of(p.code("a/Owner").methods.get(1).instructions.toArray())
+                .filter(node -> node.getOpcode() == GETSTATIC).findFirst().orElseThrow())), List.of())), (site, e) -> e.replace(site.points().get(0), new InsnNode(ICONST_2)));
+        var plan = Compiler.resolve(inputs, List.of(new Family("all", List.of(), List.of(before, instead, reads)))).plans().get("all");
+        check(passes.equals(plan.adapter()));
+        var branch = new Edges("branch", ONE, p -> List.of(new Pass.Site("a/Owner", List.of(new Program.Point("a/Owner", p.code("a/Owner").methods.get(0),
+            Flow.entry(p.code("a/Owner").methods.get(0)))), List.of())), (site, e) -> {
+                var rest = new LabelNode();
+                e.enter(site.points().get(0), new InsnNode(ICONST_0), new JumpInsnNode(IFEQ, rest), new InsnNode(ICONST_0), new InsnNode(IRETURN), rest);
+            });
+        var skips = Compiler.resolve(inputs, List.of(new Family("branch", List.of(), List.of(branch)))).plans().get("branch").refusalReason();
+        check(passes.contains("instead") ? skips == null : skips.code() == Reason.OWNERSHIP_CONFLICT);
+    }
+
+    private void foreign() {
+        taken("before instead reads", true, type -> {});
+        taken("before instead reads", true, inject(2));
+        taken("before reads", true, inject(0));
+        taken("before reads", true, inject(1));
+        taken("before", false, type -> {});
+        // Nobody keeps this field up to date any more, so no other class may see it.
+        taken("before instead", true, type -> type.fields.get(0).access = ACC_PUBLIC | ACC_STATIC);
+        taken("before instead", true, type -> {
+            var added = type.visitMethod(ACC_PRIVATE | ACC_STATIC, "added", "()I", null, null);
+            added.visitFieldInsn(GETSTATIC, "a/Owner", "value", "I");
+            added.visitInsn(IRETURN);
+        });
     }
 
     private byte[] nested(String name, String host, String member) {
@@ -224,7 +244,7 @@ public final class TestCompiler {
                 zip.write(type);
             }
         }
-        var program = new Program(index(21, file(bytes.toByteArray()), List.of(), List.of()));
+        var program = new Program(index(21, file(bytes.toByteArray()), List.of()));
         for (var from : Map.of("level/Traversal", 1, "shapes/Other", 3, "shapes/Queries", 4, "shapes/Voxel", 4).entrySet()) {
             int allowed = 0;
             for (int access : new int[]{ACC_PUBLIC, ACC_PROTECTED, 0, ACC_PRIVATE}) {
@@ -279,7 +299,6 @@ public final class TestCompiler {
         // Players choose where their games are.
         Path folder = Files.createDirectory(Path.of(args[0], "Größe Spiele #1 100%25+"));
         packing();
-        axial.link.TestMembers.run(folder);
         axial.load.TestPlugins.verify(folder);
         axial.runtime.TestPreparation.verify();
         new TestCompiler(folder).test();

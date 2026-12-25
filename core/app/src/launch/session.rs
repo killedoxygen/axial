@@ -597,14 +597,12 @@ impl SessionEntry {
         }
     }
 
-    pub(super) fn runtime_selected(&self, backend: &str, prelinked: bool) {
-        self.lock().runtime = Some(match (backend, prelinked) {
-            ("original", false) => "original",
-            ("vanilla", false) => "composed",
-            (_, false) => "linked",
-            ("original", true) => "original_prelinked",
-            ("vanilla", true) => "composed_prelinked",
-            (_, true) => "linked_prelinked",
+    pub(super) fn runtime_selected(&self, delivered: bool, linked: bool) {
+        self.lock().runtime = Some(match (delivered, linked) {
+            (false, false) => "original",
+            (true, false) => "composed",
+            (false, true) => "original_prelinked",
+            (true, true) => "composed_prelinked",
         });
     }
 

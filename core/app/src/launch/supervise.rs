@@ -105,8 +105,7 @@ pub(super) async fn run(
     }
     // The exact proof, command and spawn run with no await between them; the
     // admission is released as soon as the process exists.
-    let mut selected = "original";
-    let mut linked = false;
+    let (mut delivered, mut linked) = (false, false);
     let start = admission.run_inline(|workers| {
         if *stop.borrow() || cancellation.is_cancelled() {
             return Start::Stopped;
@@ -115,8 +114,9 @@ pub(super) async fn run(
             return Start::Refused(error);
         }
         let validated = prepared.validated_command();
-        let super::delivery::Execution { backend, args } =
+        let super::delivery::Execution { is_delivered, args } =
             super::delivery::select(validated.delivery.as_ref(), validated.args());
+        delivered = is_delivered;
         let mut args = match &validated.linked {
             Some(candidate) => {
                 let (applied, args) = candidate.apply(args);
@@ -125,11 +125,14 @@ pub(super) async fn run(
             }
             None => args,
         };
+        if delivered || linked {
+            args.to_mut()
+                .splice(0..0, validated.natives.iter().cloned());
+        }
         if let Some(start) = &validated.start {
             start.apply(args.to_mut());
         }
-        selected = backend;
-        tracing::info!(runtime = backend, linked, "Selected launch runtime");
+        tracing::info!(delivered, linked, "Selected launch runtime");
         let mut command = java(validated.program());
         command.args(args.iter()).current_dir(validated.cwd());
         Start::Spawned(OwnedProcess::spawn(command))
@@ -171,7 +174,7 @@ pub(super) async fn run(
             (process, output, true)
         }
     };
-    entry.runtime_selected(selected, linked);
+    entry.runtime_selected(delivered, linked);
     prepared.mark_running();
     let failed = supervise(
         process,
@@ -185,11 +188,7 @@ pub(super) async fn run(
     )
     .await;
     sentinel.settled = true;
-    if failed
-        && refuse(prepared, selected != "original", linked)
-            .await
-            .is_err()
-    {
+    if failed && refuse(prepared, delivered, linked).await.is_err() {
         tracing::warn!("A failed launch could not be recorded");
     }
 }

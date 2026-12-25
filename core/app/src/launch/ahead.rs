@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     files::ScopedDirectory,
-    install::{artifacts::InstalledVersionReceipt, vanilla::NativeUse},
+    install::artifacts::InstalledVersionReceipt,
     instances::model::{InstanceError, InstanceId},
     tasks::{CancellationToken, ExclusionLease},
 };
@@ -397,13 +397,13 @@ impl LaunchCoordinator {
         .ok()?;
 
         let environment = super::plan::environment(options.resolution.is_some());
+        let mut offer = Offer::default();
         if is_helped {
             let storage = self.intents.storage.clone()?;
             let lookup = async |installed: &InstalledVersionReceipt| {
                 Offer::lookup(
                     &storage,
                     instance,
-                    mods.clone(),
                     installed,
                     &library,
                     &environment,
@@ -412,8 +412,8 @@ impl LaunchCoordinator {
                 .await
                 .unwrap_or_default()
             };
-            let mut offer = lookup(&installed).await;
-            if offer.refused && host.is_some() {
+            offer = lookup(&installed).await;
+            if offer.refused {
                 return None;
             }
             let missing = offer.build.take();
@@ -439,9 +439,10 @@ impl LaunchCoordinator {
                 self.ahead.want(id.clone(), false);
                 return None;
             }
-            if let Some(delivery) = offer.ready.or(offer.spare) {
+            if let Some(delivery) = &offer.ready {
                 options.delivery = Some(delivery.clone());
                 let user = id.clone();
+                let delivery = delivery.clone();
                 blocking(move || delivery.claim(&user)).await.ok()?;
             }
         }
@@ -458,11 +459,7 @@ impl LaunchCoordinator {
                 &library,
                 &environment,
                 Some(self.installs.natives()),
-                if options.delivery.is_some() {
-                    NativeUse::Optimized
-                } else {
-                    NativeUse::Launch
-                },
+                offer.natives(),
             )
             .await
             .ok()?

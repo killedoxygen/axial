@@ -6,7 +6,6 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.Future;
 import java.util.function.BiPredicate;
 import java.util.zip.*;
 
@@ -22,6 +21,8 @@ public final class Link {
 
     /** Mixin made this class. A later launch can make another one with its name. */
     private static final int GENERATED = 4;
+    /** Something changed this class of the game. What the archive has follows it, or nothing where the loader does not say. */
+    private static final int CHANGED = 8;
 
     /** Folders and archives that Axial binds to this record. Code from anywhere else could change without notice. */
     private static final List<Path> bound = new ArrayList<>();
@@ -29,12 +30,13 @@ public final class Link {
     private final Map<String, Long> known = new HashMap<>();
     private final Map<Object, Integer> origins = new IdentityHashMap<>();
     Origin origin = name -> null;
+    /** What the archive has for the class that the loader transforms now. */
+    byte[] original;
     private final Deque<String> pending = new ArrayDeque<>();
     private final Path target = Paths.get(Table.RECORD), part = target.resolveSibling(target.getFileName() + ".part");
     private final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(part), 1 << 20));
     private int written;
-    /** The classes of the game that look for its files. */
-    private final Set<String> askers = new TreeSet<>(), opening = new TreeSet<>();
+    private final Set<String> opening = new TreeSet<>();
 
     Link() throws IOException {}
 
@@ -110,6 +112,7 @@ public final class Link {
      */
     void add(String name, Transform transform, boolean plain, BiPredicate<String, byte[]> signed) throws IOException {
         byte[] bytes = null;
+        original = null;
         if (!plain) Table.get(name);
         try {
             bytes = transform.apply(name);
@@ -127,7 +130,18 @@ public final class Link {
             absent.add(name);
             return;
         }
-        record(name, bytes, (plain ? 1 : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0));
+        record(name, bytes, (plain ? 1 : 0) | (signed.test(name, bytes) ? 2 : 0) | (name.startsWith("org.spongepowered.asm.synthetic.") ? GENERATED : 0)
+            | (!plain && game(name) && !Arrays.equals(original, bytes) ? CHANGED : 0));
+    }
+
+    /** Whether a class can belong to the game. Some libraries have such names too. */
+    private static boolean game(String name) { return name.startsWith("net.minecraft.") || name.startsWith("com.mojang."); }
+
+    /** What the path of a loader has for a class. */
+    static byte[] found(ClassLoader loader, String name) throws IOException {
+        try (InputStream in = loader.getResourceAsStream(name.replace('.', '/') + ".class")) {
+            return in == null ? null : all(in);
+        }
     }
 
     private void record(String name, byte[] bytes, int kind) throws IOException {
@@ -148,12 +162,13 @@ public final class Link {
         out.writeShort(origin(name));
         out.writeInt(bytes.length);
         out.write(bytes);
+        if ((kind & CHANGED) != 0) {
+            out.writeInt(original == null ? 0 : original.length);
+            if (original != null) out.write(original);
+        }
         written++;
         if (Arrays.equals(bytes, Table.early.get(name))) opening.add(name);
-        for (String used : references(bytes)) {
-            if (!names.contains(used)) pending.add(used);
-            if (Learned.asks(name, used)) askers.add(name);
-        }
+        for (String used : references(bytes)) if (!names.contains(used)) pending.add(used);
     }
 
     /** A number for each archive, or zero for a class that has to ask during Play. */
@@ -218,9 +233,11 @@ public final class Link {
             for (int i = 0; i < written; i++) {
                 byte[] name = new byte[in.readUnsignedShort()];
                 in.readFully(name);
-                in.skipBytes(3);
+                boolean changed = (in.readByte() & CHANGED) != 0;
+                in.readUnsignedShort();
                 byte[] bytes = new byte[in.readInt()];
                 in.readFully(bytes);
+                if (changed) in.readFully(new byte[in.readInt()]);
                 Set<String> missing = references(bytes);
                 missing.retainAll(absent);
                 if (missing.isEmpty()) continue;
@@ -241,18 +258,6 @@ public final class Link {
         return bytes.toByteArray();
     }
 
-    /** Which of Axial's own proofs hold for the classes in this record. */
-    private static String proofs(ClassLoader game) {
-        StringBuilder held = new StringBuilder();
-        try {
-            Field checks = Class.forName("axial.runtime.Startup", true, game).getDeclaredField("checks");
-            checks.setAccessible(true);
-            for (Map.Entry<?, ?> check : new TreeMap<Object, Object>((Map<?, ?>) checks.get(null)).entrySet())
-                if (Boolean.TRUE.equals(((Future<?>) check.getValue()).get())) held.append(held.length() == 0 ? "" : ",").append(check.getKey());
-        } catch (Exception | LinkageError absent) { /* Nothing was edited, or a proof failed. */ }
-        return held.toString();
-    }
-
     void finish(Transform transform, ClassLoader game) throws IOException {
         // Transformers generate classes that only their users name.
         for (String name; (name = pending.poll()) != null;) if (names.add(name)) add(name, transform, false, UNSIGNED);
@@ -266,10 +271,9 @@ public final class Link {
         for (String name : dropped) out.writeUTF(name);
         out.writeInt(Table.decisions.length);
         out.write(Table.decisions);
-        out.writeUTF(proofs(game));
         out.writeInt(Table.answers.length);
         out.write(Table.answers);
-        Learned.files(game, askers);
+        Learned.files(game);
         Learned.fact(Learned.OPENING, String.join("\n", opening).getBytes(StandardCharsets.UTF_8));
         Learned.write(out);
         out.close();

@@ -6,13 +6,9 @@ import java.util.*;
 interface Pass {
     enum Cardinality { ONE, EACH }
 
-    /** Every class whose code decided that an edit is safe. A loader has to find all of them as they were. */
-    record Proof(String id, Set<String> types) {}
-
     /** All edits to one class. Each pass fixes the order and meaning of its points and symbols. */
-    record Site(String owner, List<Program.Point> points, List<Symbol> symbols, Template template, Proof proof) {
-        Site(String owner, List<Program.Point> points, List<Symbol> symbols, Template template) { this(owner, points, symbols, template, null); }
-        Site(String owner, List<Program.Point> points, List<Symbol> symbols) { this(owner, points, symbols, null, null); }
+    record Site(String owner, List<Program.Point> points, List<Symbol> symbols, Template template) {
+        Site(String owner, List<Program.Point> points, List<Symbol> symbols) { this(owner, points, symbols, null); }
     }
 
     String id();

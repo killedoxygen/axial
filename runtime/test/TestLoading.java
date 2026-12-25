@@ -73,9 +73,8 @@ final class TestLoading {
             if (args.length > 3) loader.registerTransformer(args[3]);
             for (String name : List.of("First", "Second", "Third"))
                 System.out.print(loader.loadClass(GAME + name).getMethod("name").invoke(null) + " ");
-            boolean linked = System.getProperty("axial.proofs") != null;
-            if (Table.missed(true, GAME + "First") == linked || !Table.missed(true, GAME + "Unknown") || Table.missed(false, GAME + "Unknown")) throw new AssertionError();
-            System.out.println(Rename.seen + " " + System.getProperty("axial.proofs"));
+            if (!Table.missed(true, GAME + "Unknown") || Table.missed(false, GAME + "Unknown")) throw new AssertionError();
+            System.out.println(Rename.seen + (Table.missed(true, GAME + "First") ? " original" : " linked"));
         }
 
         private static void look(Path folder) throws Exception {
@@ -216,7 +215,6 @@ final class TestLoading {
             out.writeShort(0);
             out.writeInt(0);
             out.writeInt(0);
-            out.writeUTF("");
             out.writeInt(0);
             out.writeInt(0);
         }
@@ -226,7 +224,7 @@ final class TestLoading {
     private void table(Path record, Path table) throws IOException {
         System.setProperty("axial.java", String.valueOf(Runtime.version().feature()));
         try {
-            Linked.table(record, table);
+            Linked.table(record, table, List.of());
         } finally {
             System.clearProperty("axial.java");
         }
@@ -455,19 +453,19 @@ final class TestLoading {
         assert Linked.read(table).keySet().equals(Set.of("game/First", "game/Second", "game/Third", "game/Usesoptional"));
         var serve = List.of("-Daxial.table=" + table);
         String modified = "modified modified modified ";
-        assert java(List.of(), loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
+        assert java(List.of(), loader, "Start", start.toArray(String[]::new)).equals(modified + "3 original");
         // The first class starts the transformers. The others need none.
-        assert java(serve, loader, "Start", start.toArray(String[]::new)).equals(modified + "1") : log;
+        assert java(serve, loader, "Start", start.toArray(String[]::new)).equals(modified + "1 linked") : log;
         var changed = new ArrayList<>(start);
         changed.set(2, rename + "," + later);
-        assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 6 null");
+        assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 6 original");
         assert log.contains("transformers changed") : log;
         changed = new ArrayList<>(start);
         changed.add(later);
         // One that comes late sees what the linked ones returned.
-        assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 4") : log;
+        assert java(serve, loader, "Start", changed.toArray(String[]::new)).equals("repeated repeated repeated 4 linked") : log;
         var damaged = List.of("-Daxial.table=" + Files.write(folder.resolve("damaged-table"), new byte[64]));
-        assert java(damaged, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 null");
+        assert java(damaged, loader, "Start", start.toArray(String[]::new)).equals(modified + "3 original");
     }
 
     private Path home(String name, String... members) throws IOException {

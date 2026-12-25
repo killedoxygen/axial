@@ -29,7 +29,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 /// The same launch failed this often, so it stays as it is.
@@ -463,7 +463,7 @@ impl Preparation {
         for (original, digest) in launch.loaders.iter().zip(&digests) {
             let mut command = own.compiler(512, &[])?;
             command.args(["loader", original, digest]);
-            let frame = tool::run(command, Duration::from_secs(30), &own.stop).await?;
+            let frame = tool::run(command, &own.stop).await?;
             let source = this.clone();
             let patched = blocking(move || {
                 let jar = compiler::printed(&frame)?;
@@ -478,7 +478,7 @@ impl Preparation {
         let mut command = own.compiler(512, &[])?;
         let watch = java_path(&folder.join("watch.jar"))?;
         command.args(["watch", &java_home(&launch.program)?, &watch]);
-        tool::run(command, Duration::from_secs(30), &own.stop).await?;
+        tool::run(command, &own.stop).await?;
 
         let path = |path: PathBuf| java_path(&path);
         let sources = [
@@ -523,7 +523,7 @@ impl Preparation {
         }
         let mut command = process::java(&launch.program);
         command.args(args).current_dir(&game);
-        if let Err(error) = tool::run(command, Duration::from_secs(300), &own.stop).await {
+        if let Err(error) = tool::run(command, &own.stop).await {
             if tool::is_verdict(&error) {
                 let report = fs::read_to_string(folder.join("record.log")).unwrap_or_default();
                 tracing::info!(
@@ -549,8 +549,9 @@ impl Preparation {
             "table",
             &path(folder.join("record"))?,
             &path(folder.join("table"))?,
+            &archives(&launch.args).join(PATH_SEPARATOR),
         ]);
-        if let Err(error) = tool::run(command, Duration::from_secs(180), &own.stop).await {
+        if let Err(error) = tool::run(command, &own.stop).await {
             return Err(own.refuse_java(error).await?);
         }
         let source = this.clone();
@@ -614,7 +615,7 @@ impl Preparation {
             &dump.archives,
             &dump.libraries,
         ]);
-        tool::run(command, Duration::from_secs(120), &own.stop).await?;
+        tool::run(command, &own.stop).await?;
         let image = java_path(&folder.join("image"))?;
         let entry = start::option(&dump.entry);
         let mut command = process::java(&launch.program);
@@ -633,7 +634,7 @@ impl Preparation {
             ))
             .arg(format!("-XX:SharedArchiveFile={image}"))
             .args(["-cp", &dump.class_path]);
-        tool::run(command, Duration::from_secs(600), &own.stop).await?;
+        tool::run(command, &own.stop).await?;
         let mut names = vec!["image"];
         if let Some((class_path, options)) = dump.second {
             let mut command = process::java(&launch.program);
@@ -650,7 +651,7 @@ impl Preparation {
                 ))
                 .args(["-cp", &class_path, "axial.load.Image"])
                 .args(["linked.jar", "second.lst"]);
-            tool::run(command, Duration::from_secs(600), &own.stop).await?;
+            tool::run(command, &own.stop).await?;
             names.push("second");
         }
         blocking(move || {
