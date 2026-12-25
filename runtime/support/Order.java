@@ -72,7 +72,6 @@ public final class Order {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;
         String name = listener.getClass().getName();
-        reload.quads.workers = threads;
         reload.order.last = new Listener(reload.order.last, name.indexOf('.') >= 0 && !name.startsWith("net.minecraft."));
         reload.order.listeners.putIfAbsent(listener, reload.order.last);
         if (name.matches("net\\.(minecraftforge|neoforged)\\..*\\.ClientModLoader\\W.*")) return new ForkJoinPool(1, Setup::new, null, true);

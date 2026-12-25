@@ -68,9 +68,9 @@ final class Families {
         edge(Glyphs.WARMUP),
         edge(Glyphs.DIGITS),
         edge(Glyphs.PAGES),
-        new Family("model_roots", List.of("first_reload"), List.of(Models.ROOTS, Models.CONDITIONS, Models.PARTS, Models.DEPENDENCIES,
+        new Family("model_roots", List.of("first_reload"), List.of(Models.ROOTS, Models.CONDITIONS, Models.DEPENDENCIES,
             Models.MATERIALS, Models.TURNED, Models.LOCATIONS, Models.VARIANTS, Models.COLOURS,
-            Quads.FACES, Quads.AREAS, Quads.MODELS, Quads.MISSES, Reload.IMAGES)),
+            Models.DEMAND, Models.THREADED, Models.COPIED, Models.MISSING, Reload.IMAGES)),
         edge(Models.PARENTS),
         edge(Palettes.PACK)
     );

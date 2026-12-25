@@ -11,7 +11,6 @@ public final class Preparation {
     private static final int NAMES = 48000;
     private final Map<String, List<String>> listings = new TreeMap<>();
     final Models.Shared models = new Models.Shared();
-    final Quads quads = new Quads();
     final Order order = new Order();
     private Shaders shaders;
     private int names, hits;

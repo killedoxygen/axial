@@ -8,7 +8,7 @@ import java.nio.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
+import java.util.function.*;
 import java.util.zip.*;
 import javax.imageio.ImageIO;
 
@@ -354,7 +354,78 @@ public final class TestPreparation {
         Preparation.active = null;
     }
 
+    /** The game's own way to fill its two tables. A mod changes one model and wraps all of them. */
+    @SuppressWarnings("unchecked")
+    private static void baked() throws Exception {
+        var results = new ArrayList<Object>();
+        for (boolean later : new boolean[] {false, true}) {
+            var made = Collections.synchronizedList(new ArrayList<Object>());
+            Map<Object, Object> sources = new LinkedHashMap<>(), names = new HashMap<>(), states = new IdentityHashMap<>();
+            for (String name : List.of("oak", "birch", "broken", "self", "stone")) sources.put(name, name.length());
+            var missed = new LinkedHashMap<Object, Object>(Map.of("start", "no texture"));
+            if (later) {
+                names = (Map<Object, Object>) Baked.table(names);
+                states = (Map<Object, Object>) Baked.table(states);
+            }
+            Map<Object, Object> byName = names, byState = states;
+            Baked.each(sources, (BiConsumer<Object, Object>) (name, source) -> {
+                made.add(name);
+                if (name.equals("stone")) missed.put(name, "no texture");
+                if (!name.equals("broken")) byName.put(name, name + ":" + source + (name.equals("self") ? byName.get(name) : ""));
+            }, names);
+            var told = new ArrayList<Object>();
+            Baked.missing(missed, (BiConsumer<Object, Object>) (name, text) -> told.add(name));
+            assert told.contains("start") && made.isEmpty() == later;
+            assert names.put("birch", "own").equals("birch:5") && names.keySet().size() >= 4;
+            names.replaceAll((name, model) -> model + "+");
+            names.put("new", "added");
+            Baked.each(List.of("oak", "broken", "stone", "none"), (Consumer<Object>) state -> byState.put(state, byName.getOrDefault(state, "missing")), states);
+            // Several threads ask for the same model. It is made once.
+            var reads = new ArrayList<CompletableFuture<Object>>();
+            for (int i = 0; i < 64; i++) reads.add(CompletableFuture.supplyAsync(() -> byState.get("stone")));
+            for (var read : reads) assert read.get().equals("stone:5+") && read.get() == states.get("stone");
+            assert !later || made.equals(List.of("birch", "stone")) && told.equals(List.of("start", "stone")) : made + " " + told;
+            assert !names.containsKey("broken") && names.get("broken") == null && names.getOrDefault("broken", 1).equals(1);
+            assert names.remove("self").equals("self:4null+") && !names.containsKey("self");
+            var seen = new TreeMap<Object, Object>();
+            names.forEach((name, model) -> {
+                if (model != null) seen.put(name, model);
+            });
+            results.add(List.of(seen, states.get("broken"), states.get("none"), new HashSet<>(states.values()), Collections.frequency(made, "stone")));
+        }
+        assert results.get(0).equals(results.get(1)) : results;
+    }
+
+    /** Newer games fill the table on all threads, copy it and then give each state without a model the missing one. */
+    @SuppressWarnings("unchecked")
+    private static void copied() {
+        for (boolean later : new boolean[] {false, true}) {
+            var made = new ArrayList<Object>();
+            var sources = Map.of("oak", 3, "broken", 0);
+            BiFunction<Object, Object, Object> block = (name, source) -> {
+                made.add(name);
+                return name.equals("broken") ? null : name + ":" + source;
+            };
+            Map<Object, Object> states = new HashMap<>();
+            if (later) states = (Map<Object, Object>) Baked.each(sources, block, Runnable::run).join();
+            else for (var entry : sources.entrySet()) if (block.apply(entry.getKey(), entry.getValue()) != null) states.put(entry.getKey(), block.apply(entry.getKey(), entry.getValue()));
+            var all = states;
+            var copy = Baked.copy(states);
+            var missing = new ArrayList<Object>();
+            for (String state : List.of("oak", "broken", "none")) Baked.each(List.of(state), (Consumer<Object>) key -> {
+                if (all.putIfAbsent(key, "missing") == null) missing.add(key);
+            }, states);
+            assert made.isEmpty() == later;
+            assert copy.get("oak").equals("oak:3") && copy.get("none") == null;
+            assert states.get("oak").equals("oak:3") && states.get("broken").equals("missing") && states.get("none").equals("missing");
+            assert new HashSet<>(missing).equals(Set.of("broken", "none")) : missing;
+            assert !later || made.equals(List.of("oak", "broken")) : made;
+        }
+    }
+
     public static void verify() throws Throwable {
+        baked();
+        copied();
         predicates();
         order();
         narration();

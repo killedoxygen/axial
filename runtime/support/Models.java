@@ -35,25 +35,7 @@ public final class Models {
             }
         }
 
-        /** A part as one bakery made it, in one orientation. */
-        private static final class Part {
-            final Class<?> baker, sprites;
-            final Object rotation, model;
-
-            Part(Object baker, Object sprites, Object rotation, Object model) {
-                this.baker = baker.getClass();
-                this.sprites = sprites.getClass();
-                this.rotation = rotation;
-                this.model = model;
-            }
-
-            boolean serves(Object baker, Object sprites, Object rotation) {
-                return this.baker == baker.getClass() && this.sprites == sprites.getClass() && this.rotation == rotation;
-            }
-        }
-
         private final Map<Object, Test> tests = new IdentityHashMap<>();
-        private final Map<Object, Part> parts = new IdentityHashMap<>();
         private final Set<Object> asked = Collections.newSetFromMap(new IdentityHashMap<>()), drawn = Collections.newSetFromMap(new IdentityHashMap<>());
         private final Map<Object, Collection<Object>> textures = new IdentityHashMap<>();
         /** Where the bakery collects what it cannot find. */
@@ -73,13 +55,6 @@ public final class Models {
         }
 
         private synchronized void keep(Object condition, Test test) { tests.put(condition, test); }
-
-        private synchronized Object part(Object part, Object baker, Object sprites, Object rotation) {
-            Part known = parts.get(part);
-            return known != null && known.serves(baker, sprites, rotation) ? known.model : null;
-        }
-
-        private synchronized void keep(Object part, Part made) { parts.put(part, made); }
 
         private synchronized boolean first(Object model, boolean textures) { return (textures ? drawn : asked).add(model); }
 
@@ -153,29 +128,6 @@ public final class Models {
         Predicate<?> predicate = (Predicate<?>) original.invoke(condition, definition);
         reload.models.keep(condition, new Shared.Test(definition, predicate));
         return predicate;
-    }
-
-    public static Object part(Object part, Object baker, Function<?, ?> sprites, Object rotation, Class<?> own, MethodHandle original) throws Throwable {
-        Object known = known(part, baker, sprites, rotation, own);
-        return known != null ? known : keep(part, baker, sprites, rotation, own, original.invoke(part, baker, sprites, rotation));
-    }
-
-    /** Older bakeries also pass the name of the model, which a part leaves alone. */
-    public static Object part(Object part, Object baker, Function<?, ?> sprites, Object rotation, Object name, Class<?> own, MethodHandle original) throws Throwable {
-        Object known = known(part, baker, sprites, rotation, own);
-        return known != null ? known : keep(part, baker, sprites, rotation, own, original.invoke(part, baker, sprites, rotation, name));
-    }
-
-    /** The bakery itself already shares every model below a part, whoever asks. */
-    private static Object known(Object part, Object baker, Object sprites, Object rotation, Class<?> own) {
-        Preparation reload = Preparation.active;
-        return reload == null || baker == null || sprites == null || !own(part, own) ? null : reload.models.part(part, baker, sprites, rotation);
-    }
-
-    private static Object keep(Object part, Object baker, Object sprites, Object rotation, Class<?> own, Object model) {
-        Preparation reload = Preparation.active;
-        if (reload != null && baker != null && sprites != null && model != null && own(part, own)) reload.models.keep(part, new Shared.Part(baker, sprites, rotation, model));
-        return model;
     }
 
     /** What a model names, once. The bakery then has all of it or knows that it is missing. */

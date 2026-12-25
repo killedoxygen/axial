@@ -130,6 +130,15 @@ The launcher calls `java -jar compiler.jar` with `loader`, `watch`, `newer`, `ta
 - [Assets](support/Assets.java) indexes the game files on a Java 8 class path, where the platform searches every archive for each request. It returns the same URLs and bytes. A directory, a linked manifest or another class loader leaves every request with the platform. Once an atlas starts reading a large folder, up to three threads decode its images ahead of the game. Upload order and every graphics call stay on the original thread.
 - [Images](support/Images.java) decodes common PNG layouts directly on clients that read textures through ImageIO. Anything unusual goes to ImageIO with the same bytes. [Coverage](support/Coverage.java) repeats Minecraft's cutout scan over rows. [Glyphs](compiler/Glyphs.java) and [Models](compiler/Models.java) skip repeated glyph queries, model roots, parent walks and property predicates.
 
+### Models on demand
+
+The game bakes a model for every item and every state of every block before its title screen, and a player sees few of them. [Baked](support/Baked.java) takes the place of the tables that hold them. The game's own block of code that makes one entry stays as the mods left it, and it runs when somebody asks for that entry. The [passes](compiler/Models.java) find these blocks from 1.14 on.
+
+- **Files are read as before.** So a broken or missing file still shows up in the log at the start. The line about a model that cannot be baked, and the list of textures that it misses, come when that model is made.
+- **Mods see the whole table.** Walking the keys makes nothing. Asking for a value, an entry or whether a key is there makes that one model. What a mod puts there stays, and what it does to all models happens to each one when it is made.
+- **Threads.** Whoever asks first makes the model under one lock, because a model can ask for others. Everybody gets the same object. A model that is there is read without the lock.
+- **Another reload** fills new tables. The old ones leave with the game's own references to them.
+
 ### First reload
 
 [Preparation](support/Preparation.java) shares what the first reload would compute twice. It starts with the game, ends when that reload completes or fails, and nothing outlives the process.
