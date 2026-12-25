@@ -15,8 +15,8 @@ use tokio::{
 pub(crate) type Stop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 const MAX_OUTPUT: u64 = 100 << 20;
-/// Only ends a tool that hangs. A slow computer can need many minutes for a large pack.
-const LIMIT: Duration = Duration::from_secs(3600);
+/// Only ends a tool that hangs. A slow computer can need several minutes for a large pack.
+const LIMIT: Duration = Duration::from_secs(1200);
 
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,

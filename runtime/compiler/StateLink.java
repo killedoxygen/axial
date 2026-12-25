@@ -117,7 +117,7 @@ final class StateLink {
     private static Pass.Site modern(Program p, ClassNode type, MethodNode ctor) {
         var args = Type.getArgumentTypes(ctor.desc);
         String factory = args[args.length - 2].getInternalName();
-        var create = unique(p.code(factory).methods, m -> (m.access & ACC_ABSTRACT) != 0, "factory");
+        var create = unique(p.methods(factory), m -> (m.access & ACC_ABSTRACT) != 0, "factory");
         boolean codec = args.length == 4, indexed = create.desc.contains("[" + VALUE), identity = create.desc.contains(ref(IDENTITY));
         var sources = new ArrayList<>(List.of(!codec ? "Plain" : indexed ? "Indexed" : "Tables", "StateSpace"));
         if (!indexed) {
@@ -154,7 +154,7 @@ final class StateLink {
             called(p, p.code(connect.owner()), "(" + VALUE + ")I");
             return template.member("State.initializeNeighbors", connect);
         }
-        var values = unique(p.code(connect.owner()).methods, m -> (m.access & ACC_PUBLIC) != 0
+        var values = unique(p.methods(connect.owner()), m -> (m.access & ACC_PUBLIC) != 0
             && List.of("()" + ref(IMMUTABLE), "()" + MAP).contains(m.desc), "values");
         return template.type("Values", Type.getReturnType(values.desc).getInternalName())
             .member("State.getValues", new Symbol(connect.owner(), values.name, values.desc))

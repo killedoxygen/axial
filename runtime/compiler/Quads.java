@@ -67,7 +67,7 @@ final class Quads {
         var method = p.method(bake);
         var size = unique(List.of(method.instructions.toArray()), node -> node.getOpcode() == ARRAYLENGTH && node.getPrevious() instanceof FieldInsnNode area
             && area.desc.equals("[F") && node.getNext() instanceof IntInsnNode create && create.getOpcode() == NEWARRAY, "area");
-        var own = p.code(bake.owner()).methods.stream().filter(m -> m != method && !m.name.startsWith("<")).map(m -> new Symbol(bake.owner(), m.name, m.desc));
+        var own = p.methods(bake.owner()).stream().filter(m -> m != method && !m.name.startsWith("<")).map(m -> new Symbol(bake.owner(), m.name, m.desc));
         return new Pass.Site(bake.owner(), List.of(new Program.Point(bake.owner(), method, size.getPrevious())),
             Stream.concat(Stream.of(p.only(((FieldInsnNode) size.getPrevious()).owner, "I")), own).toList());
     }).toList(), (site, e) -> {

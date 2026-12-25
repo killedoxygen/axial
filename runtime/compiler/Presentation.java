@@ -35,7 +35,7 @@ final class Presentation {
     // The splash asks its reload whether it is done, rethrows a failure and then reports success.
     private static List<Pass.Site> splash(Program p) {
         String instance = Reload.find(p).instance();
-        var check = unique(p.code(instance).methods, m -> m.desc.equals("()V"), "splash");
+        var check = unique(p.methods(instance), m -> m.desc.equals("()V"), "splash");
         var sites = new ArrayList<Pass.Site>();
         for (var call : p.facts().calls(instance, check.name, check.desc)) {
             // A loader can show the first splash through its own subclass, which never fades in.
