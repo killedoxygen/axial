@@ -219,7 +219,7 @@ def play(label,world=False,change=False):
         reports=sorted([*game.glob('crash-reports/*.txt'),*game.glob('hs_err*.log')],key=lambda f:f.stat().st_mtime)
         said=reports[-1].read_text(encoding='utf8',errors='replace') if reports else text
         rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Problematic|Mixin apply|requires',l) and not re.search('token|session|--username',l,re.I)]
-        emit('crash',label=label,exit=s.get('exit_code'),after=elapsed(),report=reports[-1].name if reports else None,rows=rows[:14])
+        again=app.quiet(iid); emit('crash',again=again,label=label,exit=s.get('exit_code'),after=elapsed(),report=reports[-1].name if reports else None,rows=rows[:14])
         if reports:(out/(label+'.crash.txt')).write_text('\n'.join(l for l in said.splitlines() if not re.search('JVM Flags|token|command|java.class.path',l,re.I)),encoding='utf8')
     (out/(label+'.log')).write_text('\n'.join(l[:400] for l in text.splitlines() if not re.search('token|session|--username',l,re.I)),encoding='utf8')
     return mark,ended

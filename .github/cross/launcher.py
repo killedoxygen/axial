@@ -80,12 +80,27 @@ class Launcher:
             if row:return row
             sleep(.1)
         raise TimeoutError('instance not in the library')
-    def session(self,sid):
+    def session(self,sid,iid=None):
+        """The list has one game for each instance, so a second start takes the place of the first."""
         for _ in range(100):
-            row=next((s for s in self.part('sessions') if s['session_id']==sid),None)
+            all_=self.part('sessions'); row=next((s for s in all_ if s['session_id']==sid),None) or next((s for s in all_ if s['instance_id']==iid and not s['view_model']['terminal']),None)
             if row:return row
             sleep(.1)
+        row=next((s for s in self.part('sessions') if s['instance_id']==iid),None)
+        if row:return row
         raise TimeoutError('game not in the list')
+    def quiet(self,iid):
+        """After a crash: ends a start that the launcher made by itself. Returns whether there was one."""
+        found=False
+        for n in range(240):
+            row=next((s for s in self.part('sessions') if s['instance_id']==iid),None)
+            if (not row or row['view_model']['terminal']) and (n>25 or found) and not self.javas():break
+            if row and not row['view_model']['terminal'] and row['stop_allowed']:
+                found=True
+                try:self.api('launch/'+row['session_id']+'/kill','POST')
+                except RuntimeError:pass
+            sleep(.2)
+        return found
     def create(self,loader,version,build='',**settings):
         source=SOURCES[loader]
         for attempt in range(3):

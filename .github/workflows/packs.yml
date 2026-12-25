@@ -2,7 +2,7 @@ name: Gameplay check, packs
 on:
   push:
     branches: [check/gameplay]
-    paths: ['.github/packs/**', '.github/workflows/packs.yml']
+    paths: ['.github/workflows/packs.yml']
 permissions:
   contents: read
   actions: read

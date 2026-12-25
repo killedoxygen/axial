@@ -195,7 +195,7 @@ def play(label,world=False,change=False):
         # What the game wrote about its end, without anything of the account.
         reports=sorted([*game.glob('crash-reports/*.txt'),*game.glob('hs_err*.log')],key=lambda f:f.stat().st_mtime); said=reports[-1].read_text(encoding='utf8',errors='replace') if reports else text
         rows=[l.strip()[:300] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Problematic|Mixin apply|requires',l) and not re.search('token|session|--username',l,re.I)]
-        emit('crash',label=label,exit=s.get('exit_code'),report=reports[-1].name if reports else None,rows=rows[:14])
+        again=app.quiet(iid); emit('crash',again=again,label=label,exit=s.get('exit_code'),report=reports[-1].name if reports else None,rows=rows[:14])
         (out/(label+'.crash.txt')).write_text('\n'.join(l for l in said.splitlines() if not re.search('JVM Flags|token|command|java.class.path|session|--username',l,re.I)),encoding='utf8')
     global linked
     linked=(stages.get('runtime_selection') or ['?'])[0]!='original' and stopped

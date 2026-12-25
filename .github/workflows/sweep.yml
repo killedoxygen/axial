@@ -15,6 +15,7 @@ jobs:
     outputs:
       sets: ${{ steps.read.outputs.sets }}
       from: ${{ steps.read.outputs.from }}
+      only: ${{ steps.read.outputs.only }}
       parallel: ${{ steps.read.outputs.parallel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -26,7 +27,7 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'END'
           import json
           plan=json.load(open('.github/sweep/plan.json'))
-          print('sets='+json.dumps(plan['sets'])); print(f"from={plan['from']}"); print(f"parallel={plan['parallel']}")
+          print('sets='+json.dumps(plan['sets'])); print(f"from={plan['from']}"); print(f"only={plan['only']}"); print(f"parallel={plan['parallel']}")
           END
   set:
     needs: plan
@@ -43,6 +44,7 @@ jobs:
       ALSOFT_DRIVERS: 'null'
       GALLIUM_DRIVER: llvmpipe
       LP_NO_RAST: 'true'
+      ONLY: ${{ needs.plan.outputs.only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
