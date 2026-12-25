@@ -10,6 +10,7 @@ use crate::{
     instances::{directory::InstanceDirectories, model::InstanceId},
     tasks::{RetainedEffects, TaskHandle, TaskOwner},
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::managed_content_name_key;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -18,65 +19,26 @@ use ts_rs::TS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceError {
-    #[error("invalid resource name or file type")]
+    #[error("This name can't be used for a file.")]
     InvalidName,
-    #[error("resource not found")]
+    #[error("This isn't in the instance anymore.")]
     NotFound,
-    #[error("resource already exists or changed; refresh and try again")]
+    #[error("The files of this instance changed meanwhile. Refresh and try again.")]
     Conflict,
-    #[error("this instance is in use or unavailable")]
+    #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,
-    #[error("resource exceeds safe filesystem limits")]
+    #[error("This is larger than Axial can handle.")]
     Limit,
-    #[error("instance resources contain unsupported filesystem entries")]
+    #[error("This folder holds something that isn't a normal file, such as a link.")]
     Unsupported,
-    #[error("managed content must be removed through content operations")]
+    #[error("Axial installed this. Remove it from the instance's content instead.")]
     Managed,
-    #[error("resource files could not be read or updated")]
-    Files,
-    #[error("resource operation requires settlement before the instance can be used")]
+    #[error(transparent)]
+    Files(FileTrouble),
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
     #[error("{}", .0.error)]
     Required(RequiredRefusal),
-}
-
-impl From<worlds::WorldError> for ResourceError {
-    fn from(error: worlds::WorldError) -> Self {
-        use worlds::WorldError;
-        match error {
-            WorldError::InvalidName => Self::InvalidName,
-            WorldError::IconNotFound => Self::NotFound,
-            WorldError::Capacity => Self::Limit,
-            WorldError::Io => Self::Files,
-        }
-    }
-}
-
-impl From<mods::ModFilesError> for ResourceError {
-    fn from(error: mods::ModFilesError) -> Self {
-        use mods::ModFilesError;
-        match error {
-            ModFilesError::InvalidName => Self::InvalidName,
-            ModFilesError::Changed => Self::Conflict,
-            ModFilesError::ScanLimit => Self::Limit,
-            ModFilesError::UnsupportedEntry => Self::Unsupported,
-            ModFilesError::Read => Self::Files,
-        }
-    }
-}
-
-impl From<screenshots::ScreenshotError> for ResourceError {
-    fn from(error: screenshots::ScreenshotError) -> Self {
-        use screenshots::ScreenshotError;
-        match error {
-            ScreenshotError::InvalidName | ScreenshotError::FileTypeChange => Self::InvalidName,
-            ScreenshotError::NotFound => Self::NotFound,
-            ScreenshotError::Changed => Self::Conflict,
-            ScreenshotError::TooLarge | ScreenshotError::ScanLimit => Self::Limit,
-            ScreenshotError::UnsupportedEntry => Self::Unsupported,
-            ScreenshotError::Read => Self::Files,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -448,7 +410,8 @@ impl ResourceService {
                             | MutationError::Required => ResourceError::Conflict,
                             MutationError::Unavailable => ResourceError::Busy,
                             MutationError::Pending => ResourceError::Pending,
-                            _ => ResourceError::Files,
+                            MutationError::Files(trouble) => ResourceError::Files(trouble),
+                            _ => ResourceError::Files(FileTrouble::Unknown),
                         })?;
                     let mut result = ResourceCommand::ok(Some(name));
                     result.enabled = Some(enabled);
@@ -512,7 +475,8 @@ impl ResourceService {
                         Err(ModImportError::Changed)
                     }
                     Err(MutationError::Unavailable) => Err(ModImportError::Busy),
-                    Err(_) => Err(ModImportError::Files),
+                    Err(MutationError::Files(trouble)) => Err(ModImportError::Files(trouble)),
+                    Err(_) => Err(ModImportError::Files(FileTrouble::Unknown)),
                 }
             })
             .map_err(|_| ModImportError::Busy)
@@ -824,7 +788,7 @@ impl ResourceService {
         #[cfg(test)] after_copy: Option<Box<dyn FnOnce() -> io::Result<()> + Send + 'static>>,
     ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
         use axial_minecraft::managed_path::{
-            ManagedTreeCopyLimits, ManagedTreeCopyOutcome, ManagedTreeRoot,
+            ManagedTreeCopyFailure, ManagedTreeCopyLimits, ManagedTreeCopyOutcome, ManagedTreeRoot,
         };
         let name = worlds::world_name(name).map_err(|_| ResourceError::InvalidName)?;
         let instance = self
@@ -910,9 +874,17 @@ impl ResourceService {
                                 result.location = Some(format!("backups/worlds/{}", name.as_str()));
                                 Ok(result)
                             }
-                            ManagedTreeCopyOutcome::RefusedBeforeMove(_) => {
-                                Err(ResourceError::Files)
-                            }
+                            ManagedTreeCopyOutcome::RefusedBeforeMove(cause) => Err(match cause {
+                                ManagedTreeCopyFailure::Io(error) => {
+                                    ResourceError::Files(error.into())
+                                }
+                                ManagedTreeCopyFailure::UnsupportedEntry => {
+                                    ResourceError::Unsupported
+                                }
+                                ManagedTreeCopyFailure::DepthLimit
+                                | ManagedTreeCopyFailure::EntryLimit
+                                | ManagedTreeCopyFailure::ByteLimit => ResourceError::Limit,
+                            }),
                             _ => Err(ResourceError::Pending),
                         }
                     })();
@@ -953,7 +925,8 @@ fn mod_mutation_error(error: MutationError) -> ResourceError {
         MutationError::NotFound => ResourceError::NotFound,
         MutationError::Capacity => ResourceError::Limit,
         MutationError::Changed | MutationError::Conflict => ResourceError::Conflict,
-        _ => ResourceError::Files,
+        MutationError::Files(trouble) => ResourceError::Files(trouble),
+        _ => ResourceError::Files(FileTrouble::Unknown),
     }
 }
 fn child(game: &ScopedDirectory, name: &str) -> Result<ScopedDirectory, ResourceError> {
@@ -963,7 +936,7 @@ fn read_error(error: io::Error) -> ResourceError {
     match error.kind() {
         io::ErrorKind::NotFound => ResourceError::NotFound,
         io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidData => ResourceError::Conflict,
-        _ => ResourceError::Files,
+        _ => ResourceError::Files(error.into()),
     }
 }
 fn log_name(name: &str) -> Result<PortableName, ResourceError> {
@@ -1132,9 +1105,12 @@ mod tests {
         std::os::unix::fs::symlink(&outside, game.join("screenshots")).unwrap();
         assert!(matches!(
             service.screenshots(&id),
-            Err(ResourceError::Files)
+            Err(ResourceError::Files(_))
         ));
-        assert!(matches!(service.resources(&id), Err(ResourceError::Files)));
+        assert!(matches!(
+            service.resources(&id),
+            Err(ResourceError::Files(_))
+        ));
         assert_eq!(service.mods(&id).unwrap()[0].name, "local.jar");
         assert_eq!(service.logs(&id).unwrap()[0].size, 12);
         assert_eq!(

@@ -218,15 +218,15 @@ async fn file_collision_and_busy_instance_do_not_spawn_an_opener() {
         std::fs::remove_dir(&logs).unwrap();
     }
     std::fs::write(&logs, b"not a folder").unwrap();
-    assert_eq!(
+    assert!(matches!(
         fixture
             .service
             .open(&fixture.id, Some("logs"))
             .unwrap()
             .wait()
             .await,
-        Err(FolderError::Prepare)
-    );
+        Err(FolderError::Prepare(_))
+    ));
     idle(&fixture.tasks).await;
     assert_eq!(std::fs::read(logs).unwrap(), b"not a folder");
     let busy = fixture.instances.directories().admit(&fixture.id).unwrap();
@@ -249,15 +249,15 @@ async fn symlink_folder_cannot_open_or_modify_an_external_directory() {
     }
     std::fs::write(external.path().join("keep.txt"), b"external").unwrap();
     std::os::unix::fs::symlink(external.path(), &logs).unwrap();
-    assert_eq!(
+    assert!(matches!(
         fixture
             .service
             .open(&fixture.id, Some("logs"))
             .unwrap()
             .wait()
             .await,
-        Err(FolderError::Prepare)
-    );
+        Err(FolderError::Prepare(_))
+    ));
     idle(&fixture.tasks).await;
     assert!(fixture.opener.paths.lock().unwrap().is_empty());
     assert_eq!(
@@ -381,14 +381,14 @@ async fn a_folder_replaced_during_spawn_is_not_reported_as_opened_and_process_is
         fixture.tasks.clone(),
         Arc::new(SubstitutingOpener(control.clone())),
     );
-    assert_eq!(
+    assert!(matches!(
         service
             .open(&fixture.id, Some("logs"))
             .unwrap()
             .wait()
             .await,
-        Err(FolderError::Prepare)
-    );
+        Err(FolderError::Prepare(_))
+    ));
     idle(&fixture.tasks).await;
     assert!(control.terminated.load(Ordering::SeqCst));
     assert_eq!(control.reaped.load(Ordering::SeqCst), 1);

@@ -82,13 +82,13 @@ pub enum DeletionError {
     IntentConflict,
     #[error("The instance changed. Refresh it before deleting it.")]
     Conflict,
-    #[error("The instance files could not be verified. They were preserved.")]
-    FilesPreserved,
-    #[error("The deletion record could not be verified. Its files were preserved.")]
+    #[error("The folder of this instance was moved or changed meanwhile, so Axial left it alone.")]
+    FolderChanged,
+    #[error("Axial can't read what it was about to delete, so it left the files alone.")]
     InvalidRecord,
     #[error("The deletion was not found.")]
     NotFound,
-    #[error("Instance deletion metadata could not be read or saved.")]
+    #[error("{}", .0.trouble())]
     Storage(#[from] StorageError),
     #[error(transparent)]
     Instance(#[from] InstanceError),
@@ -356,11 +356,11 @@ impl super::create::InstanceService {
             .map_err(|_| DeletionError::InvalidRecord)?;
         let plan = parent
             .plan_park(&source_name, &park_name(operation_id))
-            .map_err(|_| DeletionError::FilesPreserved)?;
+            .map_err(InstanceError::from)?;
         if let Some(proof) = &pristine {
             proof
                 .revalidate()
-                .map_err(|_| DeletionError::FilesPreserved)?;
+                .map_err(|_| DeletionError::FolderChanged)?;
         }
         let mut record = journal.prepare_files(operation_id, captured)?;
         let result = (|| {
@@ -371,7 +371,7 @@ impl super::create::InstanceService {
             // Release the validated child handles before renaming their parent on Windows.
             if pristine.is_some_and(|proof| proof.revalidate().is_err()) {
                 journal.restored(&mut record)?;
-                return Err(DeletionError::FilesPreserved);
+                return Err(DeletionError::FolderChanged);
             }
             let (outcome, retained_pin) = plan.execute().into_parts();
             match outcome {
@@ -390,9 +390,9 @@ impl super::create::InstanceService {
                     journal.cleaned(&mut record)?;
                     Ok(record.snapshot())
                 }
-                axial_fs::DirectoryParkOutcome::NoEffect { .. } => {
+                axial_fs::DirectoryParkOutcome::NoEffect { error, .. } => {
                     journal.restored(&mut record)?;
-                    Err(DeletionError::FilesPreserved)
+                    Err(InstanceError::from(error).into())
                 }
                 unresolved => {
                     self.retain(NativeEffect::DirectoryPark(unresolved, retained_pin));
@@ -462,7 +462,7 @@ impl super::create::InstanceService {
         let parent = super::directory::instances_parent(&pin)?;
         let recovered = parent
             .recover_park(&source_name, &park_name(record.operation_id))
-            .map_err(|_| DeletionError::FilesPreserved)?;
+            .map_err(InstanceError::from)?;
         let result = match recovered {
             crate::files::RecoveredDirectoryPark::Original
                 if record.phase == DeletionPhase::Prepared =>
@@ -492,7 +492,7 @@ impl super::create::InstanceService {
             {
                 journal.cleaned(&mut record)
             }
-            _ => Err(DeletionError::FilesPreserved),
+            _ => Err(DeletionError::FolderChanged),
         };
         if result.is_err() {
             self.hold_admission(record.instance.instance.id.clone(), pin, lease);
@@ -1188,7 +1188,7 @@ mod tests {
                     &crate::tasks::CancellationToken::new(),
                     Some(proof),
                 ),
-                Err(DeletionError::FilesPreserved)
+                Err(DeletionError::FolderChanged)
             ));
             assert!(config.is_dir());
             if !replace {
@@ -1469,7 +1469,7 @@ mod tests {
                     .await
                     .unwrap();
                 if committed == occupied {
-                    assert!(matches!(result, Err(DeletionError::FilesPreserved)));
+                    assert!(matches!(result, Err(DeletionError::FolderChanged)));
                     assert_pending_deletion(&service, &record);
                 } else {
                     let expected = if committed {
@@ -1514,7 +1514,7 @@ mod tests {
             .join()
             .await
             .unwrap();
-        assert!(matches!(result, Err(DeletionError::FilesPreserved)));
+        assert!(matches!(result, Err(DeletionError::FolderChanged)));
         assert_pending_deletion(&service, &record);
         assert_eq!(
             std::fs::read(source.join("options.txt")).unwrap(),

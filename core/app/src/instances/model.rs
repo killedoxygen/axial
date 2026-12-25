@@ -1,6 +1,7 @@
 //! Instance metadata. Names and serialized location hints never authorize files.
 
 use crate::settings::InstanceSettings;
+use axial_fs::FileTrouble;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use ts_rs::TS;
@@ -234,15 +235,17 @@ pub enum InstanceError {
     NameConflict,
     #[error("The instance is busy. Wait for the current operation to finish.")]
     Busy,
-    #[error("The instance library is unavailable. Reconnect the selected library.")]
+    #[error(
+        "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
+    )]
     LibraryUnavailable,
-    #[error("The instance directory could not be verified. Its files were preserved.")]
-    DirectoryUnavailable,
+    #[error(transparent)]
+    Files(#[from] FileTrouble),
     #[error(
         "\"{0}\" only points to another place or has a name that doesn't work on every system. Move or rename it, then try again."
     )]
     NotCopyable(String),
-    #[error("The operation requires settlement before this instance can be used.")]
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     SettlementRequired,
     #[error("The application is shutting down.")]
     Closed,
@@ -252,8 +255,14 @@ pub enum InstanceError {
     VersionUnavailable,
     #[error("Instance content setup is unavailable. Refresh the plan and try again.")]
     SetupUnavailable,
-    #[error("Instance metadata could not be read or saved.")]
+    #[error("{}", .0.trouble())]
     Storage(#[source] crate::storage::StorageError),
+}
+
+impl From<std::io::Error> for InstanceError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Files(error.into())
+    }
 }
 
 impl From<crate::storage::StorageError> for InstanceError {

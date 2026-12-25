@@ -18,6 +18,7 @@ use axial_app::{
     skins::{SkinError, library::SkinLibraryError, lookup::ProfileMediaError},
     update::UpdateError,
 };
+use axial_fs::FileTrouble;
 use axum::{
     Json,
     extract::{
@@ -94,6 +95,14 @@ pub(crate) fn json_rejection(error: JsonRejection) -> ApiError {
         _ => "Invalid JSON request.",
     };
     ApiError::new(status, message)
+}
+
+fn files_status(trouble: FileTrouble) -> StatusCode {
+    match trouble {
+        FileTrouble::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
+        FileTrouble::InUse => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 impl PublicError for CatalogError {
@@ -202,14 +211,16 @@ impl PublicError for MutationError {
             ) => StatusCode::CONFLICT,
             Self::NotFound | Self::Pack(PackError::NoMatchingVersion) => StatusCode::NOT_FOUND,
             Self::Capacity | Self::Pack(PackError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Unavailable | Self::Pack(PackError::Download | PackError::Provider) => {
+            Self::Unavailable
+            | Self::Download
+            | Self::Pack(PackError::Download | PackError::Provider) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Integrity | Self::Pack(PackError::Integrity) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::StreamingUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Pack(_) | Self::Content(_) => StatusCode::BAD_REQUEST,
-            Self::Files | Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::Storage(error) => files_status(error.trouble()),
         }
     }
 }
@@ -226,7 +237,7 @@ impl PublicError for ResourceError {
             | Self::Unsupported
             | Self::Required(_) => StatusCode::CONFLICT,
             Self::Limit => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Files => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
         }
     }
 
@@ -246,7 +257,7 @@ impl PublicError for ModImportError {
             Self::Repeated(_) | Self::Duplicate(_) | Self::Busy | Self::Pending | Self::Changed => {
                 StatusCode::CONFLICT
             }
-            Self::Files => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
         }
     }
 }
@@ -258,7 +269,8 @@ impl PublicError for FolderError {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Busy | Self::Pending => StatusCode::CONFLICT,
             Self::Capacity | Self::Closed => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Prepare | Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Prepare(trouble) => files_status(*trouble),
+            Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -274,10 +286,10 @@ impl PublicError for InstanceError {
             | Self::NameConflict
             | Self::Busy
             | Self::Cancelled
-            | Self::DirectoryUnavailable
             | Self::NotCopyable(_)
-            | Self::SettlementRequired
-            | Self::Storage(_) => StatusCode::CONFLICT,
+            | Self::SettlementRequired => StatusCode::CONFLICT,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::Storage(error) => files_status(error.trouble()),
             Self::Closed
             | Self::SetupUnavailable
             | Self::LibraryUnavailable
@@ -323,7 +335,7 @@ impl PublicError for InstallError {
             | Self::LibrariesCorrupt
             | Self::AssetIndexMissing
             | Self::AssetIndexCorrupt => StatusCode::CONFLICT,
-            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Files(trouble) => files_status(*trouble),
             Self::AtCapacity => StatusCode::TOO_MANY_REQUESTS,
             Self::ContentUnavailable | Self::LoaderUnavailable | Self::Cancelled | Self::Closed => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -365,10 +377,9 @@ impl PublicError for SkinLibraryError {
         match self {
             Self::Conflict => StatusCode::CONFLICT,
             Self::Image(MediaError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Capacity | Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
-            Self::Storage | Self::PermissionDenied | Self::InvalidData => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::Capacity => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::InvalidData => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         }
     }

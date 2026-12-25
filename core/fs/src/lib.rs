@@ -35,6 +35,7 @@ mod source;
 mod stage;
 mod stamp;
 mod transient;
+mod trouble;
 
 use authority::*;
 pub use directory::*;
@@ -69,6 +70,7 @@ pub use transient::{
     TransientPublicationBatchOutcome, TransientPublicationMember, TransientStage,
     TransientStageCreateOutcome, TransientStageSealFailure, TransientStageSealed,
 };
+pub use trouble::FileTrouble;
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};

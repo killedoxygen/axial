@@ -905,7 +905,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             .instances
             .tasks
             .try_spawn(work.clone(), move |cancel| async move {
-                work.execute(&cancel, progress).await
+                work.execute(&cancel, progress, Arc::new(|_| Ok(()))).await
             })
             .unwrap()
             .join()

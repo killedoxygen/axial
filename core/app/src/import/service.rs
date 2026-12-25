@@ -44,7 +44,9 @@ pub enum ImportError {
     Changed,
     #[error("Choose at least one instance.")]
     Nothing,
-    #[error("The instance library is unavailable. Reconnect the selected library.")]
+    #[error(
+        "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
+    )]
     LibraryUnavailable,
     #[error("The application is shutting down.")]
     Closed,
@@ -619,8 +621,7 @@ fn launchers(
 }
 
 fn payload(pin: &GenerationPin, found: &Found) -> InstanceResult<Payload> {
-    let source =
-        Outside::reopen(pin, &found.path).map_err(|_| InstanceError::DirectoryUnavailable)?;
+    let source = Outside::reopen(pin, &found.path)?;
     let version = found.version.as_ref();
     let with_mods = version.is_ok_and(|version| version.loader.is_some());
     Ok(Payload::new(source, found.shared.clone(), with_mods))

@@ -448,9 +448,7 @@ fn read_stored_archive(admitted: &RegisteredInstance) -> InstanceResult<Resolved
         .game_directory()
         .open_file(&stored_archive_name())
         .map_err(|_| InstanceError::SetupUnavailable)?;
-    let revision = file
-        .revision()
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
+    let revision = file.revision()?;
     let bytes = file
         .read_bounded(MAX_PACK_ARCHIVE_BYTES)
         .map_err(|_| InstanceError::SetupUnavailable)?;
@@ -469,7 +467,7 @@ fn remove_stored_archive(
     let file = match root.open_file(&stored_archive_name()) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(InstanceError::DirectoryUnavailable),
+        Err(error) => return Err(error.into()),
     };
     let digest = (|| {
         let revision = file.revision()?;
@@ -489,8 +487,7 @@ fn remove_stored_archive(
             revision,
             digest.finalize().into(),
         ))
-    })()
-    .map_err(|_| InstanceError::DirectoryUnavailable)?;
+    })()?;
     let owner = instances.for_operation(admitted.record().instance.id.clone());
     let (outcome, pin) = file.park(digest, root).into_parts();
     let effect = match outcome {

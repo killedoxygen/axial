@@ -1,6 +1,7 @@
 //! World saves are user data. Names select children of an admitted game directory;
 //! they never admit a caller-authored filesystem path.
 
+use super::ResourceError;
 use axial_minecraft::portable_path::{
     MAX_PORTABLE_FILE_NAME_BYTES, MAX_PORTABLE_FILE_NAME_UTF16_UNITS, PortableFileName,
 };
@@ -43,20 +44,8 @@ pub struct WorldIcon {
 }
 
 /// Public messages intentionally omit physical paths and provider diagnostics.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum WorldError {
-    #[error("invalid world name")]
-    InvalidName,
-    #[error("World resources exceed safe filesystem limits.")]
-    Capacity,
-    #[error("Could not complete the world operation. Check folder permissions and try again.")]
-    Io,
-    #[error("world icon not found")]
-    IconNotFound,
-}
-
-pub(crate) fn world_name(value: &str) -> Result<PortableFileName, WorldError> {
-    PortableFileName::new_exact(value).map_err(|_| WorldError::InvalidName)
+pub(crate) fn world_name(value: &str) -> Result<PortableFileName, ResourceError> {
+    PortableFileName::new_exact(value).map_err(|_| ResourceError::InvalidName)
 }
 
 // The original stem may fill either portable filename limit. Keep the digest
@@ -92,18 +81,18 @@ pub(crate) fn backup_name(
 
 pub(crate) fn list_worlds(
     game: &crate::files::ScopedDirectory,
-) -> Result<Vec<InstanceWorldInfo>, WorldError> {
+) -> Result<Vec<InstanceWorldInfo>, ResourceError> {
     let saves =
         match game.open_directory(&PortableFileName::new_exact("saves").expect("fixed name")) {
             Ok(saves) => saves,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(WorldError::Io),
+            Err(error) => return Err(ResourceError::Files(error.into())),
         };
     let listing = saves
         .entries(WORLD_SCAN_MAX_ENTRIES)
-        .map_err(|_| WorldError::Io)?;
+        .map_err(|error| ResourceError::Files(error.into()))?;
     if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(WorldError::Capacity);
+        return Err(ResourceError::Limit);
     }
     let mut left = WORLD_SCAN_MAX_ENTRIES;
     let mut result = Vec::new();
@@ -184,15 +173,15 @@ fn scan(
 pub(crate) fn world_icon(
     game: &crate::files::ScopedDirectory,
     name: &str,
-) -> Result<WorldIcon, WorldError> {
+) -> Result<WorldIcon, ResourceError> {
     let name = world_name(name)?;
     let path = crate::files::ScopedPath::new_exact(&format!("saves/{}/icon.png", name.as_str()))
-        .map_err(|_| WorldError::InvalidName)?;
+        .map_err(|_| ResourceError::InvalidName)?;
     let bytes = game
         .read_bounded(&path, WORLD_ICON_MAX_BYTES)
-        .map_err(|_| WorldError::IconNotFound)?;
+        .map_err(|_| ResourceError::NotFound)?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(WorldError::IconNotFound);
+        return Err(ResourceError::NotFound);
     }
     Ok(WorldIcon {
         bytes,
@@ -242,7 +231,10 @@ mod tests {
             "CON",
             "bad\nworld",
         ] {
-            assert_eq!(world_name(name), Err(WorldError::InvalidName), "{name:?}");
+            assert!(
+                matches!(world_name(name), Err(ResourceError::InvalidName)),
+                "{name:?}"
+            );
         }
     }
 }
