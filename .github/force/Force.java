@@ -11,8 +11,8 @@ public class Force {
     public static void main(String[] args) throws Exception {
         String how = args[0]; long seconds = Long.parseLong(args[1]), pause = Long.parseLong(args[2]);
         byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[3], args[4] + ".class"));
-        jdk.test.whitebox.WhiteBox vm = new jdk.test.whitebox.WhiteBox();
-        vm.setBooleanVMFlag("DisplayVMOutput", true);
+        Class<?> box; try { box = Class.forName("jdk.test.whitebox.WhiteBox"); } catch (Throwable old) { box = Class.forName("sun.hotspot.WhiteBox"); }
+        Object vm = box.getConstructor().newInstance(); java.lang.reflect.Method set = box.getMethod("setIntxVMFlag", String.class, long.class);
         AtomicLong classes = new AtomicLong(), changes = new AtomicLong();
         long end = System.nanoTime() + seconds * 1_000_000_000L;
         for (int t = 0; t < Runtime.getRuntime().availableProcessors(); t++) new Thread(() -> {
@@ -29,8 +29,9 @@ public class Force {
         long[] usual = {5000, 600, 15000, 40000};
         long said = 0;
         for (boolean held = true; System.nanoTime() < end; held = !held) {
-            if (how.equals("level")) vm.setIntxVMFlag("TieredStopAtLevel", held ? 2 : 4);
-            if (how.equals("thresholds")) for (int i = 0; i < 4; i++) vm.setIntxVMFlag(names[i], held ? Integer.MAX_VALUE : usual[i]);
+            if (how.equals("level")) set.invoke(vm, "TieredStopAtLevel", held ? 2L : 4L);
+            if (how.equals("thresholds")) for (int i = 0; i < 4; i++) set.invoke(vm, names[i], held ? (long) Integer.MAX_VALUE : usual[i]);
+            if (how.equals("feedback")) set.invoke(vm, "Tier4LoadFeedback", held ? 0L : 3L);
             if (!how.equals("none")) changes.incrementAndGet();
             LockSupport.parkNanos(pause * 1000);
             if (System.nanoTime() - said > 200_000_000L) { said = System.nanoTime(); System.out.println("classes " + classes + " changes " + changes); System.out.flush(); }

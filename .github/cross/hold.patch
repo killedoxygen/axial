@@ -1,28 +1,27 @@
 diff --git a/runtime/start/axial/start/Main.java b/runtime/start/axial/start/Main.java
-index cd6b7623..b4f99a03 100644
+index cd6b7623..73ebf972 100644
 --- a/runtime/start/axial/start/Main.java
 +++ b/runtime/start/axial/start/Main.java
-@@ -14,7 +14,14 @@ import java.util.Arrays;
+@@ -14,7 +14,13 @@ import java.util.Arrays;
   * It belongs to the classes of Java itself. The class path stays the one of the game, and no archive there opens for this.
   */
  public final class Main extends Thread {
 -    private static final int QUICK = 2, THOROUGH = 4;
 +    /**
-+     * What a method has to reach before the thorough compiler takes it. TieredStopAtLevel would be the simpler way, but
-+     * Java sizes the records about its methods and builds loops by it, each in two steps. When it changes between those
-+     * two, Java writes past the end of a record and crashes at some later point.
++     * The work that waits for the thorough compiler, divided by this, raises what a method has to reach before that
++     * compiler takes it. At 0 no method reaches it. TieredStopAtLevel must never change while Java runs: Java sizes
++     * its record about a method by it, twice in a row, and writes past the end if it changed in between.
 +     */
-+    private static final String[] LIMITS = {
-+        "Tier4InvocationThreshold", "Tier4MinInvocationThreshold", "Tier4CompileThreshold", "Tier4BackEdgeThreshold"};
++    private static final String LIMIT = "Tier4LoadFeedback";
 +    private static final int THOROUGH = 4;
      /** Milliseconds between two looks, and how many classes still make no news there. */
      private static final int LOOK = 100, FEW = 4;
      /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */
-@@ -24,12 +31,13 @@ public final class Main extends Thread {
+@@ -24,12 +30,13 @@ public final class Main extends Thread {
  
      private final Object vm;
      private final Method set, turn, compile;
-+    private final long[] usual = new long[LIMITS.length];
++    private final long usual;
  
      public static void main(String[] args) throws Throwable {
          try {
@@ -33,23 +32,20 @@ index cd6b7623..b4f99a03 100644
              main.start();
          } catch (Throwable unsupported) { /* This Java compiles as it always does. */ }
          try {
-@@ -51,10 +59,14 @@ public final class Main extends Thread {
+@@ -51,10 +58,11 @@ public final class Main extends Thread {
          turn = box.getMethod("setBooleanVMFlag", String.class, boolean.class);
          turn.invoke(vm, "DisplayVMOutput", true);
          set = box.getMethod("setIntxVMFlag", String.class, long.class);
-+        Method get = box.getMethod("getIntxVMFlag", String.class);
-+        for (int i = 0; i < LIMITS.length; i++) usual[i] = (Long) get.invoke(vm, LIMITS[i]);
++        usual = (Long) box.getMethod("getIntxVMFlag", String.class).invoke(vm, LIMIT);
          compile = java < 17 ? null : box.getMethod("enqueueMethodForCompilation0", Executable.class, int.class, int.class);
      }
  
 -    private void level(long highest) throws Exception { set.invoke(vm, "TieredStopAtLevel", highest); }
-+    private void hold(boolean back) throws Exception {
-+        for (int i = 0; i < LIMITS.length; i++) set.invoke(vm, LIMITS[i], back ? Integer.MAX_VALUE : usual[i]);
-+    }
++    private void hold(boolean back) throws Exception { set.invoke(vm, LIMIT, back ? 0 : usual); }
  
      /** Whether Java may end the threads of a compiler without work. LWJGL cannot load while any thread ends, see Threads. */
      private void rest(boolean end) throws Exception { turn.invoke(vm, "ReduceNumberOfCompilerThreads", end); }
-@@ -63,9 +75,9 @@ public final class Main extends Thread {
+@@ -63,9 +71,9 @@ public final class Main extends Thread {
          try {
              try {
                  if (compile != null) signatures();
@@ -61,7 +57,7 @@ index cd6b7623..b4f99a03 100644
                  rest(true);
              }
          } catch (Exception stopped) { /* Nothing else can change it either. */ }
-@@ -77,10 +89,8 @@ public final class Main extends Thread {
+@@ -77,10 +85,8 @@ public final class Main extends Thread {
       */
      private void signatures() throws Exception {
          for (String name : new String[]{"SHA-1", "SHA-256", "SHA-384"}) MessageDigest.getInstance(name).digest(new byte[200]);
@@ -72,7 +68,7 @@ index cd6b7623..b4f99a03 100644
      }
  
      private void compile(String owner, String... names) throws Exception {
-@@ -88,20 +98,20 @@ public final class Main extends Thread {
+@@ -88,20 +94,20 @@ public final class Main extends Thread {
              if (Arrays.asList(names).contains(method.getName())) compile.invoke(vm, method, THOROUGH, -1);
      }
  

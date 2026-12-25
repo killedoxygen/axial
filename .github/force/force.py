@@ -31,12 +31,13 @@ loops=['static int m%d(int[] x,int n){int s=0;for(int i=0;i<x.length;i++)s+=x[i]
 (work/'Loops.java').write_text('public class Loops implements Runnable{static int[] F={1,2,3,4,5,6,7,8};static int E;static boolean k;public void run(){int s=0;'+''.join(f's+=m{i}(F,8);' for i in range(240))+'if(!k){E=s;k=true;}else if(s!=E)throw new Error("wrong sum "+s+" for "+E);}'+'\n'.join(loops[i%len(loops)]%i for i in range(240))+'}')
 out=work/'o'; boot=work/'boot'; out.mkdir(exist_ok=True); boot.mkdir(exist_ok=True)
 javac=str(Path(os.environ['JAVA_HOME_21_X64'])/'bin'/'javac')
-subprocess.run([javac,'--release','17','-nowarn','-d',str(boot),str(here/'jdk/test/whitebox/WhiteBox.java')],check=True)
-subprocess.run([javac,'--release','17','-nowarn','-cp',str(boot),'-d',str(out),str(work/'Work.java'),str(work/'Loops.java'),str(here/'Force.java')],check=True)
+subprocess.run([javac,'--release','8','-nowarn','-d',str(boot),*map(str,here.glob('*/*/WhiteBox.java')),*map(str,here.glob('*/*/*/WhiteBox.java'))],check=True)
+subprocess.run([javac,'--release','8','-nowarn','-cp',str(boot),'-d',str(out),str(work/'Work.java'),str(work/'Loops.java'),str(here/'Force.java')],check=True)
 exe=str(java/'bin'/('java.exe' if os.name=='nt' else 'java'))
 for n in range(rounds):
     room=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
-    cases=dict(first=[('level','1000',[],'Work'),('none','1000',[],'Work'),('thresholds','1000',[],'Work'),('level','1000',room,'Work')],
+    cases=dict(last=[('feedback','1000',[],'Work'),('feedback','1000',[],'Loops'),('level','1000',room,'Loops')],
+               first=[('level','1000',[],'Work'),('none','1000',[],'Work'),('thresholds','1000',[],'Work'),('level','1000',room,'Work')],
                loops=[('level','1000',room,'Work'),('level','1000',room,'Loops'),('none','1000',[],'Loops'),('thresholds','1000',[],'Loops'),('level','100000',room,'Loops')])
     for how,pause,more,which in cases[sys.argv[4]]:
         d=work/f'{how}{pause}{len(more)}{which}{n}'; d.mkdir(); began=time.time()
