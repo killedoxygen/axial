@@ -3,7 +3,9 @@
     uintx G1HeapRegionSize                         := 16777216                            {product}
     uintx G1NewSizePercent                         := 20                                  {experimental}
     uintx G1ReservePercent                         := 20                                  {product}
+    uintx GCLockerRetryAllocationCount             := 100                                 {diagnostic}
     uintx MaxGCPauseMillis                         := 200                                 {product}
+     bool UnlockDiagnosticVMOptions                := true                                {diagnostic}
      bool UnlockExperimentalVMOptions              := true                                {experimental}
      bool UseG1GC                                  := true                                {product}
      bool UseParallelGC                             = false                               {product}
