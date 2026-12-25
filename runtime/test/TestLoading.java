@@ -186,7 +186,11 @@ final class TestLoading {
                 edited++;
                 var node = new ClassNode();
                 new ClassReader(entry.getValue()).accept(node, 0);
-                for (var method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                for (var method : node.methods) {
+                    new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
+                    // Two threads could wait for each other in it.
+                    assert !method.name.equals("isClassLoaded") || Arrays.stream(method.instructions.toArray()).noneMatch(code -> code.getOpcode() == MONITORENTER) : node.name;
+                }
             }
             assert edited == Map.of("LaunchClassLoader", 2, "ClassTransformer", 2, "Knot", 7).getOrDefault(loader.getSimpleName(), 1) : loader + " " + edited;
             assert patched.containsKey("axial/load/Table.class") && patched.containsKey("axial/load/Decisions.class");

@@ -41,7 +41,7 @@ final class Loaders {
             "net/minecraft/launchwrapper/Launch.class", Loaders::launch));
 
     /** Edits for the versions of a loader that have these classes in a known shape. */
-    private static final Map<String, Edit> OPTIONAL = Map.of(
+    private static final Map<String, Edit> OPTIONAL = new HashMap<>(Map.of(
         "cpw/mods/modlauncher/TransformingClassLoader$DelegatedClassLoader.class", Loaders::classes,
         "net/fabricmc/loader/impl/launch/MappingConfiguration.class", Loaders::names,
         "net/fabricmc/loader/impl/FabricLoaderImpl.class", Loaders::tweakers,
@@ -49,7 +49,12 @@ final class Loaders {
         "net/fabricmc/loader/impl/launch/knot/MixinServiceKnot.class", Loaders::resources,
         "org/quiltmc/loader/impl/launch/knot/MixinServiceKnot.class", Loaders::resources,
         "net/fabricmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log,
-        "org/quiltmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log);
+        "org/quiltmc/loader/impl/game/minecraft/MinecraftGameProvider.class", Loaders::log));
+
+    static {
+        for (String root : List.of("net/fabricmc/loader/impl/", "net/fabricmc/loader/", "org/quiltmc/loader/impl/"))
+            for (String type : List.of("KnotClassLoader", "KnotCompatibilityClassLoader")) OPTIONAL.put(root + "launch/knot/" + type + ".class", Loaders::unlocked);
+    }
 
     private static Map<String, Edit> knot(String root) {
         return Map.of(root + "launch/knot/KnotClassDelegate.class", Loaders::delegate,
@@ -160,6 +165,20 @@ final class Loaders {
             asks.get(0).instructions.insertBefore(node, table("missed", "(ZLjava/lang/String;)Z"));
         }
         return true;
+    }
+
+    /**
+     * Mixin asks this for all of its targets, which here can happen while another thread already waits for Mixin with one
+     * of them. The answer needs no lock, and such a class is not loaded yet.
+     */
+    private static boolean unlocked(ClassNode type) {
+        boolean edited = false;
+        for (var method : type.methods) if (method.name.equals("isClassLoaded") && method.desc.equals("(Ljava/lang/String;)Z"))
+            for (var node : method.instructions.toArray()) if (node.getOpcode() == MONITORENTER || node.getOpcode() == MONITOREXIT) {
+                method.instructions.set(node, new InsnNode(POP));
+                edited = true;
+            }
+        return edited;
     }
 
     static byte[] patch(byte[] archive) throws IOException {
@@ -409,6 +428,7 @@ final class Loaders {
 
     private static boolean delegate(ClassNode type) {
         int edited = 0;
+        unlocked(type);
         if (type.fields.stream().noneMatch(field -> field.name.equals("transformInitialized") && field.desc.equals("Z"))) return false;
         for (var method : List.copyOf(type.methods)) {
             if (method.name.equals("initializeTransformers") && method.desc.equals("()V")) {
