@@ -1,0 +1,149 @@
+"""Plays the exact start of each kind with an observer: one path through a world, or a look at everything that the game made of its files."""
+from pathlib import Path
+import ctypes as c, gzip, json, os, re, shutil, subprocess as sp, sys, threading, time, zipfile
+import host, names, study
+
+here=Path(__file__).resolve().parent
+game=os.environ['GAME']; version=game.split('-')[1]
+lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; work=lab/'play'; out=Path('results').resolve()
+MAINS=study.MAINS+('cpw.mods.modlauncher.Launcher',)
+began=time.monotonic()
+def emit(event,**details):
+    row=json.dumps(dict(t=round(time.monotonic()-began,3),event=event,**details),ensure_ascii=False); print(row[:900],flush=True)
+    with (out/'play.jsonl').open('a',encoding='utf8') as f:f.write(row+'\n')
+
+def memory(pid,handle):
+    """Resident, highest resident and private memory in MB."""
+    if host.win:
+        class Counters(c.Structure):_fields_=[('cb',c.c_ulong),('faults',c.c_ulong)]+[(n,c.c_size_t) for n in('peak','now','a','b','x','y','page','peakpage','private')]
+        m=Counters(); m.cb=c.sizeof(m); fn=c.WinDLL('psapi').GetProcessMemoryInfo; fn.argtypes=[c.c_void_p,c.c_void_p,c.c_ulong]
+        return [m.now>>20,m.peak>>20,m.private>>20] if fn(handle,c.byref(m),m.cb) else None
+    try:v=dict(re.findall(r'(VmRSS|VmHWM|RssAnon):\s+(\d+)',Path(f'/proc/{pid}/status').read_text()))
+    except OSError:return None
+    return [int(v[k])>>10 for k in('VmRSS','VmHWM','RssAnon')] if len(v)==3 else None
+
+def build():
+    """Compiles the observer for the oldest Java and adds it to the entry point of Axial, whose place on the class path is free."""
+    classes=work/'classes'; classes.mkdir(parents=True)
+    sp.run([Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if host.win else 'javac'),'-nowarn','--release','8','-d',classes]+sorted((here/'look').glob('*.java')),check=True)
+    names.write(game,(here/'look/classes.txt').read_text().split(),work/'names.txt')
+    for kind,value in kinds.items():
+        a=value['args']; path=a[at(a)+1].split(os.pathsep); value['jar']=work/f'{kind}.jar'
+        with zipfile.ZipFile(value['jar'],'w') as z:
+            if own(a):
+                with zipfile.ZipFile(path[-1]) as start:
+                    for n in start.namelist():
+                        if n.endswith('.class'):z.writestr(n,start.read(n))
+            for f in classes.rglob('*.class'):z.write(f,f.relative_to(classes).as_posix())
+def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
+def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
+def own(a):return a[main(a)]=='axial.start.Main'
+
+DATA={'1.16.5':2586,'1.18.2':2975,'1.20.1':3465,'1.21.1':3955}
+def options(folder,distance,**more):
+    rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
+        fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false',**more)
+    (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
+
+def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={}):
+    value=kinds[kind]; a=list(value['args']); d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
+    for name,source in saves.items():
+        shutil.rmtree(d/'saves'/name,ignore_errors=True)
+        if source:shutil.copytree(source,d/'saves'/name); (d/'saves'/name/'session.lock').unlink(missing_ok=True)
+    old=(d/'options.txt').read_bytes() if (d/'options.txt').exists() else None; options(d,distance,**settings)
+    file=work/f'{tag}.properties'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),names=(work/'names.txt').as_posix(),version=version)
+    file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
+    m=main(a); parts=a[at(a)+1].split(os.pathsep)
+    if own(a):parts[-1]=str(value['jar']); a[m+1:m+1]=['Look',str(file),'keep']
+    else:parts.append(str(value['jar'])); a[m:m]=['Look',str(file),'hide']
+    a[at(a)+1]=os.pathsep.join(parts)
+    drive=lambda p:re.sub('^[A-Za-z]:','',Path(p).as_posix())
+    if value['java']>8:a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0']
+    # Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
+    if not own(a) and '-p' in a and value['java']>8:entry=value['args'][main(value['args'])].rsplit('.',1)[0]; a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
+    a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
+    host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
+    p=sp.Popen(a,cwd=d,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); use=study.Usage(p)
+    def sample():
+        while p.poll() is None:
+            u=use.now(); m=memory(p.pid,getattr(p,'_handle',None))
+            if u and m:samples.append([now(),*u,*m]+([use.threads()] if not host.win and len(samples)%5==0 else []))
+            time.sleep(1)
+    threading.Thread(target=sample,daemon=True).start(); timer=threading.Timer(limit,p.kill); timer.start(); atlases=0; seen={}
+    def go():
+        if 'go' in seen:return
+        seen['go']=now()
+        try:p.stdin.write(b'go\n'); p.stdin.flush()
+        except OSError:pass
+    late=threading.Timer(100,go); late.start()
+    for raw in p.stdout:
+        l=raw.decode('utf8','replace').rstrip(); lines.append((now(),l))
+        if re.search('Created: .*atlas',l):
+            atlases+=1; seen['last']=now()
+            if atlases==value['atlases']:go()
+        if 'WATCH ' in l:
+            text=l[l.index('WATCH ')+6:].replace(']]></log4j:Message>',''); marks.append([now(),text])
+            if text.startswith('done'):break
+            if text.startswith('stopping'):seen['stopping']=now()
+    if 'stopping' in seen:
+        try:p.wait(90)
+        except sp.TimeoutExpired:pass
+    timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
+    if old is not None:(d/'options.txt').write_bytes(old)
+    hide=re.compile('token|session|password|secret',re.I)
+    with gzip.open(out/f'{tag}.log.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{n:7} {l[:400]}' for n,l in lines if not hide.search(l)))
+    (out/f'{tag}.samples.json').write_text(json.dumps(samples))
+    ok=any(t.startswith('done') for _,t in marks) and not any(t.startswith(('failed','recorder failed','open failed')) for _,t in marks) or 'stopping' in seen and code==0
+    emit('play',tag=tag,kind=kind,mode=mode,ok=ok,exit=code,loaded=seen.get('last'),linked=any('linked classes in use' in l for _,l in lines),marks=marks)
+    return ok,d,lines
+
+def world(folder,properties,commands,java):
+    """The server of the same version makes the world."""
+    row=next(v for v in json.loads(names.get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
+    folder.mkdir(parents=True); (folder/'server.jar').write_bytes(names.get(json.loads(names.get(row['url']))['downloads']['server']['url'])); (folder/'eula.txt').write_text('eula=true\n')
+    (folder/'server.properties').write_text('online-mode=false\nserver-ip=127.0.0.1\nmax-tick-time=-1\nview-distance=8\ngamemode=creative\nspawn-protection=0\n'+properties)
+    p=sp.Popen([java,'-Xmx3G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT); log=[]
+    for l in p.stdout:
+        log.append(l.decode('utf8','replace').rstrip())
+        if b'Done (' in l:p.stdin.write(('\n'.join(commands)+'\nstop\n').encode()); p.stdin.flush()
+    emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-6:]])
+    return folder/'world'
+
+HEIGHT={'1.16.5':'120'}.get(version,'150')
+AREA=['forceload add -256 -256 -1 -1','forceload add 0 -256 255 -1','forceload add -256 0 -1 255','forceload add 0 0 255 255','forceload remove all']
+def primed(source,commands,java):
+    """The game with its mods opens the world once, so no measured start has to convert anything."""
+    ok,d,_=play('off','prime-'+source.parent.name,'prime',dict(source=source),dict(commands=';'.join(commands),y=HEIGHT),240)
+    if not ok:raise SystemExit('The world has no start')
+    to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
+
+def speed(order,rounds,java,plan):
+    save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
+        ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
+    times=dict(y=HEIGHT,speed=10.9,**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
+    for n in range(rounds):
+        # Each kind comes first, second and so on equally often.
+        turn=order[n%len(order):]+order[:n%len(order)]
+        for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
+            base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if kind.endswith(':full') else 'true')
+            play(base,f'{kind.replace(":","-")}.{n}','speed',dict(studied=save),times,limit,env=env)
+            shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
+            if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
+
+kinds={}
+def prepare():
+    for kind in os.environ['KINDS'].split():
+        value=json.loads((lab/kind/'replay.json').read_text(encoding='utf8')); kinds[kind]=value; a=value['args']; a[0]=re.sub(r'^\\\\\?\\','',a[0])
+        text=sp.run([a[0],'-version'],capture_output=True).stderr.decode(errors='replace'); m=re.search(r'version "(\d+)(?:\.(\d+))?',text); value['java']=int(m[2] if m[1]=='1' else m[1])
+        i=at(a); flags=[re.sub(r'(?i)(D:|/home|C:)[^ ;:]*[/\\]','…/',x)[:200] for x in a[1:i]+a[i+2:main(a)]]
+        emit('kind',kind=kind,java=text.splitlines()[:1],atlases=value['atlases'],main=a[main(a):main(a)+2][:1+own(a)],flags=flags,parts=len(a[i+1].split(os.pathsep)))
+    build()
+
+if __name__=='__main__':
+    out.mkdir(exist_ok=True); plan=json.loads((here/'plan.json').read_text())
+    if host.win:cpu=sp.run(['powershell','-NoProfile','-Command','(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed|ConvertTo-Json -Compress)'],capture_output=True).stdout.decode().strip()
+    else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
+    emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]
+    if os.environ['MODE']=='speed':speed(os.environ['ORDER'].split(),plan['rounds'],java,plan)
+    else:
+        import looks; looks.main(sys.modules['__main__'],java,plan)

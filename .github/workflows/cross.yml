@@ -1,0 +1,163 @@
+name: Gameplay check
+on:
+  push:
+    branches: [check/gameplay]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gameplay-${{ github.sha }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      from: ${{ steps.read.outputs.from }}
+      new: ${{ steps.read.outputs.new }}
+      jobs: ${{ steps.read.outputs.jobs }}
+      systems: ${{ steps.read.outputs.systems }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/cross
+      - id: read
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          mkdir o && "$JAVA_HOME/bin/javac" --release 8 -nowarn -d o .github/cross/look/*.java
+          python3 - >> "$GITHUB_OUTPUT" <<'END'
+          import json
+          plan=json.load(open('.github/cross/plan.json'))
+          for name in('from','new'):print(f'{name}={plan[name]}')
+          print('jobs='+json.dumps(plan['jobs']))
+          print('systems='+json.dumps(sorted({j['os'] for j in plan['jobs']})))
+          END
+
+  compiler:
+    needs: plan
+    if: needs.plan.outputs.from == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        kind: [main, new]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ matrix.kind == 'main' && '705c9647859ea5b9f222ab0ea3964a5927694710' || needs.plan.outputs.new }}
+      - run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          python3 -B runtime/build.py bundle || python3 -B runtime/build.py bundle
+          cp .run-logs/m2-compiler/compiler.jar .
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-${{ matrix.kind }}
+          path: compiler.jar
+          retention-days: 5
+
+  build:
+    needs: [plan, compiler]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [main, new]
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
+    env:
+      AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: compiler-${{ matrix.kind }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.28.10
+          run_install: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libdbus-1-dev pkg-config
+      - run: |
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend run build
+          rustup toolchain install --no-self-update
+          mkdir -p bin
+          node scripts/cargo-target.mjs run -- cargo build --locked --release -p axial-api
+          cp target/release/axial-api${{ runner.os == 'Windows' && '.exe' || '' }} bin/
+      - uses: *upload
+        with:
+          name: launcher-${{ matrix.kind }}-${{ matrix.os }}
+          path: bin/
+          retention-days: 5
+
+  play:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.from != '') }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.job.mode }} ${{ matrix.job.game }} ${{ matrix.job.os }} ${{ matrix.job.tag }}
+    runs-on: ${{ matrix.job.os }}
+    env:
+      PYTHONUTF8: '1'
+      ALSOFT_DRIVERS: 'null'
+      GALLIUM_DRIVER: llvmpipe
+      LP_NO_RAST: 'true'
+      GAME: ${{ matrix.job.game }}
+      MODE: ${{ matrix.job.mode }}
+      KINDS: ${{ matrix.job.kinds }}
+      ORDER: ${{ matrix.job.order }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/cross
+      - uses: *download
+        with:
+          name: launcher-main-${{ matrix.job.os }}
+          path: bin-main
+          run-id: ${{ needs.plan.outputs.from || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: *download
+        with:
+          name: launcher-new-${{ matrix.job.os }}
+          path: bin-new
+          run-id: ${{ needs.plan.outputs.from || github.run_id }}
+          github-token: ${{ github.token }}
+      - run: cp -r bin-main bin-off
+      - if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /etc/systemd/resolved.conf.d
+          printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nDomains=~.\n' | sudo tee /etc/systemd/resolved.conf.d/public-dns.conf > /dev/null
+          sudo systemctl restart systemd-resolved
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth x11-xserver-utils libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers mesa-utils libegl1 libegl-mesa0 libopenal1 libxtst6 libxxf86vm1 openbox xdotool imagemagick dbus-x11
+          chmod +x bin-*/*
+          xvfb-run -a -s '-screen 0 1440x900x24 +extension GLX' dbus-run-session -- bash .github/cross/linux.sh "$GAME"
+      - if: runner.os == 'Windows'
+        run: |
+          python -B .github/cross/mesa.py
+          bash .github/cross/kinds.sh
+      - if: always()
+        uses: *upload
+        with:
+          name: play-${{ matrix.job.mode }}-${{ matrix.job.os }}-${{ matrix.job.game }}-${{ matrix.job.tag }}
+          path: results/
+          retention-days: 5
+          if-no-files-found: warn

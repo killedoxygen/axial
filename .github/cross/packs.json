@@ -1,0 +1,82 @@
+{
+ "forge-1.12.2": {
+  "AppleSkin-mc1.12-1.0.14.jar": "d798af79de48be0f00c772943e5ec5a2fb5659fa",
+  "AutoRegLib-1.3-32.jar": "267269ca7f1a71fb3bb35bdb8e61702a4da6263e",
+  "BiomesOPlenty-1.12.2-7.0.1.2445-universal.jar": "13c1e58ffec2a550b9698e25cda93b8d155007b0",
+  "Botania+r1.10-364.4.jar": "7ad38e809f785c18fbc17c5beac2650342ae4a96",
+  "Clumps-3.1.2.jar": "6ea78bea8006e3924bc37c2aef0115134c8af07b",
+  "Controlling-3.0.12.2.jar": "64e791db7eaf3577223a708df0325f07762bd059",
+  "Mantle-1.12-1.3.3.55.jar": "a1e5d5c197dae3e92637cafb8cd996185191165b",
+  "Quark-r1.6-179.jar": "35521fd8911b6ef893afbfe7d0d5d04962b3360d",
+  "TConstruct-1.12.2-2.13.0.183.jar": "e37e1f05ad0eaf567497ce655bc877dc1778bd0f",
+  "foamfix-0.10.15-1.12.2.jar": "b179ee981e06e396cb060045cb076c857985494a",
+  "jei_1.12.2-4.24.0.1043.jar": "3f9004fbcb8697935afd18e7d8f8ca27468ee630",
+  "journeymap-forge-1.12.2-6.0.12.jar": "dde202407c8ea27f5ed21c0878fd02fefc22dca3"
+ },
+ "forge-1.16.5": {
+  "Clumps-6.0.0.28.jar": "4992a8d2d0d0c8d01f72f2a55af3e625c94e7db2",
+  "Controlling-7.0.0.29.jar": "38fb1a85b18941f333bc9fec33f7c20c17bdc99e",
+  "Jade-1.16.4-2.8.3.jar": "a0ff82f4d3060ca5579bea4138bffffcba11173c",
+  "MouseTweaks-2.14-mc1.16.2.jar": "5f2366c650c102c71e98c9445f86a266ba20e1e4",
+  "Searchables-forge-1.16.5-1.0.7.jar": "bc4154cb2797c7741f1474c145d9e18305eb8edb",
+  "Waystones_1.16.5-7.6.4.jar": "986457447ebc040939214d5d59efb5529e3f9648",
+  "appleskin-forge-mc1.16.x-2.5.1.jar": "eedbba977def58ce87d23e32391c01692121da86",
+  "cloth-config-4.17.101-forge.jar": "56bcf4bcb80ed8701436f36d24be72fbec3f944f"
+ },
+ "forge-1.20.1": {
+  "Clumps-forge-1.20.1-12.0.0.4.jar": "8809c7aa6c71389e9c59abfe5def52c1cb8d4f1c",
+  "Controlling-forge-1.20.1-12.0.2.jar": "6195a3d1464f8fb641d7e165163aea1a857ce08e",
+  "FarmersDelight-1.20.1-1.3.4.jar": "26f615fd35f652021f5b0f1cba68afa7d578fe15",
+  "Jade-1.20.1-Forge-11.13.4.jar": "bc2a19b911ac6c7c13db8454cd58e92639ec2bb5",
+  "MouseTweaks-forge-mc1.20.1-2.25.1.jar": "d751153e722a4e014691c83f39f5b07c6ec5333c",
+  "Searchables-forge-1.20.1-1.0.3.jar": "5b976f6e76ec74cdef21865e31f56bcb11558db7",
+  "YungsApi-1.20-Forge-4.0.6.jar": "af584b690f5646c6032002b58abc4591beed3833",
+  "YungsBetterMineshafts-1.20-Forge-4.0.4.jar": "e2cbc574807a994bb9610184eb4bbfe29a6c0774",
+  "appleskin-forge-mc1.20.1-2.5.1.jar": "81919356f84eab14258db98924b66c3c38e372b1",
+  "balm-forge-1.20.1-7.3.44.jar": "dae7e647fc54609e66e4f910931be65776352b72",
+  "cloth-config-11.1.165-forge.jar": "9649282f21d2c8c5a9b7be819b42a68f16fb4194",
+  "waystones-forge-1.20.1-14.1.21.jar": "61952fb248a9689fe46d5ffb223fcc41e31fef1a"
+ },
+ "fabric-1.21.1": {
+  "appleskin.jar": "97452cfadfde1f8f8c67838643019eabafa58fbb",
+  "balm.jar": "a30164cf0428448970a5c8e816a9a078e49fddd9",
+  "cloth-config.jar": "7953cdac56f2849b7232c68e8bebb9168c8e312f",
+  "clumps.jar": "14628ba309d876cfefc4cef864a66ef12812066c",
+  "controlling.jar": "6026fe05c3d550bd21e3e7e3a298942bf9bb2fb1",
+  "fabric-api.jar": "4f99f687dd94ef664b6c43f7ad038f1cf861e8cf",
+  "farmers-delight-refabricated.jar": "6d75a472d56c7cf0e9abc7e654861076e8eff389",
+  "jade.jar": "bed67c605cbc991f474b270581cfa04ed48228df",
+  "mouse-tweaks.jar": "ee81af33a5606ef2cd057e075833d7c69836c210",
+  "searchables.jar": "2777db0b967e80e0659053154f32f14a0e99a7a7",
+  "waystones.jar": "4ea6689788d6db2a543fe69a3d68781af2af4e8c",
+  "yungs-api.jar": "28f46d1f21cf5b1ccb2efbccda6ba66ab2168407",
+  "yungs-better-mineshafts.jar": "109ff2fb19cd42d1731ea4ed17efbd9b5c1187dc"
+ },
+ "neoforge-1.21.1": {
+  "appleskin.jar": "81cf0e668f991f83ac8820c386fbd6c9c3602246",
+  "balm.jar": "be8a1146d9d551edb115096c3045711360775fb0",
+  "cloth-config.jar": "f884a24fd4ff2f6ad94bc6524e5a03611f4eeb28",
+  "clumps.jar": "fa2576297c7bd12b28aa7070e8141792bd66da4c",
+  "controlling.jar": "64b06920d5af018ae39f95fb32543e25f620e093",
+  "farmers-delight.jar": "27675ddfcb8cc37e6ea1ab6c15051c7949d94657",
+  "jade.jar": "88ee316e68900080b017f60c12162e2731924cf8",
+  "mouse-tweaks.jar": "6dae57f4f50f7808d2ed9a18f6cd1c0d4640c6bc",
+  "searchables.jar": "5b8a0b43a474c066371b2e16f9bfb88622552a74",
+  "waystones.jar": "0ae4ae9ae6622e9dfca22cf611f995b0d5468919",
+  "yungs-api.jar": "2c4b740c8ad27bbcb2a21b85b64f011b809aed91",
+  "yungs-better-mineshafts.jar": "6a14e1d8201f068ca87ef8333e471c5378955906"
+ },
+ "forge-1.18.2": {
+  "Clumps-forge-1.18.2-8.0.0+17.jar": "b984587d09e2035bad374833e5ac1e67638f87d0",
+  "Controlling-forge-1.18.2-9.0+23.jar": "9f723b4a612ae712cafd9b50e24f38328b12e650",
+  "FarmersDelight-1.18.2-1.2.3.jar": "61a06b19d2e767fae0ccf4489cf9efd454d48663",
+  "Jade-1.18.2-forge-5.3.2.jar": "d98ce14fc3359b29ce661b77a561334698f32ff0",
+  "MouseTweaks-forge-mc1.18-2.22.jar": "8de9df6854e267cb585d9b47447a46476cbf3b61",
+  "Searchables-forge-1.18.2-1.0.1.jar": "4658d8daabb43fb2efe68cbd78b8d238d8b9fb05",
+  "YungsApi-1.18.2-Forge-2.2.9.jar": "8a4a27c165734c93269668162b5e0fef37ed9a18",
+  "appleskin-forge-mc1.18.2-2.5.1.jar": "e14d072aa97605ac77f23f793578270c68d2624c",
+  "balm-3.2.6.jar": "e503e90e41279afddec03d196073f7f7eabd0735",
+  "cloth-config-6.5.102-forge.jar": "9e4f45433e80eeeb634cac50549619f183f6b3a8",
+  "waystones-forge-1.18.2-10.2.2.jar": "0151cb68b9cb4bc9b4b4abceab7bb8cdef27c88d"
+ }
+}
