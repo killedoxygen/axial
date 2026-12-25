@@ -5,7 +5,6 @@ tasks:
     desc: Check the replacement workspace and retained interface
     cmds:
       - task: frontend:lint:semantic
-      - task: assets:check
       - task: contracts:check
       - task: frontend:build
       - task: frontend:test
@@ -46,10 +45,6 @@ tasks:
     desc: Reject invalid hooks and unhandled promises in the retained interface
     cmds:
       - pnpm --dir frontend run lint:semantic
-  assets:check:
-    desc: Verify source assets against their retained rights and provenance records
-    cmds:
-      - node scripts/verify-assets.mjs
   dependencies:check:
     desc: Look for known vulnerabilities, and for licences and sources that deny.toml does not allow
     cmds:

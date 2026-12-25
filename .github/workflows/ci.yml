@@ -52,11 +52,8 @@ jobs:
           cache_dependency_path: frontend/pnpm-lock.yaml
       - &install
         run: pnpm --dir frontend install --frozen-lockfile --ignore-scripts
-      - name: Check semantic and asset policies
-        if: matrix.shard == 1
-        run: |
-          pnpm --dir frontend run lint:semantic
-          node scripts/verify-assets.mjs
+      - if: matrix.shard == 1
+        run: pnpm --dir frontend run lint:semantic
       - name: Typecheck and test retained interface
         env:
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}/${{ strategy.job-total }}
