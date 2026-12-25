@@ -898,16 +898,9 @@ impl InstallQueue {
         let Some(instance) = active else {
             return self.shutdown_queued();
         };
-        let (_, mutations) = self
-            .content
-            .as_ref()
-            .ok_or(InstallError::ContentUnavailable)?;
         if !crate::content::install::has_pending(&self.inner.storage, &instance)? {
             return Err(InstallError::SettlementRequired);
         }
-        mutations
-            .release_shutdown_admissions(receipt)
-            .map_err(|_| InstallError::SettlementRequired)?;
         let mut state = self.inner.state.lock().expect("install queue lock");
         if preserved_content_instance(&state)?.as_ref() != Some(&instance) {
             return Err(InstallError::SettlementRequired);
@@ -3043,7 +3036,7 @@ impl InstallQueue {
             .content
             .as_ref()
             .ok_or(InstallError::ContentUnavailable)?;
-        let (pin, lease, request, setup, settled, retained) = {
+        let (pin, lease, request, setup, settled) = {
             let mut state = self.inner.state.lock().expect("install queue lock");
             let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
             if entry.recovery_running {
@@ -3064,7 +3057,6 @@ impl InstallQueue {
                 entry.request.clone(),
                 entry.setup.clone(),
                 settled,
-                entry.retained.is_some(),
             )
         };
         let InstallQueueRequest::Content {
@@ -3147,8 +3139,6 @@ impl InstallQueue {
                             queue
                                 .run_content(&worker_id, &instance_id, action, &cancel)
                                 .await
-                        } else if retained {
-                            Err(WorkFailure::Unsettled(RetainedInstall::Content(None)))
                         } else {
                             Err(WorkFailure::Failed(InstallError::ContentInterrupted))
                         };

@@ -1,9 +1,9 @@
 //! Content batches bind exact byte preconditions to a registered instance.
 //!
 //! The SQLite receipt is durable before the first payload effect. Each native
-//! replacement uses the retained streamed content transaction. The content receipt is
-//! removed only after all payloads and the final manifest have been verified.
-//! A pending receipt fences ordinary instance admission across process restart.
+//! replacement uses the retained streamed content transaction, and the receipt is
+//! removed once that has settled. Until then it fences ordinary instance admission.
+//! The next start finishes or undoes a change that an exit interrupted.
 
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
@@ -26,7 +26,7 @@ use crate::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
-    tasks::{CancellationToken, RetainedEffects, TaskHandle, TaskOwner},
+    tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
 use axial_minecraft::{
     DownloadProgress,
@@ -39,11 +39,11 @@ use axial_minecraft::{
     portable_path::{managed_content_name_is_reserved, managed_content_name_key},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 pub const MAX_CONTENT_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -277,8 +277,8 @@ struct Change {
     path: String,
     before: Option<Proof>,
     after: Option<Proof>,
-    /// Downloads are provider-authored, validated again on restart. A local
-    /// copy is an exact source selector below the same registered directory.
+    /// Downloads are provider-authored. A local copy is an exact source
+    /// selector below the same registered directory.
     source: Option<Source>,
 }
 
@@ -296,28 +296,26 @@ enum Source {
         file: FileRef,
     },
     PackOverride,
-    /// Bytes supplied by the person. They are not durable, so an interrupted
-    /// import rolls back instead of resuming.
+    /// Bytes supplied by the person.
     Import,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(into = "EncodedReceipt", try_from = "EncodedReceipt")]
+#[serde(deny_unknown_fields)]
 struct Receipt {
     schema: u32,
-    operation_id: String,
+    operation_id: uuid::Uuid,
     instance_id: InstanceId,
     instance_revision: u64,
     before_manifest: Option<Vec<u8>>,
     before_observed_manifest: Vec<u8>,
     after_manifest: Vec<u8>,
     changes: Vec<Change>,
-    native_settled: bool,
-    ready_checkpoint: Option<String>,
     kind: Kind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Kind {
     Content {
         /// Untracked files whose exact bytes became managed without a payload write.
@@ -337,97 +335,6 @@ impl Kind {
             Self::Content { adopted, .. } => adopted,
             _ => &[],
         }
-    }
-}
-
-/// The durable receipt encoding. Ready checkpoints bind these exact bytes.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EncodedReceipt {
-    schema: u32,
-    operation_id: String,
-    instance_id: InstanceId,
-    instance_revision: u64,
-    before_manifest: Option<Vec<u8>>,
-    before_observed_manifest: Vec<u8>,
-    after_manifest: Vec<u8>,
-    changes: Vec<Change>,
-    native_settled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pack: Option<CanonicalId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    local_mod: Option<LocalModIntent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ready_checkpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    adopted: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    displaced: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    import: bool,
-}
-
-impl From<Receipt> for EncodedReceipt {
-    fn from(receipt: Receipt) -> Self {
-        let (mut pack, mut local_mod, mut adopted, mut displaced, mut import) =
-            (None, None, Vec::new(), Vec::new(), false);
-        match receipt.kind {
-            Kind::Content {
-                adopted: content_adopted,
-                displaced: content_displaced,
-            } => (adopted, displaced) = (content_adopted, content_displaced),
-            Kind::Pack(id) => pack = Some(id),
-            Kind::LocalMod(intent) => local_mod = Some(intent),
-            Kind::Import => import = true,
-        }
-        Self {
-            schema: receipt.schema,
-            operation_id: receipt.operation_id,
-            instance_id: receipt.instance_id,
-            instance_revision: receipt.instance_revision,
-            before_manifest: receipt.before_manifest,
-            before_observed_manifest: receipt.before_observed_manifest,
-            after_manifest: receipt.after_manifest,
-            changes: receipt.changes,
-            native_settled: receipt.native_settled,
-            pack,
-            local_mod,
-            ready_checkpoint: receipt.ready_checkpoint,
-            adopted,
-            displaced,
-            import,
-        }
-    }
-}
-
-impl TryFrom<EncodedReceipt> for Receipt {
-    type Error = &'static str;
-
-    fn try_from(encoded: EncodedReceipt) -> Result<Self, Self::Error> {
-        let untracked = !encoded.adopted.is_empty() || !encoded.displaced.is_empty();
-        let kind = match (encoded.pack, encoded.local_mod, encoded.import) {
-            (None, None, false) => Kind::Content {
-                adopted: encoded.adopted,
-                displaced: encoded.displaced,
-            },
-            (Some(pack), None, false) if !untracked => Kind::Pack(pack),
-            (None, Some(intent), false) if !untracked => Kind::LocalMod(intent),
-            (None, None, true) if !untracked => Kind::Import,
-            _ => return Err("content receipt kind is ambiguous"),
-        };
-        Ok(Self {
-            schema: encoded.schema,
-            operation_id: encoded.operation_id,
-            instance_id: encoded.instance_id,
-            instance_revision: encoded.instance_revision,
-            before_manifest: encoded.before_manifest,
-            before_observed_manifest: encoded.before_observed_manifest,
-            after_manifest: encoded.after_manifest,
-            changes: encoded.changes,
-            native_settled: encoded.native_settled,
-            ready_checkpoint: encoded.ready_checkpoint,
-            kind,
-        })
     }
 }
 
@@ -523,23 +430,6 @@ fn encoded_receipt(receipt: &Receipt) -> Result<String, MutationError> {
     Ok(encoded)
 }
 
-fn checkpoint_binding(receipt: &Receipt) -> Result<[u8; 32], MutationError> {
-    let mut intent = receipt.clone();
-    intent.native_settled = false;
-    intent.ready_checkpoint = None;
-    let mut digest = Sha256::new();
-    digest.update(b"axial.content.ready-checkpoint.v1\0");
-    digest.update(encoded_receipt(&intent)?.as_bytes());
-    Ok(digest.finalize().into())
-}
-
-fn checkpoint_budget(receipt: &Receipt) -> Result<usize, MutationError> {
-    let mut empty = receipt.clone();
-    empty.ready_checkpoint = Some(String::new());
-    // Nested checkpoint JSON can double in size when encoded as a receipt string.
-    Ok(MAX_RECEIPT_BYTES.saturating_sub(encoded_receipt(&empty)?.len()) / 2)
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalModIntent {
@@ -555,44 +445,11 @@ pub struct MutationReceipt {
     pub changed_files: usize,
 }
 
-/// Retains exact native effects and instance/library exclusion. No receipt is
-/// converted to a path or acknowledged merely because a request disconnected.
-struct PendingBatch {
-    instance: RegisteredInstance,
-    effects: Vec<Effect>,
-    restart_blocked: bool,
-}
-
-enum Effect {
-    Recovery(ManagedContentRecovery),
-    Committed,
-    RolledBack,
-}
-
-impl Effect {
-    fn settle(self, owner: &ContentMutations, receipt: &mut Receipt) -> Self {
-        match self {
-            Self::Committed => Self::Committed,
-            Self::RolledBack => Self::RolledBack,
-            Self::Recovery(recovery) => match owner.reconcile_recovery(receipt, recovery) {
-                ManagedContentTransactionOutcome::RecoveryRequired(effect) => {
-                    Self::Recovery(effect)
-                }
-                ManagedContentTransactionOutcome::Committed(_) => Self::Committed,
-                ManagedContentTransactionOutcome::Cancelled(_)
-                | ManagedContentTransactionOutcome::Failed(_) => Self::RolledBack,
-            },
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct ContentMutations {
     directories: InstanceDirectories,
     _client: ProviderClient,
     tasks: TaskOwner,
-    pending: Arc<RetainedEffects<HashMap<InstanceId, PendingBatch>>>,
-    resuming: Arc<Mutex<HashSet<InstanceId>>>,
     progress: Option<Arc<dyn Fn(DownloadProgress) + Send + Sync>>,
     local_packs: LocalPacks,
     #[cfg(test)]
@@ -610,8 +467,6 @@ impl ContentMutations {
             directories,
             _client: client,
             tasks,
-            pending: Arc::default(),
-            resuming: Arc::new(Mutex::new(HashSet::new())),
             progress: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
@@ -869,25 +724,16 @@ impl ContentMutations {
         }
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: target.id.clone(),
             instance_revision: instance.record().revision,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
             changes,
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::Pack(canonical_id),
         };
-        validate_receipt(&receipt)?;
-        if cancel.is_cancelled() {
-            return Err(MutationError::Cancelled);
-        }
-        validate_instance(&instance, &receipt)?;
-        preflight(instance.game_directory(), &receipt, false)?;
-        self.persist_receipt(&receipt)?;
-        self.apply_pack(instance, receipt, HashMap::new(), Some(&plan), cancel)
+        self.accept(instance, receipt, HashMap::new(), Some(&plan), None, cancel)
             .await
     }
 
@@ -1000,9 +846,6 @@ impl ContentMutations {
     }
 
     pub fn has_unsettled_effects(&self) -> bool {
-        if !self.pending.is_settled(HashMap::is_empty) {
-            return true;
-        }
         self.directories
             .registry()
             .storage()
@@ -1014,28 +857,6 @@ impl ContentMutations {
                 )?)
             })
             .unwrap_or(true)
-    }
-
-    /// Preserve durable restart fences across exit without releasing native effects.
-    /// Only the exact, permanently joined task owner may release inert admissions.
-    pub fn release_shutdown_admissions(
-        &self,
-        receipt: &crate::tasks::ShutdownReceipt,
-    ) -> Result<(), MutationError> {
-        if !receipt.belongs_to(&self.tasks) {
-            return Err(MutationError::Unavailable);
-        }
-        let mut pending = self.pending.intact().ok_or(MutationError::Unavailable)?;
-        if pending
-            .values()
-            .any(|batch| !batch.restart_blocked || !batch.effects.is_empty())
-        {
-            return Err(MutationError::Pending);
-        }
-        let released = std::mem::take(&mut *pending);
-        drop(pending);
-        drop(released);
-        Ok(())
     }
 
     pub fn instance_context(
@@ -1182,7 +1003,14 @@ impl ContentMutations {
                     owner.prepare_install(&instance, &plan, allow_incompatible, &replace)?;
                 let screen = JarScreen::new(&instance, &receipt);
                 owner
-                    .accept_screened(instance, receipt, HashMap::new(), screen.as_ref(), &cancel)
+                    .accept(
+                        instance,
+                        receipt,
+                        HashMap::new(),
+                        None,
+                        screen.as_ref(),
+                        &cancel,
+                    )
                     .await
             })
             .map_err(|_| MutationError::Unavailable)
@@ -1422,15 +1250,13 @@ impl ContentMutations {
         });
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
             after_manifest: raw.clone().ok_or(MutationError::Changed)?,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             changes,
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::LocalMod(intent),
         };
         validate_receipt(&receipt)?;
@@ -1453,7 +1279,7 @@ impl ContentMutations {
             .try_spawn(instance.clone(), move |cancel| async move {
                 let (receipt, payloads) = owner.prepare_import(&instance, files)?;
                 owner
-                    .accept_screened(instance, receipt, payloads, None, &cancel)
+                    .accept(instance, receipt, payloads, None, None, &cancel)
                     .await
             })
             .map_err(|_| MutationError::Unavailable)
@@ -1518,15 +1344,13 @@ impl ContentMutations {
         let encoded = before.encode_managed()?;
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
             after_manifest: raw.clone().unwrap_or_else(|| encoded.clone()),
             before_manifest: raw,
             before_observed_manifest: encoded,
             changes,
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::Import,
         };
         validate_receipt(&receipt)?;
@@ -1619,15 +1443,13 @@ impl ContentMutations {
         changes.sort_by_key(|change| change.after.is_none());
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed()?,
             after_manifest: after.encode_managed()?,
             changes,
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::Content { adopted, displaced },
         };
         Ok(receipt)
@@ -1639,15 +1461,18 @@ impl ContentMutations {
         receipt: Receipt,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt, MutationError> {
-        self.accept_screened(instance, receipt, HashMap::new(), None, cancel)
+        self.accept(instance, receipt, HashMap::new(), None, None, cancel)
             .await
     }
 
-    async fn accept_screened(
+    /// Records the change, carries it out and forgets it again. Whatever the
+    /// result, its files have settled by the time the record goes.
+    async fn accept(
         &self,
         instance: RegisteredInstance,
         receipt: Receipt,
-        payloads: HashMap<String, Vec<u8>>,
+        mut payloads: HashMap<String, Vec<u8>>,
+        pack: Option<&PackPlan>,
         screen: Option<&JarScreen>,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt, MutationError> {
@@ -1655,386 +1480,156 @@ impl ContentMutations {
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
-        instance
-            .validate_current()
-            .map_err(|_| MutationError::Changed)?;
-        preflight(instance.game_directory(), &receipt, false)?;
+        validate_instance(&instance, &receipt)?;
+        preflight(instance.game_directory(), &receipt)?;
         self.persist_receipt(&receipt)?;
-        self.apply_inner(instance, receipt, payloads, None, screen, cancel)
-            .await
+        let result = apply_streamed(
+            self,
+            &instance,
+            &receipt,
+            &mut payloads,
+            pack,
+            screen,
+            cancel,
+        )
+        .await;
+        self.clear_receipt(&receipt.instance_id)?;
+        result?;
+        report_progress(self.progress.as_deref(), "content_commit", 1, 1, None);
+        Ok(receipt.completed())
     }
 
     fn persist_receipt(&self, receipt: &Receipt) -> Result<(), MutationError> {
         let json = encoded_receipt(receipt)?;
         self.directories.registry().storage().transaction(|tx| -> Result<(), MutationError> {
-            let inserted = tx.execute("INSERT INTO content_batches(instance_id, operation_id, receipt_json) VALUES(?1, ?2, ?3)",
-                params![receipt.instance_id.as_str(), receipt.operation_id, json])?;
-            if inserted != 1 {
-                return Err(MutationError::Changed);
-            }
-            let persisted: Option<(String, String)> = tx.query_row(
-                "SELECT operation_id,receipt_json FROM content_batches WHERE instance_id=?1 AND length(CAST(receipt_json AS BLOB))<=?2",
-                params![receipt.instance_id.as_str(), MAX_RECEIPT_BYTES], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?;
-            if persisted.as_ref().is_none_or(|(operation, payload)| operation != &receipt.operation_id || payload != &json) {
-                return Err(MutationError::Changed);
-            }
+            tx.execute(
+                "INSERT INTO content_batches(instance_id, operation_id, receipt_json) VALUES(?1, ?2, ?3)",
+                params![receipt.instance_id.as_str(), receipt.operation_id.to_string(), json],
+            )?;
             Ok(())
         })
     }
 
-    fn replace_receipt(&self, receipt: &Receipt, previous: &str) -> Result<(), MutationError> {
-        let json = encoded_receipt(receipt)?;
-        self.directories.registry().storage().transaction(|tx| -> Result<(), MutationError> {
-            if tx.execute("UPDATE content_batches SET receipt_json=?1 WHERE instance_id=?2 AND operation_id=?3 AND receipt_json=?4",
-                params![json, receipt.instance_id.as_str(), receipt.operation_id, previous])? != 1 {
-                return Err(MutationError::Changed);
-            }
-            let stored: Option<String> = tx.query_row("SELECT receipt_json FROM content_batches WHERE instance_id=?1 AND operation_id=?2 AND length(CAST(receipt_json AS BLOB))<=?3",
-                params![receipt.instance_id.as_str(), receipt.operation_id, MAX_RECEIPT_BYTES], |row| row.get(0)).optional()?;
-            if stored.as_deref() != Some(json.as_str()) {
-                return Err(MutationError::Changed);
-            }
-            Ok(())
-        })
-    }
-
-    fn persist_checkpoint(
-        &self,
-        receipt: &mut Receipt,
-        checkpoint: Result<Option<&ManagedContentStagingCheckpoint>, ManagedContentCheckpointError>,
-    ) -> Result<bool, MutationError> {
-        let checkpoint = match checkpoint {
-            Ok(Some(checkpoint)) => checkpoint,
-            Ok(None) => return Ok(false),
-            Err(
-                ManagedContentCheckpointError::Unsupported
-                | ManagedContentCheckpointError::Capacity,
-            ) => return Ok(false),
-            Err(_) => return Err(MutationError::Changed),
-        };
-        let previous = encoded_receipt(receipt)?;
-        let budget = match checkpoint_budget(receipt) {
-            Ok(budget) => budget,
-            Err(MutationError::Capacity) => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let mut next = receipt.clone();
-        if budget == 0 {
-            return Ok(false);
-        }
-        let checkpoint = match checkpoint.encode(budget) {
-            Ok(checkpoint) => checkpoint,
-            Err(
-                ManagedContentCheckpointError::Unsupported
-                | ManagedContentCheckpointError::Capacity,
-            ) => return Ok(false),
-            Err(_) => return Err(MutationError::Changed),
-        };
-        next.ready_checkpoint = Some(checkpoint);
-        match encoded_receipt(&next) {
-            Ok(_) => {}
-            Err(MutationError::Capacity) => return Ok(false),
-            Err(error) => return Err(error),
-        }
-        self.replace_receipt(&next, &previous)?;
-        *receipt = next;
-        Ok(true)
-    }
-
-    fn reconcile_recovery(
-        &self,
-        receipt: &mut Receipt,
-        recovery: ManagedContentRecovery,
-    ) -> ManagedContentTransactionOutcome {
-        let budget = match checkpoint_budget(receipt) {
-            Ok(budget) => budget,
-            Err(MutationError::Capacity) => 0,
-            Err(_) => return ManagedContentTransactionOutcome::RecoveryRequired(recovery),
-        };
-        recovery.reconcile_with_checkpoint(budget, |checkpoint| {
-            matches!(
-                self.persist_checkpoint(receipt, Ok(Some(checkpoint))),
-                Ok(true)
-            )
-        })
-    }
-
-    pub fn resume(
-        &self,
-        id: &InstanceId,
-    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        if !self
-            .resuming
-            .lock()
-            .map_err(|_| MutationError::Unavailable)?
-            .insert(id.clone())
-        {
-            return Err(MutationError::Pending);
-        }
-        let resume_guard = ResumeGuard {
-            id: id.clone(),
-            resuming: self.resuming.clone(),
-        };
-        let retained = self
-            .pending
-            .intact()
-            .ok_or(MutationError::Unavailable)?
-            .get(id)
-            .map(|batch| batch.instance.clone());
-        let instance = match retained {
-            Some(instance) => instance,
-            None => self
-                .directories
-                .admit_content_settlement(id)
-                .map_err(|_| MutationError::Unavailable)?,
-        };
-        let owner = self.clone();
-        self.tasks.try_spawn((instance.clone(), resume_guard), move |_cancel| async move {
-            let loaded = (|| {
-                let raw: Option<String> = owner.directories.registry().storage().read(|connection| -> Result<_, MutationError> {
-                    let id = instance.record().instance.id.as_str();
-                    let raw = connection.query_row("SELECT receipt_json FROM content_batches WHERE instance_id=?1 AND length(CAST(receipt_json AS BLOB))<=?2",
-                        params![id, MAX_RECEIPT_BYTES], |row| row.get::<_, String>(0)).optional()?;
-                    if raw.is_none() && !connection.query_row("SELECT EXISTS(SELECT 1 FROM content_batches WHERE instance_id=?1)", [id], |row| row.get::<_, bool>(0))? {
-                        return Err(MutationError::NotFound);
-                    }
-                    Ok(raw)
-                })?;
-                let raw = raw.ok_or(MutationError::Pending)?;
-                let receipt: Receipt = serde_json::from_str(&raw).map_err(|_| MutationError::Changed)?;
-                validate_receipt(&receipt)?;
-                validate_instance(&instance, &receipt)?;
-                Ok::<_, MutationError>(receipt)
-            })();
-            let mut receipt = match loaded {
-                Ok(receipt) => receipt,
-                Err(error) => {
-                    if !matches!(error, MutationError::NotFound) {
-                        owner.pending.lock()
-                            .entry(instance.record().instance.id.clone())
-                            .or_insert(PendingBatch { instance, effects: Vec::new(), restart_blocked: true });
-                    }
-                    return Err(error);
-                }
-            };
-            let batch = owner.pending.intact().ok_or(MutationError::Unavailable)?.remove(&instance.record().instance.id);
-            let restarting = batch.as_ref().is_none_or(|batch| batch.restart_blocked);
-            let effects = batch.map(|batch| batch.effects).unwrap_or_default();
-            let mut remaining: Vec<_> = effects.into_iter().map(|effect| effect.settle(&owner, &mut receipt)).collect();
-            if remaining.iter().any(|effect| matches!(effect, Effect::Recovery(_))) { return owner.retain(instance, remaining); }
-            let raw = match encoded_receipt(&receipt) {
-                Ok(raw) => raw,
-                Err(_) => return owner.retain_blocked(instance, remaining, restarting),
-            };
-            if !restarting && !remaining.is_empty()
-                && remaining.iter().all(|effect| matches!(effect, Effect::RolledBack))
-                && preflight(instance.game_directory(), &receipt, false).is_ok()
-            {
-                if owner.clear_receipt(&receipt, &raw).is_err() { return owner.retain(instance, remaining); }
-                return Err(MutationError::Cancelled);
-            }
-            if remaining.iter().any(|effect| matches!(effect, Effect::Committed)) {
-                if owner.mark_native_settled(&mut receipt, &raw).is_err() { return owner.retain(instance, remaining); }
-                remaining.clear();
-            }
-            if restarting && !receipt.native_settled {
-                let recovery = (|| {
-                    let checkpoint = receipt.ready_checkpoint.as_deref().ok_or(MutationError::Pending)?;
-                    let checkpoint = ManagedContentStagingCheckpoint::decode(checkpoint).map_err(|_| MutationError::Pending)?;
-                    transaction_root(&instance, creates_parents(&receipt))?
-                        .restore_staging_checkpoint(checkpoint, checkpoint_binding(&receipt)?)
-                        .map_err(|_| MutationError::Pending)
-                })();
-                let Ok(recovery) = recovery else { return owner.retain_blocked(instance, Vec::new(), true); };
-                match owner.reconcile_recovery(&mut receipt, recovery) {
-                    ManagedContentTransactionOutcome::Cancelled(_) => {
-                        if preflight(instance.game_directory(), &receipt, false).is_ok()
-                            && encoded_receipt(&receipt).is_ok_and(|current| owner.clear_receipt(&receipt, &current).is_ok())
-                        { return Err(MutationError::Cancelled); }
-                        return owner.retain_blocked(instance, Vec::new(), true);
-                    }
-                    ManagedContentTransactionOutcome::RecoveryRequired(effect) => return owner.retain(instance, vec![Effect::Recovery(effect)]),
-                    ManagedContentTransactionOutcome::Committed(_) | ManagedContentTransactionOutcome::Failed(_) => return owner.retain_blocked(instance, Vec::new(), true),
-                }
-            }
-            owner.apply(instance, receipt, HashMap::new(), &CancellationToken::new()).await
-        }).map_err(|_| MutationError::Unavailable)
-    }
-
-    async fn apply(
-        &self,
-        instance: RegisteredInstance,
-        receipt: Receipt,
-        payloads: HashMap<String, Vec<u8>>,
-        cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
-        self.apply_pack(instance, receipt, payloads, None, cancel)
-            .await
-    }
-
-    async fn apply_pack(
-        &self,
-        instance: RegisteredInstance,
-        receipt: Receipt,
-        payloads: HashMap<String, Vec<u8>>,
-        pack: Option<&PackPlan>,
-        cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
-        self.apply_inner(instance, receipt, payloads, pack, None, cancel)
-            .await
-    }
-
-    async fn apply_inner(
-        &self,
-        instance: RegisteredInstance,
-        mut receipt: Receipt,
-        mut payloads: HashMap<String, Vec<u8>>,
-        pack: Option<&PackPlan>,
-        screen: Option<&JarScreen>,
-        cancel: &CancellationToken,
-    ) -> Result<MutationReceipt, MutationError> {
-        let mut effects = Vec::new();
-        let result = async {
-            validate_instance(&instance, &receipt)?;
-            preflight(instance.game_directory(), &receipt, true)?;
-            if !receipt.native_settled {
-                apply_streamed(
-                    self,
-                    &instance,
-                    &mut receipt,
-                    &mut payloads,
-                    pack,
-                    &mut effects,
-                    cancel,
-                    self.progress.as_deref(),
-                    screen,
-                )
-                .await?;
-                effects.push(Effect::Committed);
-                let previous = encoded_receipt(&receipt)?;
-                self.mark_native_settled(&mut receipt, &previous)?;
-                effects.clear();
-            }
-            // Verify the actual filesystem before discarding the settlement fence.
-            for change in &receipt.changes {
-                if observe_path(instance.game_directory(), &change.path)? != change.after {
-                    return Err(MutationError::Changed);
-                }
-            }
-            for (path, proof) in adopted_proofs(&receipt)? {
-                if observe_path(instance.game_directory(), &path)? != Some(proof) {
-                    return Err(MutationError::Changed);
-                }
-            }
-            if read_path(instance.game_directory(), MANIFEST_FILE)?.as_deref()
-                != Some(receipt.after_manifest.as_slice())
-            {
-                return Err(MutationError::Changed);
-            }
-            self.clear_receipt(&receipt, &encoded_receipt(&receipt)?)?;
-            report_progress(self.progress.as_deref(), "content_commit", 1, 1, None);
-            Ok(MutationReceipt {
-                operation_id: receipt.operation_id.clone(),
-                instance_id: receipt.instance_id.clone(),
-                status: "complete",
-                changed_files: receipt.changes.len(),
-            })
-        }
-        .await;
-        match result {
-            Ok(result) => Ok(result),
-            Err(error)
-                if effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::RolledBack))
-                    && !effects.iter().any(|effect| {
-                        matches!(effect, Effect::Recovery(_) | Effect::Committed)
-                    })
-                    && preflight(instance.game_directory(), &receipt, false).is_ok() =>
-            {
-                if self
-                    .clear_receipt(&receipt, &encoded_receipt(&receipt)?)
-                    .is_err()
-                {
-                    return self.retain(instance, effects);
-                }
-                Err(error)
-            }
-            Err(_) => self.retain(instance, effects),
-        }
-    }
-
-    fn clear_receipt(&self, receipt: &Receipt, previous: &str) -> Result<(), MutationError> {
+    /// A record that cannot be removed keeps the instance fenced until the next start.
+    fn clear_receipt(&self, id: &InstanceId) -> Result<(), MutationError> {
         self.directories
             .registry()
             .storage()
             .transaction(|tx| -> Result<(), MutationError> {
-                if tx.execute(
-                    "DELETE FROM content_batches WHERE instance_id = ?1 AND operation_id = ?2 AND receipt_json = ?3",
-                    params![receipt.instance_id.as_str(), receipt.operation_id, previous],
-                )? != 1
-                {
-                    return Err(MutationError::Changed);
-                }
-                let remains: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM content_batches WHERE instance_id=?1)",
-                    [receipt.instance_id.as_str()], |row| row.get(0),
+                tx.execute(
+                    "DELETE FROM content_batches WHERE instance_id = ?1",
+                    [id.as_str()],
                 )?;
-                if remains { return Err(MutationError::Changed); }
                 Ok(())
             })
+            .map_err(|_| MutationError::Pending)
     }
 
-    fn mark_native_settled(
-        &self,
-        receipt: &mut Receipt,
-        previous: &str,
-    ) -> Result<(), MutationError> {
-        let mut next = receipt.clone();
-        next.native_settled = true;
-        self.replace_receipt(&next, previous)?;
-        *receipt = next;
-        Ok(())
-    }
-
-    fn retain(
-        &self,
-        instance: RegisteredInstance,
-        effects: Vec<Effect>,
-    ) -> Result<MutationReceipt, MutationError> {
-        self.retain_blocked(instance, effects, false)
-    }
-
-    fn retain_blocked(
-        &self,
-        instance: RegisteredInstance,
-        effects: Vec<Effect>,
-        restart_blocked: bool,
-    ) -> Result<MutationReceipt, MutationError> {
-        self.pending.lock().insert(
-            instance.record().instance.id.clone(),
-            PendingBatch {
-                instance,
-                effects,
-                restart_blocked,
+    /// Ends every change that an exit interrupted.
+    pub async fn recover_interrupted(&self) -> Result<(), MutationError> {
+        let ids = self.directories.registry().storage().read(
+            |connection| -> Result<Vec<String>, MutationError> {
+                Ok(connection
+                    .prepare("SELECT instance_id FROM content_batches")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?)
             },
-        );
-        Err(MutationError::Pending)
+        )?;
+        let mut result = Ok(());
+        for id in ids {
+            let id: InstanceId = id.parse().map_err(|_| MutationError::Changed)?;
+            let ended = match self.resume(&id) {
+                Ok(task) => task.join().await.unwrap_or(Err(MutationError::Pending)),
+                Err(error) => Err(error),
+            };
+            if !matches!(ended, Ok(_) | Err(MutationError::Cancelled)) {
+                result = Err(MutationError::Pending);
+            }
+        }
+        result
+    }
+
+    /// Ends a recorded change from what is on disk: `Ok` means that it is
+    /// complete, `Cancelled` that it is undone.
+    pub fn resume(
+        &self,
+        id: &InstanceId,
+    ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
+        let instance = self
+            .directories
+            .admit_content_settlement(id)
+            .map_err(|_| MutationError::Unavailable)?;
+        let owner = self.clone();
+        self.tasks
+            .try_spawn(instance.clone(), move |_cancel| async move {
+                let id = instance.record().instance.id.clone();
+                let raw: Option<String> = owner.directories.registry().storage().read(
+                    |connection| -> Result<_, MutationError> {
+                        Ok(connection
+                            .query_row(
+                                "SELECT receipt_json FROM content_batches WHERE instance_id = ?1",
+                                [id.as_str()],
+                                |row| row.get(0),
+                            )
+                            .optional()?)
+                    },
+                )?;
+                // An unreadable record names no files, so there is nothing to undo.
+                let Ok(receipt) =
+                    serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?)
+                else {
+                    owner.clear_receipt(&id)?;
+                    return Err(MutationError::Cancelled);
+                };
+                let completed = receipt.completed();
+                let complete =
+                    tokio::task::spawn_blocking(move || settle_interrupted(&instance, &receipt))
+                        .await
+                        .unwrap_or(Err(MutationError::Pending))?;
+                owner.clear_receipt(&id)?;
+                complete
+                    .then_some(completed)
+                    .ok_or(MutationError::Cancelled)
+            })
+            .map_err(|_| MutationError::Unavailable)
     }
 }
 
-struct ResumeGuard {
-    id: InstanceId,
-    resuming: Arc<Mutex<HashSet<InstanceId>>>,
-}
-impl Drop for ResumeGuard {
-    fn drop(&mut self) {
-        self.resuming
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(&self.id);
+impl Receipt {
+    fn completed(&self) -> MutationReceipt {
+        MutationReceipt {
+            operation_id: self.operation_id.to_string(),
+            instance_id: self.instance_id.clone(),
+            status: "complete",
+            changed_files: self.changes.len(),
+        }
     }
+}
+
+/// Tells whether the change is complete; otherwise it is undone.
+fn settle_interrupted(
+    instance: &RegisteredInstance,
+    receipt: &Receipt,
+) -> Result<bool, MutationError> {
+    let files = receipt
+        .changes
+        .iter()
+        .map(|change| {
+            Ok(ManagedContentRecordedFile {
+                path: axial_minecraft::portable_path::PortableRelativePath::new_exact(&change.path)
+                    .map_err(|_| MutationError::Pending)?,
+                before: observed(change.before.as_ref()),
+                after: observed(change.after.as_ref()),
+            })
+        })
+        .collect::<Result<Vec<_>, MutationError>>()?;
+    transaction_root(instance, receipt)?
+        .settle_interrupted(
+            &files,
+            receipt.before_manifest.as_deref(),
+            &receipt.after_manifest,
+        )
+        .map_err(|_| MutationError::Pending)
 }
 
 /// Only a provider hash match grants direct managed-file provenance. Nested
@@ -2276,7 +1871,6 @@ fn validate_instance(
 
 fn validate_receipt(receipt: &Receipt) -> Result<(), MutationError> {
     if receipt.schema != 1
-        || uuid::Uuid::parse_str(&receipt.operation_id).is_err()
         || receipt.changes.len()
             > if matches!(receipt.kind, Kind::Pack(_)) {
                 20_000 + 8192
@@ -2687,11 +2281,8 @@ fn pack_stale_paths(
     Ok(stale)
 }
 
-fn preflight(game: &ScopedDirectory, receipt: &Receipt, resume: bool) -> Result<(), MutationError> {
-    let manifest = read_path(game, MANIFEST_FILE)?;
-    if manifest != receipt.before_manifest
-        && (!resume || manifest.as_deref() != Some(receipt.after_manifest.as_slice()))
-    {
+fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(), MutationError> {
+    if read_path(game, MANIFEST_FILE)? != receipt.before_manifest {
         return Err(MutationError::Changed);
     }
     // Removing stale provenance has no file mutation, but its absence remains
@@ -2710,8 +2301,7 @@ fn preflight(game: &ScopedDirectory, receipt: &Receipt, resume: bool) -> Result<
         }
     }
     for change in &receipt.changes {
-        let current = observe_path(game, &change.path)?;
-        if current != change.before && (!resume || current != change.after) {
+        if observe_path(game, &change.path)? != change.before {
             return Err(MutationError::Conflict);
         }
         if matches!(receipt.kind, Kind::Pack(_)) && !direct_managed_path(&change.path) {
@@ -2799,7 +2389,7 @@ fn creates_parents(receipt: &Receipt) -> bool {
 
 fn transaction_root(
     instance: &RegisteredInstance,
-    pack: bool,
+    receipt: &Receipt,
 ) -> Result<ManagedContentTransactionRoot, MutationError> {
     let directory = instance.game_directory().capability();
     let effects = directory
@@ -2818,8 +2408,13 @@ fn transaction_root(
     let root = ManagedContentTransactionRoot::bind(
         operation.directory().map_err(|_| MutationError::Files)?,
         ManagedTransferAuthority::retain(authority),
+        receipt.operation_id,
     );
-    Ok(if pack { root.for_pack() } else { root })
+    Ok(if creates_parents(receipt) {
+        root.for_pack()
+    } else {
+        root
+    })
 }
 
 fn observed(proof: Option<&Proof>) -> ManagedContentObservedState {
@@ -2834,46 +2429,30 @@ fn observed(proof: Option<&Proof>) -> ManagedContentObservedState {
 
 async fn transaction_outcome(
     mut outcome: ManagedContentTransactionOutcome,
-    effects: &mut Vec<Effect>,
-    owner: &ContentMutations,
-    receipt: &mut Receipt,
 ) -> Result<(), MutationError> {
     const DELAYS_MS: [u64; 4] = [25, 100, 250, 1_000];
     let mut retry = 0;
-    let mut current = receipt.clone();
     loop {
         match outcome {
-            ManagedContentTransactionOutcome::Committed(_) => {
-                *receipt = current;
-                return Ok(());
-            }
-            ManagedContentTransactionOutcome::Cancelled(_) => {
-                *receipt = current;
-                effects.push(Effect::RolledBack);
-                return Err(MutationError::Cancelled);
-            }
-            ManagedContentTransactionOutcome::Failed(_) => {
-                *receipt = current;
-                effects.push(Effect::RolledBack);
-                return Err(MutationError::Files);
-            }
+            ManagedContentTransactionOutcome::Committed(_) => return Ok(()),
+            ManagedContentTransactionOutcome::Cancelled(_) => return Err(MutationError::Cancelled),
+            ManagedContentTransactionOutcome::Failed(
+                ManagedContentTransactionFailure::ObservationDrift,
+            ) => return Err(MutationError::Changed),
+            ManagedContentTransactionOutcome::Failed(_) => return Err(MutationError::Files),
             ManagedContentTransactionOutcome::RecoveryRequired(recovery) => {
                 tokio::time::sleep(std::time::Duration::from_millis(DELAYS_MS[retry])).await;
                 retry = (retry + 1).min(DELAYS_MS.len() - 1);
                 // Cancellation cannot release native effects; the accepted task
                 // retains instance admission until this exact recovery settles.
-                let owner = owner.clone();
-                (outcome, current) = tokio::task::spawn_blocking(move || {
-                    let outcome = owner.reconcile_recovery(&mut current, recovery);
-                    (outcome, current)
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    if error.is_panic() {
-                        std::panic::resume_unwind(error.into_panic());
-                    }
-                    panic!("content recovery worker stopped before settlement");
-                });
+                outcome = tokio::task::spawn_blocking(move || recovery.reconcile())
+                    .await
+                    .unwrap_or_else(|error| {
+                        if error.is_panic() {
+                            std::panic::resume_unwind(error.into_panic());
+                        }
+                        panic!("content recovery worker stopped before settlement");
+                    });
             }
         }
     }
@@ -2884,12 +2463,9 @@ async fn transaction_outcome(
 /// they cancelled an operation which actually lacked a platform primitive.
 async fn unwind_outcome(
     outcome: ManagedContentTransactionOutcome,
-    effects: &mut Vec<Effect>,
     failure: MutationError,
-    owner: &ContentMutations,
-    receipt: &mut Receipt,
 ) -> Result<(), MutationError> {
-    let _ = transaction_outcome(outcome, effects, owner, receipt).await;
+    let _ = transaction_outcome(outcome).await;
     Err(failure)
 }
 
@@ -2899,19 +2475,16 @@ async fn unwind_outcome(
 async fn apply_streamed(
     owner: &ContentMutations,
     instance: &RegisteredInstance,
-    receipt: &mut Receipt,
+    receipt: &Receipt,
     payloads: &mut HashMap<String, Vec<u8>>,
     pack: Option<&PackPlan>,
-    effects: &mut Vec<Effect>,
-    cancel: &CancellationToken,
-    progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
     screen: Option<&JarScreen>,
+    cancel: &CancellationToken,
 ) -> Result<(), MutationError> {
     // Before native preparation every refusal has no payload effects. Once
-    // prepared, all exits below consume the native outcome or retain recovery.
-    effects.push(Effect::RolledBack);
-    let checkpoint_binding = checkpoint_binding(receipt)?;
-    let root = transaction_root(instance, creates_parents(receipt))?;
+    // prepared, all exits below settle the native outcome.
+    let progress = owner.progress.as_deref();
+    let root = transaction_root(instance, receipt)?;
     let planning = root
         .observe_manifest()
         .map_err(|_| MutationError::Changed)?;
@@ -3020,7 +2593,6 @@ async fn apply_streamed(
                         ));
                         override_paths.insert(id.as_str().to_owned(), change.path.clone());
                     }
-                    // The supplied bytes did not survive; nothing has been prepared yet.
                     Source::Import => return Err(MutationError::Changed),
                 }
             }
@@ -3053,21 +2625,11 @@ async fn apply_streamed(
             return Err(MutationError::Changed);
         }
         ManagedContentPreparationOutcome::RecoveryRequired(effect) => {
-            return transaction_outcome(
-                ManagedContentTransactionOutcome::RecoveryRequired(effect),
-                effects,
-                owner,
-                receipt,
-            )
-            .await;
+            return transaction_outcome(ManagedContentTransactionOutcome::RecoveryRequired(effect))
+                .await;
         }
     };
     loop {
-        if let Err(error) =
-            owner.persist_checkpoint(receipt, transfers.checkpoint(checkpoint_binding))
-        {
-            return unwind_outcome(transfers.cancel(), effects, error, owner, receipt).await;
-        }
         if completed > 0 {
             report_progress(
                 progress,
@@ -3080,27 +2642,13 @@ async fn apply_streamed(
         match transfers.next() {
             ManagedContentTransferStep::Issued(issued) => {
                 if cancel.is_cancelled() {
-                    return transaction_outcome(issued.cancel(), effects, owner, receipt).await;
+                    return transaction_outcome(issued.cancel()).await;
                 }
                 let Some(size) = payload_sizes.remove(issued.id().as_str()) else {
-                    return unwind_outcome(
-                        issued.cancel(),
-                        effects,
-                        MutationError::Changed,
-                        owner,
-                        receipt,
-                    )
-                    .await;
+                    return unwind_outcome(issued.cancel(), MutationError::Changed).await;
                 };
                 if writes.admit(size, available).is_err() {
-                    return unwind_outcome(
-                        issued.cancel(),
-                        effects,
-                        MutationError::StorageFull,
-                        owner,
-                        receipt,
-                    )
-                    .await;
+                    return unwind_outcome(issued.cancel(), MutationError::StorageFull).await;
                 }
                 if completed == 0 {
                     report_progress(
@@ -3124,35 +2672,20 @@ async fn apply_streamed(
                     let bytes = match bytes {
                         Ok(bytes) => bytes,
                         Err(error) => {
-                            return unwind_outcome(issued.cancel(), effects, error, owner, receipt)
-                                .await;
+                            return unwind_outcome(issued.cancel(), error).await;
                         }
                     };
                     match issued.copy_external(io::Cursor::new(bytes), cancellation) {
                         Ok(settlement) => settlement,
                         Err(issued) => {
-                            return unwind_outcome(
-                                issued.cancel(),
-                                effects,
-                                MutationError::Files,
-                                owner,
-                                receipt,
-                            )
-                            .await;
+                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
                         }
                     }
                 } else if issued.is_local() {
                     issued.copy_local(cancellation)
                 } else {
                     let Some(raw_url) = downloads.remove(issued.id().as_str()) else {
-                        return unwind_outcome(
-                            issued.cancel(),
-                            effects,
-                            MutationError::Changed,
-                            owner,
-                            receipt,
-                        )
-                        .await;
+                        return unwind_outcome(issued.cancel(), MutationError::Changed).await;
                     };
                     let transfer = async {
                         #[cfg(test)]
@@ -3170,14 +2703,7 @@ async fn apply_streamed(
                     }
                     .await;
                     let Some((client, url)) = transfer else {
-                        return unwind_outcome(
-                            issued.cancel(),
-                            effects,
-                            MutationError::Unavailable,
-                            owner,
-                            receipt,
-                        )
-                        .await;
+                        return unwind_outcome(issued.cancel(), MutationError::Unavailable).await;
                     };
                     let running = match issued.start(
                         client,
@@ -3187,14 +2713,7 @@ async fn apply_streamed(
                     ) {
                         Ok(running) => running,
                         Err(issued) => {
-                            return unwind_outcome(
-                                issued.cancel(),
-                                effects,
-                                MutationError::Files,
-                                owner,
-                                receipt,
-                            )
-                            .await;
+                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
                         }
                     };
                     let joined = running.join();
@@ -3224,7 +2743,7 @@ async fn apply_streamed(
                 transfers = match settlement.advance() {
                     ManagedContentTransferAdvance::Continue(transfers) => transfers,
                     ManagedContentTransferAdvance::Unwind(outcome) => {
-                        return unwind_outcome(outcome, effects, failure, owner, receipt).await;
+                        return unwind_outcome(outcome, failure).await;
                     }
                 };
                 completed += 1;
@@ -3233,73 +2752,24 @@ async fn apply_streamed(
             ManagedContentTransferStep::Complete(complete) => {
                 return match complete.stage() {
                     ManagedContentStageOutcome::Ready(ready) => {
-                        if cancel.is_cancelled() {
-                            return transaction_outcome(ready.cancel(), effects, owner, receipt)
-                                .await;
-                        }
                         if let Some(screen) = screen {
                             let refused = screen.refusals(receipt, &ready);
                             if !refused.is_empty() {
                                 return unwind_outcome(
                                     ready.cancel(),
-                                    effects,
                                     MutationError::Incompatible(refused),
-                                    owner,
-                                    receipt,
                                 )
                                 .await;
                             }
                         }
-                        let mut ready = match ready.prepare_publication(checkpoint_binding) {
-                            ManagedContentStageOutcome::Ready(ready) => ready,
-                            ManagedContentStageOutcome::Unwind(outcome) => {
-                                let failure = if matches!(
-                                    outcome,
-                                    ManagedContentTransactionOutcome::Failed(
-                                        ManagedContentTransactionFailure::ObservationDrift
-                                    )
-                                ) {
-                                    MutationError::Changed
-                                } else {
-                                    MutationError::Files
-                                };
-                                return unwind_outcome(outcome, effects, failure, owner, receipt)
-                                    .await;
-                            }
-                        };
-                        if let Err(error) = owner.persist_checkpoint(
-                            receipt,
-                            ready.checkpoint(checkpoint_binding).map(Some),
-                        ) {
-                            return unwind_outcome(ready.cancel(), effects, error, owner, receipt)
-                                .await;
-                        }
                         report_progress(progress, "content_commit", 0, 1, None);
                         if cancel.is_cancelled() {
-                            return transaction_outcome(ready.cancel(), effects, owner, receipt)
-                                .await;
+                            return transaction_outcome(ready.cancel()).await;
                         }
-                        let mut checkpoint_error = None;
-                        let budget = checkpoint_budget(receipt).unwrap_or(0);
-                        let outcome =
-                            ready.commit_with_checkpoint(checkpoint_binding, budget, |proof| {
-                                match owner.persist_checkpoint(receipt, Ok(Some(proof))) {
-                                    Ok(stored) => Ok(stored),
-                                    Err(error) => {
-                                        checkpoint_error = Some(error);
-                                        Err(())
-                                    }
-                                }
-                            });
-                        match checkpoint_error {
-                            Some(error) => {
-                                unwind_outcome(outcome, effects, error, owner, receipt).await
-                            }
-                            None => transaction_outcome(outcome, effects, owner, receipt).await,
-                        }
+                        transaction_outcome(ready.commit()).await
                     }
                     ManagedContentStageOutcome::Unwind(outcome) => {
-                        unwind_outcome(outcome, effects, MutationError::Files, owner, receipt).await
+                        unwind_outcome(outcome, MutationError::Files).await
                     }
                 };
             }
@@ -3397,17 +2867,6 @@ pub(crate) mod tests {
         )
     }
 
-    fn prefix_pack() -> ResolvedPack {
-        let paths = (0..513)
-            .map(|index| format!("overrides/config/prefix-{index:04}.txt"))
-            .collect::<Vec<_>>();
-        let overrides = paths
-            .iter()
-            .map(|path| (path.as_str(), b"new payload".as_slice()))
-            .collect::<Vec<_>>();
-        pack(&[], &overrides)
-    }
-
     fn pack_with_index(index: serde_json::Value, overrides: &[(&str, &[u8])]) -> ResolvedPack {
         let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         writer
@@ -3501,15 +2960,13 @@ pub(crate) mod tests {
         after.try_upsert(entry).unwrap();
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
             changes,
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::Pack(pack.canonical_id.clone()),
         };
         validate_receipt(&receipt).unwrap();
@@ -3585,21 +3042,19 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn receipt(owner: &ContentMutations, instance: &RegisteredInstance, bytes: &[u8]) -> Receipt {
+    fn receipt(instance: &RegisteredInstance, bytes: &[u8]) -> Receipt {
         let (before, _, raw) = observe(instance.game_directory()).unwrap();
         let mut after = before.clone();
         after.try_upsert(entry(bytes)).unwrap();
         let path = "resourcepacks/pack.zip".to_string();
         let receipt = Receipt {
             schema: 1,
-            operation_id: uuid::Uuid::new_v4().to_string(),
+            operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             instance_revision: instance.record().revision,
             before_manifest: raw,
             before_observed_manifest: before.encode_managed().unwrap(),
             after_manifest: after.encode_managed().unwrap(),
-            native_settled: false,
-            ready_checkpoint: None,
             kind: Kind::Content {
                 adopted: Vec::new(),
                 displaced: Vec::new(),
@@ -3622,23 +3077,6 @@ pub(crate) mod tests {
                 }),
             }],
         };
-        validate_receipt(&receipt).unwrap();
-        owner
-            .directories
-            .registry()
-            .storage()
-            .transaction(|tx| -> Result<(), MutationError> {
-                tx.execute(
-                    "INSERT INTO content_batches VALUES(?1,?2,?3)",
-                    params![
-                        receipt.instance_id.as_str(),
-                        receipt.operation_id,
-                        serde_json::to_string(&receipt).unwrap()
-                    ],
-                )?;
-                Ok(())
-            })
-            .unwrap();
         receipt
     }
 
@@ -3763,57 +3201,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn receipt_kinds_keep_their_durable_encoding() {
-        let pack = CanonicalId::for_project(ProviderId::Modrinth, "pack");
-        for (kind, expected) in [
-            (
-                Kind::Content {
-                    adopted: vec!["mods/adopted.jar".into()],
-                    displaced: vec!["mods/displaced.jar".into()],
-                },
-                serde_json::json!({
-                    "adopted": ["mods/adopted.jar"],
-                    "displaced": ["mods/displaced.jar"],
-                }),
-            ),
-            (
-                Kind::Pack(pack.clone()),
-                serde_json::json!({ "pack": serde_json::to_value(&pack).unwrap() }),
-            ),
-            (
-                Kind::LocalMod(LocalModIntent {
-                    source: "mods/local.jar".into(),
-                    destination: None,
-                }),
-                serde_json::json!({
-                    "local_mod": { "source": "mods/local.jar", "destination": null },
-                }),
-            ),
-            (Kind::Import, serde_json::json!({ "import": true })),
-        ] {
-            let receipt = Receipt {
-                schema: 1,
-                operation_id: uuid::Uuid::new_v4().to_string(),
-                instance_id: InstanceId::new(),
-                instance_revision: 1,
-                before_manifest: None,
-                before_observed_manifest: Vec::new(),
-                after_manifest: Vec::new(),
-                changes: Vec::new(),
-                native_settled: false,
-                ready_checkpoint: None,
-                kind,
-            };
-            let encoded = serde_json::to_value(&receipt).unwrap();
-            for key in ["pack", "local_mod", "adopted", "displaced", "import"] {
-                assert_eq!(encoded.get(key), expected.get(key), "{key}");
-            }
-            let decoded: Receipt = serde_json::from_value(encoded.clone()).unwrap();
-            assert_eq!(serde_json::to_value(&decoded).unwrap(), encoded);
-        }
-    }
-
     #[tokio::test]
     async fn local_mod_receipt_rejects_unrelated_or_managed_mutation_authority() {
         let (_root, owner, id) = fixture().await;
@@ -3861,117 +3248,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn local_mod_receipt_must_be_durably_inserted_unchanged_before_file_effects() {
-        for trigger in [
-            "CREATE TRIGGER refuse_content_receipt BEFORE INSERT ON content_batches BEGIN SELECT RAISE(IGNORE); END;",
-            "CREATE TRIGGER change_content_receipt AFTER INSERT ON content_batches BEGIN UPDATE content_batches SET receipt_json='{}' WHERE instance_id=NEW.instance_id; END;",
-        ] {
-            let (root, owner, id) = fixture().await;
-            let instance = owner.directories.admit(&id).unwrap();
-            let record = local_mod_record(&owner, &instance);
-            owner
-                .directories
-                .registry()
-                .storage()
-                .transaction(|tx| tx.execute_batch(trigger).map_err(StorageError::from))
-                .unwrap();
-            assert!(matches!(
-                owner
-                    .change_local_mod_admitted(
-                        instance,
-                        &portable("recorded.jar").unwrap(),
-                        Some(&portable("recorded.jar.disabled").unwrap()),
-                        &CancellationToken::new(),
-                    )
-                    .await,
-                Err(MutationError::Changed)
-            ));
-            let game = root.path().join("instances").join(id.as_str());
-            assert_eq!(
-                std::fs::read(game.join("mods/recorded.jar")).unwrap(),
-                b"local replacement"
-            );
-            assert!(!game.join("mods/recorded.jar.disabled").exists());
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                record.after_manifest
-            );
-            assert!(!owner.has_unsettled_effects());
-            assert!(owner.directories.admit(&id).is_ok());
-        }
-    }
-
-    #[tokio::test]
-    async fn local_mod_restart_requires_native_settlement_and_verifies_acknowledged_publication() {
-        for phase in ["prepared", "committed", "acknowledged"] {
-            let (root, owner, id) = fixture().await;
-            let instance = owner.directories.admit(&id).unwrap();
-            let mut record = local_mod_record(&owner, &instance);
-            owner.persist_receipt(&record).unwrap();
-            if phase != "prepared" {
-                apply_streamed(
-                    &owner,
-                    &instance,
-                    &mut record,
-                    &mut HashMap::new(),
-                    None,
-                    &mut Vec::new(),
-                    &CancellationToken::new(),
-                    None,
-                    None,
-                )
-                .await
-                .unwrap();
-                if phase == "acknowledged" {
-                    let raw = encoded_receipt(&record).unwrap();
-                    owner.mark_native_settled(&mut record, &raw).unwrap();
-                }
-            }
-            drop(instance);
-            let reopened = ContentMutations::new(
-                owner.directories.clone(),
-                owner._client.clone(),
-                owner.tasks.clone(),
-            );
-            assert!(reopened.directories.admit(&id).is_err());
-            let result = reopened.resume(&id).unwrap().join().await.unwrap();
-            if phase == "acknowledged" {
-                assert_eq!(result.unwrap().status, "complete");
-                assert!(reopened.directories.admit(&id).is_ok());
-                assert!(!reopened.has_unsettled_effects());
-            } else {
-                assert!(matches!(result, Err(MutationError::Pending)));
-                assert!(reopened.directories.admit(&id).is_err());
-                assert!(reopened.has_unsettled_effects());
-            }
-            let game = root.path().join("instances").join(id.as_str());
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                record.after_manifest
-            );
-            let file = if phase == "prepared" {
-                "mods/recorded.jar"
-            } else {
-                "mods/recorded.jar.disabled"
-            };
-            assert_eq!(
-                std::fs::read(game.join(file)).unwrap(),
-                b"local replacement"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn cancelled_local_mod_receipt_keeps_files_and_releases_admission() {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
         let record = local_mod_record(&owner, &instance);
         let expected = record.after_manifest.clone();
-        owner.persist_receipt(&record).unwrap();
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
-            owner.apply(instance, record, HashMap::new(), &cancel).await,
+            owner
+                .accept(instance, record, HashMap::new(), None, None, &cancel)
+                .await,
             Err(MutationError::Cancelled)
         ));
         assert!(owner.directories.admit(&id).is_ok());
@@ -4032,22 +3319,13 @@ pub(crate) mod tests {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
         let read = owner.directories.admit_read(&id).unwrap();
-        let pending = receipt(&owner, &instance, b"owned");
+        owner
+            .persist_receipt(&receipt(&instance, b"owned"))
+            .unwrap();
         assert!(read.validate_current().is_err());
         assert!(owner.installed(&id).is_err());
         assert!(owner.instance_context(&id).is_err());
-        owner
-            .directories
-            .registry()
-            .storage()
-            .transaction(|tx| -> Result<(), StorageError> {
-                tx.execute(
-                    "DELETE FROM content_batches WHERE operation_id=?1",
-                    [&pending.operation_id],
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        owner.clear_receipt(&id).unwrap();
         read.validate_current().unwrap();
         let game = root.path().join("instances").join(id.as_str());
         let preserved = root.path().join("preserved-instance");
@@ -4091,12 +3369,14 @@ pub(crate) mod tests {
                 .installed_content_admitted(&instance, std::slice::from_ref(&approved))
                 .unwrap()
         );
-        let record = receipt(&owner, &instance, bytes);
+        let record = receipt(&instance, bytes);
         owner
-            .apply(
+            .accept(
                 instance.clone(),
                 record,
                 HashMap::from([("resourcepacks/pack.zip".into(), bytes.to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4158,12 +3438,14 @@ pub(crate) mod tests {
         let (root, owner, id) = fixture().await;
         let payload = vec![42; 17 * 1024 * 1024];
         let instance = owner.directories.admit(&id).unwrap();
-        let record = receipt(&owner, &instance, &payload);
+        let record = receipt(&instance, &payload);
         let result = owner
-            .apply(
+            .accept(
                 instance,
                 record,
                 HashMap::from([("resourcepacks/pack.zip".into(), payload.clone())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4176,12 +3458,14 @@ pub(crate) mod tests {
         );
         std::fs::write(directory.join("resourcepacks/user.zip"), b"user bytes").unwrap();
         let instance = owner.directories.admit(&id).unwrap();
-        let record = receipt(&owner, &instance, b"new payload");
+        let record = receipt(&instance, b"new payload");
         owner
-            .apply(
+            .accept(
                 instance,
                 record,
                 HashMap::from([("resourcepacks/pack.zip".into(), b"new payload".to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4206,18 +3490,20 @@ pub(crate) mod tests {
     async fn cancellation_settles_stages_and_does_not_publish_or_keep_a_false_pending_fence() {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
-        let record = receipt(&owner, &instance, b"cancelled payload");
+        let record = receipt(&instance, b"cancelled payload");
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
             owner
-                .apply(
+                .accept(
                     instance,
                     record,
                     HashMap::from([(
                         "resourcepacks/pack.zip".into(),
                         b"cancelled payload".to_vec()
                     )]),
+                    None,
+                    None,
                     &cancel
                 )
                 .await,
@@ -4233,25 +3519,6 @@ pub(crate) mod tests {
         );
         assert!(!owner.has_unsettled_effects());
         assert!(owner.directories.admit(&id).is_ok());
-    }
-
-    #[tokio::test]
-    async fn final_bytes_without_a_native_cleanup_receipt_never_clear_a_restart_fence() {
-        let (root, owner, id) = fixture().await;
-        let instance = owner.directories.admit(&id).unwrap();
-        let record = receipt(&owner, &instance, b"published bytes");
-        let directory = root.path().join("instances").join(id.as_str());
-        std::fs::write(directory.join("resourcepacks/pack.zip"), b"published bytes").unwrap();
-        std::fs::write(directory.join(MANIFEST_FILE), record.after_manifest).unwrap();
-        drop(instance);
-        for _ in 0..2 {
-            assert!(matches!(
-                owner.resume(&id).unwrap().join().await.unwrap(),
-                Err(MutationError::Pending)
-            ));
-            assert!(owner.has_unsettled_effects());
-            assert!(owner.directories.admit(&id).is_err());
-        }
     }
 
     #[tokio::test]
@@ -4585,13 +3852,14 @@ pub(crate) mod tests {
         assert_eq!(receipt.changes.len(), 1);
         assert_eq!(receipt.changes[0].path, "resourcepacks/chosen.zip");
         validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt, false).unwrap();
-        owner.persist_receipt(&receipt).unwrap();
+        preflight(instance.game_directory(), &receipt).unwrap();
         owner
-            .apply(
+            .accept(
                 instance,
                 receipt,
                 HashMap::from([("resourcepacks/chosen.zip".into(), b"known".to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4669,13 +3937,14 @@ pub(crate) mod tests {
         let after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
         assert!(after.find(&member_id).unwrap().enabled());
         validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt, false).unwrap();
-        owner.persist_receipt(&receipt).unwrap();
+        preflight(instance.game_directory(), &receipt).unwrap();
         owner
-            .apply(
+            .accept(
                 instance,
                 receipt,
                 HashMap::from([("resourcepacks/chosen.zip".into(), b"known".to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4770,14 +4039,20 @@ pub(crate) mod tests {
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"later").unwrap();
         assert!(matches!(
-            preflight(instance.game_directory(), &receipt, false),
+            preflight(instance.game_directory(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
-        owner.persist_receipt(&receipt).unwrap();
         // No payload is supplied: any download attempt would fail this apply.
         owner
-            .apply(instance, receipt, HashMap::new(), &CancellationToken::new())
+            .accept(
+                instance,
+                receipt,
+                HashMap::new(),
+                None,
+                None,
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -4841,16 +4116,17 @@ pub(crate) mod tests {
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"edit!").unwrap();
         assert!(matches!(
-            preflight(instance.game_directory(), &receipt, false),
+            preflight(instance.game_directory(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"mine!").unwrap();
-        owner.persist_receipt(&receipt).unwrap();
         owner
-            .apply(
+            .accept(
                 instance,
                 receipt,
                 HashMap::from([("resourcepacks/known.zip".into(), b"known".to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -4881,9 +4157,15 @@ pub(crate) mod tests {
             receipt.kind.adopted(),
             ["resourcepacks/known.zip.disabled".to_string()]
         );
-        owner.persist_receipt(&receipt).unwrap();
         owner
-            .apply(instance, receipt, HashMap::new(), &CancellationToken::new())
+            .accept(
+                instance,
+                receipt,
+                HashMap::new(),
+                None,
+                None,
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         let installed = owner.installed(&id).unwrap();
@@ -4938,12 +4220,13 @@ pub(crate) mod tests {
         assert!(selected.already_installed && selected.update);
         let instance = owner.directories.admit(&id).unwrap();
         let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
-        owner.persist_receipt(&receipt).unwrap();
         owner
-            .apply(
+            .accept(
                 instance,
                 receipt,
                 HashMap::from([("resourcepacks/chosen.zip".into(), b"known".to_vec())]),
+                None,
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -5289,18 +4572,18 @@ pub(crate) mod tests {
                 &[("overrides/config/settings.txt", b"override")],
             );
             let receipt = pack_record(&instance, &pack);
-            owner.persist_receipt(&receipt).unwrap();
             let plan = pack.archive.plan_all(true).unwrap();
             let cancel = CancellationToken::new();
             if cancelled {
                 cancel.cancel();
             }
             let result = owner
-                .apply_pack(
+                .accept(
                     instance,
                     receipt,
                     HashMap::from([("config/downloaded/data.bin".into(), b"download".to_vec())]),
                     Some(&plan),
+                    None,
                     &cancel,
                 )
                 .await;
@@ -5329,7 +4612,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn content_progress_reports_verified_payloads_and_commit_without_terminal_state() {
         let (_root, owner, id) = fixture().await;
-        let events = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let received = events.clone();
         let reporting = owner.clone().with_progress(Arc::new(move |event| {
             received.lock().unwrap().push(event);
@@ -5413,7 +4696,7 @@ pub(crate) mod tests {
             let (root, owner, id) = fixture().await;
             let cancel = CancellationToken::new();
             let cancel_after_transfer = cancel.clone();
-            let events = Arc::new(Mutex::new(Vec::new()));
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
             let received = events.clone();
             let owner = owner.with_progress(Arc::new(move |event| {
                 if cancelled && event.phase == "content_download" && event.current == 1 {
@@ -5427,7 +4710,6 @@ pub(crate) mod tests {
                 &[("overrides/config/settings.txt", b"override")],
             );
             let receipt = pack_record(&instance, &pack);
-            owner.persist_receipt(&receipt).unwrap();
             let plan = pack.archive.plan_all(true).unwrap();
             let bytes = if cancelled {
                 b"download".to_vec()
@@ -5435,11 +4717,12 @@ pub(crate) mod tests {
                 b"incorrect".to_vec()
             };
             let result = owner
-                .apply_pack(
+                .accept(
                     instance,
                     receipt,
                     HashMap::from([("config/downloaded/data.bin".into(), bytes)]),
                     Some(&plan),
+                    None,
                     &cancel,
                 )
                 .await;
@@ -5469,2215 +4752,310 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn pack_restart_requires_native_settlement_and_verifies_all_published_destinations() {
-        for native_settled in [false, true] {
-            let (root, owner, id) = fixture().await;
-            let instance = owner.directories.admit(&id).unwrap();
-            let pack = pack(&[], &[("overrides/config/settings.txt", b"override")]);
-            let mut receipt = pack_record(&instance, &pack);
-            owner.persist_receipt(&receipt).unwrap();
-            let directory = root.path().join("instances").join(id.as_str());
-            std::fs::create_dir_all(directory.join("config")).unwrap();
-            std::fs::write(directory.join("config/settings.txt"), b"override").unwrap();
-            std::fs::write(directory.join(MANIFEST_FILE), &receipt.after_manifest).unwrap();
-            if native_settled {
-                let raw = encoded_receipt(&receipt).unwrap();
-                owner.mark_native_settled(&mut receipt, &raw).unwrap();
-            }
-            drop(instance);
-            let result = owner.resume(&id).unwrap().join().await.unwrap();
-            if native_settled {
-                assert_eq!(result.unwrap().changed_files, 1);
-                let instance = owner.directories.admit(&id).unwrap();
-                assert!(
-                    owner
-                        .installed_pack_admitted(
-                            &instance,
-                            &pack.canonical_id,
-                            &pack.version_id,
-                            pack.archive.fingerprint()
-                        )
-                        .unwrap()
-                );
-                assert!(!owner.has_unsettled_effects());
-            } else {
-                assert!(matches!(result, Err(MutationError::Pending)));
-                assert!(matches!(
-                    owner.resume(&id).unwrap().join().await.unwrap(),
-                    Err(MutationError::Pending)
-                ));
-                assert!(owner.has_unsettled_effects());
-                assert!(owner.directories.admit(&id).is_err());
-            }
-            assert_eq!(
-                std::fs::read(directory.join("config/settings.txt")).unwrap(),
-                b"override"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_content_staging_rolls_back_without_publication() {
-        content_crash_restart(false, None).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_512_content_payloads_rolls_back_recorded_prefix() {
-        content_crash_restart(false, Some("prefix")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_content_parent_preparation_rolls_back_empty_parents() {
-        content_crash_restart(false, Some("parents")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_content_metadata_commit_preserves_publication() {
-        content_crash_restart(true, None).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_ready_checkpoint_binding_mismatch_preserves_fence() {
-        content_crash_restart(false, Some("binding")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_ready_checkpoint_missing_preserves_fence() {
-        content_crash_restart(false, Some("missing")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_ready_checkpoint_foreign_public_file_allows_preserved_exit() {
-        content_crash_restart(false, Some("foreign")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_ready_rollback_delete_refusal_retries_after_reopen() {
-        content_crash_restart(false, Some("delete")).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_content_replacement_restores_original_installation() {
-        file_change_crash(false).await;
-    }
-
-    #[tokio::test]
-    async fn hard_exit_after_content_removal_restores_original_installation() {
-        file_change_crash(true).await;
-    }
-
-    async fn file_change_crash(removal: bool) {
-        use crate::library::LibraryId;
-        use axial_minecraft::download::{TransferClient, TransferClientConfig};
-        use std::{io::Read, path::Path, process::Command, sync::mpsc, time::Duration};
-
-        const ROOT: &str = "AXIAL_CONTENT_REPLACEMENT_CRASH_ROOT";
-        const LIBRARY: &str = "AXIAL_CONTENT_REPLACEMENT_CRASH_LIBRARY";
-        const UNSAVED: &str = "AXIAL_CONTENT_REPLACEMENT_CRASH_UNSAVED";
-        const ORIGINAL: &[u8] = b"original content payload";
-        const REPLACEMENT: &[u8] = b"replacement content payload";
-        const PAYLOAD: &str = "resourcepacks/replacement.zip";
-        const WITNESS: &str = "original-tree.json";
-        const UNSAVED_RECEIPT: &str = "unsaved-receipt.json";
-        const UNSAVED_TREE: &str = "unsaved-tree.json";
-        const REMOVAL_RECEIPT: &str = "removal-receipt.json";
-
-        fn publication_checkpoint(raw: &str, saved: bool, removal: bool) -> serde_json::Value {
-            assert!(raw.len() <= MAX_RECEIPT_BYTES);
-            let receipt: Receipt = serde_json::from_str(raw).unwrap();
-            validate_receipt(&receipt).unwrap();
-            assert!(!receipt.native_settled);
-            assert_eq!(receipt.changes.len(), 1);
-            assert_eq!(receipt.changes[0].path, PAYLOAD);
-            assert_eq!(receipt.changes[0].before, Some(Proof::bytes(ORIGINAL)));
-            assert_eq!(
-                receipt.changes[0].after,
-                (!removal).then(|| Proof::bytes(REPLACEMENT))
-            );
-            let checkpoint = ManagedContentStagingCheckpoint::decode(
-                receipt.ready_checkpoint.as_deref().unwrap(),
-            )
-            .unwrap();
-            let checkpoint: serde_json::Value =
-                serde_json::from_str(&checkpoint.encode(MAX_RECEIPT_BYTES).unwrap()).unwrap();
-            if saved && !removal {
-                let published = checkpoint["published"].as_array().unwrap();
-                assert_eq!(published.len(), 1);
-                assert_eq!(published[0]["path"], PAYLOAD);
-                assert!(published[0]["backup"].is_object());
-            } else if !saved {
-                assert!(checkpoint.get("published").is_none());
-            }
-            assert!(checkpoint.get("restored").is_none());
-            checkpoint
-        }
-
-        fn files(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-            let mut pending = vec![root.to_path_buf()];
-            let mut files = BTreeMap::new();
-            let mut bytes = 0;
-            while let Some(directory) = pending.pop() {
-                for entry in std::fs::read_dir(directory).unwrap() {
-                    let path = entry.unwrap().path();
-                    let relative = path.strip_prefix(root).unwrap().to_path_buf();
-                    assert!(files.len() < 64 && relative.components().count() <= 4);
-                    let metadata = std::fs::symlink_metadata(&path).unwrap();
-                    let value = if metadata.is_dir() {
-                        pending.push(path);
-                        None
-                    } else {
-                        assert!(metadata.is_file() && metadata.len() <= 16 * 1024);
-                        let mut body = Vec::new();
-                        std::fs::File::open(&path)
-                            .unwrap()
-                            .take(16 * 1024 + 1)
-                            .read_to_end(&mut body)
-                            .unwrap();
-                        assert_eq!(body.len() as u64, metadata.len());
-                        bytes += body.len();
-                        assert!(bytes <= 64 * 1024);
-                        Some(body)
-                    };
-                    files.insert(relative, value);
-                }
-            }
-            files
-        }
-
-        async fn plan(
-            owner: &ContentMutations,
-            id: &InstanceId,
-            url: &reqwest::Url,
-            version: &str,
-            bytes: &[u8],
-        ) -> TargetedPlan {
-            let (service, provider) = metadata_provider(vec![
-                serde_json::json!([{
-                    "id":"replacement", "title":"Replacement fixture", "project_type":"resourcepack",
-                }]).to_string(),
-                serde_json::json!([{
-                    "project_id":"replacement", "id":version, "name":version, "version_number":version,
-                    "version_type":"release", "loaders":["minecraft"], "game_versions":["1.21.4"],
-                    "files":[{"filename":"replacement.zip", "url":url.as_str(), "size":bytes.len(),
-                        "primary":true, "hashes":{"sha512":Proof::bytes(bytes).sha512}}], "dependencies":[],
-                }]).to_string(),
-            ]).await;
-            let plan = owner
-                .plan(
-                    &service,
-                    id,
-                    &[ResolutionSelection {
-                        canonical_id: "modrinth:replacement".into(),
-                        kind: ContentKind::ResourcePack,
-                        version_id: Some(version.into()),
-                    }],
-                )
-                .await
-                .unwrap();
-            provider.await.unwrap();
-            plan
-        }
-
-        if let Some(root) = std::env::var_os(ROOT) {
-            let unsaved = std::env::var(UNSAVED).unwrap() == "1";
-            let root = std::path::PathBuf::from(root);
-            assert_eq!(root.canonicalize().unwrap(), root);
-            let library_id = LibraryId::parse(&std::env::var(LIBRARY).unwrap()).unwrap();
-            let mut owner = open_crash_fixture(&root, library_id);
-            let instances = InstanceService::new(owner.directories.clone(), owner.tasks.clone());
-            let instance = instances
-                .create(
-                    CreateInstanceRequest {
-                        name: "Content replacement crash fixture".into(),
-                        selection_id: "vanilla|1.21.4".into(),
-                        ..Default::default()
-                    },
-                    CreateTarget {
-                        selection_id: "vanilla|1.21.4".into(),
-                        version_id: "1.21.4".into(),
-                        minecraft_version: "1.21.4".into(),
-                        loader_key: "vanilla".into(),
-                    },
-                    instances.creation_admission_for_tests().await.unwrap(),
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap();
-            let game = root.join("instances").join(instance.id.as_str());
-            std::fs::write(game.join("config/user.txt"), b"unrelated payload").unwrap();
-            let payloads: &[&[u8]] = if removal {
-                &[ORIGINAL]
-            } else {
-                &[ORIGINAL, REPLACEMENT]
-            };
-            let server = crate::testing::Server::start(
-                payloads
-                    .iter()
-                    .map(|bytes| crate::testing::Reply::ok(*bytes))
-                    .collect(),
-            );
-            let url = reqwest::Url::parse(&server.url("/replacement.zip")).unwrap();
-            let client = TransferClient::build(
-                TransferClientConfig::bounded(
-                    Duration::from_secs(5),
-                    Duration::from_secs(5),
-                    Duration::from_secs(10),
-                    vec![TransferOrigin::from_loopback_http_for_test_support(&url).unwrap()],
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            owner.transfer_fixture = Some((url.to_string(), url.clone(), client));
-            let initial = plan(&owner, &instance.id, &url, "v1", ORIGINAL).await;
-            let installed = owner
-                .install(initial, false)
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(installed.changed_files, 1);
-            assert_eq!(std::fs::read(game.join(PAYLOAD)).unwrap(), ORIGINAL);
-            let original_manifest = owner
-                .installed(&instance.id)
-                .unwrap()
-                .encode_managed()
-                .unwrap();
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                original_manifest
-            );
-            let witness = serde_json::to_vec(&files(&game)).unwrap();
-            assert!(witness.len() <= 128 * 1024);
-            std::fs::write(root.join(WITNESS), witness).unwrap();
-            let replacement = if removal {
-                None
-            } else {
-                Some(plan(&owner, &instance.id, &url, "v2", REPLACEMENT).await)
-            };
-            let registry = owner.directories.registry().clone();
-            let id = instance.id.clone();
-            let observed_game = game.clone();
-            let receipt_path = root.join(UNSAVED_RECEIPT);
-            let removal_receipt = root.join(REMOVAL_RECEIPT);
-            let verify_exit = move |raw: &str| -> ! {
-                let checkpoint = publication_checkpoint(raw, !unsaved, removal);
-                let receipt: Receipt = serde_json::from_str(raw).unwrap();
-                assert_eq!(
-                    receipt.before_manifest.as_deref(),
-                    Some(original_manifest.as_slice())
-                );
-                if removal {
-                    assert_eq!(
-                        std::fs::symlink_metadata(observed_game.join(PAYLOAD))
-                            .unwrap_err()
-                            .kind(),
-                        std::io::ErrorKind::NotFound
-                    );
-                    std::fs::write(removal_receipt, raw).unwrap();
+    /// Every file below `root`, folders left out.
+    fn files(root: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
                 } else {
-                    assert_eq!(
-                        std::fs::read(observed_game.join(PAYLOAD)).unwrap(),
-                        REPLACEMENT
-                    );
-                }
-                assert_eq!(
-                    std::fs::read(observed_game.join(MANIFEST_FILE)).unwrap(),
-                    original_manifest
-                );
-                let private = observed_game.join(checkpoint["private_name"].as_str().unwrap());
-                assert_eq!(std::fs::read_dir(private.join("stage")).unwrap().count(), 0);
-                let backup = std::fs::read_dir(private.join("backup"))
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .collect::<Vec<_>>();
-                assert_eq!(backup.len(), 1);
-                assert_eq!(
-                    std::fs::metadata(&backup[0]).unwrap().len(),
-                    ORIGINAL.len() as u64
-                );
-                assert_eq!(std::fs::read(&backup[0]).unwrap(), ORIGINAL);
-                if unsaved {
-                    let witness = serde_json::to_vec(&files(&observed_game)).unwrap();
-                    assert!(witness.len() <= 128 * 1024);
-                    std::fs::write(root.join(UNSAVED_TREE), witness).unwrap();
-                }
-                std::process::exit(42);
-            };
-            let observer = if unsaved {
-                let (begin, started) = mpsc::sync_channel(1);
-                let (locked, admitted) = mpsc::sync_channel(1);
-                let admitted = Mutex::new(admitted);
-                let observer = std::thread::spawn(move || {
-                    started.recv_timeout(Duration::from_secs(10)).unwrap();
-                    registry
-                        .storage()
-                        .transaction(|db| -> Result<(), StorageError> {
-                            let raw: String = db.query_row(
-                                "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                                [id.as_str()],
-                                |row| row.get(0),
-                            )?;
-                            let checkpoint = publication_checkpoint(&raw, false, false);
-                            assert_eq!(std::fs::read(game.join(PAYLOAD)).unwrap(), ORIGINAL);
-                            let private = game.join(checkpoint["private_name"].as_str().unwrap());
-                            assert_eq!(
-                                std::fs::read_dir(private.join("backup")).unwrap().count(),
-                                0
-                            );
-                            let payloads = checkpoint["payloads"].as_array().unwrap();
-                            assert_eq!(payloads.len(), 1);
-                            assert_eq!(
-                                std::fs::read(
-                                    private
-                                        .join("stage")
-                                        .join(payloads[0]["name"].as_str().unwrap())
-                                )
-                                .unwrap(),
-                                REPLACEMENT
-                            );
-                            std::fs::write(receipt_path, &raw).unwrap();
-                            locked.send(()).unwrap();
-                            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                            while std::fs::read(game.join(PAYLOAD)).ok().as_deref()
-                                != Some(REPLACEMENT)
-                                && std::time::Instant::now() < deadline
-                            {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            let unchanged: String = db.query_row(
-                                "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                                [id.as_str()],
-                                |row| row.get(0),
-                            )?;
-                            assert!(unchanged == raw, "publication proof must remain unsaved");
-                            verify_exit(&raw)
-                        })
-                        .unwrap();
-                });
-                owner = owner.with_progress(Arc::new(move |event| {
-                    if event.phase == "content_commit" && event.current == 0 {
-                        begin.send(()).unwrap();
-                        admitted
-                            .lock()
-                            .unwrap()
-                            .recv_timeout(Duration::from_secs(10))
-                            .unwrap();
-                    }
-                }));
-                Some(observer)
-            } else {
-                ManagedContentTransactionRoot::before_manifest_revalidation_for_test(
-                    &game.canonicalize().unwrap(),
-                    move || {
-                        let raw: String = registry
-                            .storage()
-                            .read(|db| {
-                                db.query_row(
-                                    "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                                    [id.as_str()],
-                                    |row| row.get(0),
-                                )
-                                .map_err(StorageError::from)
-                            })
-                            .unwrap();
-                        verify_exit(&raw);
-                    },
-                )
-                .unwrap();
-                None
-            };
-            let result = match replacement {
-                Some(plan) => owner.install(plan, false),
-                None => owner.remove(&instance.id, &CanonicalId("modrinth:replacement".into())),
-            }
-            .unwrap()
-            .join()
-            .await;
-            let served = server.finish();
-            assert!(
-                served
-                    .requests
-                    .iter()
-                    .all(|request| request.path() == "/replacement.zip")
-            );
-            if let Some(observer) = observer {
-                observer.join().unwrap();
-            }
-            panic!(
-                "content change did not reach its publication boundary (removal={removal}, unsaved={unsaved}): {result:?}"
-            );
-        }
-
-        let phases: &[bool] = if removal { &[false] } else { &[false, true] };
-        for &unsaved in phases {
-            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            let library_id = LibraryId::new();
-            let selector = if removal {
-                "content::install::tests::hard_exit_after_content_removal_restores_original_installation"
-            } else {
-                "content::install::tests::hard_exit_after_content_replacement_restores_original_installation"
-            };
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", selector, "--nocapture"])
-                .env(ROOT, root.path())
-                .env(LIBRARY, library_id.to_string())
-                .env(UNSAVED, if unsaved { "1" } else { "0" })
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            let timed_out = child.try_wait().unwrap().is_none();
-            if timed_out {
-                child.kill().unwrap();
-            }
-            let output = child.wait_with_output().unwrap();
-            assert!(
-                !timed_out && output.status.code() == Some(42),
-                "content crash boundary not reached: removal={removal}, unsaved={unsaved}, timed_out={timed_out}, status={:?}; {} {}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut witness = Vec::new();
-            std::fs::File::open(
-                root.path()
-                    .join(if unsaved { UNSAVED_TREE } else { WITNESS }),
-            )
-            .unwrap()
-            .take(128 * 1024 + 1)
-            .read_to_end(&mut witness)
-            .unwrap();
-            assert!(witness.len() <= 128 * 1024);
-            let expected_tree: BTreeMap<std::path::PathBuf, Option<Vec<u8>>> =
-                serde_json::from_slice(&witness).unwrap();
-            let mut restored_receipt = if unsaved {
-                let mut raw = String::new();
-                std::fs::File::open(root.path().join(UNSAVED_RECEIPT))
-                    .unwrap()
-                    .take(MAX_RECEIPT_BYTES as u64 + 1)
-                    .read_to_string(&mut raw)
-                    .unwrap();
-                publication_checkpoint(&raw, false, false);
-                Some(raw)
-            } else {
-                None
-            };
-            let removal_receipt = if removal {
-                let mut raw = String::new();
-                std::fs::File::open(root.path().join(REMOVAL_RECEIPT))
-                    .unwrap()
-                    .take(MAX_RECEIPT_BYTES as u64 + 1)
-                    .read_to_string(&mut raw)
-                    .unwrap();
-                publication_checkpoint(&raw, true, true);
-                Some(raw)
-            } else {
-                None
-            };
-            for attempt in 0..if unsaved || removal { 2 } else { 3 } {
-                let refuse_ack = !removal && !unsaved && attempt == 0;
-                let owner = open_crash_fixture(root.path(), library_id);
-                let records = owner.directories.registry().list().unwrap();
-                assert_eq!(records.len(), 1);
-                let id = &records[0].instance.id;
-                let game = root.path().join("instances").join(id.as_str());
-                let storage = owner.directories.registry().storage();
-                let pending = || {
-                    storage
-                        .read(|db| {
-                            db.query_row(
-                                "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                                [id.as_str()],
-                                |row| row.get::<_, String>(0),
-                            )
-                            .optional()
-                            .map_err(StorageError::from)
-                        })
-                        .unwrap()
-                };
-                let before = pending();
-                if unsaved {
-                    assert!(
-                        before == restored_receipt,
-                        "restart must retain the saved receipt"
-                    );
-                    assert_eq!(files(&game), expected_tree);
-                    assert!(matches!(
-                        owner.installed(id),
-                        Err(MutationError::Unavailable)
-                    ));
-                    assert!(matches!(
-                        owner.directories.admit_read(id),
-                        Err(crate::instances::model::InstanceError::Busy)
-                    ));
-                    assert!(matches!(
-                        owner.directories.admit(id),
-                        Err(crate::instances::model::InstanceError::Busy)
-                    ));
-                } else if refuse_ack {
-                    assert!(before.is_some());
-                    storage.transaction(|db| db.execute_batch(
-                    "CREATE TRIGGER refuse_replacement_rollback_ack BEFORE DELETE ON content_batches BEGIN SELECT RAISE(IGNORE); END;"
-                ).map_err(StorageError::from)).unwrap();
-                } else if removal && attempt == 0 {
-                    assert_eq!(before, removal_receipt);
-                } else {
-                    assert_eq!(before, restored_receipt);
-                }
-                let result = if unsaved || attempt < if removal { 1 } else { 2 } {
-                    Some(owner.resume(id).unwrap().join().await.unwrap())
-                } else {
-                    None
-                };
-                let restored = files(&game);
-                let installed = owner.installed(id);
-                let after = pending();
-                if unsaved || refuse_ack {
-                    assert!(owner.has_unsettled_effects());
-                    assert!(matches!(
-                        owner.directories.admit(id),
-                        Err(crate::instances::model::InstanceError::Busy)
-                    ));
-                }
-                if unsaved {
-                    assert!(matches!(
-                        owner.directories.admit_read(id),
-                        Err(crate::instances::model::InstanceError::Busy)
-                    ));
-                }
-                owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-                owner
-                    .release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap())
-                    .unwrap();
-                owner.directories.library().try_preserve().unwrap();
-                if let Some(result) = result {
-                    assert!(
-                        if unsaved || refuse_ack {
-                            matches!(result, Err(MutationError::Pending))
-                        } else {
-                            matches!(result, Err(MutationError::Cancelled))
-                        },
-                        "content recovery must respect its durable proof (removal={removal}, unsaved={unsaved}, attempt={attempt}): {result:?}"
-                    );
-                }
-                assert_eq!(restored, expected_tree);
-                if unsaved || refuse_ack {
-                    assert!(matches!(installed, Err(MutationError::Unavailable)));
-                } else {
-                    assert_eq!(
-                        installed
-                            .unwrap()
-                            .find(&CanonicalId("modrinth:replacement".into()))
-                            .unwrap()
-                            .version_id(),
-                        "v1"
-                    );
-                }
-                assert_eq!(pending(), after);
-                if unsaved {
-                    assert!(after == before, "Resume must preserve the unsaved receipt");
-                    assert_eq!(files(&game), expected_tree);
-                    assert!(owner.tasks.status().is_idle());
-                    assert!(owner.has_unsettled_effects());
-                    continue;
-                }
-                if removal && attempt == 0 {
-                    let checkpoint = publication_checkpoint(before.as_deref().unwrap(), true, true);
-                    let published = checkpoint["published"].as_array().unwrap();
-                    assert_eq!(published.len(), 1);
-                    assert_eq!(published[0]["path"], PAYLOAD);
-                    assert!(checkpoint["payloads"].as_array().unwrap().is_empty());
-                    let backup = &published[0]["backup"];
-                    assert!(backup.is_object());
-                    assert_eq!(backup["size"], ORIGINAL.len());
-                    assert_eq!(backup["sha512"], Proof::bytes(ORIGINAL).sha512);
-                }
-                if refuse_ack {
-                    let before: Receipt = serde_json::from_str(before.as_deref().unwrap()).unwrap();
-                    let receipt: Receipt = serde_json::from_str(after.as_deref().unwrap()).unwrap();
-                    assert!(!receipt.native_settled);
-                    assert_eq!(receipt.operation_id, before.operation_id);
-                    assert_ne!(receipt.ready_checkpoint, before.ready_checkpoint);
-                    let checkpoint = ManagedContentStagingCheckpoint::decode(
-                        receipt.ready_checkpoint.as_deref().unwrap(),
-                    )
-                    .unwrap();
-                    let checkpoint: serde_json::Value =
-                        serde_json::from_str(&checkpoint.encode(MAX_RECEIPT_BYTES).unwrap())
-                            .unwrap();
-                    let before = ManagedContentStagingCheckpoint::decode(
-                        before.ready_checkpoint.as_deref().unwrap(),
-                    )
-                    .unwrap();
-                    let before: serde_json::Value =
-                        serde_json::from_str(&before.encode(MAX_RECEIPT_BYTES).unwrap()).unwrap();
-                    assert!(before.get("restored").is_none());
-                    for field in ["files", "payloads", "published"] {
-                        assert_eq!(checkpoint[field], before[field]);
-                    }
-                    let files = checkpoint["files"].as_array().unwrap();
-                    let restored = checkpoint["restored"].as_array().unwrap();
-                    assert_eq!(restored.len(), files.len());
-                    let payload = files
-                        .iter()
-                        .position(|file| file["path"] == PAYLOAD)
-                        .unwrap();
-                    assert_eq!(restored[payload]["size"], ORIGINAL.len());
-                    assert_eq!(restored[payload]["sha512"], Proof::bytes(ORIGINAL).sha512);
-                    restored_receipt = after;
-                    storage
-                        .transaction(|db| {
-                            db.execute_batch("DROP TRIGGER refuse_replacement_rollback_ack")
-                                .map_err(StorageError::from)
-                        })
-                        .unwrap();
-                    assert_eq!(pending(), restored_receipt);
-                } else {
-                    assert!(after.is_none());
-                    assert!(!owner.has_unsettled_effects());
-                    restored_receipt = None;
+                    let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+                    files.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
                 }
             }
         }
+        files
     }
 
     #[tokio::test]
-    async fn checkpoint_update_requires_affected_row_and_exact_readback_before_commit() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        for rewrite in ["ignore", "old", "oversized"] {
-            let (root, owner, id) = fixture().await;
-            let game = root.path().join("instances").join(id.as_str());
-            let original = std::fs::read(game.join(MANIFEST_FILE)).ok();
-            let storage = owner.directories.registry().storage();
-            storage.transaction(|db| db.execute_batch(match rewrite {
-                "old" =>
-                "CREATE TRIGGER refuse_checkpoint AFTER UPDATE ON content_batches
-                 WHEN json_extract(NEW.receipt_json,'$.ready_checkpoint') IS NOT NULL
-                 BEGIN UPDATE content_batches SET receipt_json=OLD.receipt_json WHERE instance_id=NEW.instance_id; END;",
-                "oversized" =>
-                "CREATE TRIGGER refuse_checkpoint AFTER UPDATE ON content_batches
-                 WHEN json_extract(NEW.receipt_json,'$.ready_checkpoint') IS NOT NULL
-                 BEGIN UPDATE content_batches SET receipt_json=replace(hex(zeroblob(8388609)),'00','é') WHERE instance_id=NEW.instance_id; END;",
-                _ =>
-                "CREATE TRIGGER refuse_checkpoint BEFORE UPDATE ON content_batches
-                 WHEN json_extract(NEW.receipt_json,'$.ready_checkpoint') IS NOT NULL
-                 BEGIN SELECT RAISE(IGNORE); END;",
-            }).map_err(StorageError::from)).unwrap();
-            let committing = Arc::new(AtomicBool::new(false));
-            let observed = committing.clone();
-            let reporting = owner.clone().with_progress(Arc::new(move |event| {
-                if event.phase == "content_commit" {
-                    observed.store(true, Ordering::SeqCst);
-                }
-            }));
-            let result = reporting
-                .install_pack(
-                    &catalog(&owner),
-                    &id,
-                    pack(
-                        &[],
-                        &[("overrides/config/checkpoint.txt", b"not published")],
-                    ),
-                    true,
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap();
-            owner
-                .tasks
-                .shutdown(std::time::Duration::from_secs(2))
-                .await
-                .unwrap();
-            owner.directories.library().try_preserve().unwrap();
-            assert!(matches!(result, Err(MutationError::Changed)), "{result:?}");
-            assert!(!committing.load(Ordering::SeqCst));
-            assert!(!has_pending(storage, &id).unwrap());
-            assert!(owner.pending.lock().is_empty());
-            assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).ok(), original);
-            assert!(!game.join("config/checkpoint.txt").exists());
-        }
-    }
-
-    #[tokio::test]
-    async fn checkpoint_completion_cancellation_unwinds_before_publication() {
+    async fn cancelling_right_before_publication_changes_nothing() {
         let (root, owner, id) = fixture().await;
         let game = root.path().join("instances").join(id.as_str());
-        let original = std::fs::read(game.join(MANIFEST_FILE)).ok();
+        let before = files(&game);
         let cancel = CancellationToken::new();
-        let captured_cancel = cancel.clone();
-        let registry = owner.directories.registry().clone();
-        let captured_id = id.clone();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let captured_events = events.clone();
+        let late = cancel.clone();
         let owner = owner.with_progress(Arc::new(move |event| {
             if event.phase == "content_commit" {
-                assert_eq!(event.current, 0);
-                let recorded: String = registry
-                    .storage()
-                    .read(|db| {
-                        db.query_row(
-                            "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                            [captured_id.as_str()],
-                            |row| row.get(0),
-                        )
-                        .map_err(StorageError::from)
-                    })
-                    .unwrap();
-                let receipt: Receipt = serde_json::from_str(&recorded).unwrap();
-                assert!(receipt.ready_checkpoint.is_some() && !receipt.native_settled);
-                captured_events.lock().unwrap().push(event.current);
-                captured_cancel.cancel();
+                late.cancel();
             }
         }));
         let instance = owner.directories.admit(&id).unwrap();
         let pack = pack(&[], &[("overrides/config/cancelled.txt", b"not published")]);
         let record = pack_record(&instance, &pack);
-        owner.persist_receipt(&record).unwrap();
         let plan = pack.archive.plan_all(true).unwrap();
         let result = owner
-            .apply_pack(instance, record, HashMap::new(), Some(&plan), &cancel)
+            .accept(instance, record, HashMap::new(), Some(&plan), None, &cancel)
             .await;
-        owner
-            .tasks
-            .shutdown(std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-        owner.directories.library().try_preserve().unwrap();
         assert!(
             matches!(result, Err(MutationError::Cancelled)),
             "{result:?}"
         );
-        assert_eq!(*events.lock().unwrap(), [0]);
         assert!(!owner.has_unsettled_effects());
-        assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).ok(), original);
-        assert!(!game.join("config/cancelled.txt").exists());
+        assert_eq!(files(&game), before);
     }
 
+    /// A file that is not ours in the private folder holds up its removal.
     #[tokio::test]
-    async fn live_content_recovery_completes_original_task_after_cleanup_refusal() {
-        live_content_cleanup_refusal(false, false).await;
-    }
-
-    #[tokio::test]
-    async fn live_content_recovery_keeps_cancelled_task_until_rollback_cleanup() {
-        live_content_cleanup_refusal(true, false).await;
-    }
-
-    #[tokio::test]
-    async fn live_content_recovery_settles_cleanup_when_receipt_cannot_fit_a_checkpoint() {
-        use std::{process::Command, time::Duration};
-        const CHILD: &str = "AXIAL_CONTENT_CAPACITY_CLEANUP_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            live_content_cleanup_refusal(true, true).await;
-            return;
-        }
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "content::install::tests::live_content_recovery_settles_cleanup_when_receipt_cannot_fit_a_checkpoint", "--nocapture"])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(40);
-        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let timed_out = child.try_wait().unwrap().is_none();
-        if timed_out {
-            child.kill().unwrap();
-        }
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            !timed_out && output.status.success(),
-            "ordinary cleanup must settle without an optional checkpoint: timed_out={timed_out}, status={:?}; {} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    async fn live_content_cleanup_refusal(cancel_before_commit: bool, near_capacity: bool) {
-        use std::{
-            io::Read,
-            path::{Path, PathBuf},
-            time::Duration,
-        };
-
-        const CANARY: &[u8] = b"not owned by the transaction";
-        fn locate_canary(root: &Path, name: &str) -> io::Result<PathBuf> {
-            if !std::fs::symlink_metadata(root)?.is_dir() {
-                return Err(io::Error::other("fixture private root changed"));
-            }
-            let mut directories = vec![(root.to_path_buf(), 0)];
-            let mut entries = 0;
-            let mut found = None;
-            while let Some((directory, depth)) = directories.pop() {
-                for entry in std::fs::read_dir(directory)? {
-                    let entry = entry?;
-                    entries += 1;
-                    let metadata = std::fs::symlink_metadata(entry.path())?;
-                    if entries > 16 || metadata.file_type().is_symlink() {
-                        return Err(io::Error::other("unexpected fixture tree"));
+    async fn a_change_keeps_its_instance_until_its_own_files_are_gone() {
+        for cancelled in [false, true] {
+            let (root, owner, id) = fixture().await;
+            let game = root.path().canonicalize().unwrap();
+            let game = game.join("instances").join(id.as_str());
+            let instance = owner.directories.admit(&id).unwrap();
+            let pack = pack(&[], &[("overrides/config/added.txt", b"published")]);
+            let record = pack_record(&instance, &pack);
+            let plan = pack.archive.plan_all(true).unwrap();
+            let cancel = CancellationToken::new();
+            let stage = game
+                .join(format!(".axial-content-{}", record.operation_id.simple()))
+                .join("stage");
+            let block = move || std::fs::write(stage.join("blocker.txt"), b"not ours").unwrap();
+            let owner = if cancelled {
+                let cancel = cancel.clone();
+                owner.with_progress(Arc::new(move |event| {
+                    if event.phase == "content_commit" {
+                        block();
+                        cancel.cancel();
                     }
-                    if metadata.is_dir() {
-                        if depth >= 2 {
-                            return Err(io::Error::other("fixture tree is too deep"));
-                        }
-                        directories.push((entry.path(), depth + 1));
-                    } else if entry.file_name() == name {
-                        let mut bytes = Vec::new();
-                        std::fs::File::open(entry.path())?
-                            .take(CANARY.len() as u64 + 1)
-                            .read_to_end(&mut bytes)?;
-                        if !metadata.is_file() || bytes != CANARY || found.is_some() {
-                            return Err(io::Error::other("fixture canary is not exact and unique"));
-                        }
-                        found = Some(entry.path());
-                    }
-                }
-            }
-            found.ok_or_else(|| io::Error::other("fixture canary was not preserved"))
-        }
-
-        let (root, owner, id) = fixture().await;
-        let game = root.path().join("instances").join(id.as_str());
-        let removed = CanonicalId("modrinth:capacity-provenance".into());
-        if near_capacity {
-            let dependencies = (0..256)
-                .map(|_| ContentDependency {
-                    project_id: Some("p".repeat(512)),
-                    version_id: Some("v".repeat(512)),
-                    kind: super::super::model::DependencyKind::Optional,
-                })
-                .collect::<Vec<_>>();
-            let mut manifest = ContentManifest::default();
-            for index in 0..3 {
-                let project = format!("capacity-{index}");
-                let filename = format!("capacity-{index}.zip");
-                let bytes = b"retained capacity fixture payload";
-                manifest
-                    .try_upsert(
-                        ManifestEntry::managed(
-                            CanonicalId::for_project(ProviderId::Modrinth, &project),
-                            ProviderId::Modrinth,
-                            project,
-                            "v1".into(),
-                            ContentKind::ResourcePack,
-                            &FileRef {
-                                filename: filename.clone(),
-                                url: "https://example.invalid/capacity.zip".into(),
-                                size: Some(bytes.len() as u64),
-                                sha512: Some(Proof::bytes(bytes).sha512),
-                                sha1: None,
-                                primary: true,
-                            },
-                            dependencies.clone(),
-                            None,
-                        )
-                        .unwrap(),
-                    )
+                }))
+            } else {
+                ManagedContentTransactionRoot::before_manifest_revalidation_for_test(&game, block)
                     .unwrap();
-                std::fs::write(game.join("resourcepacks").join(filename), bytes).unwrap();
-            }
-            manifest
-                .try_upsert(
-                    ManifestEntry::provenance(
-                        removed.clone(),
-                        ProviderId::Modrinth,
-                        removed.project_id().into(),
-                        "v1".into(),
-                        None,
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            let mut original = manifest.encode_managed().unwrap();
-            std::fs::write(game.join(MANIFEST_FILE), &original).unwrap();
-            assert_eq!(owner.installed(&id).unwrap(), manifest);
-            let measured = Arc::new(Mutex::new(None));
-            let measured_by_task = measured.clone();
-            let accepted = Arc::new(Mutex::new(None));
-            let accepted_by_task = accepted.clone();
-            let registry = owner.directories.registry().clone();
-            let observed_id = id.clone();
-            let tasks = owner.tasks.clone();
-            let calibration = owner.clone().with_progress(Arc::new(move |event| {
-                if event.phase == "content_commit" && event.current == 0 {
-                    let raw: String = registry
-                        .storage()
-                        .read(|db| {
-                            db.query_row(
-                                "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                                [observed_id.as_str()],
-                                |row| row.get(0),
-                            )
-                            .map_err(StorageError::from)
-                        })
-                        .unwrap();
-                    let receipt: Receipt = serde_json::from_str(&raw).unwrap();
-                    let checkpoint_bytes = receipt.ready_checkpoint.as_ref().map_or(0, |proof| {
-                        ",\"ready_checkpoint\":".len() + serde_json::to_vec(proof).unwrap().len()
-                    });
-                    *measured_by_task.lock().unwrap() = Some(raw.len() - checkpoint_bytes);
-                    assert!(
-                        tasks.cancel(accepted_by_task.lock().unwrap().expect("calibration task"))
-                    );
-                }
-            }));
-            let task = calibration.remove(&id, &removed).unwrap();
-            *accepted.lock().unwrap() = Some(task.id());
-            let result = tokio::time::timeout(Duration::from_secs(10), task.join())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                matches!(result, Err(MutationError::Cancelled)),
-                "{result:?}"
-            );
-            assert!(!owner.has_unsettled_effects());
-            assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).unwrap(), original);
-            let base = measured.lock().unwrap().unwrap();
-            let padding = MAX_RECEIPT_BYTES.checked_sub(base + 8).unwrap() / 3;
-            assert!(padding > 0 && original.len() + padding <= MAX_MANIFEST_BYTES);
-            original.resize(original.len() + padding, b' ');
-            std::fs::write(game.join(MANIFEST_FILE), original).unwrap();
-        }
-        let original_children = std::fs::read_dir(&game)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<std::collections::BTreeSet<_>>();
-        let registry = owner.directories.registry().clone();
-        let captured_id = id.clone();
-        let captured_game = game.clone();
-        let accepted_task = Arc::new(Mutex::new(None));
-        let captured_task = accepted_task.clone();
-        let tasks = owner.tasks.clone();
-        let canary_name = format!("foreign-cleanup-canary-{}", uuid::Uuid::new_v4());
-        let captured_name = canary_name.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let sender = Mutex::new(Some(sender));
-        let inject = move || {
-            let raw: String = registry
-                .storage()
-                .read(|db| {
-                    db.query_row(
-                        "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                        [captured_id.as_str()],
-                        |row| row.get(0),
-                    )
-                    .map_err(StorageError::from)
-                })
-                .unwrap();
-            let receipt: Receipt = serde_json::from_str(&raw).unwrap();
-            let (private, publication_recorded) = if near_capacity {
-                assert!(receipt.ready_checkpoint.is_none());
-                assert!(
-                    raw.len() <= MAX_RECEIPT_BYTES
-                        && raw.len() + ",\"ready_checkpoint\":\"\"".len() > MAX_RECEIPT_BYTES
-                );
-                let children = std::fs::read_dir(&captured_game)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().file_name())
-                    .collect::<std::collections::BTreeSet<_>>();
-                assert!(children.len() <= 16 && original_children.is_subset(&children));
-                let added = children.difference(&original_children).collect::<Vec<_>>();
-                assert_eq!(added.len(), 1);
-                let private = captured_game.join(added[0]);
-                assert!(std::fs::symlink_metadata(&private).unwrap().is_dir());
-                assert_eq!(std::fs::read_dir(&private).unwrap().count(), 2);
-                assert_eq!(std::fs::read_dir(private.join("stage")).unwrap().count(), 0);
-                assert_eq!(
-                    std::fs::read_dir(private.join("backup")).unwrap().count(),
-                    0
-                );
-                (private, true)
-            } else {
-                let checkpoint = ManagedContentStagingCheckpoint::decode(
-                    receipt.ready_checkpoint.as_deref().unwrap(),
-                )
-                .unwrap();
-                let checkpoint: serde_json::Value =
-                    serde_json::from_str(&checkpoint.encode(MAX_RECEIPT_BYTES).unwrap()).unwrap();
-                let publication_recorded = cancel_before_commit
-                    || (checkpoint["published"]
-                        .as_array()
-                        .is_some_and(|published| published.len() == 1)
-                        && std::fs::read(captured_game.join("config/live-recovery.txt"))
-                            .ok()
-                            .as_deref()
-                            == Some(b"published")
-                        && std::fs::read(captured_game.join(MANIFEST_FILE)).ok()
-                            == receipt.before_manifest);
-                (
-                    captured_game.join(checkpoint["private_name"].as_str().unwrap()),
-                    publication_recorded,
-                )
-            };
-            let canary = private.join("stage").join(&captured_name);
-            std::fs::write(&canary, CANARY).unwrap();
-            let handle = std::fs::File::open(&canary).unwrap();
-            if cancel_before_commit {
-                assert!(tasks.cancel(captured_task.lock().unwrap().expect("accepted task")));
-            }
-            sender
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send((private, handle, receipt, publication_recorded))
-                .unwrap();
-        };
-        let reporting = if cancel_before_commit {
-            owner.clone().with_progress(Arc::new(move |event| {
-                if event.phase == "content_commit" && event.current == 0 {
-                    inject();
-                }
-            }))
-        } else {
-            ManagedContentTransactionRoot::before_manifest_revalidation_for_test(
-                &game.canonicalize().unwrap(),
-                inject,
-            )
-            .unwrap();
-            owner.clone()
-        };
-        let task = if near_capacity {
-            reporting.remove(&id, &removed)
-        } else {
-            reporting.install_pack(
-                &catalog(&owner),
-                &id,
-                pack(&[], &[("overrides/config/live-recovery.txt", b"published")]),
-                true,
-            )
-        }
-        .unwrap();
-        let task_id = task.id();
-        *accepted_task.lock().unwrap() = Some(task_id);
-        let mut joined = Box::pin(task.join());
-        let (private, handle, receipt, publication_recorded) =
-            tokio::time::timeout(Duration::from_secs(5), receiver)
-                .await
-                .unwrap()
-                .unwrap();
-        let early = tokio::time::timeout(Duration::from_millis(200), &mut joined)
-            .await
-            .ok();
-        let published = std::fs::read(game.join("config/live-recovery.txt")).ok();
-        let manifest = std::fs::read(game.join(MANIFEST_FILE)).ok();
-        let mut canary_bytes = Vec::new();
-        let canary_read = handle
-            .take(CANARY.len() as u64 + 1)
-            .read_to_end(&mut canary_bytes);
-        let canary = locate_canary(&private, &canary_name);
-        let fenced = owner.directories.admit(&id).is_err();
-        let task_retained = owner.tasks.status().running.contains(&task_id);
-        let premature_recovery = owner.pending.lock().get(&id).is_some_and(|batch| {
-            batch
-                .effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::Recovery(_)))
-        });
-        let raw: Result<String, StorageError> = owner.directories.registry().storage().read(|db| {
-            db.query_row(
-                "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                [id.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(StorageError::from)
-        });
-
-        // Native empty-directory cleanup can park stage; only remove our own file.
-        let cleanup = canary.and_then(|path| {
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if !metadata.is_file() || metadata.len() != CANARY.len() as u64 {
-                return Err(io::Error::other("fixture canary changed before cleanup"));
-            }
-            let mut bytes = Vec::new();
-            std::fs::File::open(&path)?
-                .take(CANARY.len() as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes != CANARY {
-                return Err(io::Error::other(
-                    "fixture canary bytes changed before cleanup",
-                ));
-            }
-            std::fs::remove_file(path)
-        });
-        let result = if early.is_some() {
-            // Settle the unfixed implementation before asserting its premature return.
-            tokio::time::timeout(Duration::from_secs(5), owner.resume(&id).unwrap().join())
-                .await
-                .unwrap()
-                .unwrap()
-        } else {
-            match tokio::time::timeout(Duration::from_secs(5), &mut joined).await {
-                Ok(result) => result.unwrap(),
-                Err(_) if near_capacity => {
-                    assert!(cleanup.is_ok());
-                    assert!(locate_canary(&private, &canary_name).is_err());
-                    assert!(owner.tasks.status().running.contains(&task_id));
-                    assert!(owner.directories.admit(&id).is_err());
-                    eprintln!(
-                        "accepted cancellation remains running after exact cleanup canary removal; fixture={}",
-                        root.path().display()
-                    );
-                    std::process::exit(43);
-                }
-                Err(error) => panic!("live cleanup did not settle: {error}"),
-            }
-        };
-        owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-        owner.directories.library().try_preserve().unwrap();
-
-        cleanup.unwrap();
-        canary_read.unwrap();
-        assert!(
-            publication_recorded,
-            "cleanup fault must follow the saved post-move proof"
-        );
-        let expected_payload = (!cancel_before_commit).then(|| b"published".to_vec());
-        let expected_manifest = if cancel_before_commit {
-            receipt.before_manifest.clone()
-        } else {
-            Some(receipt.after_manifest.clone())
-        };
-        assert_eq!(published, expected_payload);
-        assert_eq!(manifest, expected_manifest);
-        assert_eq!(canary_bytes, CANARY);
-        let blocked_receipt: Receipt = serde_json::from_str(&raw.unwrap()).unwrap();
-        assert!(fenced && !blocked_receipt.native_settled);
-        assert!(
-            early.is_none(),
-            "accepted task returned before its live native recovery settled: {early:?}; retained native recovery: {premature_recovery}"
-        );
-        assert!(
-            task_retained,
-            "original task must retain admission during recovery"
-        );
-        if cancel_before_commit {
-            assert!(
-                matches!(result, Err(MutationError::Cancelled)),
-                "{result:?}"
-            );
-        } else {
-            let result = result.unwrap();
-            assert_eq!(result.operation_id, receipt.operation_id);
-            assert_eq!(result.status, "complete");
-        }
-        assert!(!private.exists());
-        assert!(!owner.has_unsettled_effects());
-        assert_eq!(
-            std::fs::read(game.join("config/live-recovery.txt")).ok(),
-            expected_payload
-        );
-        assert_eq!(
-            std::fs::read(game.join(MANIFEST_FILE)).ok(),
-            expected_manifest
-        );
-        if near_capacity {
-            for index in 0..3 {
-                assert_eq!(
-                    std::fs::read(game.join(format!("resourcepacks/capacity-{index}.zip")))
-                        .unwrap(),
-                    b"retained capacity fixture payload"
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn staged_prefix_checkpoint_refusal_cancels_before_reporting_completion() {
-        for rewrite in [false, true] {
-            let (root, owner, id) = fixture().await;
-            let game = root.path().join("instances").join(id.as_str());
-            let original = std::fs::read(game.join(MANIFEST_FILE)).ok();
-            let original_children = std::fs::read_dir(&game)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect::<HashSet<_>>();
-            let registry = owner.directories.registry().clone();
-            let captured_id = id.clone();
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let received = events.clone();
-            let reporting = owner.clone().with_progress(Arc::new(move |event| {
-                assert_ne!(event.phase, "content_commit");
-                if event.phase != "content_download" { return; }
-                received.lock().unwrap().push(event.current);
-                if event.current != 511 { return; }
-                let recorded: String = registry.storage().read(|db| db.query_row(
-                    "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                    [captured_id.as_str()], |row| row.get(0),
-                ).map_err(StorageError::from)).unwrap();
-                let receipt: Receipt = serde_json::from_str(&recorded).unwrap();
-                assert!(!receipt.native_settled && receipt.ready_checkpoint.is_some());
-                registry.storage().transaction(|db| db.execute_batch(if rewrite {
-                    "CREATE TRIGGER refuse_prefix AFTER UPDATE ON content_batches
-                     BEGIN UPDATE content_batches SET receipt_json=OLD.receipt_json WHERE instance_id=NEW.instance_id; END;"
-                } else {
-                    "CREATE TRIGGER refuse_prefix BEFORE UPDATE ON content_batches BEGIN SELECT RAISE(IGNORE); END;"
-                }).map_err(StorageError::from)).unwrap();
-            }));
-            let result = reporting
-                .install_pack(&catalog(&owner), &id, prefix_pack(), true)
-                .unwrap()
-                .join()
-                .await
-                .unwrap();
-            owner
-                .tasks
-                .shutdown(std::time::Duration::from_secs(2))
-                .await
-                .unwrap();
-            owner.directories.library().try_preserve().unwrap();
-            assert!(matches!(result, Err(MutationError::Changed)), "{result:?}");
-            assert_eq!(events.lock().unwrap().last(), Some(&511));
-            assert!(!owner.has_unsettled_effects());
-            assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).ok(), original);
-            assert_eq!(
-                std::fs::read_dir(&game)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().file_name())
-                    .collect::<HashSet<_>>(),
-                original_children
-            );
-            for index in 0..513 {
-                assert!(!game.join(format!("config/prefix-{index:04}.txt")).exists());
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn parent_checkpoint_refusal_removes_observed_parents_before_publication() {
-        use std::{
-            sync::mpsc,
-            time::{Duration, Instant},
-        };
-        for rewrite in [false, true] {
-            let (root, owner, id) = fixture().await;
-            let game = root.path().join("instances").join(id.as_str());
-            assert!(!game.join("new-root").exists());
-            let original = std::fs::read(game.join(MANIFEST_FILE)).ok();
-            let before = original.clone();
-            let observing_game = game.clone();
-            let registry = owner.directories.registry().clone();
-            let (begin, started) = mpsc::sync_channel(1);
-            let (locked, admitted) = mpsc::sync_channel(1);
-            let admitted = Mutex::new(admitted);
-            let observer = std::thread::spawn(move || {
-                if started.recv_timeout(Duration::from_secs(10)).is_err() {
-                    return false;
-                }
-                registry.storage().transaction(|db| -> Result<bool, StorageError> {
-                    db.execute_batch(if rewrite {
-                        "CREATE TRIGGER refuse_parent_checkpoint AFTER UPDATE ON content_batches
-                         WHEN EXISTS(SELECT 1 FROM json_each(json_extract(NEW.receipt_json,'$.ready_checkpoint'),'$.created_parents'))
-                         BEGIN UPDATE content_batches SET receipt_json=OLD.receipt_json WHERE instance_id=NEW.instance_id; END;"
-                    } else {
-                        "CREATE TRIGGER refuse_parent_checkpoint BEFORE UPDATE ON content_batches
-                         WHEN EXISTS(SELECT 1 FROM json_each(json_extract(NEW.receipt_json,'$.ready_checkpoint'),'$.created_parents'))
-                         BEGIN SELECT RAISE(IGNORE); END;"
-                    })?;
-                    locked.send(()).unwrap();
-                    let nested = observing_game.join("new-root/nested");
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    while !nested.is_dir() && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Ok(nested.is_dir()
-                        && std::fs::read_dir(observing_game.join("new-root")).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>() == [std::ffi::OsString::from("nested")]
-                        && std::fs::read_dir(nested).unwrap().count() == 0
-                        && !observing_game.join("new-root/nested/staged.txt").exists()
-                        && std::fs::read(observing_game.join(MANIFEST_FILE)).ok() == before)
-                }).unwrap()
-            });
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let captured = events.clone();
-            let reporting = owner.clone().with_progress(Arc::new(move |event| {
-                captured
-                    .lock()
-                    .unwrap()
-                    .push((event.phase.clone(), event.current));
-                if event.phase == "content_download" && event.current == 1 {
-                    begin.send(()).unwrap();
-                    admitted
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(10))
-                        .unwrap();
-                }
-            }));
-            let result = reporting
-                .install_pack(
-                    &catalog(&owner),
-                    &id,
-                    pack(
-                        &[],
-                        &[("overrides/new-root/nested/staged.txt", b"new payload")],
-                    ),
-                    true,
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap();
-            let observed = observer.join().unwrap();
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-            owner.directories.library().try_preserve().unwrap();
-            assert!(
-                observed,
-                "parent checkpoint refusal must follow actual empty-parent materialization"
-            );
-            assert!(matches!(result, Err(MutationError::Changed)), "{result:?}");
-            assert!(
-                events
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|(phase, _)| phase != "content_commit")
-            );
-            assert!(!owner.has_unsettled_effects());
-            assert!(!game.join("new-root").exists());
-            assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).ok(), original);
-        }
-    }
-
-    #[tokio::test]
-    async fn published_checkpoint_refusal_compensates_before_manifest_publication() {
-        use std::{
-            sync::mpsc,
-            time::{Duration, Instant},
-        };
-
-        for refusal in ["ignore", "old", "abort"] {
-            let (root, owner, id) = fixture().await;
-            owner
-                .install_pack(
-                    &catalog(&owner),
-                    &id,
-                    pack(&[], &[("overrides/config/preserved.txt", b"original")]),
-                    true,
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap();
-            let game = root.path().join("instances").join(id.as_str());
-            let original_manifest = std::fs::read(game.join(MANIFEST_FILE)).unwrap();
-            assert!(!game.join("config/published.txt").exists());
-            let before_manifest = original_manifest.clone();
-            let observing_game = game.clone();
-            let registry = owner.directories.registry().clone();
-            let (begin, started) = mpsc::sync_channel(1);
-            let (locked, admitted) = mpsc::sync_channel(1);
-            let admitted = Mutex::new(admitted);
-            let observer = std::thread::spawn(move || {
-                if started.recv_timeout(Duration::from_secs(10)).is_err() {
-                    return false;
-                }
-                registry.storage().transaction(|db| -> Result<bool, StorageError> {
-                    db.execute_batch(match refusal {
-                        "old" =>
-                        "CREATE TRIGGER refuse_published_checkpoint AFTER UPDATE ON content_batches
-                         WHEN json_array_length(json_extract(NEW.receipt_json,'$.ready_checkpoint'),'$.published') > 0
-                         BEGIN UPDATE content_batches SET receipt_json=OLD.receipt_json WHERE instance_id=NEW.instance_id; END;",
-                        "abort" =>
-                        "CREATE TRIGGER refuse_published_checkpoint BEFORE UPDATE ON content_batches
-                         WHEN json_array_length(json_extract(NEW.receipt_json,'$.ready_checkpoint'),'$.published') > 0
-                         BEGIN SELECT RAISE(ABORT, 'injected checkpoint refusal'); END;",
-                        _ =>
-                        "CREATE TRIGGER refuse_published_checkpoint BEFORE UPDATE ON content_batches
-                         WHEN json_array_length(json_extract(NEW.receipt_json,'$.ready_checkpoint'),'$.published') > 0
-                         BEGIN SELECT RAISE(IGNORE); END;",
-                    })?;
-                    locked.send(()).unwrap();
-                    let published = observing_game.join("config/published.txt");
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    while !published.is_file() && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Ok(std::fs::read(&published).ok().as_deref() == Some(b"new payload")
-                        && std::fs::read(observing_game.join("config/preserved.txt")).ok().as_deref() == Some(b"original")
-                        && std::fs::read(observing_game.join(MANIFEST_FILE)).ok().as_deref() == Some(before_manifest.as_slice()))
-                }).unwrap()
-            });
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let captured = events.clone();
-            let reporting = owner.clone().with_progress(Arc::new(move |event| {
-                if event.phase == "content_commit" {
-                    captured.lock().unwrap().push(event.current);
-                    if event.current == 0 {
-                        begin.send(()).unwrap();
-                        admitted
-                            .lock()
-                            .unwrap()
-                            .recv_timeout(Duration::from_secs(10))
-                            .unwrap();
-                    }
-                }
-            }));
-            let result = reporting
-                .install_pack(
-                    &catalog(&owner),
-                    &id,
-                    pack(&[], &[("overrides/config/published.txt", b"new payload")]),
-                    true,
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap();
-            let observed = observer.join().unwrap();
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-            owner.directories.library().try_preserve().unwrap();
-
-            assert!(
-                observed,
-                "refusal must follow public moves with the old manifest"
-            );
-            if refusal == "abort" {
-                assert!(
-                    matches!(result, Err(MutationError::Storage(_))),
-                    "{result:?}"
-                );
-            } else {
-                assert!(matches!(result, Err(MutationError::Changed)), "{result:?}");
-            }
-            assert_eq!(*events.lock().unwrap(), [0]);
-            assert!(!owner.has_unsettled_effects());
-            assert!(!game.join("config/published.txt").exists());
-            assert_eq!(
-                std::fs::read(game.join("config/preserved.txt")).unwrap(),
-                b"original"
-            );
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                original_manifest
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_utf8_receipt_remains_fenced_without_decoding() {
-        let (_root, owner, id) = fixture().await;
-        let instance = owner.directories.admit(&id).unwrap();
-        let record = receipt(&owner, &instance, b"not published");
-        drop(instance);
-        let storage = owner.directories.registry().storage();
-        storage.transaction(|db| db.execute(
-            "UPDATE content_batches SET receipt_json=replace(hex(zeroblob(?1)),'00','é') WHERE instance_id=?2",
-            params![MAX_RECEIPT_BYTES / 2 + 1, id.as_str()],
-        ).map_err(StorageError::from)).unwrap();
-        let result = owner.resume(&id).unwrap().join().await.unwrap();
-        owner
-            .tasks
-            .shutdown(std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-        owner
-            .release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap())
-            .unwrap();
-        owner.directories.library().try_preserve().unwrap();
-        assert!(matches!(result, Err(MutationError::Pending)), "{result:?}");
-        let persisted: (String, usize, usize) = storage.read(|db| db.query_row(
-            "SELECT operation_id,length(receipt_json),length(CAST(receipt_json AS BLOB)) FROM content_batches WHERE instance_id=?1",
-            [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).map_err(StorageError::from)).unwrap();
-        assert_eq!(
-            persisted,
-            (
-                record.operation_id,
-                MAX_RECEIPT_BYTES / 2 + 1,
-                MAX_RECEIPT_BYTES + 2
-            )
-        );
-        assert!(owner.has_unsettled_effects());
-        assert!(owner.directories.admit(&id).is_err());
-    }
-
-    #[tokio::test]
-    async fn preserve_shutdown_refuses_retained_native_or_unacknowledged_batches() {
-        for acknowledgement in ["UPDATE", "DELETE"] {
-            let (root, owner, id) = fixture().await;
-            let storage = owner.directories.registry().storage();
-            let predicate = if acknowledgement == "UPDATE" {
-                "WHEN json_extract(NEW.receipt_json, '$.native_settled') = 1"
-            } else {
-                ""
-            };
-            storage
-                .transaction(|db| {
-                    db.execute_batch(&format!(
-                        "CREATE TRIGGER refuse_content_acknowledgement BEFORE {acknowledgement} ON content_batches {predicate} BEGIN SELECT RAISE(ABORT, 'injected content acknowledgement refusal'); END;"
-                    ))
-                    .map_err(StorageError::from)
-                })
-                .unwrap();
-            assert!(matches!(
                 owner
-                    .install_pack(
-                        &catalog(&owner),
-                        &id,
-                        pack(&[], &[("overrides/config/preserved.txt", b"published")]),
-                        true,
-                    )
-                    .unwrap()
-                    .join()
-                    .await
-                    .unwrap(),
-                Err(MutationError::Pending)
-            ));
-            let recorded = || {
-                storage
-                    .read(|db| {
-                        db.query_row(
-                            "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                            [id.as_str()],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .map_err(StorageError::from)
-                    })
-                    .unwrap()
             };
-            let before = recorded();
-            let receipt: Receipt = serde_json::from_str(&before).unwrap();
-            validate_receipt(&receipt).unwrap();
-            let game = root.path().join("instances").join(id.as_str());
-            assert_eq!(
-                std::fs::read(game.join("config/preserved.txt")).unwrap(),
-                b"published"
-            );
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                receipt.after_manifest
-            );
-            {
-                let pending = owner.pending.lock();
-                let batch = pending.get(&id).unwrap();
-                assert!(!batch.restart_blocked);
-                if acknowledgement == "UPDATE" {
-                    assert!(
-                        batch
-                            .effects
-                            .iter()
-                            .any(|effect| matches!(effect, Effect::Committed))
-                    );
-                    assert!(
-                        !batch
-                            .effects
-                            .iter()
-                            .any(|effect| matches!(effect, Effect::Recovery(_)))
-                    );
-                    assert!(!receipt.native_settled);
-                } else {
-                    assert!(batch.effects.is_empty());
-                    assert!(receipt.native_settled);
-                }
-            }
-            owner
-                .tasks
-                .shutdown(std::time::Duration::from_secs(2))
-                .await
+            let mutations = owner.clone();
+            let task = tokio::spawn(async move {
+                mutations
+                    .accept(instance, record, HashMap::new(), Some(&plan), None, &cancel)
+                    .await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!task.is_finished());
+            assert!(owner.directories.admit(&id).is_err());
+            // Emptying a folder first moves it to a name of its own.
+            let blocker = files(&game)
+                .into_keys()
+                .find(|path| path.ends_with("blocker.txt"))
                 .unwrap();
-            assert!(matches!(
-                owner.release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap()),
-                Err(MutationError::Pending)
-            ));
-            assert!(owner.has_unsettled_effects());
-            assert_eq!(owner.pending.lock().len(), 1);
-            assert!(owner.directories.admit_content_settlement(&id).is_err());
-            assert_eq!(recorded(), before);
-            assert_eq!(
-                std::fs::read(game.join("config/preserved.txt")).unwrap(),
-                b"published"
-            );
-            assert_eq!(
-                std::fs::read(game.join(MANIFEST_FILE)).unwrap(),
-                receipt.after_manifest
-            );
+            std::fs::remove_file(game.join(blocker)).unwrap();
+            let result = task.await.unwrap();
+            assert_eq!(result.is_ok(), !cancelled, "{result:?}");
+            assert_eq!(files(&game).contains_key("config/added.txt"), !cancelled);
+            assert!(std::fs::read_dir(&game).unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')
+            }));
+            assert!(owner.directories.admit(&id).is_ok());
         }
     }
 
-    async fn content_crash_restart(committed: bool, checkpoint_fault: Option<&str>) {
-        use crate::library::LibraryId;
-        use std::{io::Read, path::Path, process::Command, time::Duration};
-
-        const ROOT: &str = "AXIAL_CONTENT_STAGED_CRASH_ROOT";
-        const LIBRARY: &str = "AXIAL_CONTENT_STAGED_CRASH_LIBRARY";
-        const EXIT: i32 = 42;
-        const ORIGINAL: &[u8] = b"{\"schema_version\":3,\"entries\":[]}\n";
-        const WITNESS: &str = "committed-tree.json";
-        const WITNESS_BYTES: usize = 512 * 1024;
-        let prefix = checkpoint_fault == Some("prefix");
-        let parents = checkpoint_fault == Some("parents");
-        let payload_path = if parents {
-            "new-root/nested/staged.txt"
-        } else {
-            "config/staged.txt"
-        };
-        let override_path = if parents {
-            "overrides/new-root/nested/staged.txt"
-        } else {
-            "overrides/config/staged.txt"
-        };
-
-        fn pending(owner: &ContentMutations, id: &InstanceId) -> Option<String> {
-            owner
-                .directories
-                .registry()
-                .storage()
-                .read(|connection| {
-                    connection
-                        .query_row(
-                            "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                            [id.as_str()],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(StorageError::from)
-                })
-                .unwrap()
-        }
-
-        fn files(root: &Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-            use std::io::Read;
-            let mut pending = vec![root.to_path_buf()];
-            let mut files = BTreeMap::new();
-            let mut bytes = 0;
-            while let Some(directory) = pending.pop() {
-                for entry in std::fs::read_dir(directory).unwrap() {
-                    let path = entry.unwrap().path();
-                    let relative = path.strip_prefix(root).unwrap().to_path_buf();
-                    assert!(files.len() < 1024 && relative.components().count() <= 4);
-                    let metadata = std::fs::symlink_metadata(&path).unwrap();
-                    let value = if metadata.is_dir() {
-                        pending.push(path);
-                        None
-                    } else {
-                        assert!(metadata.is_file() && metadata.len() <= 512 * 1024);
-                        let mut body = Vec::new();
-                        std::fs::File::open(&path)
-                            .unwrap()
-                            .take(512 * 1024 + 1)
-                            .read_to_end(&mut body)
-                            .unwrap();
-                        assert_eq!(body.len() as u64, metadata.len());
-                        bytes += body.len();
-                        assert!(bytes <= 1024 * 1024);
-                        Some(body)
-                    };
-                    files.insert(relative, value);
-                }
-            }
-            files
-        }
-
-        if let Some(root) = std::env::var_os(ROOT) {
-            let root = std::path::PathBuf::from(root);
-            assert_eq!(root.canonicalize().unwrap(), root);
-            let library_id = LibraryId::parse(&std::env::var(LIBRARY).unwrap()).unwrap();
-            let owner = open_crash_fixture(&root, library_id);
-            let instances = InstanceService::new(owner.directories.clone(), owner.tasks.clone());
-            let instance = instances
-                .create(
-                    CreateInstanceRequest {
-                        name: "Content crash fixture".into(),
-                        selection_id: "vanilla|1.21.4".into(),
-                        ..Default::default()
-                    },
-                    CreateTarget {
-                        selection_id: "vanilla|1.21.4".into(),
-                        version_id: "1.21.4".into(),
-                        minecraft_version: "1.21.4".into(),
-                        loader_key: "vanilla".into(),
-                    },
-                    instances.creation_admission_for_tests().await.unwrap(),
-                )
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .unwrap();
-            let game = root.join("instances").join(instance.id.as_str());
-            std::fs::write(game.join(MANIFEST_FILE), ORIGINAL).unwrap();
-            std::fs::write(game.join("config/user.txt"), b"unrelated payload").unwrap();
-            if parents {
-                assert!(!game.join("new-root").exists());
-                assert!(!game.join("new-root/nested").exists());
-            }
-            if !committed {
-                let witness = serde_json::to_vec(&files(&game)).unwrap();
-                assert!(witness.len() <= WITNESS_BYTES);
-                std::fs::write(root.join(WITNESS), witness).unwrap();
-            }
-            let observer = owner.clone();
-            let id = instance.id.clone();
-            let reporting = owner.clone().with_progress(Arc::new(move |event| {
-                if prefix {
-                    if event.phase == "content_download" && event.current == 512 {
-                        assert_eq!(event.total, 513);
-                        let receipt: Receipt =
-                            serde_json::from_str(&pending(&observer, &id).unwrap()).unwrap();
-                        validate_receipt(&receipt).unwrap();
-                        assert!(!receipt.native_settled && receipt.ready_checkpoint.is_some());
-                        assert_eq!(receipt.before_manifest.as_deref(), Some(ORIGINAL));
-                        assert_eq!(receipt.changes.len(), 513);
-                        assert!(receipt.changes.iter().all(|change| matches!(
-                            change.source,
-                            Some(Source::PackOverride)
-                        )
-                            && !game.join(&change.path).exists()));
-                        assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).unwrap(), ORIGINAL);
-                        assert_eq!(
-                            std::fs::read(game.join("config/user.txt")).unwrap(),
-                            b"unrelated payload"
-                        );
-                        std::process::exit(EXIT);
-                    }
-                    return;
-                }
-                if event.phase != "content_commit"
-                    || !(0..=i32::from(committed)).contains(&event.current)
-                {
-                    return;
-                }
-                assert_eq!(event.total, 1);
-                assert!(!event.done);
-                assert_eq!(
-                    std::fs::read(game.join("config/user.txt")).unwrap(),
-                    b"unrelated payload"
+    /// Replaces one file, removes one and adds one, and exits after `stop` of its
+    /// five file moves. Step 0 exits once everything is staged, step 6 with the
+    /// change complete but still recorded.
+    async fn die_during_a_change(
+        root: &std::path::Path,
+        library_id: crate::library::LibraryId,
+        stop: usize,
+    ) {
+        let owner = open_crash_fixture(root, library_id);
+        let instances = InstanceService::new(owner.directories.clone(), owner.tasks.clone());
+        let target = crate::instances::create::tests::target();
+        let id = instances
+            .create(
+                CreateInstanceRequest {
+                    name: "Interrupted change".into(),
+                    selection_id: target.selection_id().into(),
+                    ..Default::default()
+                },
+                target,
+                instances.creation_admission_for_tests().await.unwrap(),
+            )
+            .unwrap()
+            .join()
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let game = root.join("instances").join(id.as_str());
+        let manifest = |files: &[(&str, &str, &str)]| {
+            let mut manifest = ContentManifest::default();
+            let mut payloads = HashMap::new();
+            let mut sources = HashMap::new();
+            for (project, version, bytes) in files {
+                let file = FileRef {
+                    url: format!("https://example.invalid/{project}.zip"),
+                    filename: format!("{project}.zip"),
+                    sha512: Some(Proof::bytes(bytes.as_bytes()).sha512),
+                    sha1: None,
+                    size: Some(bytes.len() as u64),
+                    primary: true,
+                };
+                let entry = ManifestEntry::managed(
+                    CanonicalId::for_project(ProviderId::Modrinth, project),
+                    ProviderId::Modrinth,
+                    (*project).into(),
+                    (*version).into(),
+                    ContentKind::ResourcePack,
+                    &file,
+                    Vec::new(),
+                    None,
                 );
-                if event.current == 0 {
-                    let receipt: Receipt =
-                        serde_json::from_str(&pending(&observer, &id).unwrap()).unwrap();
-                    validate_receipt(&receipt).unwrap();
-                    assert!(!receipt.native_settled);
-                    assert!(receipt.ready_checkpoint.is_some());
-                    assert_eq!(receipt.before_manifest.as_deref(), Some(ORIGINAL));
-                    assert_eq!(receipt.changes.len(), 1);
-                    assert_eq!(receipt.changes[0].path, payload_path);
-                    assert_eq!(receipt.changes[0].after, Some(Proof::bytes(b"new payload")));
-                    assert!(matches!(
-                        receipt.changes[0].source,
-                        Some(Source::PackOverride)
-                    ));
-                    assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).unwrap(), ORIGINAL);
-                    assert!(!game.join(payload_path).exists());
-                    if parents {
-                        if !game.join("new-root/nested").is_dir() {
-                            eprintln!("content_commit(0) reached without publication parents");
-                            std::process::exit(43);
-                        }
-                        let children = std::fs::read_dir(game.join("new-root"))
-                            .unwrap()
-                            .map(|entry| entry.unwrap().file_name())
-                            .collect::<Vec<_>>();
-                        assert_eq!(children, [std::ffi::OsString::from("nested")]);
-                        assert_eq!(
-                            std::fs::read_dir(game.join("new-root/nested"))
-                                .unwrap()
-                                .count(),
-                            0
-                        );
-                        let proof = ManagedContentStagingCheckpoint::decode(
-                            receipt.ready_checkpoint.as_deref().unwrap(),
-                        )
-                        .unwrap();
-                        let proof: serde_json::Value =
-                            serde_json::from_str(&proof.encode(MAX_RECEIPT_BYTES).unwrap())
-                                .unwrap();
-                        let created = proof["created_parents"]
-                            .as_object()
-                            .expect("sealed native parent proof");
-                        assert_eq!(created.len(), 2);
-                        assert!(
-                            created.contains_key("new-root")
-                                && created.contains_key("new-root/nested")
-                        );
-                        let private = game.join(proof["private_name"].as_str().unwrap());
-                        let payloads = proof["payloads"].as_array().unwrap();
-                        assert_eq!(payloads.len(), 1);
-                        let stage = private.join("stage");
-                        assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 1);
-                        assert_eq!(
-                            std::fs::read_dir(private.join("backup")).unwrap().count(),
-                            0
-                        );
-                        let staged = stage.join(payloads[0]["name"].as_str().unwrap());
-                        let metadata = std::fs::symlink_metadata(&staged).unwrap();
-                        assert!(
-                            metadata.is_file() && metadata.len() == b"new payload".len() as u64
-                        );
-                        let mut body = Vec::new();
-                        std::fs::File::open(staged)
-                            .unwrap()
-                            .take(b"new payload".len() as u64 + 1)
-                            .read_to_end(&mut body)
-                            .unwrap();
-                        assert_eq!(body, b"new payload");
-                    }
-                    // The zero callback follows native stage(), before commit().
-                    if committed {
-                        return;
-                    }
-                } else {
-                    // The one callback follows receipt deletion, before worker return.
-                    assert!(pending(&observer, &id).is_none());
-                    assert!(!observer.has_unsettled_effects());
-                    assert!(matches!(
-                        observer.directories.admit(&id),
-                        Err(crate::instances::model::InstanceError::Busy)
-                    ));
-                    let mut witness = vec![0; WITNESS_BYTES];
-                    let mut output = io::Cursor::new(witness.as_mut_slice());
-                    serde_json::to_writer(&mut output, &files(&game)).unwrap();
-                    let written = output.position() as usize;
-                    std::fs::write(root.join(WITNESS), &witness[..written]).unwrap();
-                }
-                std::process::exit(EXIT);
-            }));
-            let result = reporting
-                .install_pack(
-                    &catalog(&owner),
-                    &instance.id,
-                    if prefix {
-                        prefix_pack()
-                    } else {
-                        pack(&[], &[(override_path, b"new payload")])
-                    },
-                    true,
-                )
-                .unwrap()
-                .join()
-                .await;
-            panic!("content did not reach crash boundary (committed={committed}): {result:?}");
-        }
-
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let library_id = LibraryId::new();
-        let selector = match (committed, checkpoint_fault) {
-            (true, None) => {
-                "content::install::tests::hard_exit_after_content_metadata_commit_preserves_publication"
+                manifest.try_upsert(entry.unwrap()).unwrap();
+                let path = format!("resourcepacks/{project}.zip");
+                payloads.insert(path.clone(), bytes.as_bytes().to_vec());
+                sources.insert(path, Source::Download { file });
             }
-            (false, None) => {
-                "content::install::tests::hard_exit_after_content_staging_rolls_back_without_publication"
-            }
-            (false, Some("binding")) => {
-                "content::install::tests::hard_exit_ready_checkpoint_binding_mismatch_preserves_fence"
-            }
-            (false, Some("missing")) => {
-                "content::install::tests::hard_exit_ready_checkpoint_missing_preserves_fence"
-            }
-            (false, Some("delete")) => {
-                "content::install::tests::hard_exit_ready_rollback_delete_refusal_retries_after_reopen"
-            }
-            (false, Some("foreign")) => {
-                "content::install::tests::hard_exit_ready_checkpoint_foreign_public_file_allows_preserved_exit"
-            }
-            (false, Some("prefix")) => {
-                "content::install::tests::hard_exit_after_512_content_payloads_rolls_back_recorded_prefix"
-            }
-            (false, Some("parents")) => {
-                "content::install::tests::hard_exit_after_content_parent_preparation_rolls_back_empty_parents"
-            }
-            _ => unreachable!(),
+            (manifest, payloads, sources)
         };
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", selector, "--nocapture"])
-            .env(ROOT, root.path())
-            .env(LIBRARY, library_id.to_string())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
+        let (before, payloads, _) =
+            manifest(&[("replaced", "v1", "old"), ("removed", "v1", "removed")]);
+        for (path, bytes) in payloads {
+            std::fs::write(game.join(path), bytes).unwrap();
+        }
+        std::fs::write(game.join(MANIFEST_FILE), before.encode_managed().unwrap()).unwrap();
+        std::fs::write(game.join("options.txt"), b"player").unwrap();
+        let (after, payloads, sources) =
+            manifest(&[("replaced", "v2", "new"), ("added", "v1", "added")]);
+        let instance = owner.directories.admit(&id).unwrap();
+        let raw = observe(instance.game_directory()).unwrap().2;
+        let record = owner
+            .prepare_batch(&instance, before, raw, after, sources, None)
             .unwrap();
-        let child_deadline_secs = if prefix { 60 } else { 20 };
-        let deadline = std::time::Instant::now() + Duration::from_secs(child_deadline_secs);
-        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let timed_out = child.try_wait().unwrap().is_none();
-        if timed_out {
-            child.kill().unwrap();
-        }
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            !timed_out && output.status.code() == Some(EXIT),
-            "crash boundary not reached (committed={committed}, prefix={prefix}, timed_out={timed_out}, deadline={child_deadline_secs}s): {:?}; {} {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        let original_tree = {
-            let mut witness = Vec::new();
-            std::fs::File::open(root.path().join(WITNESS))
-                .unwrap()
-                .take(WITNESS_BYTES as u64 + 1)
-                .read_to_end(&mut witness)
-                .unwrap();
-            assert!(witness.len() <= WITNESS_BYTES);
-            serde_json::from_slice::<BTreeMap<std::path::PathBuf, Option<Vec<u8>>>>(&witness)
-                .unwrap()
-        };
-        if !committed {
-            let owner = open_crash_fixture(root.path(), library_id);
-            let records = owner.directories.registry().list().unwrap();
-            assert_eq!(records.len(), 1);
-            let id = &records[0].instance.id;
-            let receipt = pending(&owner, id).unwrap();
-            let game = root.path().join("instances").join(id.as_str());
-            let snapshot = files(&game);
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-            owner
-                .release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap())
-                .unwrap();
-            assert!(owner.has_unsettled_effects());
-            assert!(owner.directories.admit(id).is_err());
-            owner.directories.library().try_preserve().unwrap();
-            assert_eq!(pending(&owner, id).as_deref(), Some(receipt.as_str()));
-            assert_eq!(files(&game), snapshot);
-        }
-        if let Some(fault) = checkpoint_fault.filter(|_| !prefix && !parents) {
-            let owner = open_crash_fixture(root.path(), library_id);
-            let records = owner.directories.registry().list().unwrap();
-            let id = &records[0].instance.id;
-            let game = root.path().join("instances").join(id.as_str());
-            let mut snapshot = files(&game);
-            let raw = pending(&owner, id).unwrap();
-            let mut changed: Receipt = serde_json::from_str(&raw).unwrap();
-            let storage = owner.directories.registry().storage();
-            if fault == "foreign" {
-                std::fs::write(game.join("config/staged.txt"), b"foreign user payload").unwrap();
-                snapshot = files(&game);
-            } else if fault == "delete" {
-                storage.transaction(|db| db.execute_batch(
-                    "CREATE TRIGGER refuse_rollback_ack BEFORE DELETE ON content_batches BEGIN SELECT RAISE(IGNORE); END;"
-                ).map_err(StorageError::from)).unwrap();
-            } else {
-                if fault == "binding" {
-                    changed.operation_id = uuid::Uuid::new_v4().to_string();
-                } else {
-                    changed.ready_checkpoint = None;
-                }
-                validate_receipt(&changed).unwrap();
-                storage.transaction(|db| db.execute(
-                    "UPDATE content_batches SET operation_id=?1,receipt_json=?2 WHERE instance_id=?3 AND receipt_json=?4",
-                    params![changed.operation_id, encoded_receipt(&changed).unwrap(), id.as_str(), raw],
-                ).map_err(StorageError::from)).unwrap();
-            }
-            let expected = pending(&owner, id).unwrap();
-            let result = owner.resume(id).unwrap().join().await.unwrap();
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-            owner
-                .release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap())
-                .unwrap();
-            owner.directories.library().try_preserve().unwrap();
-            assert!(matches!(result, Err(MutationError::Pending)), "{result:?}");
-            assert_eq!(pending(&owner, id).as_deref(), Some(expected.as_str()));
-            assert!(owner.has_unsettled_effects());
-            assert!(owner.directories.admit(id).is_err());
-            assert_eq!(
-                files(&game),
-                if fault == "delete" {
-                    original_tree.clone()
-                } else {
-                    snapshot
-                }
-            );
-            if fault == "foreign" {
-                assert_eq!(pending(&owner, id).as_deref(), Some(raw.as_str()));
-                assert_eq!(
-                    std::fs::read(game.join("config/staged.txt")).unwrap(),
-                    b"foreign user payload"
-                );
+        owner
+            .directories
+            .registry()
+            .storage()
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER keep_the_record BEFORE DELETE ON content_batches BEGIN SELECT RAISE(ABORT, 'kept'); END;",
+                )
+                .map_err(StorageError::from)
+            })
+            .unwrap();
+        let owner = owner.with_progress(Arc::new(move |event| {
+            if event.phase != "content_commit" {
                 return;
             }
-            storage.transaction(|db| {
-                if fault == "delete" {
-                    db.execute_batch("DROP TRIGGER refuse_rollback_ack")?;
-                } else {
-                    let original: Receipt = serde_json::from_str(&raw).unwrap();
-                    assert_eq!(db.execute(
-                        "UPDATE content_batches SET operation_id=?1,receipt_json=?2 WHERE instance_id=?3 AND receipt_json=?4",
-                        params![original.operation_id, raw, id.as_str(), expected],
-                    )?, 1);
-                }
-                Ok::<_, StorageError>(())
-            }).unwrap();
-        }
-        for attempt in 0..2 {
-            let owner = open_crash_fixture(root.path(), library_id);
-            let records = owner.directories.registry().list().unwrap();
-            assert_eq!(records.len(), 1);
-            let id = &records[0].instance.id;
-            let game = root.path().join("instances").join(id.as_str());
-            let receipt = pending(&owner, id);
-            let snapshot = files(&game);
-            if committed || attempt > 0 {
-                assert!(receipt.is_none());
-                assert_eq!(snapshot, original_tree);
-            }
-            assert_eq!(
-                std::fs::read(game.join("config/user.txt")).unwrap(),
-                b"unrelated payload"
-            );
-            let mut rollback = None;
-            if committed {
-                assert!(receipt.is_none());
-                assert!(!owner.has_unsettled_effects());
-                assert_eq!(
-                    std::fs::read(game.join("config/staged.txt")).unwrap(),
-                    b"new payload"
-                );
-                let expected = pack(&[], &[("overrides/config/staged.txt", b"new payload")]);
-                let installed = owner.installed(id).unwrap();
-                assert_eq!(installed.entries().len(), 1);
-                let entry = installed.find(&expected.canonical_id).unwrap();
-                assert_eq!(entry.provider(), ProviderId::Modrinth);
-                assert_eq!(entry.project_id(), "fixture-pack");
-                assert_eq!(entry.version_id(), expected.version_id);
-                assert_eq!(entry.kind(), ContentKind::Modpack);
-                assert!(entry.enabled());
-                assert_eq!(entry.title(), Some("Pack fixture"));
-                assert_eq!(
-                    entry.pack_installation(),
-                    Some(&PackInstallation {
-                        fingerprint: expected.archive.fingerprint().into(),
-                        files: vec![PackInstalledFile {
-                            path: "config/staged.txt".into(),
-                            size: b"new payload".len() as u64,
-                            sha512: Proof::bytes(b"new payload").sha512,
-                        }],
+            match std::num::NonZeroUsize::new(stop) {
+                None => std::process::exit(42),
+                Some(moves) if stop < 6 => {
+                    ManagedContentTransactionRoot::after_moves_for_test(&game, moves, || {
+                        std::process::exit(42)
                     })
-                );
-                assert_eq!(
-                    installed.encode_managed().unwrap(),
-                    std::fs::read(game.join(MANIFEST_FILE)).unwrap()
-                );
-                owner
-                    .directories
-                    .admit_read(id)
-                    .unwrap()
-                    .validate_current()
-                    .unwrap();
-                let admitted = owner.directories.admit(id).unwrap();
-                assert!(
-                    owner
-                        .installed_pack_admitted(
-                            &admitted,
-                            &expected.canonical_id,
-                            &expected.version_id,
-                            expected.archive.fingerprint()
-                        )
-                        .unwrap()
-                );
-            } else if attempt == 0 {
-                assert_eq!(std::fs::read(game.join(MANIFEST_FILE)).unwrap(), ORIGINAL);
-                assert!(!game.join(payload_path).exists());
-                assert!(matches!(
-                    owner.installed(id),
-                    Err(MutationError::Unavailable)
-                ));
-                assert!(matches!(
-                    owner.directories.admit_read(id),
-                    Err(crate::instances::model::InstanceError::Busy)
-                ));
-                assert!(matches!(
-                    owner.directories.admit(id),
-                    Err(crate::instances::model::InstanceError::Busy)
-                ));
-                let admitted = owner
-                    .directories
-                    .admit_content_settlement(id)
-                    .expect("only settlement admission may bypass the content fence");
-                let record: Receipt = serde_json::from_str(receipt.as_deref().unwrap()).unwrap();
-                validate_receipt(&record).unwrap();
-                validate_instance(&admitted, &record).unwrap();
-                assert!(!record.native_settled);
-                drop(admitted);
-                let foreign = TaskOwner::new(1).unwrap();
-                foreign.try_close_idle().unwrap();
-                assert!(matches!(
-                    owner.release_shutdown_admissions(&foreign.shutdown_receipt().unwrap()),
-                    Err(MutationError::Unavailable)
-                ));
-                rollback = Some(owner.resume(id).unwrap().join().await.unwrap());
-            } else {
-                assert!(!owner.has_unsettled_effects());
-                owner
-                    .directories
-                    .admit(id)
-                    .unwrap()
-                    .validate_current()
-                    .unwrap();
+                }
+                Some(_) => {}
             }
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-            owner
-                .release_shutdown_admissions(&owner.tasks.shutdown_receipt().unwrap())
-                .unwrap();
-            assert!(owner.pending.lock().is_empty());
-            owner.directories.library().try_preserve().unwrap();
-            if let Some(result) = rollback {
-                assert!(
-                    matches!(result, Err(MutationError::Cancelled)),
-                    "Ready-stage recovery must prove rollback, not publication: {result:?}"
-                );
-            }
-            assert!(pending(&owner, id).is_none());
-            assert_eq!(files(&game), original_tree);
+        }));
+        let result = owner
+            .accept(
+                instance,
+                record,
+                payloads,
+                None,
+                None,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            stop == 6 && matches!(result, Err(MutationError::Pending)),
+            "{result:?}"
+        );
+        std::process::exit(42);
+    }
+
+    #[tokio::test]
+    async fn a_change_is_undone_or_finished_after_the_app_dies_at_any_step() {
+        const CHILD: &str = "AXIAL_INTERRUPTED_CHANGE";
+        if let Ok(child) = std::env::var(CHILD) {
+            let (root, library_id, stop): (std::path::PathBuf, String, usize) =
+                serde_json::from_str(&child).unwrap();
+            let library_id = crate::library::LibraryId::parse(&library_id).unwrap();
+            die_during_a_change(&root, library_id, stop).await;
         }
-        if !committed {
+        for (stop, edited) in (0..=6).map(|stop| (stop, false)).chain([(4, true)]) {
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let library_id = crate::library::LibraryId::new();
+            let child = serde_json::json!([root.path(), library_id.to_string(), stop]);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "content::install::tests::a_change_is_undone_or_finished_after_the_app_dies_at_any_step",
+                    "--nocapture",
+                ])
+                .env(CHILD, child.to_string())
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(42),
+                "step {stop}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
             let owner = open_crash_fixture(root.path(), library_id);
-            let records = owner.directories.registry().list().unwrap();
-            assert_eq!(records.len(), 1);
-            let id = &records[0].instance.id;
-            let installed = owner
-                .install_pack(
-                    &catalog(&owner),
-                    id,
-                    if prefix {
-                        prefix_pack()
-                    } else {
-                        pack(&[], &[(override_path, b"new payload")])
-                    },
-                    true,
-                )
+            let storage = owner.directories.registry().storage();
+            storage
+                .transaction(|tx| {
+                    tx.execute_batch("DROP TRIGGER keep_the_record")
+                        .map_err(StorageError::from)
+                })
+                .unwrap();
+            let id = owner.directories.registry().list().unwrap()[0]
+                .instance
+                .id
+                .clone();
+            let game = root.path().join("instances").join(id.as_str());
+            if edited {
+                std::fs::write(game.join("resourcepacks/replaced.zip"), b"mine").unwrap();
+            }
+            assert!(owner.directories.admit(&id).is_err(), "step {stop}");
+            owner.recover_interrupted().await.unwrap();
+            let mut found = files(&game);
+            found.remove(MANIFEST_FILE).unwrap();
+            let expected: &[(&str, &[u8])] = match (stop, edited) {
+                (6, _) => &[
+                    ("options.txt", b"player"),
+                    ("resourcepacks/added.zip", b"added"),
+                    ("resourcepacks/replaced.zip", b"new"),
+                ],
+                (_, false) => &[
+                    ("options.txt", b"player"),
+                    ("resourcepacks/removed.zip", b"removed"),
+                    ("resourcepacks/replaced.zip", b"old"),
+                ],
+                (_, true) => &[
+                    ("options.txt", b"player"),
+                    ("resourcepacks/removed.zip", b"removed"),
+                    ("resourcepacks/replaced.zip", b"mine"),
+                    ("resourcepacks/replaced.zip.old", b"old"),
+                ],
+            };
+            let expected: BTreeMap<_, _> = expected
+                .iter()
+                .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
+                .collect();
+            assert_eq!(found, expected, "step {stop}");
+            // Play, delete and further changes are open again.
+            let gone = if stop == 6 { "added" } else { "removed" };
+            owner
+                .remove(&id, &CanonicalId(format!("modrinth:{gone}")))
                 .unwrap()
                 .join()
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(&installed.instance_id, id);
-            assert_eq!(installed.status, "complete");
-            assert!(!owner.has_unsettled_effects());
-            let game = root.path().join("instances").join(id.as_str());
-            assert_eq!(
-                std::fs::read(game.join("config/user.txt")).unwrap(),
-                b"unrelated payload"
-            );
-            if prefix {
-                for index in 0..513 {
-                    assert_eq!(
-                        std::fs::read(game.join(format!("config/prefix-{index:04}.txt"))).unwrap(),
-                        b"new payload"
-                    );
-                }
-            } else {
-                assert_eq!(
-                    std::fs::read(game.join(payload_path)).unwrap(),
-                    b"new payload"
-                );
-            }
-            owner.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
+            assert!(!game.join(format!("resourcepacks/{gone}.zip")).exists());
+            owner
+                .tasks
+                .shutdown(std::time::Duration::from_secs(2))
+                .await
+                .unwrap();
             owner.directories.library().try_preserve().unwrap();
         }
     }
@@ -7713,9 +5091,8 @@ pub(crate) mod tests {
         after.try_upsert_batch(entries).unwrap();
         receipt.after_manifest = after.encode_managed().unwrap();
         validate_receipt(&receipt).unwrap();
-        owner.persist_receipt(&receipt).unwrap();
         owner
-            .apply_pack(
+            .accept(
                 instance,
                 receipt,
                 HashMap::from([
@@ -7723,6 +5100,7 @@ pub(crate) mod tests {
                     ("resourcepacks/unknown.zip".into(), b"unknown".to_vec()),
                 ]),
                 Some(&plan),
+                None,
                 &CancellationToken::new(),
             )
             .await
@@ -7801,14 +5179,14 @@ pub(crate) mod tests {
                 });
             }
             validate_receipt(&receipt).unwrap();
-            preflight(instance.game_directory(), &receipt, false).unwrap();
-            owner.persist_receipt(&receipt).unwrap();
+            preflight(instance.game_directory(), &receipt).unwrap();
             let result = owner
-                .apply_pack(
+                .accept(
                     instance,
                     receipt,
                     HashMap::from([("resourcepacks/known.zip".into(), b"known".to_vec())]),
                     Some(&plan),
+                    None,
                     &CancellationToken::new(),
                 )
                 .await
@@ -7923,7 +5301,7 @@ pub(crate) mod tests {
             .unwrap();
         receipt.after_manifest = after.encode_managed().unwrap();
         validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt, false).unwrap();
+        preflight(instance.game_directory(), &receipt).unwrap();
         assert_eq!(
             removed_absence_preconditions(&receipt).unwrap(),
             ["resourcepacks/old.zip", "resourcepacks/old.zip.disabled",]
@@ -7945,21 +5323,18 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(matches!(
-            preflight(instance.game_directory(), &receipt, false),
+            preflight(instance.game_directory(), &receipt),
             Err(MutationError::Conflict)
         ));
-        let mut effects = Vec::new();
         assert!(
             apply_streamed(
                 &owner,
                 &instance,
-                &mut receipt,
+                &receipt,
                 &mut HashMap::from([("resourcepacks/known.zip".into(), b"known".to_vec())]),
                 None,
-                &mut effects,
+                None,
                 &CancellationToken::new(),
-                None,
-                None,
             )
             .await
             .is_err()

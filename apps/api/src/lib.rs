@@ -67,11 +67,7 @@ use transport::{ApiTransportBootstrap, LocalApiAuthority};
 #[cfg(test)]
 use {
     axial_app::profile::MARKER as PROFILE_MARKER,
-    std::{
-        fs,
-        io::{Read, Write},
-        path::Path,
-    },
+    std::{fs, io::Write, path::Path},
 };
 
 const DOMAIN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -326,7 +322,6 @@ impl ServerHandle {
             })?;
             let instances = self.instances.clone();
             let setup = self.setup.clone();
-            let content = self.content_mutations.clone();
             let resources = self.resources.clone();
             let installs = self.installs.clone();
             let runtime = self.runtime_cache.clone();
@@ -340,10 +335,6 @@ impl ServerHandle {
                             .into(),
                     );
                 }
-                content.release_shutdown_admissions(&receipt).map_err(|_| {
-                    "Content file effects have not settled. The local API remains available."
-                        .to_string()
-                })?;
                 setup.release_shutdown_admissions(&receipt).map_err(|_| {
                     "Instance setup effects have not settled. The local API remains available."
                         .to_string()
@@ -826,6 +817,11 @@ async fn start_profile_inner(
     if installs.recover_interrupted().await.is_err() {
         tracing::warn!(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
+        );
+    }
+    if content_mutations.recover_interrupted().await.is_err() {
+        tracing::warn!(
+            "interrupted content changes could not all be settled; affected instances stay unavailable"
         );
     }
     let recovering = installs.clone();

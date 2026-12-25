@@ -4415,14 +4415,6 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             assert!(!event.done);
             assert_eq!(intent(&observer, &id), accepted);
             public_before(&game);
-            let raw = content_receipt(&observer, &id).unwrap();
-            let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(receipt["native_settled"], false);
-            assert!(
-                receipt["ready_checkpoint"]
-                    .as_str()
-                    .is_some_and(|value| !value.is_empty())
-            );
             assert!(observer.content.as_ref().unwrap().1.has_unsettled_effects());
             std::process::exit(42);
         });
@@ -4482,10 +4474,8 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
     );
     let original_receipt = content_receipt(&service, id).unwrap();
     let receipt: serde_json::Value = serde_json::from_str(&original_receipt).unwrap();
-    let checkpoint = receipt["ready_checkpoint"].as_str().unwrap();
-    axial_minecraft::managed_path::ManagedContentStagingCheckpoint::decode(checkpoint).unwrap();
-    let checkpoint: serde_json::Value = serde_json::from_str(checkpoint).unwrap();
-    let private = game.join(checkpoint["private_name"].as_str().unwrap());
+    let operation = uuid::Uuid::parse_str(receipt["operation_id"].as_str().unwrap()).unwrap();
+    let private = game.join(format!(".axial-content-{}", operation.simple()));
     assert!(
         std::fs::symlink_metadata(&private)
             .unwrap()
@@ -4493,7 +4483,6 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
             .is_dir()
     );
     if refuse_acknowledgement {
-        let operation = uuid::Uuid::parse_str(receipt["operation_id"].as_str().unwrap()).unwrap();
         service.instances.registry().storage().transaction(|db| {
             db.execute_batch(&format!(
                 "CREATE TRIGGER refuse_setup_content_acknowledgement BEFORE DELETE ON content_batches WHEN OLD.instance_id='{id}' AND OLD.operation_id='{operation}' BEGIN SELECT RAISE(ABORT, 'injected Content acknowledgement refusal'); END;"
@@ -4560,13 +4549,6 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .unwrap()
         .unwrap();
     let shutdown = service.instances.tasks.shutdown_receipt().unwrap();
-    service
-        .content
-        .as_ref()
-        .unwrap()
-        .1
-        .release_shutdown_admissions(&shutdown)
-        .unwrap();
     service.release_shutdown_admissions(&shutdown).unwrap();
     service.installs.shutdown_queued().unwrap();
     drop(writer);

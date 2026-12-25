@@ -1777,10 +1777,6 @@ mod tests {
             .unwrap();
         assert!(!service.has_unsettled_effects());
         assert!(!service.content.has_unsettled_effects());
-        service
-            .content
-            .release_shutdown_admissions(&service.tasks.shutdown_receipt().unwrap())
-            .unwrap();
         library.try_preserve().unwrap();
     }
 
