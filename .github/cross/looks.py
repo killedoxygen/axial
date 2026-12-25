@@ -100,6 +100,7 @@ def main(p,java,plan):
         for f in (d/'config').rglob('*') if t.startswith('look') else ():
             if f.is_file() and f.stat().st_size<200000:to=p.out/f'{t}.config'/f.relative_to(d/'config'); to.parent.mkdir(parents=True,exist_ok=True); shutil.copy(f,to)
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
+    if mode=='before':return before(p,java,plan,order,tag,base,steps)
     plain=mode!='crash' and p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
     if mode=='crash':
         # Many short visits, to count how often Java itself breaks.
@@ -129,6 +130,7 @@ def main(p,java,plan):
         for kind in order:
             t=tag(kind,'old'); ok,d,_=p.play(base(kind),t,'look',dict(old=old),steps('join old','sleep 3',*call,f'at 0 {H} 0 0 30','sleep 8','stop'),900)
             finish(kind,d,'old',t)
+    elif mode=='scene':played(p,java,plan,order,tag,base,steps,finish,plain)
     else:
         studied=p.primed(plain,['gamemode creative @a',*STILL],java); empty=p.world(p.work/'debug','level-type=debug_all_block_states\nlevel-seed=1\n',['gamemode creative @a',*STILL,'save-all flush'],java)
         for folder in('region','entities','poi'):shutil.rmtree(empty/folder,ignore_errors=True)
@@ -140,3 +142,32 @@ def main(p,java,plan):
             shutil.rmtree(d/'saves/studied',ignore_errors=True)
             t=tag(kind,'debug'); ok,d,_=p.play(base(kind),t,'picture',dict(debug=empty),steps('join debug','sleep 3',*call,*spots,'stop'),1500,distance=12,env=raster,settings=look)
             finish(kind,d,'debug',t)
+
+RASTER=dict(LP_NO_RAST=None)
+def played(p,java,plan,order,tag,base,steps,finish,plain):
+    """One long visit with many mods: a built scene, F3+T, a resource pack, shaders and other languages while the world is open, then a save of an older version."""
+    import scene
+    look=dict(renderClouds='"false"' if p.version in('1.20.1','1.21.1') else 'false',entityShadows='false',maxFps=30,overrideWidth=960,overrideHeight=540)
+    studied=p.primed(plain,['gamemode creative @a',*STILL],java); file=p.work/'scene.txt'; file.write_text('\n'.join(STILL+scene.commands(p.version)),encoding='utf8')
+    before,version='1.15.2' if p.version=='1.16.5' else '1.16.5',p.version; p.version=before
+    try:old=p.world(p.work/'old',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
+    finally:p.version=version
+    H=p.HEIGHT; near=f'at {scene.X+6} {scene.Y+4} {scene.Z-8} 0 18'
+    for kind in order:
+        t=tag(kind,'scene'); ok,d,_=p.play(base(kind),t,'scene',dict(studied=studied),steps('title','join studied','sleep 3',near,'command kill @e[type=!player]',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),
+            'reload','digest reloaded',*scene.spots('reloaded'),'pack look on','digest pack',*scene.spots('pack'),'shader on',*scene.spots('shader'),'reload',*scene.spots('shader-reloaded'),'shader off','pack look off',*scene.spots('plain'),
+            'language ja_jp','screen language','sleep 2','picture japanese','language ar_sa','screen language','sleep 2','picture arabic','language de_de','digest german','screen language','sleep 2','picture german','stop'),2400,env=RASTER,settings=look,variant=kind.split(':')[1:])
+        finish(kind,d,'studied',t)
+        t=tag(kind,'old'); ok,d,_=p.play(base(kind),t,'scene',dict(old=old),steps('join old','sleep 3',*[f'command {c}' for c in STILL],'command kill @e[type=!player]',f'at 0 {H} 0 0 30','sleep 8','picture old-a',f'at -60 {H} 90 140 20','picture old-b','stop'),900,env=RASTER,settings=look,variant=kind.split(':')[1:])
+        finish(kind,d,'old',t)
+
+def before(p,java,plan,order,tag,base,steps):
+    """The same for 1.7.10 and 1.12.2, in a world of their own server."""
+    import scene
+    rules=['gamerule doDaylightCycle false','gamerule doWeatherCycle false','gamerule randomTickSpeed 0','gamerule doMobSpawning false','gamerule doFireTick false','time set 6000','weather clear 1000000']
+    world=p.world(p.work/'plain','level-seed=22\ngamemode=1\ndifficulty=0\nspawn-monsters=false\nspawn-animals=false\n',[*rules,'save-all'],java); file=p.work/'scene.txt'; file.write_text('\n'.join(rules+scene.before(p.version)),encoding='utf8')
+    near=f'at {scene.X+6} {scene.Y+4} {scene.Z-8} 0 18'
+    for kind in order:
+        t=tag(kind,'before'); ok,d,_=p.play(base(kind),t,'before',dict(studied=world),steps('join studied',near,f'file {file.as_posix()}','sleep 6',*scene.spots('first'),f'at 0 130 0 0 30','picture land-a','at -200 130 200 140 20','picture land-b',
+            'reload',near,*scene.spots('reloaded'),'language de_de',near,*scene.spots('german'),'stop'),1500,env=RASTER,variant=kind.split(':')[1:])
+        shutil.rmtree(d/'saves/studied',ignore_errors=True)

@@ -101,3 +101,4 @@ net.minecraft.client.KeyMapping
 net.minecraft.client.gui.screens.LanguageSelectScreen
 net.minecraft.client.gui.screens.options.LanguageSelectScreen
 net.minecraft.client.gui.screens.TitleScreen
+net.minecraft.server.packs.repository.PackRepository

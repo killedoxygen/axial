@@ -22,7 +22,7 @@ def download(url):
 def mods(case,folder,emit):
     chosen=os.environ.get('WITHOUT','')
     pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(chosen[5:] if chosen.startswith('pack=') else case,{})
-    if chosen.startswith('pack='):os.environ['WITHOUT']=''
+    if chosen.startswith('pack='):os.environ['WITHOUT']=''; os.environ['HEAVY']='1'
     pack={name:digest for name,digest in pack.items() if not any(part and part in name.lower() for part in os.environ.get('WITHOUT','').split(' '))}
     if not pack:return
     folder.mkdir()
@@ -38,3 +38,10 @@ def mods(case,folder,emit):
             emit('mod_unavailable',name=name,sha1=digest,error=type(e).__name__,status=getattr(e,'code',None))
         time.sleep(.45)
     emit('mods',verified=sorted(p.name for p in folder.iterdir()),expected=len(pack))
+
+SHADER=('a9c8a6e6282baa102002a59a848430346ea81996','makeup')
+def extras(folder,version,emit):
+    """The resource pack and the shader pack that a player added."""
+    import scene
+    data=json.loads(download('https://api.modrinth.com/v2/version_file/'+SHADER[0]+'?algorithm=sha1')); body=download(next(f['url'] for f in data['files'] if f['hashes']['sha1']==SHADER[0])); assert hashlib.sha1(body).hexdigest()==SHADER[0]
+    scene.files(folder,version,body); emit('extras',files=sorted(p.relative_to(folder).as_posix() for part in('resourcepacks','shaderpacks') for p in (folder/part).iterdir()))

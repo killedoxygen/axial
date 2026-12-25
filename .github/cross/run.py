@@ -21,7 +21,7 @@ def emit(kind,**details):
 
 emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk_usage(root).free>>20)
 
-loader,version=case.split('-')
+loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
 source=dict(vanilla='vanilla',forge='net.minecraftforge',neoforge='net.neoforged',fabric='net.fabricmc.fabric-loader',quilt='org.quiltmc.quilt-loader')[loader]
 if not (root.parent/'verified').exists():fixtures.mods(case,root.parent/'verified',emit)
 initial=set(host.inventory())
@@ -124,12 +124,13 @@ def create():
             emit('catalog',error=str(e))
             if attempt==2:raise
             sleep(6)
-    result=call('instances','POST',dict(name='Trial',selection_id=sel,icon='stack',accent='',auto_optimize=kind!='off'))
+    result=call('instances','POST',dict(name='Trial',selection_id=sel,icon='stack',accent='',auto_optimize=kind!='off',**({'max_memory_mb':6144} if heavy else {})))
     iid=result['id']
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
     if mods.exists():shutil.copytree(mods,game/'mods',dirs_exist_ok=True)
+    if os.environ.get('MODE')=='scene':fixtures.extras(game,version,emit)
     if version in ('1.20.1','1.21.1','26.4.1'):
         data={'1.20.1':3465,'1.21.1':3955,'26.4.1':3955}[version]
         (game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
@@ -158,6 +159,7 @@ def create():
         call('install/queue','POST',body)
 
 def settle(mark,limit=300):
+    if heavy:limit*=4
     start=monotonic()
     first_false=None
     while monotonic()-start<limit:
@@ -264,7 +266,7 @@ def play(label,world=False,change=False):
             if version=='1.6.4':ready=seen['boot']+5000
             elif 'sound' in seen:ready=seen['sound']+6500
             else:ready=seen['boot']+45000
-        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(150000 if world else 120000)):
+        if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(400000 if heavy else 150000 if world else 120000)):
             if pid:
                 observe(pid,label)
                 if label=='second':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
@@ -284,7 +286,7 @@ def play(label,world=False,change=False):
             try:call(session+'/kill','POST')
             except (ConnectionError,urllib.error.URLError) as e:
                 emit('stop_response_lost',error=str(e))
-        if elapsed()>230000:raise TimeoutError('session did not settle')
+        if elapsed()>(500000 if heavy else 230000):raise TimeoutError('session did not settle')
         sleep(.05 if not stopped else .2)
         s=call(session+'/status')
     for _ in range(40):

@@ -26,17 +26,18 @@ def build():
     """Compiles the observer for the oldest Java. It stands last on the class path and hides itself there before the game looks."""
     classes=work/'classes'; classes.mkdir(parents=True)
     sp.run([Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if host.win else 'javac'),'-nowarn','--release','8','-d',classes]+sorted((here/'look').glob('*.java')),check=True)
-    names.write(game,(here/'look/classes.txt').read_text().split(),work/'names.txt')
+    if os.environ['MODE']!='before':names.write(game,(here/'look/classes.txt').read_text().split(),work/'names.txt')
     with zipfile.ZipFile(work/'look.jar','w') as z:
         for f in classes.rglob('*.class'):z.write(f,f.relative_to(classes).as_posix())
 def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
 
-DATA={'1.16.5':2586,'1.18.2':2975,'1.20.1':3465,'1.21.1':3955}
+DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.20.1':3465,'1.21.1':3955}
 def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
+    if DATA[version]<2000:rows=dict(renderDistance=8,maxFps=30,clouds='false',particles=2,entityShadows='false',bobView='false',pauseOnLostFocus='false',enableVsync='false',fancyGraphics='true',lang='en_US' if version=='1.7.10' else 'en_us',**({} if version=='1.7.10' else dict(version=1343,tutorialStep='none')))
     (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
 
 def crashes(d,tag,args):
@@ -187,7 +188,7 @@ HEIGHT={'1.16.5':'120'}.get(version,'150')
 AREA=['forceload add -256 -256 -1 -1','forceload add 0 -256 255 -1','forceload add -256 0 -1 255','forceload add 0 0 255 255','forceload remove all']
 def primed(source,commands,java):
     """The game with its mods opens the world once, so no measured start has to convert anything."""
-    ok,d,_=play('off','prime-'+source.parent.name,'prime',dict(source=source),dict(commands=';'.join(commands),y=HEIGHT),240)
+    ok,d,_=play('off','prime-'+source.parent.name,'prime',dict(source=source),dict(commands=';'.join(commands),y=HEIGHT),900 if os.environ['MODE']=='scene' else 240)
     if not ok:raise SystemExit('The world has no start')
     to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
 

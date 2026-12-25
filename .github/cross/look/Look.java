@@ -20,6 +20,7 @@ public final class Look {
                 try (InputStream in = new FileInputStream(a[0])) { plan.load(new InputStreamReader(in, "UTF-8")); }
                 out = plan.getProperty("out");
                 for (File go = new File(plan.getProperty("go")); !go.exists();) Thread.sleep(50);
+                if (plan.getProperty("mode").equals("before")) { new Old().run(); say("done"); return; }
                 G.read(plan.getProperty("names"));
                 while (!G.find()) Thread.sleep(50);
                 String mode = plan.getProperty("mode");

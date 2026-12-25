@@ -12,6 +12,8 @@ final class Digest extends World {
     private final Deep deep = new Deep();
     private PrintWriter to;
     private int lines;
+    /** Names a later look at the same things. */
+    private String again = "";
 
     interface Part { void write() throws Exception; }
 
@@ -20,7 +22,7 @@ final class Digest extends World {
     private void part(String name, Part part) throws Exception {
         long start = System.nanoTime();
         lines = 0;
-        try (PrintWriter out = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + "." + name + ".gz")), "UTF-8"))) {
+        try (PrintWriter out = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + "." + again + name + ".gz")), "UTF-8"))) {
             to = out;
             part.write();
         } catch (Throwable t) {
@@ -53,6 +55,12 @@ final class Digest extends World {
                 case "server": server_(); break;
                 case "at": fly(Double.parseDouble(s[1]), Double.parseDouble(s[2]), Double.parseDouble(s[3]), Float.parseFloat(s[4]), Float.parseFloat(s[5])); break;
                 case "picture": picture(s[1]); break;
+                case "digest": again = s[1] + "-"; client(); again = ""; break;
+                case "file": command(java.nio.file.Files.readAllLines(new File(s[1]).toPath()).toArray(new String[0])); break;
+                case "reload": attempt_(() -> reload()); break;
+                case "pack": attempt_(() -> pack(s[1], s[2].equals("on"))); break;
+                case "language": attempt_(() -> language(s[1])); break;
+                case "shader": attempt_(() -> shader(s[1].equals("on"))); break;
                 case "screen":
                     on(game, () -> {
                         Object screen = G.c("LanguageSelectScreen").getConstructors()[0].newInstance(G.get(game, "Minecraft.screen"), G.get(game, "Minecraft.options"), G.call(game, "Minecraft.getLanguageManager"));
@@ -69,6 +77,54 @@ final class Digest extends World {
                 default: throw new Exception(step);
             }
         }
+    }
+
+    // What a player changes while the world is open.
+
+    private void attempt_(Part work) { try { work.write(); } catch (Throwable t) { Look.say("step broke " + t); } }
+
+    private void reload() throws Exception {
+        Look.say("reload");
+        ((Future<?>) on(game, () -> G.call(game, "Minecraft.reloadResourcePacks"))).get(600, TimeUnit.SECONDS);
+        while (G.get(game, "Minecraft.overlay") != null) Thread.sleep(50);
+        Look.say("reloaded");
+        Thread.sleep(2000);
+    }
+
+    @SuppressWarnings("unchecked") private void pack(String part, boolean use) throws Exception {
+        Object packs = G.call(game, "Minecraft.getResourcePackRepository");
+        on(game, () -> {
+            G.call(packs, "PackRepository.reload");
+            List<String> chosen = new ArrayList<>((Collection<String>) G.call(packs, "PackRepository.getSelectedIds"));
+            for (String id : (Collection<String>) G.call(packs, "PackRepository.getAvailableIds")) if (id.contains(part)) { chosen.remove(id); if (use) chosen.add(id); }
+            G.call(packs, "PackRepository.setSelected", chosen);
+            Look.say("packs " + G.call(packs, "PackRepository.getSelectedIds"));
+            return null;
+        });
+        reload();
+    }
+
+    private void language(String code) throws Exception {
+        on(game, () -> {
+            Object manager = G.call(game, "Minecraft.getLanguageManager"), chosen = code;
+            try { G.m("LanguageManager.setSelected", code); } catch (NoSuchElementException older) { chosen = G.call(manager, "LanguageManager.getLanguage", code); }
+            G.call(manager, "LanguageManager.setSelected", chosen);
+            G.f("Options.languageCode").set(G.get(game, "Minecraft.options"), code);
+            return null;
+        });
+        reload();
+    }
+
+    /** Through the door that Iris and Oculus have for other mods. */
+    private void shader(boolean use) throws Exception {
+        on(game, () -> {
+            Class<?> api = Class.forName("net.irisshaders.iris.api.v0.IrisApi", true, G.loader);
+            Object iris = api.getMethod("getInstance").invoke(null), config = api.getMethod("getConfig").invoke(iris);
+            Class.forName("net.irisshaders.iris.api.v0.IrisApiConfig", true, G.loader).getMethod("setShadersEnabledAndApply", boolean.class).invoke(config, use);
+            Look.say("shader " + api.getMethod("isShaderPackInUse").invoke(iris));
+            return null;
+        });
+        Thread.sleep(5000);
     }
 
     // What the client made of its files.
