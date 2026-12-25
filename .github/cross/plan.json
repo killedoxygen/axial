@@ -1,2 +1,4 @@
-{"new": "577821bd31684be938a554a7728d368987411ca6", "from": "", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 2, "visits": 40, "main": "51696762181",
- "jobs": []}
+{"new": "577821bd31684be938a554a7728d368987411ca6", "from": "51716580066", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 1, "visits": 40, "main": "51696762181", "crash": 165, "stay": 6,
+ "jobs": [
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "crash", "tag": "b", "kinds": "off main new", "order": "new main new off"}
+ ]}

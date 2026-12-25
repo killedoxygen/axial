@@ -100,18 +100,20 @@ def main(p,java,plan):
         for f in (d/'config').rglob('*') if t.startswith('look') else ():
             if f.is_file() and f.stat().st_size<200000:to=p.out/f'{t}.config'/f.relative_to(d/'config'); to.parent.mkdir(parents=True,exist_ok=True); shutil.copy(f,to)
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
-    plain=p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
+    plain=mode!='crash' and p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
     if mode=='crash':
         # Many short visits, to count how often Java itself breaks.
         empty=p.world(p.work/'debug','level-type=debug_all_block_states\nlevel-seed=1\n',['gamemode creative @a',*STILL,'save-all flush'],java)
         for folder in('region','entities','poi'):shutil.rmtree(empty/folder,ignore_errors=True)
-        studied=p.primed(plain,['gamemode creative @a',*STILL],java); count=Counter()
-        for n in range(plan.get('visits',40)):
-            for kind in order:
-                for name,source in(('debug',empty),('studied',studied)):
-                    ok,d,_=p.play(base(kind),f'{kind}.{name}.{n}','look',{name:source},steps(f'join {name}','sleep 15','stop'),300,distance=12 if name=='debug' else 8)
-                    count[kind,ok]+=1; shutil.rmtree(d/'saves'/name,ignore_errors=True)
-            p.emit('count',round=n,count=str(sorted(count.items())))
+        # As the pictures open it, where Java once broke: everything drawn, many faces at once. The rest of a visit adds nothing.
+        count=Counter(); look=dict(renderClouds='"false"' if p.version in('1.20.1','1.21.1') else 'false',entityShadows='false',maxFps=30,overrideWidth=1280,overrideHeight=720); n=0
+        while p.time.monotonic()-p.began<plan['crash']*60:
+            for i,kind in enumerate(order):
+                t=f'{kind}.{n}.{i}'; ok,d,_=p.play(kind,t,'look',dict(debug=empty),steps('title','join debug',f'sleep {plan["stay"]}','stop'),300,distance=12,env=dict(LP_NO_RAST=None),settings=look)
+                count[kind,ok]+=1; shutil.rmtree(d/'saves/debug',ignore_errors=True)
+                if ok:
+                    for f in p.out.glob(t+'.*'):f.unlink()
+            n+=1; p.emit('count',round=n,count=str(sorted(count.items())))
     elif mode=='look':
         # Without the observer: what the optimization does by itself, and the classes that a normal start uses.
         for kind in p.kinds:p.bare(kind)
