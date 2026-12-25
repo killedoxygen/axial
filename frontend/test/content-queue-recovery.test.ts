@@ -59,7 +59,6 @@ function plan(files = ['a', 'b'], installed: string[] = []): ModpackFilesPlan {
       filename: `${name}.jar`,
       kind: 'mod',
       title: name,
-      identified: true,
       compatible: true,
       installed: installed.includes(name),
     })),

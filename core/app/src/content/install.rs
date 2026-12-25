@@ -8,7 +8,7 @@
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
     model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId},
-    packs::{LocalPacks, PackFileSelection, PackPlan, ResolvedPack, validate_download_url},
+    packs::{LocalPacks, PackPlan, ResolvedPack, validate_download_url},
     provenance::{
         ContentManifest, LiveManagedContent, MANIFEST_FILE, MAX_MANIFEST_BYTES,
         ManagedContentFileName, ManifestEntry, PackInstallation, PackInstalledFile,
@@ -763,16 +763,16 @@ impl ContentMutations {
         canonical_id: &CanonicalId,
         version_id: Option<&str>,
     ) -> Result<super::packs::PackFilePreview, MutationError> {
-        let any = super::model::LoaderGameFilter::default();
-        let version = version_id.map_or(super::packs::PackVersion::Newest(&any), |id| {
-            super::packs::PackVersion::Exact(id)
-        });
-        let pack = self.resolve_pack(service, canonical_id, version).await?;
         let target = super::resolve::validated_target(
             &instance.record().instance.loader_key,
             &instance.record().instance.minecraft_version,
         )
         .map_err(|_| MutationError::Changed)?;
+        let filter = target.filter_for(ContentKind::Modpack);
+        let version = version_id.map_or(super::packs::PackVersion::Newest(&filter), |id| {
+            super::packs::PackVersion::Exact(id)
+        });
+        let pack = self.resolve_pack(service, canonical_id, version).await?;
         let mut occupied = Vec::new();
         for name in ["mods", "resourcepacks", "shaderpacks"] {
             let directory = match instance.game_directory().open_directory(&portable(name)?) {
@@ -802,49 +802,49 @@ impl ContentMutations {
         Ok(super::packs::preview_files(service, pack, &target, &occupied, &installed).await?)
     }
 
-    /// Selected imports retain the same admission through archive identity,
-    /// dependency resolution and mutation. The resolver must select the exact
-    /// archive payload, never another primary artifact from that version.
+    /// Puts chosen files of a pack into the instance, exactly as the pack names them.
     pub async fn install_selected_pack(
         &self,
         service: &ContentService,
         id: &InstanceId,
         canonical_id: &CanonicalId,
-        version_id: Option<&str>,
+        version_id: &str,
         selection_ids: &[String],
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
         let instance = self
             .directories
             .admit(id)
             .map_err(|_| MutationError::Unavailable)?;
-        let preview = self
-            .pack_preview(service, &instance, canonical_id, version_id)
-            .await?;
-        let selection = preview.select(selection_ids)?;
-        let plan = self
-            .plan_selected_pack_admitted(service, &instance, selection)
-            .await?;
-        self.install_admitted(instance, plan, false, Vec::new())
+        let files = self
+            .pack_preview(service, &instance, canonical_id, Some(version_id))
+            .await?
+            .select(selection_ids)?;
+        let owner = self.clone();
+        self.tasks
+            .try_spawn(instance.clone(), move |cancel| async move {
+                let mut planned = Vec::with_capacity(files.len());
+                for file in files {
+                    planned.push(file.planned(&owner._client, &cancel).await?);
+                }
+                let receipt = owner.prepare_selected_pack(&instance, planned)?;
+                owner.install_screened(instance, receipt, &cancel).await
+            })
+            .map_err(|_| MutationError::Unavailable)
     }
 
-    async fn plan_selected_pack_admitted(
+    fn prepare_selected_pack(
         &self,
-        service: &ContentService,
         instance: &RegisteredInstance,
-        selection: PackFileSelection,
-    ) -> Result<TargetedPlan, MutationError> {
-        instance
-            .validate_current()
-            .map_err(|_| MutationError::Changed)?;
-        let (manifest, live, _) = observe(instance.game_directory())?;
-        let state = ContentPlanState::from_instance(instance.record(), &manifest, &live)
-            .map_err(|_| MutationError::Changed)?;
-        TargetedPlan::resolve_selected_pack(service, state, selection, &manifest, &live)
-            .await
-            .map_err(|error| match error {
-                super::resolve::ResolutionError::Pack(error) => MutationError::Pack(error),
-                _ => MutationError::Unavailable,
-            })
+        files: Vec<PlannedFile>,
+    ) -> Result<Receipt, MutationError> {
+        let (before, live, raw) = observe(instance.game_directory())?;
+        let obstacles = obstacles(&before, &live, &files);
+        if !obstacles.is_empty() {
+            return Err(MutationError::Incompatible(obstacles));
+        }
+        let mut after = before.clone();
+        after.try_upsert_batch(entries(&files)?)?;
+        self.prepare_files(instance, before, raw, after, files, &[])
     }
 
     pub fn has_unsettled_effects(&self) -> bool {
@@ -1003,19 +1003,27 @@ impl ContentMutations {
             .try_spawn(instance.clone(), move |cancel| async move {
                 let receipt =
                     owner.prepare_install(&instance, &plan, allow_incompatible, &replace)?;
-                let screen = JarScreen::new(&instance, &receipt);
-                owner
-                    .accept(
-                        instance,
-                        receipt,
-                        HashMap::new(),
-                        None,
-                        screen.as_ref(),
-                        &cancel,
-                    )
-                    .await
+                owner.install_screened(instance, receipt, &cancel).await
             })
             .map_err(|_| MutationError::Unavailable)
+    }
+
+    async fn install_screened(
+        &self,
+        instance: RegisteredInstance,
+        receipt: Receipt,
+        cancel: &CancellationToken,
+    ) -> Result<MutationReceipt, MutationError> {
+        let screen = JarScreen::new(&instance, &receipt);
+        self.accept(
+            instance,
+            receipt,
+            HashMap::new(),
+            None,
+            screen.as_ref(),
+            cancel,
+        )
+        .await
     }
 
     fn prepare_install(
@@ -1025,27 +1033,32 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: &[String],
     ) -> Result<Receipt, MutationError> {
-        let game = instance.game_directory();
-        let (before, live, raw) = observe(game)?;
+        let (before, live, raw) = observe(instance.game_directory())?;
         let current = ContentPlanState::from_instance(instance.record(), &before, &live)
             .map_err(|_| MutationError::Changed)?;
         let files = plan
             .authorized_files(&current, allow_incompatible)
             .map_err(|_| MutationError::Changed)?;
         let mut after = before.clone();
-        after.try_upsert_batch(
-            files
-                .iter()
-                .map(PlannedFile::entry)
-                .collect::<ContentResult<Vec<_>>>()?,
-        )?;
-        if plan.preserves_enabled_state() {
-            for file in &files {
-                if let Some(old) = before.find(&file.canonical_id) {
-                    after.try_set_enabled(&file.canonical_id, old.enabled())?;
-                }
+        after.try_upsert_batch(entries(&files)?)?;
+        for file in &files {
+            if let Some(old) = before.find(&file.canonical_id) {
+                after.try_set_enabled(&file.canonical_id, old.enabled())?;
             }
         }
+        self.prepare_files(instance, before, raw, after, files, replace)
+    }
+
+    fn prepare_files(
+        &self,
+        instance: &RegisteredInstance,
+        before: ContentManifest,
+        raw: Option<Vec<u8>>,
+        mut after: ContentManifest,
+        files: Vec<PlannedFile>,
+        replace: &[String],
+    ) -> Result<Receipt, MutationError> {
+        let game = instance.game_directory();
         // An exact untracked copy kept under its disabled name stays disabled.
         let owned = manifest_paths(&before)?;
         for file in &files {
@@ -1636,6 +1649,46 @@ fn settle_interrupted(
 
 /// Only a provider hash match grants direct managed-file provenance. Nested
 /// files, overrides and unrecognized members remain pack payloads.
+fn entries(files: &[PlannedFile]) -> ContentResult<Vec<ManifestEntry>> {
+    files.iter().map(PlannedFile::entry).collect()
+}
+
+/// The content that stays in the instance and cannot be used together with `files`.
+fn obstacles(
+    manifest: &ContentManifest,
+    live: &LiveManagedContent,
+    files: &[PlannedFile],
+) -> Vec<String> {
+    use super::resolve::incompatible_dependency_matches as excludes;
+    let staying = manifest.entries().iter().filter(|entry| {
+        live.contains(entry)
+            && files
+                .iter()
+                .all(|file| &file.canonical_id != entry.canonical_id())
+    });
+    let mut obstacles = Vec::new();
+    for entry in staying {
+        for file in files {
+            let excluded = file
+                .dependencies
+                .iter()
+                .any(|dependency| excludes(dependency, entry.project_id(), entry.version_id()))
+                || entry
+                    .dependencies()
+                    .iter()
+                    .any(|dependency| excludes(dependency, &file.project_id, &file.version_id));
+            if excluded {
+                obstacles.push(format!(
+                    "{} can't be used with {}, which is in this instance.",
+                    file.title.as_deref().unwrap_or(&file.file.filename),
+                    entry.title().unwrap_or(entry.project_id()),
+                ));
+            }
+        }
+    }
+    obstacles
+}
+
 async fn identify_pack_members(
     service: &ContentService,
     plan: &PackPlan,
@@ -3833,25 +3886,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn selected_pack_nonprimary_member_preserves_the_reviewed_payload() {
         let (root, owner, id) = fixture().await;
-        let plan = selected_pack_plan(&owner, &id, false, &HashMap::new())
+        let instance = owner.directories.admit(&id).unwrap();
+        let receipt = selected_pack_receipt(&owner, &instance, &HashMap::new())
             .await
             .unwrap();
-        assert!(plan.resolution().conflicts.is_empty());
-        assert_eq!(plan.resolution().items.len(), 1);
-        let selected = &plan.resolution().items[0];
-        assert_eq!(selected.file.filename, "chosen.zip");
-        assert_eq!(
-            selected.file.url,
-            "https://cdn.example.com/archive-member.zip"
-        );
-        assert_eq!(selected.file.size, Some(5));
-        assert_eq!(
-            selected.file.sha512.as_deref(),
-            Some(Proof::bytes(b"known").sha512.as_str())
-        );
-        let instance = owner.directories.admit(&id).unwrap();
-        let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
         assert_eq!(receipt.changes.len(), 1);
+        let Some(Source::Download { file }) = &receipt.changes[0].source else {
+            panic!("the file does not come from the provider");
+        };
+        assert_eq!(file.url, "https://cdn.example.com/archive-member.zip");
+        assert_eq!(receipt.changes[0].after, Some(Proof::bytes(b"known")));
         assert_eq!(receipt.changes[0].path, "resourcepacks/chosen.zip");
         validate_receipt(&receipt).unwrap();
         preflight(instance.game_directory(), &receipt).unwrap();
@@ -3928,13 +3972,10 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(directory.join("resourcepacks/user.zip"), b"user bytes").unwrap();
-        let plan = selected_pack_plan(&owner, &id, false, &HashMap::new())
+        let instance = owner.directories.admit(&id).unwrap();
+        let receipt = selected_pack_receipt(&owner, &instance, &HashMap::new())
             .await
             .unwrap();
-        let selected = &plan.resolution().items[0];
-        assert!(selected.already_installed && selected.update);
-        let instance = owner.directories.admit(&id).unwrap();
-        let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
         assert_eq!(receipt.changes.len(), 2);
         let after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
         assert!(after.find(&member_id).unwrap().enabled());
@@ -4215,13 +4256,10 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::write(directory.join("resourcepacks/known-old.zip"), b"old").unwrap();
         let installed = HashMap::from([(member_id.clone(), "known-v0".to_string())]);
-        let plan = selected_pack_plan(&owner, &id, false, &installed)
+        let instance = owner.directories.admit(&id).unwrap();
+        let receipt = selected_pack_receipt(&owner, &instance, &installed)
             .await
             .unwrap();
-        let selected = &plan.resolution().items[0];
-        assert!(selected.already_installed && selected.update);
-        let instance = owner.directories.admit(&id).unwrap();
-        let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
         owner
             .accept(
                 instance,
@@ -4345,24 +4383,54 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn selected_pack_member_refuses_an_unselected_dependency() {
-        let (_root, owner, id) = fixture().await;
-        assert!(matches!(
-            selected_pack_plan(&owner, &id, true, &HashMap::new()).await,
-            Err(MutationError::Pack(
-                super::super::packs::PackError::SelectionChanged
-            ))
-        ));
-        assert!(owner.installed(&id).unwrap().is_empty());
-        assert!(!owner.has_unsettled_effects());
+    async fn an_installed_mod_that_a_pack_file_excludes_is_named() {
+        let (root, owner, id) = fixture().await;
+        let mut before = ContentManifest::default();
+        before
+            .try_upsert(
+                ManifestEntry::managed(
+                    CanonicalId("modrinth:rival".into()),
+                    ProviderId::Modrinth,
+                    "rival".into(),
+                    "rival-v1".into(),
+                    ContentKind::ResourcePack,
+                    &FileRef {
+                        filename: "rival.zip".into(),
+                        url: "https://cdn.example.com/rival.zip".into(),
+                        size: Some(5),
+                        sha512: Some(Proof::bytes(b"rival").sha512),
+                        sha1: None,
+                        primary: true,
+                    },
+                    Vec::new(),
+                    Some("Rival".into()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let directory = root.path().join("instances").join(id.as_str());
+        std::fs::write(
+            directory.join(MANIFEST_FILE),
+            before.encode_managed().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(directory.join("resourcepacks/rival.zip"), b"rival").unwrap();
+        let instance = owner.directories.admit(&id).unwrap();
+        let refused = selected_pack_receipt(&owner, &instance, &HashMap::new()).await;
+        let Err(MutationError::Incompatible(reasons)) = refused else {
+            panic!("the mod in the way was not found");
+        };
+        assert_eq!(
+            reasons,
+            ["Known pack member can't be used with Rival, which is in this instance."]
+        );
     }
 
-    async fn selected_pack_plan(
+    async fn selected_pack_receipt(
         owner: &ContentMutations,
-        id: &InstanceId,
-        requires_dependency: bool,
+        instance: &RegisteredInstance,
         installed: &HashMap<CanonicalId, String>,
-    ) -> Result<TargetedPlan, MutationError> {
+    ) -> Result<Receipt, MutationError> {
         let hash = Proof::bytes(b"known").sha512;
         let published_file = |name: &str, bytes: &[u8], primary: bool| {
             serde_json::json!({
@@ -4371,43 +4439,27 @@ pub(crate) mod tests {
                 "hashes":{"sha512":Proof::bytes(bytes).sha512},
             })
         };
-        let dependencies = if requires_dependency {
-            serde_json::json!([{"project_id":"dependency", "dependency_type":"required"}])
-        } else {
-            serde_json::json!([])
-        };
         let version = serde_json::json!({
             "project_id":"known", "id":"known-v1", "name":"Known version", "version_number":"1",
             "version_type":"release", "loaders":["minecraft"], "game_versions":["1.21.4"],
-            "files":[published_file("primary.zip", b"primary", !requires_dependency),
-                published_file("known.zip", b"known", requires_dependency)],
-            "dependencies":dependencies,
+            "files":[published_file("primary.zip", b"primary", true),
+                published_file("known.zip", b"known", false)],
+            "dependencies":[
+                {"project_id":"elsewhere", "version_id":"other", "dependency_type":"required"},
+                {"project_id":"rival", "dependency_type":"incompatible"},
+            ],
         });
         let metadata = serde_json::json!([{
             "id":"known", "title":"Known pack member", "project_type":"resourcepack",
         }]);
-        let mut responses = vec![
-            serde_json::json!({hash.clone():version.clone()}).to_string(),
+        let (service, provider) = metadata_provider(vec![
+            serde_json::json!({hash.clone():version}).to_string(),
             metadata.to_string(),
-            metadata.to_string(),
-            serde_json::json!([version]).to_string(),
-        ];
-        if requires_dependency {
-            responses.extend([
-                serde_json::json!([{
-                    "id":"dependency", "title":"Required dependency", "project_type":"resourcepack",
-                }]).to_string(),
-                serde_json::json!([{
-                    "project_id":"dependency", "id":"dependency-v1", "name":"Dependency", "version_number":"1",
-                    "version_type":"release", "loaders":["minecraft"], "game_versions":["1.21.4"],
-                    "files":[published_file("dependency.zip", b"dependency", true)], "dependencies":[],
-                }]).to_string(),
-            ]);
-        }
-        let (service, provider) = metadata_provider(responses).await;
+        ])
+        .await;
         let pack = pack_with_index(
             serde_json::json!({"name":"Pack fixture", "dependencies":{"minecraft":"1.21.4"},
-                "files":[{"path":"resourcepacks/chosen.zip", "hashes":{"sha512":hash},
+                "files":[{"path":"resourcepacks/chosen.zip", "fileSize":5, "hashes":{"sha512":hash},
                     "downloads":["https://cdn.example.com/archive-member.zip"]}]}),
             &[("overrides/config/settings.txt", b"must not copy")],
         );
@@ -4415,26 +4467,27 @@ pub(crate) mod tests {
         let preview = super::super::packs::preview_files(&service, pack, &target, &[], installed)
             .await
             .unwrap();
+        provider.await.unwrap();
         let shown = preview.snapshot();
         assert_eq!(shown.files.len(), 1);
-        assert!(
-            shown.files[0].identified && shown.files[0].compatible && !shown.files[0].installed
-        );
+        assert!(shown.files[0].compatible && !shown.files[0].installed);
         assert_eq!(
-            serde_json::to_value(&shown.files[0]).unwrap()["installed_version_id"].as_str(),
+            shown.files[0].installed_version_id.as_deref(),
             installed
                 .get(&CanonicalId("modrinth:known".into()))
                 .map(String::as_str)
         );
-        let selection = preview
+        let mut files = Vec::new();
+        for file in preview
             .select(&[shown.files[0].selection_id.clone()])
-            .unwrap();
-        let instance = owner.directories.admit(id).unwrap();
-        let plan = owner
-            .plan_selected_pack_admitted(&service, &instance, selection)
-            .await;
-        provider.await.unwrap();
-        plan
+            .unwrap()
+        {
+            files.push(
+                file.planned(&owner._client, &CancellationToken::new())
+                    .await?,
+            );
+        }
+        owner.prepare_selected_pack(instance, files)
     }
 
     #[tokio::test]
