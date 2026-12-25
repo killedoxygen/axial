@@ -1,4 +1,5 @@
-{"new": "7c39a9ac96c8bd83af174e9ea75e7c842b6676f0", "from": "51852042433", "rounds": 4, "seed": 22, "wait": 3, "first": 40, "travel": 60, "rest": 0, "stand": 0, "capped": 0, "parallel": 1, "visits": 40, "main": "51817066172", "crash": 180, "stay": 6, "stacks": 0, "jit": 0, "why": 0, "props": "-Dgtnhlib.debug.eventbus=true",
+{"new": "f3eef0e1b7de84122f5473a94eba4e12f8d05159", "from": "", "rounds": 4, "seed": 22, "wait": 3, "first": 40, "travel": 60, "rest": 0, "stand": 0, "capped": 0, "parallel": 2, "visits": 40, "main": "51817066172", "crash": 180, "stay": 6, "stacks": 0, "jit": 0, "why": 0, "props": "",
  "jobs": [
-  {"os": "windows-2025", "game": "forge-1.7.10", "mode": "before", "tag": "told", "kinds": "off new", "order": "off new off:b new:b", "without": "pack=mixin-1710"}
+  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "scene", "tag": "e1", "kinds": "off alt new", "order": "off new alt", "without": "pack=look-fabric"},
+  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "scene", "tag": "e1", "kinds": "off alt new", "order": "off new alt", "without": "pack=core-forge"}
  ]}

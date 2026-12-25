@@ -103,7 +103,7 @@ def forget():
         value=c.c_int(what); states.append(c.WinDLL('ntdll').NtSetSystemInformation(80,c.byref(value),4))
     return states
 
-MAINS=('axial.start.Main','net.minecraft.client.main.Main','net.fabricmc.loader.impl.launch.knot.KnotClient','cpw.mods.bootstraplauncher.BootstrapLauncher','net.minecraft.launchwrapper.Launch')
+MAINS=('axial.start.Main','net.minecraft.client.main.Main','net.fabricmc.loader.impl.launch.knot.KnotClient','org.quiltmc.loader.impl.launch.knot.KnotClient','cpw.mods.bootstraplauncher.BootstrapLauncher','net.minecraft.launchwrapper.Launch')
 def world(java,folder,emit):
     """The server of the same version makes the test world."""
     get=lambda u:urllib.request.urlopen(u,timeout=60).read()

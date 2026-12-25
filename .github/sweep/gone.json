@@ -8,10 +8,43 @@
   ],
   "fabric-1.20.1-1": [
    "Veinminer-2.0.7.jar"
+  ],
+  "forge-1.7.10-1": [
+   "DistantHorizons-3.5.0-1.7.10-forge.jar",
+   "zume-1.2.2.jar"
+  ],
+  "fabric-1.18.2-2": [
+   "Essential_1-5-3_fabric_1-18-2.jar",
+   "InventoryProfilesNext-fabric-1.18.2-1.10.20.jar",
+   "debugify-1.11.0-fabric-1.18.2.jar",
+   "memoryleakfix-fabric-1.17+-1.1.5.jar"
+  ],
+  "forge-1.18.2-2": [
+   "RoughlyEnoughItems-8.4.778-forge.jar",
+   "memoryleakfix-forge-1.17+-1.1.5.jar"
+  ],
+  "forge-1.16.5-2": [
+   "InvMove-0.9.3+1.16.5-Forge.jar",
+   "cwb-5.0.1+1.16.0.forge.jar",
+   "polymorph-forge-1.16.5-0.41.jar"
+  ],
+  "forge-1.19.2-2": [
+   "oculus-mc1.19.2-1.6.9a.jar"
+  ],
+  "forge-1.20.1-b2": [
+   "DynamicTreesBOP-1.20.1-3.3.4.jar"
+  ],
+  "neoforge-1.21.1-c2": [
+   "flerovium-neoforge-1.21.1-1.1.2-all.jar",
+   "sodium-neoforge-0.8.15+mc1.21.1.jar"
+  ],
+  "neoforge-1.21.11-2": [
+   "InventoryProfilesNext-neoforge-1.21.11-2.2.5.jar"
   ]
  },
  "noworld": [
+  "fabric-1.21.1-5",
   "forge-1.20.1-4",
-  "fabric-1.21.1-5"
+  "neoforge-1.21.8-2"
  ]
 }

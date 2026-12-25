@@ -65,6 +65,8 @@ def refused(text,files):
             if m[2]!='requires' and b and (not a or len(dependants(b,files))<len(dependants(a,files))):a=b
             if a and not library(a):gone|=dependants(a,files)
             elif b and not library(b):gone|=dependants(b,files)
+        m=re.search(r"The mod .* \(([\w-]+)\) requires mod",l)
+        if m and by(m[1]):gone|=dependants(by(m[1]),files)
         m=re.search(r"Mod ID: '([\w-]+)', Requested by: '([\w-]+)'",l)
         if m and by(m[2]):gone|=dependants(by(m[2]),files)
     return gone
@@ -75,8 +77,16 @@ def text_of(log):
     except OSError:return ''
 hide=re.compile(r'JVM Flags|token|command|java\.class\.path|session|--username|password',re.I)
 def settle(iid,mark,limit=1300):
-    began=monotonic(); no=None
+    began=monotonic(); no=None; told=False; work=root/'compiled/workspace/game'
     while monotonic()-began<limit:
+        # What a tool leaves when Java itself breaks, and what it does when it takes unusually long.
+        for f in work.glob('hs_err*.log') if work.is_dir() else ():
+            try:said=f.read_text(encoding='utf8',errors='replace')
+            except OSError:continue
+            if 'END.' in said[-400:] and not (out/f'preparation-{f.name}').exists():(out/f'preparation-{f.name}').write_text('\n'.join(l for l in said.splitlines() if not hide.search(l)),encoding='utf8'); emit('preparation_crash',rows=[l for l in said.splitlines() if l.startswith('#') and len(l)>3][:8])
+        if monotonic()-began>200 and not told:
+            told=True
+            for pid in app.javas()[:2]:emit('slow_preparation',threads=host.stacks(pid,out/f'preparation-{pid}.stacks.txt'))
         for line in app.lines[mark:]:
             if 'Launch preparation settled' in line and iid in line:
                 if 'prepared=true' in line:sleep(1); return True
@@ -85,7 +95,7 @@ def settle(iid,mark,limit=1300):
         if not no and monotonic()-began>240 and not app.javas() and not (root/'compiled/workspace').is_dir():return False
         sleep(.25)
     return False
-REFUSED=r'Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
+REFUSED=r'Not beginning mod initialization phase|Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
 limit=[400]
 def play(iid,label,seconds=0):
     """One start through the launcher, to the title or for some time in the world."""
@@ -241,7 +251,9 @@ try:
     for n in range(12):
         r=trial(files,False,f'plain{n}',False)
         if r['ended']=='came up':limit[0]=max(100,3*r['up']); break
-        away=refused(r['text'],files) if r['ended']=='refused' or 'ncompatible mods' in r['text'] else set()
+        # Java itself broke in a library of the game. That says nothing about a mod, so the same start again.
+        if 'Problematic frame' in r['text'] and n<4:emit('java_broke',rows=[l for l in r['text'].splitlines() if l.startswith('# C ') or l.startswith('j ')][:4]); continue
+        away=refused(r['text'],files)
         if not away:
             some=suspects(r['text'],files); away=dependants(some[0],files) if some else set()
         emit('repair',round=n,away=sorted(away),rows=r['rows'][:6])
