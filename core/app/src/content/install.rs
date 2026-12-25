@@ -32,8 +32,7 @@ use axial_minecraft::{
     DownloadProgress,
     download::{
         ExpectedTransferDigests, ManagedTransferAuthority, TransferContract, TransferFailureKind,
-        TransferOrigin, WriteBudget, has_install_space, is_storage_full,
-        transfer_cancellation_channel,
+        WriteBudget, has_install_space, is_storage_full, transfer_cancellation_channel,
     },
     managed_path::*,
     portable_path::{managed_content_name_is_reserved, managed_content_name_key},
@@ -167,7 +166,10 @@ pub fn validate_planned_artifact(
     let admitted_url = admitted_url
         || reqwest::Url::parse(&file.url).is_ok_and(|url| {
             url.fragment().is_none()
-                && TransferOrigin::from_loopback_http_for_test_support(&url).is_ok()
+                && axial_minecraft::download::TransferOrigin::from_loopback_http_for_test_support(
+                    &url,
+                )
+                .is_ok()
         });
     if !admitted_url {
         return Err(invalid());
@@ -2687,7 +2689,7 @@ async fn apply_streamed(
                     let Some(raw_url) = downloads.remove(issued.id().as_str()) else {
                         return unwind_outcome(issued.cancel(), MutationError::Changed).await;
                     };
-                    let transfer = async {
+                    let transfer = || {
                         #[cfg(test)]
                         if let Some((recorded, url, client)) = &owner.transfer_fixture {
                             if &raw_url == recorded {
@@ -2695,14 +2697,9 @@ async fn apply_streamed(
                             }
                         }
                         let url = validate_download_url(&raw_url).ok()?;
-                        let origin = TransferOrigin::from_url(&url).ok()?;
-                        let client = crate::network::pinned_public_transfer_client(origin, &url)
-                            .await
-                            .ok()?;
-                        Some((client, url))
-                    }
-                    .await;
-                    let Some((client, url)) = transfer else {
+                        Some((crate::network::transfer_client(&url)?, url))
+                    };
+                    let Some((client, url)) = transfer() else {
                         return unwind_outcome(issued.cancel(), MutationError::Unavailable).await;
                     };
                     let running = match issued.start(
@@ -3663,7 +3660,12 @@ pub(crate) mod tests {
                 std::time::Duration::from_secs(5),
                 std::time::Duration::from_secs(5),
                 std::time::Duration::from_secs(10),
-                vec![TransferOrigin::from_loopback_http_for_test_support(&url).unwrap()],
+                vec![
+                    axial_minecraft::download::TransferOrigin::from_loopback_http_for_test_support(
+                        &url,
+                    )
+                    .unwrap(),
+                ],
             )
             .unwrap(),
         )

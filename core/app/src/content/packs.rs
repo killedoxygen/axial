@@ -25,7 +25,6 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use ts_rs::TS;
 use url::{Host, Url};
@@ -148,7 +147,7 @@ impl PackFile {
                     _ => return Err(PackError::Integrity),
                 };
                 let bytes = client
-                    .fetch_public(
+                    .fetch(
                         DownloadRequest::get(
                             self.url.clone(),
                             OriginPolicy::https([url.origin().ascii_serialization()], 3)
@@ -429,8 +428,7 @@ pub async fn resolve_pack_version(
 }
 
 /// Resolve and authenticate the archive before deriving loader requirements or
-/// selectable files. Provider-authored URLs use public DNS pinning as well as
-/// the ordinary bounded transport and checksum contract.
+/// selectable files.
 pub async fn resolve_pack(
     service: &ContentService,
     client: &ProviderClient,
@@ -455,7 +453,7 @@ pub async fn resolve_pack(
     let checksum = Checksum::from_hex(algorithm, digest).map_err(|_| PackError::Integrity)?;
     let origins = OriginPolicy::https([url.origin().ascii_serialization()], 3)
         .map_err(|_| PackError::Download)?;
-    let bytes = Box::pin(client.fetch_public(
+    let bytes = Box::pin(client.fetch(
         DownloadRequest::get(
             file.url.clone(),
             origins,
@@ -1201,55 +1199,12 @@ pub fn validate_download_url(raw: &str) -> PackResult<Url> {
     {
         return Err(PackError::Invalid("downloads require a public HTTPS URL"));
     }
-    match url.host() {
-        Some(Host::Ipv4(ip)) if is_public_ip(IpAddr::V4(ip)) => (),
-        Some(Host::Ipv6(ip)) if is_public_ip(IpAddr::V6(ip)) => (),
-        Some(Host::Domain(domain))
-            if domain != "localhost"
-                && !domain.ends_with(".localhost")
-                && !domain.ends_with(".local")
-                && domain.contains('.') =>
-        {
-            ()
-        }
-        _ => return Err(PackError::Invalid("download destination is not public")),
+    if !matches!(url.host(), Some(Host::Domain(domain))
+        if domain.contains('.') && !domain.ends_with(".localhost") && !domain.ends_with(".local"))
+    {
+        return Err(PackError::Invalid("download destination is not public"));
     }
     Ok(url)
-}
-
-pub(crate) fn is_public_ip(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => public_ipv4(address),
-        IpAddr::V6(address) => public_ipv6(address),
-    }
-}
-
-fn public_ipv4(address: Ipv4Addr) -> bool {
-    let [first, second, third, _] = address.octets();
-    !(first == 0
-        || first == 10
-        || first == 127
-        || first >= 224
-        || (first == 100 && (64..=127).contains(&second))
-        || (first == 169 && second == 254)
-        || (first == 172 && (16..=31).contains(&second))
-        || (first == 192 && second == 168)
-        || (first == 192 && second == 0 && matches!(third, 0 | 2))
-        || (first == 198 && matches!(second, 18 | 19))
-        || (first == 198 && second == 51 && third == 100)
-        || (first == 203 && second == 0 && third == 113))
-}
-
-fn public_ipv6(address: Ipv6Addr) -> bool {
-    if let Some(mapped) = address.to_ipv4_mapped() {
-        return public_ipv4(mapped);
-    }
-    let s = address.segments();
-    // Only ordinary global unicast addresses; exclude local, translation,
-    // documentation and transition ranges that can address private networks.
-    (s[0] & 0xe000) == 0x2000
-        && s[0] != 0x2002
-        && !(s[0] == 0x2001 && (s[1] <= 0x01ff || s[1] == 0x0db8))
 }
 
 mod dto {

@@ -67,14 +67,7 @@ impl ProviderClient {
         {
             return Err(DownloadError::InvalidPolicy);
         }
-        let client = Self::builder(&config)
-            .build()
-            .map_err(|_| DownloadError::InvalidPolicy)?;
-        Ok(Self { client, config })
-    }
-
-    fn builder(config: &ClientConfig) -> reqwest::ClientBuilder {
-        axial_minecraft::http::builder()
+        let client = axial_minecraft::http::builder()
             .user_agent(config.user_agent.as_str())
             .connect_timeout(config.connect_timeout)
             .read_timeout(config.read_timeout)
@@ -86,6 +79,9 @@ impl ProviderClient {
             .no_deflate()
             .no_zstd()
             .referer(false)
+            .build()
+            .map_err(|_| DownloadError::InvalidPolicy)?;
+        Ok(Self { client, config })
     }
 
     /// Does not retry: the domain decides whether and when to repeat a query.
@@ -96,85 +92,20 @@ impl ProviderClient {
         request: DownloadRequest,
         cancellation: &CancellationToken,
     ) -> Result<DownloadedBytes, DownloadError> {
-        self.fetch_with_clients(request, cancellation, |_| {
-            std::future::ready(Ok(self.client.clone()))
-        })
-        .await
-    }
-
-    /// Like `fetch`, but every admitted request origin is resolved to public IPs
-    /// and pinned before connecting. Proxies cannot bypass that address check.
-    /// The caller's existing origin/redirect policy is preserved, including
-    /// explicitly allowed cross-origin GET redirects. DNS is inside the same
-    /// cancellation scope and total deadline as decoding and integrity checks.
-    pub async fn fetch_public(
-        &self,
-        request: DownloadRequest,
-        cancellation: &CancellationToken,
-    ) -> Result<DownloadedBytes, DownloadError> {
-        self.fetch_public_resolved(request, cancellation, super::managed::lookup_candidates)
-            .await
-    }
-
-    pub(super) async fn fetch_public_resolved<R, F>(
-        &self,
-        request: DownloadRequest,
-        cancellation: &CancellationToken,
-        resolve: R,
-    ) -> Result<DownloadedBytes, DownloadError>
-    where
-        R: Fn(String, u16) -> F,
-        F: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
-    {
-        self.fetch_with_clients(request, cancellation, |url| {
-            let resolve = &resolve;
-            async move {
-                let addresses = super::managed::public_addresses(&url, resolve)
-                    .await
-                    .map_err(|error| match error.kind() {
-                        std::io::ErrorKind::InvalidInput => DownloadError::OriginNotAllowed,
-                        std::io::ErrorKind::TimedOut => DownloadError::Timeout,
-                        _ => DownloadError::Network,
-                    })?;
-                Self::builder(&self.config)
-                    .no_proxy()
-                    .resolve_to_addrs(url.host_str().ok_or(DownloadError::InvalidUrl)?, &addresses)
-                    .build()
-                    .map_err(|_| DownloadError::InvalidPolicy)
-            }
-        })
-        .await
-    }
-
-    async fn fetch_with_clients<C, F>(
-        &self,
-        request: DownloadRequest,
-        cancellation: &CancellationToken,
-        clients: C,
-    ) -> Result<DownloadedBytes, DownloadError>
-    where
-        C: Fn(reqwest::Url) -> F,
-        F: std::future::Future<Output = Result<reqwest::Client, DownloadError>>,
-    {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(DownloadError::Cancelled),
-            result = tokio::time::timeout(self.config.total_timeout, self.fetch_inner(request, cancellation, clients)) => {
+            result = tokio::time::timeout(self.config.total_timeout, self.fetch_inner(request, cancellation)) => {
                 result.map_err(|_| DownloadError::Timeout)?
             }
         }
     }
 
-    async fn fetch_inner<C, F>(
+    async fn fetch_inner(
         &self,
         request: DownloadRequest,
         cancellation: &CancellationToken,
-        clients: C,
-    ) -> Result<DownloadedBytes, DownloadError>
-    where
-        C: Fn(reqwest::Url) -> F,
-        F: std::future::Future<Output = Result<reqwest::Client, DownloadError>>,
-    {
+    ) -> Result<DownloadedBytes, DownloadError> {
         request.limits.validate()?;
         if request
             .integrity
@@ -188,14 +119,13 @@ impl ProviderClient {
         let mut redirects = 0;
         let response = loop {
             check_cancelled(cancellation)?;
-            let client = clients(url.clone()).await?;
             let builder = if let Some(body) = &request_body {
-                client
+                self.client
                     .post(url.clone())
                     .header(CONTENT_TYPE, "application/json")
                     .body(body.clone())
             } else {
-                client.get(url.clone())
+                self.client.get(url.clone())
             };
             let response = builder
                 .header(ACCEPT_ENCODING, "gzip, deflate")

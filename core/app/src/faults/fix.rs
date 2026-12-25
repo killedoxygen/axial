@@ -102,7 +102,7 @@ pub(super) async fn plan(
                 expected_size: file.file.size,
             },
         );
-        let bytes = finder.client.fetch_public(request, cancel).await.ok()?;
+        let bytes = finder.client.fetch(request, cancel).await.ok()?;
         let old = manifest.find(&file.canonical_id);
         let old_name = old.and_then(|entry| entry.managed_filename());
         out.replaced

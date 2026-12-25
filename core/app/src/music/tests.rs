@@ -147,7 +147,7 @@ impl Fixture {
 
 fn local_music(library: LibraryLifecycle, tasks: TaskOwner, source: reqwest::Url) -> MusicService {
     let origin = TransferOrigin::from_loopback_http_for_test_support(&source).unwrap();
-    MusicService::with_sources(library, tasks, [source.clone(), source], vec![origin]).unwrap()
+    MusicService::with_sources(library, tasks, [source.clone(), source], origin).unwrap()
 }
 
 #[tokio::test]
