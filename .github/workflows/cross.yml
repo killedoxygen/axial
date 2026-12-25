@@ -44,6 +44,8 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           python -B .github/cross/mesa.py
+          python -B .github/cross/symbols.py
+          export _NT_SYMBOL_PATH="$(cygpath -w "$RUNNER_TEMP/Lab/symbols");srv*$(cygpath -w "$RUNNER_TEMP/Lab/cache")*https://msdl.microsoft.com/download/symbols"
           KIND=two python -B .github/cross/run.py "$GAME"
           python -B .github/cross/crash.py
       - if: always()

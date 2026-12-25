@@ -311,10 +311,21 @@ try:
     create()
     if kind!='off':settle(0)
     shutil.copytree(game,root.parent/'fresh')
+    (root.parent/'compiled').mkdir()
+    for f in (root/'compiled').iterdir():
+        if f.is_file():os.link(f,root.parent/'compiled'/f.name)
+    if os.environ.get('PART')=='debug':
+        import winreg
+        script=root.parent/'script.txt'; script.write_text('.echo AXIAL-DEAD\n.lastevent\nr\n.symopt+0x40\n.reload /f jvm.dll\nkn 80\nub @rip L12\nu @rip L8\ndps @rsp L200\n!address @rip\n!address @rsp\n~*kn 60\nlmf\nq\n')
+        key=r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\javaw.exe'
+        with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,key) as k:winreg.SetValueEx(k,'Debugger',0,winreg.REG_SZ,f'"C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe" -y {os.environ["_NT_SYMBOL_PATH"]} -g -G -hd -xd av -logo {out/"first.log"} -cf {script}')
     mark=play('first')
+    if os.environ.get('PART')=='debug':winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,key)
     if kind!='off':settle(mark,240)
     play('second')
     app.close()
+    for f in (root.parent/'compiled').iterdir():
+        if not (root/'compiled'/f.name).exists():os.link(f,root/'compiled'/f.name)
     (root.parent/'replay.json').write_text(json.dumps(replay),encoding='utf8')
 except Exception as e:
     import traceback

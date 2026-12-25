@@ -6,15 +6,12 @@ def emit(event,**d):
     row=json.dumps(dict(event=event,**d)); print(row[:1500],flush=True)
     with (out/'crash.jsonl').open('a') as f:f.write(row+'\n')
 replay=lab/'two'/'replay.json'
-value=json.loads(replay.read_text(encoding='utf8')); args=value['args']; args[0]=re.sub(r'^\\\\\?\\','',args[0]); cwd=args[args.index('--gameDir')+1]
+value=json.loads(replay.read_text(encoding='utf8')); args=value['args']; args=args[max(i for i,a in enumerate(args) if a.endswith('javaw.exe')):]; args[0]=re.sub(r'^\\\\\?\\','',args[0]); cwd=args[args.index('--gameDir')+1]
 for exe in ('java.exe','javaw.exe'):
     with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,rf'SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\{exe}') as key:
         winreg.SetValueEx(key,'DumpFolder',0,winreg.REG_EXPAND_SZ,str(dumps)); winreg.SetValueEx(key,'DumpType',0,winreg.REG_DWORD,2); winreg.SetValueEx(key,'DumpCount',0,winreg.REG_DWORD,50)
-home=Path(args[0]).parent.parent; release=re.search(r'JAVA_VERSION="(.*?)"',(home/'release').read_text())[1]; symbols=lab/'symbols'; symbols.mkdir(exist_ok=True)
-data=urllib.request.urlopen(f'https://aka.ms/download-jdk/microsoft-jdk-debugsymbols-{release}-windows-x64.zip',timeout=180).read(); z=lab/'symbols.zip'; z.write_bytes(data)
-with zipfile.ZipFile(z) as f:
-    for n in f.namelist():
-        if n.endswith('.pdb'):(symbols/Path(n).name).write_bytes(f.read(n)); (symbols/Path(n).name.replace('.dll.pdb','.pdb')).write_bytes(f.read(n))
+home=Path(args[0]).parent.parent; symbols=lab/'symbols'
+if not symbols.exists():raise SystemExit('no symbols')
 cdb=Path(r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'); emit('cdb',exists=cdb.exists())
 env=dict(os.environ,_NT_SYMBOL_PATH=f'{symbols};srv*{lab/"cache"}*https://msdl.microsoft.com/download/symbols')
 part=os.environ.get('PART','debug'); sys.path.insert(0,str(Path(__file__).parent))
