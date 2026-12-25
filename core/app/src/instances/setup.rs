@@ -151,24 +151,18 @@ impl SetupWork {
                 {
                     return Err(InstanceError::Conflict);
                 }
-                if !mutations
-                    .installed_content_admitted(&self.admitted, &stored.artifacts)
-                    .map_err(|_| InstanceError::Conflict)?
-                {
+                if !mutations.installed_content_admitted(&self.admitted, &stored.artifacts)? {
                     let plan = mutations
                         .plan_admitted(&content, &self.admitted, &stored.selections)
-                        .await
-                        .map_err(|_| InstanceError::SetupUnavailable)?;
+                        .await?;
                     if content_fingerprint(plan.resolution())? != stored.fingerprint {
                         return Err(InstanceError::Conflict);
                     }
                     mutations
-                        .install_admitted(self.admitted.clone(), plan, false, Vec::new())
-                        .map_err(|_| InstanceError::SetupUnavailable)?
+                        .install_admitted(self.admitted.clone(), plan, false, Vec::new())?
                         .join()
                         .await
-                        .map_err(|_| InstanceError::SettlementRequired)?
-                        .map_err(|_| InstanceError::SettlementRequired)?;
+                        .map_err(|_| InstanceError::SettlementRequired)??;
                 }
                 super::shaders::start_with_pack(
                     &self.instances,

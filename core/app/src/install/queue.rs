@@ -13,7 +13,10 @@ use crate::{
         install::{ContentMutations, MutationError},
         model::{CanonicalId, ContentKind},
     },
-    instances::{model::InstanceId, setup::SetupWork},
+    instances::{
+        model::{InstanceError, InstanceId},
+        setup::SetupWork,
+    },
     library::{GenerationPin, LibraryLifecycle},
     public::{OperationId, Tone},
     storage::{
@@ -2906,19 +2909,8 @@ impl InstallQueue {
             )
             .await
             .map_err(WorkFailure::Failed)?;
-            return match work.execute(cancel, progress, completion).await {
-                Ok(()) => Ok(InstallOutcome::Succeeded),
-                Err(crate::instances::model::InstanceError::Cancelled) => {
-                    Ok(InstallOutcome::Cancelled)
-                }
-                Err(_)
-                    if crate::content::install::has_pending(&self.inner.storage, &instance_id)
-                        .unwrap_or(true) =>
-                {
-                    Err(WorkFailure::Unsettled(RetainedInstall::Content(None)))
-                }
-                Err(_) => Err(WorkFailure::Failed(InstallError::ContentConflict)),
-            };
+            let result = work.execute(cancel, progress, completion).await;
+            return self.content_outcome(&instance_id, result.map_err(setup_failure), cancel);
         }
         let mutations = mutations
             .as_ref()
@@ -3972,6 +3964,17 @@ fn start_response(status: &InstallStatusResponse) -> InstallStartResponse {
         install_id: status.install_id.clone(),
         operation_id: status.operation_id.clone(),
         view_model: status.view_model.clone(),
+    }
+}
+/// What stopped the content of a new instance.
+fn setup_failure(error: InstanceError) -> MutationError {
+    match error {
+        InstanceError::Content(error) => error,
+        InstanceError::Cancelled => MutationError::Cancelled,
+        InstanceError::SettlementRequired => MutationError::Pending,
+        InstanceError::Files(trouble) => MutationError::Files(trouble),
+        InstanceError::Storage(error) => MutationError::Storage(error),
+        _ => MutationError::Changed,
     }
 }
 /// Classify by the content owner's refusal so local failures never claim the

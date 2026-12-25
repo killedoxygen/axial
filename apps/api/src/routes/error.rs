@@ -310,6 +310,7 @@ impl PublicError for InstanceError {
             | Self::SetupUnavailable
             | Self::LibraryUnavailable
             | Self::VersionUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Content(error) => error.status(),
         }
     }
 

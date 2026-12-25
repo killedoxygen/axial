@@ -1,6 +1,10 @@
 //! Instance metadata. Names and serialized location hints never authorize files.
 
-use crate::{public::Tone, settings::InstanceSettings};
+use crate::{
+    content::{install::MutationError, packs::PackError},
+    public::Tone,
+    settings::InstanceSettings,
+};
 use axial_fs::FileTrouble;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -293,6 +297,14 @@ pub enum InstanceError {
     SetupUnavailable,
     #[error("{}", .0.trouble())]
     Storage(#[source] crate::storage::StorageError),
+    #[error(transparent)]
+    Content(#[from] MutationError),
+}
+
+impl From<PackError> for InstanceError {
+    fn from(error: PackError) -> Self {
+        Self::Content(error.into())
+    }
 }
 
 impl From<std::io::Error> for InstanceError {

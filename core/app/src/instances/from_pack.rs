@@ -8,7 +8,7 @@ use super::{
     setup::{CreateInstanceResponse, CreateResultView, SetupService, StoredSetupIntent},
 };
 use crate::content::catalog::ContentService;
-use crate::content::install::{ContentMutations, MutationError};
+use crate::content::install::ContentMutations;
 use crate::content::model::{CanonicalId, ProviderId};
 use crate::content::packs::{
     MAX_PACK_ARCHIVE_BYTES, PackArchive, PackError, PackIndex, PackPlan, PackResult, PackVersion,
@@ -328,8 +328,7 @@ impl SetupService {
                 &CanonicalId(request.canonical_id),
                 PackVersion::Exact(&request.version_id),
             )
-            .await
-            .map_err(pack_mutation_error)?;
+            .await?;
         let archive = (pack.canonical_id.provider() == Some(ProviderId::Local))
             .then(|| pack.archive.bytes().clone());
         let prepared = PreparedPackCreation::new(
@@ -337,8 +336,7 @@ impl SetupService {
             pack.version_id,
             pack.archive,
             &request.create.selection_id,
-        )
-        .map_err(pack_error)?;
+        )?;
         let (target, install, admission) = self.resolve(&prepared.target().selection_id).await?;
         let stored = StoredPackSetup::new(&prepared, &target, install)?;
         let setup = SetupIntent {
@@ -389,15 +387,12 @@ impl StoredPackSetup {
         }
         // A content commit can precede the setup handoff commit. Verify its
         // retained destination witnesses to resume without redownloading.
-        if !mutations
-            .installed_pack_admitted(
-                admitted,
-                &self.canonical_id,
-                &self.version_id,
-                &self.archive_fingerprint,
-            )
-            .map_err(pack_mutation_error)?
-        {
+        if !mutations.installed_pack_admitted(
+            admitted,
+            &self.canonical_id,
+            &self.version_id,
+            &self.archive_fingerprint,
+        )? {
             let prepared = match prepared {
                 Some(prepared) => prepared,
                 None => {
@@ -410,16 +405,14 @@ impl StoredPackSetup {
                                 &self.canonical_id,
                                 PackVersion::Exact(&self.version_id),
                             )
-                            .await
-                            .map_err(pack_mutation_error)?
+                            .await?
                     };
                     PreparedPackCreation::new(
                         pack.canonical_id,
                         pack.version_id,
                         pack.archive,
                         &self.selection_id,
-                    )
-                    .map_err(pack_error)?
+                    )?
                 }
             };
             self.check_prepared(&prepared)?;
@@ -432,8 +425,7 @@ impl StoredPackSetup {
                     prepared.into_plan(),
                     cancel,
                 )
-                .await
-                .map_err(pack_mutation_error)?;
+                .await?;
         }
         if self.local() {
             remove_stored_archive(instances, admitted)?;
@@ -446,15 +438,12 @@ impl StoredPackSetup {
 fn read_stored_archive(admitted: &RegisteredInstance) -> InstanceResult<ResolvedPack> {
     let file = admitted
         .game_directory()
-        .open_file(&stored_archive_name())
-        .map_err(|_| InstanceError::SetupUnavailable)?;
+        .open_file(&stored_archive_name())?;
     let revision = file.revision()?;
-    let bytes = file
-        .read_bounded(MAX_PACK_ARCHIVE_BYTES)
-        .map_err(|_| InstanceError::SetupUnavailable)?;
+    let bytes = file.read_bounded(MAX_PACK_ARCHIVE_BYTES)?;
     file.validate_revision(&revision)
         .map_err(|_| InstanceError::Conflict)?;
-    read_local_pack(bytes).map_err(pack_error)
+    Ok(read_local_pack(bytes)?)
 }
 
 /// Settling the setup retires its stored copy. Only the exact bytes observed
@@ -525,28 +514,10 @@ pub(super) fn pack_setup_result(success: bool) -> CreateResultView {
     }
 }
 
-fn pack_error(error: PackError) -> InstanceError {
-    match error {
-        PackError::SelectionChanged | PackError::Conflict(_) => InstanceError::Conflict,
-        PackError::Cancelled => InstanceError::Cancelled,
-        PackError::Invalid(_)
-        | PackError::Unsupported
-        | PackError::TooLarge
-        | PackError::DisallowedHost => InstanceError::InvalidInput,
-        _ => InstanceError::SetupUnavailable,
-    }
-}
-
-fn pack_mutation_error(error: MutationError) -> InstanceError {
-    match error {
-        MutationError::Pack(error) => pack_error(error),
-        _ => InstanceError::SetupUnavailable,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::install::MutationError;
     use crate::content::model::ProviderId;
     use crate::content::packs::{PackLoader, parse_pack_index};
     use axial_minecraft::loaders::{LoaderComponentId, parse_build_id};
@@ -859,7 +830,10 @@ mod tests {
                 )
                 .await
         };
-        assert!(install().await.is_err());
+        let Err(InstanceError::Content(error)) = install().await else {
+            panic!("a damaged file was accepted")
+        };
+        assert!(matches!(error, MutationError::Integrity), "{error}");
         assert!(!game.join("resourcepacks/member.zip").exists());
         assert!(!game.join("config/fixture.txt").exists());
         assert!(!crate::content::install::has_pending(service.registry().storage(), &id).unwrap());
