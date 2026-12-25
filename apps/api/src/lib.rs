@@ -8,9 +8,11 @@ mod frontend;
 mod library_tests;
 #[cfg(all(test, unix))]
 mod offline_journey_tests;
-mod open_folder;
+mod player_programs;
 pub mod routes;
 pub mod transport;
+
+pub use player_programs::open_link;
 
 use axial_app::{
     accounts::{
@@ -824,7 +826,7 @@ async fn start_profile_inner(
     let folders = Arc::new(FolderService::new(
         instances.clone(),
         tasks.clone(),
-        Arc::new(open_folder::PlatformFolderOpener),
+        Arc::new(player_programs::PlatformFolderOpener),
     ));
     let router = Router::new()
         .merge(routes::status_router(
