@@ -3,7 +3,7 @@
 
 pub use super::artifacts::InstalledVersionReceipt;
 use super::{
-    artifacts::{self, ActivatedVersion, VersionInspection},
+    artifacts::{ActivatedVersion, Inspection, InventoryRetention},
     model::*,
 };
 use crate::{
@@ -221,7 +221,7 @@ struct Inner {
     observers: Mutex<Observers>,
     observer_join: tokio::sync::Mutex<()>,
     natives: super::vanilla::NativeRetention,
-    inventories: artifacts::InventoryRetention,
+    inventories: InventoryRetention,
 }
 struct Observers {
     closed: bool,
@@ -576,7 +576,7 @@ impl InstallQueue {
                 }),
                 observer_join: tokio::sync::Mutex::new(()),
                 natives: super::vanilla::NativeRetention::default(),
-                inventories: artifacts::InventoryRetention::default(),
+                inventories: InventoryRetention::default(),
             }),
             work,
             telemetry: None,
@@ -1566,40 +1566,26 @@ impl InstallQueue {
         })
     }
 
+    /// The files of an installed version if they are right. Other work can hold every worker
+    /// for a moment, and neither Play nor the page fails for that.
     pub async fn ready_version(
         &self,
         pin: &GenerationPin,
         version_id: &str,
     ) -> Result<InstalledVersionReceipt, InstallError> {
-        self.inspect_version(
-            pin,
-            version_id,
-            artifacts::Inspection::Reverified,
-            false,
-            None,
-            None,
-        )
-        .await?
-        .into_ready()
+        self.inspect_version(pin, version_id, Inspection::All, INSPECTION)
+            .await
     }
 
-    /// Other checks can hold every worker for a moment, and Play must not fail for that.
-    pub(crate) async fn launch_version(
+    /// The same for what Axial does by itself. It leaves the other workers to the player.
+    pub(crate) async fn ready_version_ahead(
         &self,
         pin: &GenerationPin,
         version_id: &str,
     ) -> Result<InstalledVersionReceipt, InstallError> {
-        let worker = self.work.admit(INSPECTION).await;
-        self.inspect_version(
-            pin,
-            version_id,
-            artifacts::Inspection::Reverified,
-            false,
-            None,
-            Some(worker.map_err(|_| InstallError::AtCapacity)?),
-        )
-        .await?
-        .into_ready()
+        let request = PhysicalWorkRequest::background(PhysicalIoClass::Read, 0);
+        self.inspect_version(pin, version_id, Inspection::All, request)
+            .await
     }
 
     pub(crate) fn release_idle_preparations(&self) {
@@ -1653,117 +1639,74 @@ impl InstallQueue {
         }
     }
 
+    /// Only while nothing else needs the disk.
     pub(crate) async fn warm_version(
         &self,
         pin: &GenerationPin,
         version_id: &str,
-        base: &str,
-    ) -> Option<(
-        axial_minecraft::JavaVersion,
-        Option<InstalledVersionReceipt>,
-    )> {
-        if let Some((java, inputs)) = self.inner.inventories.launch_hint(pin, version_id, base)
-            && !inputs.is_some_and(|inputs| self.inner.natives.can_warm(&inputs))
-        {
-            return Some((java, None));
-        }
-        let budget = Arc::new(Mutex::new(artifacts::InventoryBudget::projection()));
-        let installed = self
-            .inspect_version(
-                pin,
-                version_id,
-                artifacts::Inspection::Warm,
-                false,
-                Some(budget),
-                None,
-            )
+    ) -> Option<InstalledVersionReceipt> {
+        let worker = self.work.try_admit_idle_read().ok()?;
+        self.inspect_with(pin, version_id, Inspection::All, worker)
             .await
-            .ok()?
-            .into_ready()
-            .ok()?;
-        Some((installed.version().java_for(base), Some(installed)))
+            .ok()
     }
 
     pub(crate) async fn inspect_version(
         &self,
         pin: &GenerationPin,
         version_id: &str,
-        inspection: artifacts::Inspection,
-        diagnostics: bool,
-        budget: Option<Arc<Mutex<artifacts::InventoryBudget>>>,
-        worker: Option<PhysicalWorkAdmission>,
-    ) -> Result<VersionInspection, InstallError> {
+        inspection: Inspection,
+        request: PhysicalWorkRequest,
+    ) -> Result<InstalledVersionReceipt, InstallError> {
+        let worker = self.work.admit(request).await;
+        let worker = worker.map_err(|_| InstallError::AtCapacity)?;
+        self.inspect_with(pin, version_id, inspection, worker).await
+    }
+
+    async fn inspect_with(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+        inspection: Inspection,
+        worker: PhysicalWorkAdmission,
+    ) -> Result<InstalledVersionReceipt, InstallError> {
         let library_id = pin.library_id().to_string();
         let version_id = version_id.to_owned();
         let storage = self.inner.storage.clone();
+        let inventories = self.inner.inventories.clone();
         let pin = pin.clone();
-        let work = self.work.clone();
-        let retention = inspection
-            .reuses_hashes()
-            .then(|| self.inner.inventories.clone());
-        tokio::task::spawn_blocking(move || {
-            let record = storage.read(|db| {
-                let mut statement = db.prepare(
-                    "SELECT length(CAST(inventory_json AS BLOB)), inventory_json
-                     FROM installed_versions WHERE library_id=?1 AND version_id=?2",
-                )?;
-                let mut rows = statement.query(params![library_id, version_id])?;
-                let Some(row) = rows.next()? else {
-                    return Ok(None);
-                };
-                let bytes: u64 = row.get(0)?;
-                if bytes > 128 << 20 {
-                    return Err(InstallError::NotReady);
-                }
-                if let Some(budget) = &budget {
-                    budget.lock().unwrap().reserve_record(bytes)?;
-                }
-                let scratch = work.try_reserve_scratch(bytes).map_err(|error| {
-                    artifacts::inspection_capacity(&work, error, "inventory_record")
-                })?;
-                let record: String = row.get(1)?;
-                Ok(Some((record, scratch)))
-            })?;
-            let (record, scratch) = record.ok_or(InstallError::NotReady)?;
-            if record.len() > 128 << 20 {
-                return Err(InstallError::NotReady);
+        let checked = worker.run_parallel(move |_, workers| {
+            if let Some(receipt) = inventories.reuse(&pin, &version_id, inspection, &workers) {
+                return Ok(receipt);
             }
-            let admission = match worker {
-                Some(worker) => Ok(worker),
-                None if inspection == artifacts::Inspection::Warm => work.try_admit_idle_read(),
-                None => work.try_admit(INSPECTION),
+            let record: String = storage
+                .read(|db| {
+                    db.query_row(
+                        "SELECT inventory_json FROM installed_versions
+                         WHERE library_id=?1 AND version_id=?2",
+                        params![library_id, version_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(InstallError::from)
+                })?
+                .ok_or(InstallError::NotReady)?;
+            let version: ActivatedVersion =
+                serde_json::from_str(&record).map_err(|_| InstallError::NotReady)?;
+            let (receipt, has_news) = version.inspect(pin, inspection, &workers)?;
+            if has_news {
+                let stored = update_version(&storage, &library_id, receipt.files(), Some(&record));
+                if let Err(error) = stored {
+                    // The next check compares the same files again.
+                    tracing::debug!(?error, "What the disk says could not be stored");
+                }
             }
-            .map_err(|error| artifacts::inspection_capacity(&work, error, "inventory_worker"))?;
-            admission.run_inline(move |workers| {
-                let retained = retention.map(|cache| (cache, inventory_digest(&record)));
-                if let Some((cache, digest)) = &retained
-                    && let Some(receipt) =
-                        cache.reuse(&pin, &version_id, digest, budget.as_deref(), workers)?
-                {
-                    return Ok(VersionInspection::Ready(receipt));
-                }
-                let record_bytes = record.len() as u64;
-                let activated = artifacts::DecodedVersion::decode(&record)?;
-                drop(record);
-                drop(scratch);
-                let mut inspected = activated.inspect(
-                    pin,
-                    &version_id,
-                    inspection,
-                    diagnostics,
-                    budget,
-                    workers,
-                )?;
-                if let (Some((cache, digest)), VersionInspection::Ready(receipt)) =
-                    (retained, &mut inspected)
-                {
-                    cache.insert(&digest, record_bytes, receipt);
-                }
-                Ok(inspected)
-            })
-        })
-        .await
-        .map_err(|_| InstallError::NotReady)?
+            if inspection == Inspection::All {
+                inventories.insert(&receipt);
+            }
+            Ok(receipt)
+        });
+        checked.await.map_err(|_| InstallError::NotReady)?
     }
 
     fn start_next(&self) {
@@ -2250,7 +2193,7 @@ impl InstallQueue {
         }
     }
 
-    /// All files of this version are in place: check them once and record it as ready.
+    /// All files of this version are in place: read them once and record it as ready.
     async fn record_version(
         &self,
         pin: &GenerationPin,
@@ -2266,25 +2209,19 @@ impl InstallQueue {
             .map_err(|_| InstallError::AtCapacity)?;
         admission
             .run_parallel(move |_, workers| {
-                let version = ActivatedVersion::from_receipt(&receipt);
                 let library_id = pin.library_id().to_string();
-                let version_id = version.version_id.clone();
-                let encoded =
-                    serde_json::to_string(&version).map_err(|_| InstallError::Storage)?;
-                let mut receipt = version.verify(pin, &workers)?;
+                let receipt = ActivatedVersion::from_receipt(&receipt).verify(pin, &workers)?;
+                let encoded = encode(receipt.files())?;
                 storage.transaction(|db| {
                     db.execute(
                         "INSERT OR REPLACE INTO installed_versions(library_id,version_id,inventory_json)
                          VALUES(?1,?2,?3)",
-                        params![library_id, version_id, encoded],
-                    )?;
-                    Ok::<_, InstallError>(())
+                        params![library_id, receipt.files().version_id, encoded],
+                    )
+                    .map(drop)
+                    .map_err(InstallError::from)
                 })?;
-                inventories.insert(
-                    &inventory_digest(&encoded),
-                    encoded.len() as u64,
-                    &mut receipt,
-                );
+                inventories.insert(&receipt);
                 Ok(())
             })
             .await
@@ -2507,9 +2444,34 @@ impl From<InstallError> for WorkFailure {
     }
 }
 
-fn inventory_digest(record: &str) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(record.as_bytes()).into()
+/// Has the next check read again what runs, after its game did not come up.
+pub(crate) fn doubt_version(
+    storage: &MetadataStore,
+    installed: &InstalledVersionReceipt,
+) -> Result<(), InstallError> {
+    update_version(storage, &installed.library_id(), &installed.doubt(), None)
+}
+
+/// Unless somebody changed what was `known`.
+fn update_version(
+    storage: &MetadataStore,
+    library_id: &str,
+    version: &ActivatedVersion,
+    known: Option<&str>,
+) -> Result<(), InstallError> {
+    let encoded = encode(version)?;
+    storage.transaction(|db| {
+        db.execute(
+            "UPDATE installed_versions SET inventory_json=?3
+             WHERE library_id=?1 AND version_id=?2 AND inventory_json=ifnull(?4,inventory_json)",
+            params![library_id, version.version_id, encoded, known],
+        )?;
+        Ok(())
+    })
+}
+
+fn encode(version: &ActivatedVersion) -> Result<String, InstallError> {
+    serde_json::to_string(version).map_err(|_| InstallError::Storage)
 }
 
 fn item_for_loader(record: &LoaderBuildRecord) -> InstallItem {
@@ -3008,8 +2970,9 @@ pub(crate) mod tests {
         owner: TaskOwner,
         runtime: ManagedRuntimeCache,
     ) -> Result<InstallQueue, InstallError> {
-        InstallQueue::new(storage, library, exclusions, owner, runtime)
-            .map(|queue| queue.with_physical_work(artifacts::tests::fixture_physical_work()))
+        InstallQueue::new(storage, library, exclusions, owner, runtime).map(|queue| {
+            queue.with_physical_work(super::super::artifacts::tests::fixture_physical_work())
+        })
     }
 
     pub(crate) fn fixture() -> (
@@ -4787,46 +4750,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_recorded_client_digest_is_not_reported_as_corrupt_bytes() {
-        let (root, storage, library, _exclusions, owner, queue) = fixture();
-        let version = "recorded-digest-fixture";
-        install_ready_fixture(&queue, version).await;
-        let pin = library.admit().unwrap();
-        assert!(queue.ready_version(&pin, version).await.is_ok());
-        let relative = format!("versions/{version}/{version}.jar");
-        let client = root.path().join(&relative);
-        let before = std::fs::read(&client).unwrap();
-        storage.transaction(|db| {
-            let encoded: String = db.query_row(
-                "SELECT inventory_json FROM installed_versions WHERE library_id=?1 AND version_id=?2",
-                params![pin.library_id().to_string(), version], |row| row.get(0),
-            )?;
-            let mut inventory: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-            let entry = inventory["files"].as_array_mut().unwrap().iter_mut()
-                .find(|entry| entry["path"] == relative).unwrap();
-            entry["sha1"] = serde_json::Value::String("z".repeat(40));
-            assert_eq!(db.execute(
-                "UPDATE installed_versions SET inventory_json=?1 WHERE library_id=?2 AND version_id=?3",
-                params![inventory.to_string(), pin.library_id().to_string(), version],
-            )?, 1);
-            Ok::<_, InstallError>(())
-        }).unwrap();
-        let observed = queue.ready_version(&pin, version).await;
-        let after = std::fs::read(&client).unwrap();
-        queue.shutdown_queued().unwrap();
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-
-        assert_eq!(after, before);
-        assert!(
-            matches!(observed, Err(InstallError::NotReady)),
-            "{observed:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn ready_inventory_is_reused_only_while_every_revision_holds() {
         let (root, storage, library, exclusions, owner, queue) = fixture();
         let version = "retained-inventory-fixture";
@@ -4838,40 +4761,12 @@ pub(crate) mod tests {
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let pin = library.admit().unwrap();
         let activity = queue.work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
-        let _ = queue.warm_version(&pin, version, version).await;
-        let deferred = queue.inner.inventories.len() == 0;
+        assert!(queue.warm_version(&pin, version).await.is_none());
         drop(activity);
-        let (_, warmed) = queue.warm_version(&pin, version, version).await.unwrap();
-        let warmed = warmed.unwrap();
-        let hint = queue
-            .inner
-            .inventories
-            .launch_hint(&pin, version, version)
-            .is_some();
-        assert!(deferred && hint);
-        let mut first = queue.ready_version(&pin, version).await.unwrap();
+        let warmed = queue.warm_version(&pin, version).await.unwrap();
+        let first = queue.ready_version(&pin, version).await.unwrap();
         assert_eq!(queue.inner.inventories.len(), 1);
-        let entries = first.retain_inventory().unwrap().entry_count();
-        let mut budget = artifacts::InventoryBudget::projection();
-        budget
-            .reserve_checks(artifacts::MAX_INVENTORY_ENTRIES as u64 - entries)
-            .unwrap();
-        let budget = Arc::new(Mutex::new(budget));
-        let reused = queue
-            .inspect_version(
-                &pin,
-                version,
-                artifacts::Inspection::Reverified,
-                true,
-                Some(budget.clone()),
-                None,
-            )
-            .await
-            .unwrap()
-            .into_ready()
-            .unwrap();
-        let exhausted = budget.lock().unwrap().reserve_checks(1);
-        assert!(matches!(exhausted, Err(InstallError::AtCapacity)));
+        let reused = queue.ready_version(&pin, version).await.unwrap();
         assert!(std::ptr::eq(reused.version(), first.version()));
         assert_eq!(reused.client_jar(), first.client_jar());
         let projection = pin.read_projection().unwrap();
@@ -5161,6 +5056,7 @@ pub(crate) mod tests {
                     path: relative,
                     sha1: hex::encode(sha1::Sha1::digest(b"x")),
                     size: 1,
+                    stamp: None,
                 });
         }
         let receipt =

@@ -13,7 +13,7 @@ use super::{
     session::{STARTUP_OBSERVATION_TIMEOUT, SessionEntry, SessionPhase, SettledProcess, now_ms},
     tool::blocking,
 };
-use crate::{tasks::CancellationToken, telemetry::TelemetryErrorKind};
+use crate::{storage::MetadataStore, tasks::CancellationToken, telemetry::TelemetryErrorKind};
 use axial_minecraft::process::{OwnedProcess, SpawnError, java};
 use std::{
     process::ExitStatus,
@@ -78,9 +78,14 @@ pub(super) async fn run(
     )
     .await;
     if failed
-        && refuse(prepared, started.backend != "original", started.linked)
-            .await
-            .is_err()
+        && refuse(
+            prepared,
+            entry.storage(),
+            started.backend != "original",
+            started.linked,
+        )
+        .await
+        .is_err()
     {
         tracing::warn!("A failed launch could not be recorded");
     }
@@ -215,9 +220,11 @@ impl From<SpawnError> for NoSpawn {
     }
 }
 
-/// Whatever this launch had beside its original command must not fail the same way twice.
+/// Whatever this launch had beside its original command must not fail the same way twice,
+/// and the next one looks into its files again.
 async fn refuse(
     prepared: Arc<PreparedSession>,
+    storage: Arc<MetadataStore>,
     delivered: bool,
     linked: bool,
 ) -> std::io::Result<()> {
@@ -232,7 +239,11 @@ async fn refuse(
         if let Some(linked) = command.linked.as_ref().filter(|_| linked) {
             linked.refuse()?;
         }
-        Ok(())
+        if let Some(java) = &command.managed_launch {
+            java.component().doubt()?;
+        }
+        crate::install::queue::doubt_version(&storage, &command.installed)
+            .map_err(std::io::Error::other)
     })
     .await
 }

@@ -326,11 +326,11 @@ impl LaunchCoordinator {
         let library = pin.read_projection().ok()?;
         let installed = self
             .installs
-            .launch_version(pin, &instance.version_id)
+            .ready_version_ahead(pin, &instance.version_id)
             .await
             .ok()?;
         // Releases before 1.6 write their own files into the game folder first.
-        let (mut installed, old) = installed.prepare_game_libraries(None).await.ok()?;
+        let (installed, old) = installed.prepare_game_libraries().await.ok()?;
         if old.is_some() {
             return None;
         }
@@ -418,8 +418,7 @@ impl LaunchCoordinator {
                     missing.filter(|build| !self.ahead.failed().contains(&build.key()))
             {
                 let key = build.key();
-                let inventory = installed.retain_inventory().ok()?;
-                let made = build.run(inventory, host, cancel, stop).await;
+                let made = build.run(installed.clone(), host, cancel, stop).await;
                 if stop() {
                     return None;
                 }

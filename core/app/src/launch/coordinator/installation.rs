@@ -83,7 +83,7 @@ impl LaunchCoordinator {
                 .time("installation", "Installed game files", async {
                     let (installed, installed_versions) = tokio::join!(
                         self.installs
-                            .launch_version(admitted.generation(), &instance.version_id),
+                            .ready_version(admitted.generation(), &instance.version_id),
                         crate::catalog::installed_snapshot(admitted.generation()),
                     );
                     let installed = installed.map_err(install_read_error)?;
@@ -98,7 +98,7 @@ impl LaunchCoordinator {
             let (installed, game_libraries) = stages
                 .time("game_libraries", "Game library inputs", async {
                     installed
-                        .prepare_game_libraries(None)
+                        .prepare_game_libraries()
                         .await
                         .map_err(game_libraries_error)
                 })

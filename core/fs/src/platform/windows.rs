@@ -2939,6 +2939,10 @@ fn require_local_publication_handle(handle: &impl AsRawHandle) -> io::Result<()>
     Ok(())
 }
 
+pub(crate) fn is_local_ntfs(handle: &impl AsRawHandle) -> bool {
+    require_local_publication_handle(handle).is_ok() && require_local_ntfs(handle).is_ok()
+}
+
 fn require_local_ntfs(handle: &impl AsRawHandle) -> io::Result<u32> {
     let mut serial = 0_u32;
     let mut filesystem = [0_u16; 16];

@@ -301,6 +301,7 @@ pub(super) struct SessionEntry {
 
 #[derive(Clone)]
 struct SessionStore {
+    metadata: Arc<MetadataStore>,
     reports: LaunchReportStore,
     games: GameStore,
 }
@@ -445,6 +446,10 @@ impl SessionEntry {
             tracing::warn!("The end of a game could not be recorded; the next start finds out");
         }
         saved.is_ok()
+    }
+
+    pub(super) fn storage(&self) -> Arc<MetadataStore> {
+        self.store.metadata.clone()
     }
 
     fn report(&self, state: &EntryState, outcome: &SessionOutcome) -> LaunchProofRecord {
@@ -633,7 +638,8 @@ impl SessionManager {
             changes: watch::channel(0).0,
             store: SessionStore {
                 reports: LaunchReportStore::new(metadata.clone())?,
-                games: GameStore::new(metadata),
+                games: GameStore::new(metadata.clone()),
+                metadata,
             },
         })
     }
@@ -1250,12 +1256,10 @@ pub(super) mod tests {
                 }}}
             }]
         })).unwrap();
-        let natives = crate::install::vanilla::prepare_natives_with_exact_files(
+        let natives = crate::install::vanilla::prepare_natives_for_test(
             authority.operation(),
             root.path(),
             &version,
-            &axial_minecraft::default_environment(),
-            Arc::default(),
             None,
         )
         .await

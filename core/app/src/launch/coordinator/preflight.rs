@@ -46,7 +46,7 @@ pub(super) struct PreflightInventory {
     pub(super) pin: GenerationPin,
     pub(super) _lease: ExclusionLease,
     pub(super) bundle: axial_minecraft::VersionBundleReadGuard,
-    pub(super) evidence: Arc<InventoryEvidence>,
+    pub(super) installed: InstalledVersionReceipt,
 }
 
 /// Runs a readiness proof on a blocking thread under the install queue's
@@ -172,13 +172,14 @@ impl LaunchCoordinator {
             let Ok(settings) = instance.settings.effective(&global) else {
                 return;
             };
-            let Some((required, eligible)) = coordinator
+            let Some(installed) = coordinator
                 .installs
-                .warm_version(pin, &instance.version_id, &instance.minecraft_version)
+                .warm_version(pin, &instance.version_id)
                 .await
             else {
                 return;
             };
+            let required = installed.version().java_for(&instance.minecraft_version);
             if cancel.is_cancelled()
                 || !settings.java_path.is_empty()
                 || work.activity().count != 0
@@ -189,7 +190,7 @@ impl LaunchCoordinator {
             }
             let root = pin.read_projection();
             let guards = (_bundle, _read, admitted);
-            let natives = if let (Some(installed), Ok(root)) = (eligible, root) {
+            let natives = if let Ok(root) = root {
                 // Publication is owned work. A lost warm request or a racing
                 // shutdown cannot detach a generated directory from settlement.
                 let retention = coordinator.installs.natives();
@@ -266,7 +267,7 @@ impl LaunchCoordinator {
                 ))
             })(),
             host: Arc::new(crate::launch::resources::capture_host()),
-            inspection: Inspection::Reverified,
+            inspection: Inspection::All,
             installs: self.installs.clone(),
             runtimes: RuntimeProjection::new(budget.clone()),
             credentials: Arc::default(),
@@ -301,7 +302,7 @@ impl LaunchCoordinator {
         let checks = inventories
             .iter()
             .try_fold(scan.entry_count(), |sum, inventory| {
-                sum.checked_add(inventory.evidence.entry_count())
+                sum.checked_add(inventory.installed.files().files.len() as u64)
                     .ok_or(LaunchError::AtCapacity)
             })?;
         projection
@@ -329,10 +330,12 @@ impl LaunchCoordinator {
                                 .bundle
                                 .revalidate()
                                 .map_err(|_| LaunchError::LibraryUnavailable)?;
+                            inventory
+                                .installed
+                                .revalidate_code(&workers)
+                                .map_err(|_| LaunchError::LibraryUnavailable)?;
                         }
-                        let evidence = inventories.iter().map(|item| item.evidence.as_ref());
-                        InventoryEvidence::revalidate_group(evidence, &workers)
-                            .map_err(|_| LaunchError::LibraryUnavailable)
+                        Ok::<_, LaunchError>(())
                     })
                     .await
                     .map_err(|_| LaunchError::PreparationFailed)??;
@@ -523,7 +526,6 @@ impl LaunchCoordinator {
             )
             .map_err(|_| LaunchError::InstanceBusy)?;
         let inventories = projection.inventories.as_ref().unwrap().clone();
-        let damage_lease = artifacts.clone();
         let retained = (
             admitted.clone(),
             artifacts.clone(),
@@ -544,7 +546,6 @@ impl LaunchCoordinator {
             .tasks
             .try_observe(retained, move |cancel| async move {
                 let mut bundle_guard = None;
-                let mut observed_damage = None;
                 let mut runtime_absence = None;
                 let mut runtime_replaced = false;
                 let mut captured_context = None;
@@ -596,7 +597,7 @@ impl LaunchCoordinator {
                             .ok_or(LaunchError::PreparationFailed)??;
                         // Summary inputs, including this scan, are revalidated
                         // by the projection before it publishes any rows.
-                        if inspection != Inspection::Summary {
+                        if inspection == Inspection::All {
                             budget
                                 .lock()
                                 .unwrap()
@@ -608,49 +609,40 @@ impl LaunchCoordinator {
                         coordinator
                             .fresh_install_checks
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let collect_damage = finalize_scan
-                            || scan.is_degraded()
-                            || inspection == Inspection::Summary;
                         let installed = coordinator
                             .installs
                             .inspect_version(
                                 &pin,
                                 &admitted.record().instance.version_id,
                                 inspection,
-                                collect_damage,
-                                Some(budget.clone()),
-                                None,
+                                axial_resource::PhysicalWorkRequest::foreground(
+                                    axial_resource::PhysicalIoClass::Read,
+                                    0,
+                                ),
                             )
                             .await;
-                        let (version, evidence) = match installed {
-                            Ok(VersionInspection::Ready(installed)) => {
-                                let (mut installed, _) = installed
-                                    .prepare_game_libraries(Some(budget.clone()))
-                                    .await
-                                    .map_err(game_libraries_error)?;
-                                let evidence =
-                                    installed.retain_inventory().map_err(install_read_error)?;
-                                (installed.into_version(), evidence)
-                            }
-                            Ok(VersionInspection::Summary(mut summary)) => {
-                                let evidence = InventoryEvidence::retain(&mut summary.evidence)
-                                    .map_err(install_read_error)?;
-                                (Arc::new(summary.version), evidence)
-                            }
-                            Ok(VersionInspection::Damaged(damage)) => {
-                                observed_damage = Some(damage);
+                        let mut installed = match installed.map_err(install_read_error) {
+                            Ok(installed) => installed,
+                            Err(LaunchError::InstallUnavailable) => {
                                 return Ok(LaunchPreflight::refused(
                                     admitted.record().instance.id.clone(),
                                     LaunchError::InstallUnavailable,
                                 ));
                             }
-                            Err(error) => return Err(install_read_error(error)),
+                            Err(error) => return Err(error),
                         };
+                        if inspection == Inspection::All {
+                            (installed, _) = installed
+                                .prepare_game_libraries()
+                                .await
+                                .map_err(game_libraries_error)?;
+                        }
+                        let version = installed.clone().into_version();
                         let inventory = Arc::new(PreflightInventory {
                             pin,
                             _lease: artifacts,
                             bundle: bundle_guard.take().unwrap(),
-                            evidence,
+                            installed,
                         });
                         let proof = Arc::new(PreflightArtifacts { inventory, version });
                         *owned_proof.lock().unwrap() = Some(proof.clone());
@@ -761,37 +753,6 @@ impl LaunchCoordinator {
                     result
                 }
                 .await;
-                let observed_damage = match observed_damage {
-                    Some(damage) => {
-                        let reserved = budget
-                            .lock()
-                            .unwrap()
-                            .reserve_checks(damage.entry_count())
-                            .map_err(install_read_error);
-                        let checked = match reserved {
-                            Ok(()) => {
-                                try_readiness_proof(
-                                    coordinator.installs.physical_work().clone(),
-                                    "readiness_damage",
-                                    move |workers| {
-                                        damage.revalidate(workers).map_err(install_read_error)?;
-                                        Ok(damage)
-                                    },
-                                )
-                                .await
-                            }
-                            Err(error) => Err(error),
-                        };
-                        match checked {
-                            Ok(damage) => Some(damage),
-                            Err(error) => {
-                                result = Err(error);
-                                None
-                            }
-                        }
-                    }
-                    None => None,
-                };
                 let scan = owned_scan.lock().unwrap().clone();
                 if finalize_scan && let Some(scan) = scan {
                     let scan = scan?;
@@ -813,7 +774,7 @@ impl LaunchCoordinator {
                     let reserved = budget
                         .lock()
                         .unwrap()
-                        .reserve_checks(proof.inventory.evidence.entry_count())
+                        .reserve_checks(proof.inventory.installed.files().files.len() as u64)
                         .map_err(install_read_error);
                     let checked = match reserved {
                         Ok(()) => {
@@ -824,7 +785,7 @@ impl LaunchCoordinator {
                                 move |workers| {
                                     proof.bundle.revalidate().map_err(bundle_read_error)?;
                                     proof
-                                        .evidence
+                                        .installed
                                         .revalidate(workers)
                                         .map_err(install_read_error)
                                 },
@@ -858,23 +819,6 @@ impl LaunchCoordinator {
                         .bundle
                         .revalidate()
                         .map_err(bundle_read_error)?;
-                }
-                if let Some(damage) = observed_damage {
-                    bundle_guard
-                        .as_ref()
-                        .unwrap()
-                        .revalidate()
-                        .map_err(bundle_read_error)?;
-                    let evidence = damage.retain_inventory().map_err(install_read_error)?;
-                    inventories
-                        .lock()
-                        .unwrap()
-                        .push(Arc::new(PreflightInventory {
-                            pin: admitted.game_directory().pin().clone(),
-                            _lease: damage_lease,
-                            bundle: bundle_guard.take().unwrap(),
-                            evidence,
-                        }));
                 }
                 let target_version = &admitted.record().instance.version_id;
                 if owned_scan.lock().unwrap().as_ref().is_some_and(|scan| {

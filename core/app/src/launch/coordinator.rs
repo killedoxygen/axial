@@ -43,7 +43,7 @@ use crate::{
     files::ScopedDirectory,
     guard::Guard,
     install::{
-        artifacts::{Inspection, InventoryBudget, InventoryEvidence, VersionInspection},
+        artifacts::{Inspection, InstalledVersionReceipt, InventoryBudget},
         queue::{InstallError, InstallQueue},
     },
     instances::{

@@ -33,6 +33,7 @@ mod root;
 mod sample;
 mod source;
 mod stage;
+mod stamp;
 mod transient;
 
 use authority::*;
@@ -50,6 +51,7 @@ pub use root::*;
 pub use sample::LiveDirectory;
 pub use source::SourceFile;
 pub use stage::*;
+pub use stamp::{Stamp, dates_folders};
 
 #[cfg(test)]
 fn test_tempdir() -> std::io::Result<tempfile::TempDir> {

@@ -4,6 +4,7 @@
 //! queue must bind it to the durable publication evidence, persist its activation
 //! source, and acknowledge publication before exposing a ready installation.
 
+use super::artifacts::ActivatedVersion;
 use axial_minecraft::download::{
     ExecutionDownloadFact, ExpectedIntegrity, LibraryVerificationIntegrity,
     library_verification_plans_for,
@@ -159,11 +160,6 @@ impl Drop for NativeReservation {
 }
 
 impl NativeRetention {
-    pub(super) fn can_warm(&self, inputs: &LaunchInputs) -> bool {
-        let (required, _) = split_sources(&inputs.natives);
-        !required.is_empty() && self.has_room_for(&native_key(required))
-    }
-
     fn has_room_for(&self, key: &[u8; 32]) -> bool {
         let ledger = self.lock();
         ledger.entries.len() < MAX_RETAINED_NATIVES
@@ -611,38 +607,18 @@ impl LaunchInputs {
         root: PathBuf,
         version: &VersionJson,
         client: &Path,
-        exact: &BTreeMap<String, (String, u64)>,
+        files: &ActivatedVersion,
     ) -> Option<Self> {
         let environment = axial_minecraft::default_environment();
         let libraries = axial_minecraft::resolve_libraries(version, &root, &environment);
         let classpath = axial_minecraft::build_classpath(&libraries, Some(client)).ok()?;
-        let natives = select_native_sources(&root, version, &environment, exact, libraries).ok()?;
+        let natives = select_native_sources(&root, version, &environment, files, libraries).ok()?;
         Some(Self {
             root,
             classpath,
             natives,
             arguments: axial_minecraft::launch::ArgumentTemplates::prepare(version, &environment),
         })
-    }
-
-    pub(super) fn retained_bytes(&self) -> u64 {
-        let sources = self
-            .natives
-            .iter()
-            .map(|source| {
-                std::mem::size_of::<SelectedNative>()
-                    + source.library.name.capacity()
-                    + source.library.abs_path.capacity()
-                    + source.relative.as_str().len()
-                    + source.expected.sha1.as_ref().map_or(0, String::capacity)
-            })
-            .sum::<usize>();
-        (std::mem::size_of::<Self>()
-            + 64
-            + self.root.capacity()
-            + self.classpath.capacity()
-            + self.arguments.retained_bytes()
-            + sources) as u64
     }
 
     pub(super) fn matches(&self, root: &Path, environment: &Environment) -> bool {
@@ -653,46 +629,50 @@ impl LaunchInputs {
     pub fn native_libraries(&self) -> impl Iterator<Item = &ResolvedLibrary> {
         self.natives.iter().map(|source| &source.library)
     }
+
+    pub(super) fn natives(&self) -> Arc<[SelectedNative]> {
+        self.natives.clone()
+    }
 }
 
-pub(super) enum NativeInputs {
-    Prepared(Arc<[SelectedNative]>),
-    Resolve {
-        version: Arc<VersionJson>,
-        environment: Environment,
-        exact: Arc<BTreeMap<String, (String, u64)>>,
-    },
+/// The native archives of a launch that differs from the usual one.
+pub(super) fn select_natives(
+    library_root: &Path,
+    version: &VersionJson,
+    environment: &Environment,
+    files: &ActivatedVersion,
+) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
+    let libraries = axial_minecraft::resolve_libraries(version, library_root, environment);
+    select_native_sources(library_root, version, environment, files, libraries)
 }
 
-impl NativeInputs {
-    pub(super) fn select(
-        prepared: Option<&LaunchInputs>,
-        version: &Arc<VersionJson>,
-        environment: &Environment,
-        exact: &Arc<BTreeMap<String, (String, u64)>>,
-    ) -> Self {
-        match prepared {
-            Some(inputs) => Self::Prepared(inputs.natives.clone()),
-            None => Self::Resolve {
-                version: version.clone(),
-                environment: environment.clone(),
-                exact: exact.clone(),
-            },
-        }
+#[cfg(test)]
+fn no_files() -> ActivatedVersion {
+    ActivatedVersion {
+        object_index: None,
+        version_id: String::new(),
+        files: Vec::new(),
+        folders: BTreeMap::new(),
     }
 }
 
 #[cfg(test)]
-pub(crate) async fn prepare_natives_with_exact_files(
+pub(crate) async fn prepare_natives_for_test(
     library: &ManagedLibraryOperation,
     library_root: &Path,
     version: &VersionJson,
-    environment: &Environment,
-    exact: Arc<BTreeMap<String, (String, u64)>>,
     retention: Option<NativeRetention>,
 ) -> Result<Option<PreparedNatives>, NativePreparationError> {
-    let inputs = NativeInputs::select(None, &Arc::new(version.clone()), environment, &exact);
-    prepare_natives(library, library_root, inputs, retention, NativeUse::Launch).await
+    let environment = axial_minecraft::default_environment();
+    let selected = select_natives(library_root, version, &environment, &no_files())?;
+    prepare_natives(
+        library,
+        library_root,
+        selected,
+        retention,
+        NativeUse::Launch,
+    )
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -705,7 +685,7 @@ pub(crate) enum NativeUse {
 pub(super) async fn prepare_natives(
     library: &ManagedLibraryOperation,
     library_root: &Path,
-    inputs: NativeInputs,
+    selected: Arc<[SelectedNative]>,
     retention: Option<NativeRetention>,
     purpose: NativeUse,
 ) -> Result<Option<PreparedNatives>, NativePreparationError> {
@@ -732,18 +712,6 @@ pub(super) async fn prepare_natives(
     .map_err(|_| NativePreparationError::Limit)?;
     let prepared = admission
         .run_parallel(move |_, workers| -> Result<_, NativePreparationError> {
-            let selected = match inputs {
-                NativeInputs::Prepared(selected) => selected,
-                NativeInputs::Resolve {
-                    version,
-                    environment,
-                    exact,
-                } => {
-                    let libraries =
-                        axial_minecraft::resolve_libraries(&version, &root, &environment);
-                    select_native_sources(&root, &version, &environment, &exact, libraries)?
-                }
-            };
             // A missing dispatch binary may only disable direct loading. Mandatory
             // classifiers still go through their complete, independent checks.
             let selected = if matches!(purpose, NativeUse::Optimized) {
@@ -948,7 +916,7 @@ fn select_native_sources(
     library_root: &Path,
     version: &VersionJson,
     environment: &Environment,
-    exact: &BTreeMap<String, (String, u64)>,
+    files: &ActivatedVersion,
     libraries: Vec<ResolvedLibrary>,
 ) -> Result<Arc<[SelectedNative]>, NativePreparationError> {
     // This runs alongside discovery. Plan construction checks the prepared
@@ -987,12 +955,12 @@ fn select_native_sources(
         let expected = match verification.get(&library.abs_path) {
             Some(LibraryVerificationIntegrity::Sha1(expected)) => expected.clone(),
             Some(LibraryVerificationIntegrity::MissingChecksum) => {
-                let (sha1, size) = exact
-                    .get(relative.as_str())
+                let file = files
+                    .file(relative.as_str())
                     .ok_or(NativePreparationError::Integrity)?;
                 ExpectedIntegrity {
-                    size: Some(*size),
-                    sha1: Some(sha1.clone()),
+                    size: Some(file.size),
+                    sha1: Some(file.sha1.clone()),
                 }
             }
             None => return Err(NativePreparationError::Integrity),
@@ -1559,12 +1527,10 @@ mod tests {
         }
 
         async fn prepare(&self, version: &VersionJson) -> PreparedNatives {
-            prepare_natives_with_exact_files(
+            prepare_natives_for_test(
                 &self.authority,
                 self.root.path(),
                 version,
-                &axial_minecraft::default_environment(),
-                Arc::default(),
                 Some(self.retention.clone()),
             )
             .await
@@ -1650,7 +1616,7 @@ mod tests {
         version.libraries.pop();
         let version = Arc::new(version);
         let prepare = async |version: &Arc<VersionJson>| {
-            let inputs = NativeInputs::select(None, version, &env, &Arc::default());
+            let inputs = select_natives(fixture.root.path(), version, &env, &no_files()).unwrap();
             prepare_natives(
                 &fixture.authority,
                 fixture.root.path(),
@@ -1702,12 +1668,8 @@ mod tests {
         let fixture = NativeFixture::new();
         let version = Arc::new(fixture.version(1));
         let warm = async || {
-            let inputs = NativeInputs::select(
-                None,
-                &version,
-                &axial_minecraft::default_environment(),
-                &Arc::default(),
-            );
+            let env = axial_minecraft::default_environment();
+            let inputs = select_natives(fixture.root.path(), &version, &env, &no_files()).unwrap();
             prepare_natives(
                 &fixture.authority,
                 fixture.root.path(),
@@ -1744,12 +1706,10 @@ mod tests {
         let fixture = NativeFixture::new();
         let mut version = fixture.version(1);
         version.libraries.extend(fixture.version(2).libraries);
-        let result = prepare_natives_with_exact_files(
+        let result = prepare_natives_for_test(
             &fixture.authority,
             fixture.root.path(),
             &version,
-            &axial_minecraft::default_environment(),
-            Arc::default(),
             Some(fixture.retention.clone()),
         )
         .await;

@@ -293,58 +293,6 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool, launch: bool) {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn preflight_reserves_observed_damage_revalidation_before_publication() {
-    let (root, coordinator, id) = preflight_fixture().await;
-    std::fs::write(root.path().join("probe-release"), b"release").unwrap();
-    let client = root.path().join("versions/1.20.1/1.20.1.jar");
-    std::fs::remove_file(&client).unwrap();
-    let mut ordinary = coordinator.preflight_projection(None, InventoryBudget::projection());
-    ordinary.finalize_scan = true;
-    let damaged = coordinator
-        .preflight_with_projection(id.clone(), &mut ordinary)
-        .await;
-    drop(ordinary);
-    let receipt =
-        axial_minecraft::known_good::managed_install_receipt_fixture_for_test("1.20.1").unwrap();
-    let files = crate::install::artifacts::ActivatedVersion::from_receipt(&receipt)
-        .files
-        .len() as u64;
-    let mut limited = coordinator.preflight_projection(None, InventoryBudget::projection());
-    limited.finalize_scan = true;
-    let scan_checks =
-        crate::catalog::installed_snapshot(&coordinator.instances.library().admit().unwrap())
-            .await
-            .unwrap()
-            .entry_count();
-    limited
-        .budget
-        .lock()
-        .unwrap()
-        .reserve_checks(1_000_000 - 1 - 2 * files - scan_checks)
-        .unwrap();
-    let exhausted = coordinator
-        .preflight_with_projection(id, &mut limited)
-        .await;
-    drop(limited);
-    let stopped = coordinator
-        .tasks
-        .shutdown(std::time::Duration::from_secs(3))
-        .await;
-    stopped.unwrap();
-    assert_eq!(
-        damaged.error.map(|error| error.code),
-        Some(LaunchError::InstallUnavailable)
-    );
-    assert_eq!(
-        exhausted.error.map(|error| error.code),
-        Some(LaunchError::AtCapacity)
-    );
-    assert!(!exhausted.launchable);
-    assert!(!client.exists());
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn missing_or_wrong_java_keeps_a_safe_cause_for_preflight_and_launch() {
     for (missing, launch) in [(true, false), (false, false), (true, true), (false, true)] {
         assert_runtime_failure_keeps_safe_cause(missing, launch).await;
@@ -1068,73 +1016,6 @@ async fn preflight_projection_rejects_changed_evidence_until_a_fresh_request() {
                 .load(std::sync::atomic::Ordering::Relaxed),
             3
         );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn summary_projection_rejects_repaired_negative_evidence_before_publication() {
-    use futures_util::FutureExt;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let (root, coordinator, id) = runtime.block_on(preflight_fixture());
-    let outcome = runtime.block_on(
-        std::panic::AssertUnwindSafe(async {
-            std::fs::write(root.path().join("probe-release"), b"release").unwrap();
-            let asset = root
-                .path()
-                .join("assets/log_configs/guardian-version-bundle.xml");
-            let original = std::fs::read(&asset).unwrap();
-            for missing in [true, false] {
-                let healthy = coordinator.preflight(id.clone()).await;
-                assert!(healthy.launchable, "{healthy:?}");
-                if missing {
-                    std::fs::remove_file(&asset).unwrap();
-                } else {
-                    std::fs::write(&asset, b"size drift").unwrap();
-                }
-                let mut projection =
-                    coordinator.preflight_projection(None, InventoryBudget::projection());
-                projection.inspection = Inspection::Summary;
-                let earlier = coordinator
-                    .preflight_with_projection(id.clone(), &mut projection)
-                    .await;
-                let unchanged = coordinator.finish_preflight_projection(&projection).await;
-                std::fs::write(&asset, &original).unwrap();
-                let later = coordinator
-                    .preflight_with_projection(id.clone(), &mut projection)
-                    .await;
-                let final_result = coordinator.finish_preflight_projection(&projection).await;
-                drop(projection);
-                assert_eq!(earlier.error.unwrap().code, LaunchError::InstallUnavailable);
-                assert_eq!(unchanged, Ok(()));
-                assert!(later.launchable, "{later:?}");
-                assert_eq!(
-                    final_result,
-                    Err(LaunchError::LibraryUnavailable),
-                    "missing={missing}"
-                );
-            }
-        })
-        .catch_unwind(),
-    );
-    let stopped = runtime.block_on(
-        coordinator
-            .tasks
-            .shutdown(std::time::Duration::from_secs(5)),
-    );
-    if outcome.is_err() || stopped.is_err() {
-        let retained = root.keep();
-        if stopped.is_err() {
-            std::mem::forget((coordinator, runtime));
-        }
-        eprintln!("negative summary fixture retained: {}", retained.display());
-    }
-    stopped.unwrap();
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
     }
 }
 

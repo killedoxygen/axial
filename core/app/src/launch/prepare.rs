@@ -355,12 +355,14 @@ pub(super) mod tests {
                 path,
                 sha1: hex::encode(Sha1::digest(bytes)),
                 size: bytes.len() as u64,
+                stamp: None,
             });
         }
         let activated = ActivatedVersion {
             object_index: None,
             version_id: version_id.into(),
             files,
+            folders: Default::default(),
         };
         let pin = instance.generation().clone();
         let installed = axial_resource::process_physical_work()

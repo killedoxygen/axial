@@ -292,10 +292,8 @@ impl ManagedRuntimeComponent {
         Some(prepared)
     }
 
-    /// Verifies exact tree membership, kinds, links, executable bits and every
-    /// file digest against the persisted manifest proof. A file this process
-    /// already hashed in full at its exact unchanged revision is not reread;
-    /// the first verification after a restart hashes every byte.
+    /// Whether every file is there and right. They are read once, and again only when the
+    /// disk says something new about one of the folders.
     pub fn contents_verified(&self) -> bool {
         self.verified_manifest().is_some()
     }
@@ -319,6 +317,19 @@ impl ManagedRuntimeComponent {
     /// proof (the identity of the exact runtime build these contents are)
     /// and the number of tree entries the verification walked.
     pub fn verified_manifest(&self) -> Option<([u8; 32], u64)> {
+        self.validate_projection().ok()?;
+        let store = self.known_file();
+        if let Some(known) = std::fs::read(&store)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<Known>(&json).ok())
+            && known.stamps.iter().all(|(path, stamp)| {
+                axial_fs::Stamp::of(&self.root_path.join(path)).is_ok_and(|now| now == *stamp)
+            })
+        {
+            return Some((known.manifest, known.entries));
+        }
+        // Before the check, so that no later change can hide behind it.
+        let stamps = self.stamps();
         let prepared = self.persisted_manifest()?;
         if !self.executable_ready() {
             return None;
@@ -330,8 +341,63 @@ impl ManagedRuntimeComponent {
             &cancellation.thread(),
         )?;
         self.validate_projection().ok()?;
-        Some((prepared.digest, sample.entries as u64))
+        let known = Known {
+            manifest: prepared.digest,
+            entries: sample.entries as u64,
+            stamps: stamps.ok()?,
+        };
+        // Without it, the next check reads the files again.
+        if let Err(error) = serde_json::to_vec(&known)
+            .map_err(std::io::Error::from)
+            .and_then(|json| std::fs::write(store, json))
+        {
+            tracing::debug!(kind = ?error.kind(), "What the disk says about Java could not be stored");
+        }
+        Some((known.manifest, known.entries))
     }
+
+    fn known_file(&self) -> PathBuf {
+        let name = format!(".{}.stamps.json", self.component);
+        self.cache.root().join(name)
+    }
+
+    /// Has the next check read every file, after a game with this Java did not come up.
+    pub fn doubt(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.known_file()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Of the folders, and of the files as well on a disk that does not date its folders.
+    fn stamps(&self) -> std::io::Result<Vec<(PathBuf, axial_fs::Stamp)>> {
+        let dates_folders = axial_fs::dates_folders(&self.root_path);
+        let mut stamps = Vec::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            let path = self.root_path.join(&folder);
+            stamps.push((folder.clone(), axial_fs::Stamp::of_folder(&path)?));
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                let name = folder.join(entry.file_name());
+                if kind.is_dir() {
+                    folders.push(name);
+                } else if kind.is_file() && !dates_folders {
+                    stamps.push((name, axial_fs::Stamp::of_file(&entry.path())?));
+                }
+            }
+        }
+        Ok(stamps)
+    }
+}
+
+/// What the disk said about a runtime before all of its files turned out right.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Known {
+    manifest: [u8; 32],
+    entries: u64,
+    stamps: Vec<(PathBuf, axial_fs::Stamp)>,
 }
 
 pub(super) fn require_ready(

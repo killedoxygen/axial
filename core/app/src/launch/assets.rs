@@ -283,6 +283,7 @@ mod tests {
                     path,
                     sha1: hex::encode(Sha1::digest(&bytes)),
                     size: bytes.len() as u64,
+                    stamp: None,
                 }
             })
             .collect();
@@ -294,6 +295,7 @@ mod tests {
             object_index: None,
             version_id: "1.6.4".into(),
             files,
+            folders: Default::default(),
         };
         let installed = crate::install::artifacts::tests::admitted(|workers| {
             activated.verify(pin.clone(), workers)

@@ -6,7 +6,7 @@ use super::{
     refused, unchanged,
 };
 use crate::{
-    install::artifacts::InventoryEvidence,
+    install::artifacts::InstalledVersionReceipt,
     launch::{
         compiler::{self, java_path},
         tool::{self, Stop, blocking},
@@ -195,7 +195,7 @@ impl Build {
     /// Optional work ahead of Play. It ends early once `stop` holds.
     pub(in super::super) async fn run(
         self,
-        inventory: Arc<InventoryEvidence>,
+        installed: InstalledVersionReceipt,
         java: &Path,
         cancel: &CancellationToken,
         stop: &Stop,
@@ -218,7 +218,7 @@ impl Build {
             .run_parallel(move |_, workers| {
                 let inputs = self.inspect(&workers)?;
                 // After the inspection, so that it proves the files that it saw.
-                inventory.revalidate(&workers).map_err(|_| refused())?;
+                installed.revalidate(&workers).map_err(|_| refused())?;
                 let workspace = self.op.workspace()?;
                 fs::write(request, &inputs.request)?;
                 Ok::<_, io::Error>((self, inputs, workspace))

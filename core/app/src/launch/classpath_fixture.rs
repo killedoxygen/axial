@@ -152,12 +152,14 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
             path: path.into(),
             sha1: hex::encode(Sha1::digest(bytes)),
             size: bytes.len() as u64,
+            stamp: None,
         });
     }
     let version = ActivatedVersion {
         object_index: None,
         version_id: "1.20.1".into(),
         files,
+        folders: Default::default(),
     };
     let installed =
         admitted(|workers| version.verify(instance.generation().clone(), workers)).unwrap();
