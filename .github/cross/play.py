@@ -81,7 +81,8 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if not own(a) and '-p' in a and value['java']>8:a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
-    p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); use=study.Usage(p)
+    cores('half' in variant)
+    p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); cores(False); use=study.Usage(p)
     def sample():
         while p.poll() is None:
             u=use.now(); m=memory(p.pid,getattr(p,'_handle',None))
@@ -203,7 +204,25 @@ def prepare():
         text=sp.run([a[0],'-version'],capture_output=True).stderr.decode(errors='replace'); m=re.search(r'version "(\d+)(?:\.(\d+))?',text); value['java']=int(m[2] if m[1]=='1' else m[1])
         i=at(a); flags=[re.sub(r'(?i)(D:|/home|C:)[^ ;:]*[/\\]','…/',x)[:200] for x in a[1:i]+a[i+2:main(a)]]
         emit('kind',kind=kind,java=text.splitlines()[:1],atlases=value['atlases'],main=a[main(a):main(a)+2][:1+own(a)],flags=flags,parts=len(a[i+1].split(os.pathsep)))
-    build()
+    if os.environ['MODE']!='start':build()
+
+def cores(some):
+    """The game inherits the processors that this process may use. Two of them stand for a slow computer."""
+    if host.win:
+        k=study.k; k.GetCurrentProcess.restype=study.w.HANDLE; k.SetProcessAffinityMask(study.w.HANDLE(k.GetCurrentProcess()),study.c.c_size_t(5 if some else (1<<os.cpu_count())-1))
+    else:os.sched_setaffinity(0,{0,2} if some else range(os.cpu_count()))
+
+def starts(order,rounds):
+    """Only the start, up to the last texture atlas, with nothing added. The first round is not counted."""
+    for n in range(-1,rounds):
+        for some in(True,False):
+            cores(some); turn=order[n%len(order):]+order[:n%len(order)]
+            for kind in turn if n//len(order)%2==0 else turn[::-1]:
+                value=kinds[kind.split(':')[0]]; a=value['args']
+                if ':room' in kind:a=a[:1]+['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']+a[1:]
+                study.run(f'{kind.replace(":","-")}.{n}.{2 if some else 4}',a,value['atlases'],out,emit,limit=400)
+            if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
+    cores(False)
 
 if __name__=='__main__':
     out.mkdir(exist_ok=True); plan=json.loads((here/'plan.json').read_text())
@@ -212,6 +231,7 @@ if __name__=='__main__':
     if host.win:cpu=sp.run(['powershell','-NoProfile','-Command','(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed|ConvertTo-Json -Compress)'],capture_output=True).stdout.decode().strip()
     else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
     emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]
-    if os.environ['MODE'] in('speed','old'):speed(os.environ['ORDER'].split(),plan['rounds'],java,plan,os.environ['MODE']=='old')
+    if os.environ['MODE']=='start':starts(os.environ['ORDER'].split(),plan['rounds'])
+    elif os.environ['MODE'] in('speed','old'):speed(os.environ['ORDER'].split(),plan['rounds'],java,plan,os.environ['MODE']=='old')
     else:
         import looks; looks.main(sys.modules['__main__'],java,plan)
