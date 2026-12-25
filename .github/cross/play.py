@@ -139,7 +139,7 @@ def speed(order,rounds,java,plan):
         # Each kind comes first, second and so on equally often.
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
-            base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if kind.endswith(':full') else 'true')
+            base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
             play(base,f'{kind.replace(":","-")}.{n}','speed',dict(studied=save),times,limit,env=env)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
