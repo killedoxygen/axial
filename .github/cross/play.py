@@ -51,7 +51,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
         if source:shutil.copytree(source,d/'saves'/name); (d/'saves'/name/'session.lock').unlink(missing_ok=True)
     old=(d/'options.txt').read_bytes() if (d/'options.txt').exists() else None; options(d,distance,**settings)
-    file=work/f'{tag}.properties'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),loaded=(work/'loaded.txt').as_posix(),names=(work/'names.txt').as_posix(),version=version)
+    file=work/f'{tag}.properties'; go_file=work/f'{tag}.go'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),go=go_file.as_posix(),loaded=(work/'loaded.txt').as_posix(),names=(work/'names.txt').as_posix(),version=version)
     file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
     m=main(a); parts=a[at(a)+1].split(os.pathsep)
     if own(a):parts[-1]=str(value['jar']); a[m+1:m+1]=['Look',str(file),'keep']
@@ -63,7 +63,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     if not own(a) and '-p' in a and value['java']>8:entry=value['args'][main(value['args'])].rsplit('.',1)[0]; a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
-    p=sp.Popen(a,cwd=d,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); use=study.Usage(p)
+    p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); use=study.Usage(p)
     def sample():
         while p.poll() is None:
             u=use.now(); m=memory(p.pid,getattr(p,'_handle',None))
@@ -72,9 +72,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     threading.Thread(target=sample,daemon=True).start(); timer=threading.Timer(limit,p.kill); timer.start(); atlases=0; seen={}
     def go():
         if 'go' in seen:return
-        seen['go']=now()
-        try:p.stdin.write(b'go\n'); p.stdin.flush()
-        except OSError:pass
+        seen['go']=now(); go_file.touch()
     late=threading.Timer(100,go); late.start()
     for raw in p.stdout:
         l=raw.decode('utf8','replace').rstrip(); lines.append((now(),l))

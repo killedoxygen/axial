@@ -80,6 +80,7 @@ final class Digest extends World {
         part("atlases", this::atlases);
         part("textures", this::textures);
         part("models", this::models);
+        part("detail", this::detail);
         part("sounds", this::sounds);
         part("language", this::language);
         part("fonts", this::fonts);
@@ -268,16 +269,43 @@ final class Digest extends World {
     private Object random(long seed) throws Exception { return G.has("RandomSource") ? G.call(null, "RandomSource.create", seed) : new Random(seed); }
 
     private int faces;
+    private long loose;
+    private String shape(Object model, Object state) {
+        long exact = attempt(() -> faces(model, state));
+        return Long.toHexString(exact) + " " + Long.toHexString(loose);
+    }
+
+    /** One line for each face of a few things. */
+    private void detail() throws Exception {
+        Object items = G.call(G.call(game, "Minecraft.getItemRenderer"), "ItemRenderer.getItemModelShaper");
+        for (Object item : all(registry("item"))) {
+            String name = deep.names.get(item);
+            if (!name.matches("minecraft:item/minecraft:(oak_sapling|stick|diamond_sword|stone|apple|glass_pane)")) continue;
+            Object model = G.call(items, "ItemModelShaper.getItemModel", item);
+            for (int side = 0; side <= sides.length; side++) {
+                int n = 0;
+                for (Object quad : (List<?>) quads.invoke(model, null, side == sides.length ? null : sides[side], random(42))) {
+                    StringBuilder text = new StringBuilder();
+                    int[] data = (int[]) G.get(quad, "BakedQuad.vertices");
+                    for (int i = 0; i < data.length; i++) text.append(i % (data.length / 4) == 0 ? " | " : " ").append(i % (data.length / 4) < 3 || i % (data.length / 4) == 4 || i % (data.length / 4) == 5 ? "" + Float.intBitsToFloat(data[i]) : Integer.toHexString(data[i]));
+                    line(name + " " + side + " " + n++, G.get(quad, "BakedQuad.direction") + " " + G.get(quad, "BakedQuad.tintIndex") + " " + Deep.sprite(G.get(quad, "BakedQuad.sprite")) + text);
+                }
+            }
+        }
+    }
+
     private long faces(Object model, Object state) throws Exception {
         if (quads == null) quads = G.m("BakedModel.getQuads", state, sides[0], random(0));
         Deep.Hash hash = new Deep.Hash();
+        long sum = 0;
         boolean varies = G.is(model, "WeightedBakedModel") || !model.getClass().getName().contains("Simple");
         for (int seed = 0; seed < (varies ? 12 : 1); seed++) for (int side = 0; side <= sides.length; side++) {
             List<?> all = (List<?>) quads.invoke(model, state, side == sides.length ? null : sides[side], random(seed * 7919L + 42));
             hash.add(all.size());
-            for (Object quad : all) hash.add(quad(quad));
+            for (Object quad : all) { hash.add(quad(quad)); sum += quad(quad) * (side + 1); }
             faces += all.size();
         }
+        loose = sum;
         return hash.h;
     }
 
@@ -319,7 +347,7 @@ final class Digest extends World {
             Object model = G.call(shaper, "BlockModelShaper.getBlockModel", state);
             if (model == missing) lost++;
             count++;
-            line("state " + state, Deep.clean(model.getClass().getName()) + " " + Long.toHexString(attempt(() -> faces(model, state))) + " " + Long.toHexString(attempt(() -> looks(model))));
+            line("state " + state, Deep.clean(model.getClass().getName()) + " " + shape(model, state) + " " + Long.toHexString(attempt(() -> looks(model))));
         }
         line("states", count + " faces " + faces + " missing " + lost);
         Object items = G.call(G.call(game, "Minecraft.getItemRenderer"), "ItemRenderer.getItemModelShaper");
@@ -329,11 +357,11 @@ final class Digest extends World {
             if (model == null) { line("item " + deep.names.get(item), "none"); continue; }
             if (model == missing) lost++;
             count++;
-            line("item " + deep.names.get(item), Deep.clean(model.getClass().getName()) + " " + Long.toHexString(attempt(() -> faces(model, null))) + " " + Long.toHexString(attempt(() -> looks(model))));
+            line("item " + deep.names.get(item), Deep.clean(model.getClass().getName()) + " " + shape(model, null) + " " + Long.toHexString(attempt(() -> looks(model))));
         }
         line("items", count + " faces " + faces + " missing " + lost);
         Map<?, ?> baked = (Map<?, ?>) G.get(manager, "ModelManager.bakedRegistry");
-        for (Map.Entry<?, ?> e : baked.entrySet()) line("model " + e.getKey(), Long.toHexString(attempt(() -> faces(e.getValue(), null))) + " " + Long.toHexString(attempt(() -> looks(e.getValue()))));
+        for (Map.Entry<?, ?> e : baked.entrySet()) line("model " + e.getKey(), shape(e.getValue(), null) + " " + Long.toHexString(attempt(() -> looks(e.getValue()))));
         line("models", baked.size());
     }
 
@@ -462,7 +490,7 @@ final class Digest extends World {
                 for (Field f : type.getDeclaredFields()) if (!f.getName().contains("axial$")) members.add(plain(f.getName()) + f.getType());
                 for (Class<?> i : type.getInterfaces()) members.add(i.getName());
                 Collections.sort(members);
-                line(name, members.size() + " " + new Deep.Hash().add(String.join(" ", members)));
+                line(name, members.size() + " " + String.join(";", members).replace("class ", "").replace("interface ", ""));
             } catch (Throwable absent) { line(name, "unreadable " + absent.getClass().getName()); }
         }
     }
@@ -567,6 +595,9 @@ final class Digest extends World {
             }
             for (Map.Entry<?, ?> e : all.entrySet()) line(String.valueOf(e.getKey()), Long.toHexString(attempt(() -> deep.of(e.getValue()))));
             line("count", all.size());
+            for (Map.Entry<?, ?> e : all.entrySet()) if (String.valueOf(e.getKey()).matches(".*(blocks/bee_nest|apple_pie|brown_mushroom_colony)")) {
+                try (PrintWriter trace = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + ".trace-" + String.valueOf(e.getKey()).replaceAll("[^a-z_]", "-") + ".txt.gz")), "UTF-8"))) { deep.traced(e.getValue(), trace); }
+            }
         });
         part("commands", () -> commands(G.call(G.call(server, "MinecraftServer.getCommands"), "Commands.getDispatcher"), "getRoot", "", 0));
         part("advancements", () -> line("count", ((Collection<?>) G.call(G.call(server, "MinecraftServer.getAdvancements"), "ServerAdvancementManager.getAllAdvancements")).size()));

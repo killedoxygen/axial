@@ -1,7 +1,7 @@
 import java.io.*;
 import java.util.*;
 
-/** Starts the game as before and observes it from its own threads. It sleeps until the driver says that the title is there. */
+/** Starts the game as before and observes it from its own threads. It sleeps until the driver puts a file there, because reading the input would hold up a loader that looks at its terminal. */
 public final class Look {
     static final long began = System.nanoTime();
     static final Properties plan = new Properties();
@@ -21,7 +21,7 @@ public final class Look {
             try {
                 try (InputStream in = new FileInputStream(a[0])) { plan.load(new InputStreamReader(in, "UTF-8")); }
                 out = plan.getProperty("out");
-                System.in.read();
+                for (File go = new File(plan.getProperty("go")); !go.exists();) Thread.sleep(50);
                 G.read(plan.getProperty("names"));
                 while (!G.find()) Thread.sleep(50);
                 String mode = plan.getProperty("mode");

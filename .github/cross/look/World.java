@@ -23,7 +23,8 @@ class World {
 
     void title() throws Exception {
         while ((game = G.get(null, "Minecraft.instance")) == null) Thread.sleep(20);
-        while (G.get(game, "Minecraft.overlay") != null || screen() == null) Thread.sleep(20);
+        // A mod may put another screen before the title.
+        for (long since = System.nanoTime(); G.get(game, "Minecraft.overlay") != null || !(System.nanoTime() - since > 60000000000L ? screen() != null : G.is(screen(), "TitleScreen"));) Thread.sleep(20);
         Look.say("title " + screen().getClass().getName());
     }
 

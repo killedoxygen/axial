@@ -1,3 +1,4 @@
+import java.io.PrintWriter;
 import java.lang.reflect.*;
 import java.util.*;
 
@@ -38,7 +39,31 @@ final class Deep {
         return hash.h;
     }
 
+    /** Every step down with its number, to find what makes two starts differ. */
+    PrintWriter trace;
+    private int depth;
+
     long of(Object v) throws Exception {
+        if (trace == null) return number(v);
+        depth++;
+        long number;
+        try { number = number(v); }
+        finally { depth--; }
+        if (depth < 40) for (int i = 0; i < depth; i++) trace.print(' ');
+        trace.println(Long.toHexString(number) + " " + (v == null ? "" : clean(v.getClass().getName())) + " " + (v instanceof CharSequence || v instanceof Number || v instanceof Enum ? v : ""));
+        return number;
+    }
+
+    /** Forgets what it knows, so that the trace is complete. */
+    long traced(Object v, PrintWriter to) throws Exception {
+        Map<Object, Long> before = new IdentityHashMap<>(known);
+        known.clear();
+        trace = to;
+        try { return of(v); }
+        finally { trace = null; known.clear(); known.putAll(before); }
+    }
+
+    private long number(Object v) throws Exception {
         if (v == null) return 1;
         if (v instanceof CharSequence || v instanceof Number || v instanceof Boolean || v instanceof Character) return text(v.toString());
         if (v instanceof Enum) return text(((Enum<?>) v).name());
