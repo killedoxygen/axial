@@ -952,7 +952,10 @@ async fn play_leaves_damaged_game_files_to_an_installation() {
     std::fs::write(&client, std::fs::read(&client).unwrap()).unwrap();
     mode(0o000);
     let refusal = refused_play(api, &instance).await;
-    assert_eq!(refusal["code"], "file_unreadable", "{refusal}");
+    assert_eq!(
+        refusal["error"],
+        axial_fs::FileTrouble::NotAllowed.to_string()
+    );
     row(api, &instance, "launch").await;
     mode(0o644);
     assert_eq!(journey.requests(), requests);

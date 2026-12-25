@@ -87,10 +87,6 @@ pub enum InstallError {
         "The version is not fully installed or its files changed. Install it before launching."
     )]
     NotReady,
-    #[error(
-        "A file of this version could not be opened. Another program may be using it. Try again in a moment."
-    )]
-    FileUnreadable,
     #[error("Client game files are missing. Install this version before launching.")]
     ClientJarMissing,
     #[error("Client game files are corrupt. Repair this version before launching.")]
@@ -1645,7 +1641,7 @@ impl InstallQueue {
             .map_err(|_| InstallError::LibraryUnavailable)?;
         let is_ready = match &checked {
             Ok(_) => true,
-            Err(InstallError::FileUnreadable | InstallError::LibraryUnavailable) => was_ready,
+            Err(InstallError::Files(_) | InstallError::LibraryUnavailable) => was_ready,
             Err(_) => false,
         };
         let stored = match &checked {

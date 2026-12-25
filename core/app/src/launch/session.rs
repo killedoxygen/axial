@@ -28,6 +28,7 @@ use crate::{
         Telemetry, TelemetryErrorKind, TelemetryEvent, TelemetryLaunchOutcome, TelemetryLoader,
     },
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::process::{OwnedProcess, ProcessIdentity};
 use serde::Serialize;
 use std::{
@@ -260,8 +261,8 @@ pub enum SessionError {
     Closing,
     #[error("The application cannot accept another game session right now.")]
     AtCapacity,
-    #[error("The game session could not be recorded.")]
-    Unrecorded,
+    #[error(transparent)]
+    Unrecorded(FileTrouble),
 }
 
 pub(super) struct EntryState {
@@ -645,9 +646,12 @@ impl SessionManager {
         // The record comes before the process, so that no game is ever forgotten.
         let began = std::time::Instant::now();
         let (games, record) = (self.store.games.clone(), game.clone());
-        blocking(move || games.save(&record).map_err(std::io::Error::other))
+        tokio::task::spawn_blocking(move || games.save(&record))
             .await
-            .map_err(|_| SessionError::Unrecorded)?;
+            .map_or(Err(FileTrouble::Unknown), |saved| {
+                saved.map_err(|error| error.trouble())
+            })
+            .map_err(SessionError::Unrecorded)?;
         prepared.record(super::reports::since("acceptance", "Launch record", began));
         let entry = SessionEntry::new(
             game,

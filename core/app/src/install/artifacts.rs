@@ -6,7 +6,7 @@
 
 use super::queue::InstallError;
 use crate::library::GenerationPin;
-use axial_fs::Stamp;
+use axial_fs::{FileTrouble, Stamp};
 use axial_minecraft::KnownGoodInstallReceipt;
 use axial_minecraft::known_good::{KnownGoodIntegrity, KnownGoodRoot};
 use axial_minecraft::managed_path::{
@@ -79,12 +79,14 @@ impl ActivatedFile {
         let now = Stamp::of_file(&path).map_err(|error| match error.kind() {
             NotFound | NotADirectory => Damage::Missing,
             IsADirectory | InvalidInput => Damage::Changed,
-            _ => Damage::Unreadable,
+            _ => Damage::Unreadable(error.into()),
         })?;
         let is_right = self.stamp == Some(now)
             || may_read
                 && now.size() == self.size
-                && self.has_content(&path).map_err(|_| Damage::Unreadable)?;
+                && self
+                    .has_content(&path)
+                    .map_err(|error| Damage::Unreadable(error.into()))?;
         is_right.then_some(now).ok_or(Damage::Changed)
     }
 
@@ -112,7 +114,7 @@ enum Damage {
     Missing,
     Changed,
     /// It may be right. Another program can hold it for a moment.
-    Unreadable,
+    Unreadable(FileTrouble),
 }
 
 /// What the disk says that the version does not know yet.
@@ -306,7 +308,7 @@ impl ActivatedVersion {
         let or = |missing, corrupt| match damage {
             Damage::Missing => missing,
             Damage::Changed => corrupt,
-            Damage::Unreadable => InstallError::FileUnreadable,
+            Damage::Unreadable(trouble) => InstallError::Files(trouble),
         };
         if path == self.client_path() {
             or(
@@ -335,7 +337,8 @@ impl ActivatedVersion {
         if self.file(&path).is_none() || self.file(&self.client_path()).is_none() {
             return Err(InstallError::NotReady);
         }
-        let bytes = std::fs::read(root.join(path)).map_err(|_| InstallError::FileUnreadable)?;
+        let bytes =
+            std::fs::read(root.join(path)).map_err(|error| InstallError::Files(error.into()))?;
         let mut version: VersionJson =
             serde_json::from_slice(&bytes).map_err(|_| InstallError::NotReady)?;
         if version.id != self.version_id

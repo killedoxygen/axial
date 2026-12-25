@@ -1,4 +1,5 @@
 use super::*;
+use axial_fs::FileTrouble;
 
 pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError {
     match error {
@@ -10,7 +11,7 @@ pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError 
         | InstallError::LibrariesCorrupt
         | InstallError::AssetIndexMissing
         | InstallError::AssetIndexCorrupt => LaunchError::InstallUnavailable,
-        InstallError::FileUnreadable => LaunchError::FileUnreadable,
+        InstallError::Files(trouble) => LaunchError::Files(trouble),
         InstallError::Busy => LaunchError::InstanceBusy,
         InstallError::AtCapacity => LaunchError::AtCapacity,
         InstallError::Closed => LaunchError::Closed,
@@ -48,6 +49,8 @@ pub(super) fn instance_error(error: InstanceError) -> LaunchError {
         InstanceError::NotFound => LaunchError::InstanceNotFound,
         InstanceError::Busy => LaunchError::InstanceBusy,
         InstanceError::LibraryUnavailable => LaunchError::LibraryUnavailable,
+        InstanceError::Files(trouble) => LaunchError::Files(trouble),
+        InstanceError::Storage(error) => LaunchError::Files(error.trouble()),
         InstanceError::Closed => LaunchError::Closed,
         _ => LaunchError::InstanceChanged,
     }
@@ -58,7 +61,8 @@ pub(super) fn session_error(error: SessionError) -> LaunchError {
         SessionError::Busy => LaunchError::InstanceBusy,
         SessionError::Closing => LaunchError::Closed,
         SessionError::AtCapacity => LaunchError::AtCapacity,
-        SessionError::NotFound | SessionError::Unrecorded => LaunchError::PreparationFailed,
+        SessionError::NotFound => LaunchError::PreparationFailed,
+        SessionError::Unrecorded(trouble) => LaunchError::Files(trouble),
     }
 }
 
@@ -90,13 +94,11 @@ pub enum LaunchError {
     AccountUnavailable,
     #[error("Online launch requires a verified Minecraft Java account. Sign in again.")]
     OnlineAccountUnavailable,
-    #[error("The selected library is unavailable. Reconnect it before launching.")]
-    LibraryUnavailable,
     #[error(
-        "A file of this version could not be opened. Another program may be using it. Try again in a moment."
+        "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
     )]
-    FileUnreadable,
-    #[error("The installed version requires a completed installation before launch.")]
+    LibraryUnavailable,
+    #[error("This version isn't installed completely. Use Install on the instance.")]
     InstallUnavailable,
     #[error("The selected Java runtime could not be verified. Check Java settings.")]
     RuntimeUnavailable,
@@ -105,19 +107,23 @@ pub enum LaunchError {
     #[error("A mod in this instance looks dangerous, so Axial did not start the game.")]
     DangerousMods,
     #[error(
-        "The launch command could not be validated. Check the instance settings and installation."
+        "The game couldn't be started with these settings. Check the instance's Java arguments."
     )]
     PlanRejected,
     #[error("Launch was cancelled before a game process was started.")]
     Cancelled,
     #[error("Launches are unavailable while the application is shutting down.")]
     Closed,
-    #[error("The launch could not be prepared. Its status is retained for inspection.")]
+    #[error("The game couldn't be prepared. Try again.")]
     PreparationFailed,
     #[error("{0}")]
     #[serde(untagged)]
     #[ts(skip)]
     RuntimeFailure(#[serde(serialize_with = "serialize_runtime_failure")] JavaDiscoveryError),
+    #[error(transparent)]
+    #[serde(untagged)]
+    #[ts(skip)]
+    Files(#[serde(serialize_with = "serialize_files")] FileTrouble),
 }
 
 pub(super) fn serialize_runtime_failure<S: serde::Serializer>(
@@ -126,6 +132,13 @@ pub(super) fn serialize_runtime_failure<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     // The public code stays fixed.
     LaunchError::RuntimeUnavailable.serialize(serializer)
+}
+
+fn serialize_files<S: serde::Serializer>(
+    _: &FileTrouble,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    LaunchError::PreparationFailed.serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
