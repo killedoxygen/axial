@@ -9,6 +9,7 @@ use super::model::{
     CanonicalContent, CanonicalId, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProviderId, VersionIdentity,
 };
+use super::provenance::ManagedContentFileName;
 use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Hash, Want};
@@ -29,7 +30,7 @@ const MAX_INDEX_BYTES: u64 = 8 << 20;
 pub const MAX_PACK_ARCHIVE_BYTES: u64 = 512 << 20;
 pub const MAX_PACK_FILE_BYTES: u64 = 512 << 20;
 pub(crate) const MAX_OVERRIDE_ENTRY_BYTES: u64 = 128 << 20;
-pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 512 << 20;
+pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 2 << 30;
 const MAX_ARCHIVE_ENTRIES: usize = 30_000;
 const MAX_INDEX_FILES: usize = 10_000;
 /// Declared payload bytes across every indexed file of one pack.
@@ -42,8 +43,6 @@ const LOCAL_DOWNLOAD_HOSTS: [&str; 4] = [
     "raw.githubusercontent.com",
     "gitlab.com",
 ];
-const MAX_OVERRIDE_FILES: usize = 10_000;
-const MAX_SELECTION_FILES: usize = 500;
 const MAX_RETAINED_LOCAL_PACKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -107,19 +106,19 @@ pub struct PackFile {
 }
 
 impl PackFile {
+    /// The name under which the game loads this file, also when the pack
+    /// brings it switched off.
     pub fn filename(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        name.strip_suffix(".disabled").unwrap_or(name)
     }
 
-    /// Nested files are pack payloads, never direct managed mod ownership.
+    pub(super) fn enabled(&self) -> bool {
+        !self.path.ends_with(".disabled")
+    }
+
     pub fn kind(&self) -> Option<ContentKind> {
-        validate_pack_path(&self.path).ok()?;
-        match self.path.rsplit_once('/')?.0 {
-            "mods" => Some(ContentKind::Mod),
-            "resourcepacks" => Some(ContentKind::ResourcePack),
-            "shaderpacks" => Some(ContentKind::ShaderPack),
-            _ => None,
-        }
+        content_kind(&self.path)
     }
 
     /// Old packs leave out a size or the hash that Axial goes by. Then the file is read once
@@ -573,9 +572,6 @@ pub async fn preview_files(
     installed: &HashMap<CanonicalId, String>,
 ) -> PackResult<PackFilePreview> {
     let index = pack.archive.index();
-    if index.files.iter().filter(|f| f.kind().is_some()).count() > MAX_SELECTION_FILES {
-        return Err(PackError::TooLarge);
-    }
     let mut hashes = index
         .files
         .iter()
@@ -650,7 +646,7 @@ pub async fn preview_files(
                 size: file.size,
                 title: bounded_text(title, "Pack file"),
                 compatible,
-                installed: same_version || occupied.contains(&path_key(&file.path)),
+                installed: same_version || occupied.contains(&destination_key(&file.path)),
                 installed_version_id: managed_version.filter(|_| !same_version).cloned(),
             },
             file: file.clone(),
@@ -683,8 +679,7 @@ pub fn file_selection_id(
 
 pub fn validate_selection_ids(ids: &[String]) -> PackResult<()> {
     let unique = ids.iter().collect::<HashSet<_>>();
-    if ids.len() > MAX_SELECTION_FILES
-        || unique.len() != ids.len()
+    if unique.len() != ids.len()
         || ids.iter().any(|id| {
             id.len() != 69
                 || !id.strip_prefix("mpf1-").is_some_and(|digest| {
@@ -814,13 +809,17 @@ pub fn parse_pack_index(raw: &str) -> PackResult<PackIndex> {
             .or(urls.first())
             .ok_or(PackError::Invalid("file has no public HTTPS download"))?
             .clone();
-        files.push(PackFile {
+        let file = PackFile {
             path: file.path,
             url,
             sha1,
             sha512,
             size: file.file_size,
-        });
+        };
+        // Some packs name a file twice.
+        if !files.contains(&file) {
+            files.push(file);
+        }
     }
     validate_destinations(files.iter().map(|file| file.path.as_str()))?;
     Ok(PackIndex {
@@ -838,7 +837,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
     let mut overrides = Vec::<PackOverride>::new();
     let mut positions = HashMap::<String, (usize, &str)>::new();
     let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
     for root in ["overrides", "client-overrides"] {
         let prefix = format!("{root}/");
         for archive_index in 0..zip.len() {
@@ -863,9 +861,7 @@ fn inspect_overrides<R: Read + std::io::Seek>(
             validate_pack_path(&path)?;
             let declared_size = entry.size();
             drop(entry);
-            total_files += 1;
-            if total_files > MAX_OVERRIDE_FILES
-                || declared_size > MAX_OVERRIDE_ENTRY_BYTES
+            if declared_size > MAX_OVERRIDE_ENTRY_BYTES
                 || total_bytes.saturating_add(declared_size) > MAX_OVERRIDE_TOTAL_BYTES
             {
                 return Err(PackError::TooLarge);
@@ -969,36 +965,46 @@ pub(crate) fn validate_pack_path(value: &str) -> PackResult<PortableRelativePath
     if value.split('/').count() > 64 {
         return Err(PackError::Invalid("file path is too deeply nested"));
     }
-    let mut components = value.split('/');
-    let first = components.next().expect("portable path is nonempty");
-    let first_key = PortableFileName::new_exact(first)
-        .expect("portable component")
-        .key();
-    let managed = matches!(first_key.as_str(), "mods" | "resourcepacks" | "shaderpacks");
-    if managed && first != first_key.as_str() {
+    let first = value.split('/').next().expect("portable path is nonempty");
+    let first = PortableFileName::new_exact(first).expect("portable component");
+    let key = first.key();
+    let managed = matches!(key.as_str(), "mods" | "resourcepacks" | "shaderpacks");
+    if managed && first.as_str() != key.as_str() {
         return Err(PackError::Invalid(
             "managed directory spelling is not canonical",
         ));
     }
-    let direct_managed = managed && value.matches('/').count() == 1;
-    if direct_managed
-        && (path.file_name().key().as_str().ends_with(".disabled")
-            || path.file_name().with_suffix(".disabled").is_err())
+    // A pack may bring a file switched off, as the player would leave it.
+    let name = path.file_name();
+    let enabled = name.as_str().strip_suffix(".disabled");
+    if content_kind(value).is_some()
+        && ManagedContentFileName::new_exact(enabled.unwrap_or(name.as_str())).is_err()
     {
         return Err(PackError::Invalid("managed file name is reserved"));
     }
-    // Every ancestor must remain a directory; internal publication names may
-    // never be supplied as an ancestor to a pack destination either.
-    for (position, component) in value.split('/').enumerate() {
-        if (position == 0 || direct_managed)
-            && managed_content_name_is_reserved(
-                &PortableFileName::new_exact(component).expect("portable component"),
-            )
-        {
-            return Err(PackError::Invalid("launcher metadata paths are reserved"));
-        }
+    if managed_content_name_is_reserved(&first) {
+        return Err(PackError::Invalid("launcher metadata paths are reserved"));
     }
     Ok(path)
+}
+
+/// Nested files are pack payloads, never direct managed mod ownership.
+fn content_kind(path: &str) -> Option<ContentKind> {
+    match path.rsplit_once('/')?.0 {
+        "mods" => Some(ContentKind::Mod),
+        "resourcepacks" => Some(ContentKind::ResourcePack),
+        "shaderpacks" => Some(ContentKind::ShaderPack),
+        _ => None,
+    }
+}
+
+/// The same for a mod or pack that is switched on and one that is switched off.
+fn destination_key(path: &str) -> String {
+    let key = path_key(path);
+    match key.strip_suffix(".disabled") {
+        Some(enabled) if content_kind(path).is_some() => enabled.into(),
+        _ => key,
+    }
 }
 
 fn path_key(value: &str) -> String {
@@ -1015,7 +1021,7 @@ pub(crate) fn validate_destinations<'a>(
     let mut keys = BTreeMap::new();
     for destination in destinations {
         validate_pack_path(destination)?;
-        let key = path_key(destination);
+        let key = destination_key(destination);
         if keys.insert(key, destination).is_some() {
             return Err(PackError::Conflict(destination.into()));
         }
@@ -1427,13 +1433,17 @@ mod tests {
             "mods\\a.jar",
             "axial.content.json",
             ".axial-pack-setup.mrpack",
-            "mods/a.jar.disabled",
+            "mods/a.jar.disabled.disabled",
         ] {
             assert!(
                 local(serde_json::json!([member(path, &allowed)])).is_err(),
                 "{path}"
             );
         }
+        // Some packs name the same file twice.
+        let twice = member("mods/a.jar", &allowed);
+        let pack = local(serde_json::json!([twice.clone(), twice])).unwrap();
+        assert_eq!(pack.archive.index().files.len(), 1);
         // Client-unsupported members are not installed.
         let mut server = member("mods/server.jar", &["https://cdn.example.com/s.jar"]);
         server["env"]["client"] = "unsupported".into();

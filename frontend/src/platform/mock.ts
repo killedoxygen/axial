@@ -701,10 +701,6 @@ function mockContentDetail(request: MockRequest | undefined): ContentDetail {
   const item = mockCatalogItem(id);
   if (!seed || !item) throw apiError(404, 'Not Found', { error: 'content not found' });
 
-  const dependencies = (mockDependencies[item.canonical_id] ?? []).map((projectId) => ({
-    project_id: projectId.replace('modrinth:', ''),
-    kind: 'required' as const,
-  }));
   const extension = seed.kind === 'mod' ? 'jar' : seed.kind === 'modpack' ? 'mrpack' : 'zip';
 
   return {
@@ -728,7 +724,6 @@ function mockContentDetail(request: MockRequest | undefined): ContentDetail {
           size: version.size,
         },
       ],
-      dependencies,
     })),
   };
 }

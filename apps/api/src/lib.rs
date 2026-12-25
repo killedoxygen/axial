@@ -35,7 +35,7 @@ use axial_app::{
     music::MusicService,
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
-    resources::{ResourceService, folders::FolderService},
+    resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
@@ -786,11 +786,6 @@ async fn start_profile_inner(
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
-    let folders = Arc::new(FolderService::new(
-        instances.clone(),
-        tasks.clone(),
-        Arc::new(player_programs::PlatformFolderOpener),
-    ));
     let (shutdown, receiver) = watch::channel(false);
     let live = Live {
         installs: installs.clone(),
@@ -826,7 +821,7 @@ async fn start_profile_inner(
         .merge(routes::skin::router(skins.clone()))
         .merge(routes::content::router(content_routes))
         .merge(routes::resources::router(resources.clone()))
-        .merge(routes::resources::folders_router(folders))
+        .merge(routes::resources::folders_router(instances.clone()))
         .merge(routes::system::router())
         .merge(routes::music::router(music.clone()));
     let router = transport::protected_router(router, authority.clone());

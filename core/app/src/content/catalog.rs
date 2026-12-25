@@ -5,6 +5,7 @@ use super::provider::*;
 use crate::tasks::CancellationToken;
 use axial_minecraft::fetch::{self, FetchError, Want};
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2/";
@@ -82,12 +83,7 @@ impl ContentService {
         query: &[(&str, String)],
         body: Option<serde_json::Value>,
         max_bytes: usize,
-    ) -> ContentResult<(T, usize)> {
-        if max_bytes == 0 {
-            return Err(ContentError::ProviderMetadataInvalid(
-                "content provider batch exceeded its aggregate size bound".into(),
-            ));
-        }
+    ) -> ContentResult<T> {
         let want = Want::new(self.endpoint(path, query)?, max_bytes as u64);
         let answer = async {
             match &body {
@@ -100,10 +96,9 @@ impl ContentService {
             .run(answer)
             .await
             .ok_or(ContentError::Cancelled)??;
-        let value = serde_json::from_slice(&bytes).map_err(|_| {
+        serde_json::from_slice(&bytes).map_err(|_| {
             ContentError::ProviderMetadataInvalid("content provider returned malformed JSON".into())
-        })?;
-        Ok((value, bytes.len()))
+        })
     }
 
     pub async fn search(&self, query: &ContentQuery) -> ContentResult<Page<CanonicalContent>> {
@@ -121,7 +116,7 @@ impl ContentService {
         {
             params.push(("query", search.clone()));
         }
-        let (response, _) = self
+        let response = self
             .read("search", &params, None, MAX_PROVIDER_METADATA_BYTES)
             .await?;
         map_search_page(query, response)
@@ -129,7 +124,7 @@ impl ContentService {
 
     pub async fn detail(&self, id: &CanonicalId) -> ContentResult<ContentDetail> {
         let project = project_id_of(id)?;
-        let (metadata, _) = self
+        let metadata = self
             .read(
                 &format!("project/{project}"),
                 &[],
@@ -137,15 +132,19 @@ impl ContentService {
                 MAX_PROVIDER_DETAIL_BYTES,
             )
             .await?;
-        let (versions, _) = self
-            .read(
-                &format!("project/{project}/version"),
-                &[],
-                None,
-                MAX_PROVIDER_METADATA_BYTES,
-            )
-            .await?;
+        let versions = self.version_list(&project, vec![]).await?;
         map_project_detail(&project, metadata, versions)
+    }
+
+    async fn version_list(
+        &self,
+        project: &str,
+        mut params: Vec<(&str, String)>,
+    ) -> ContentResult<Vec<Box<RawValue>>> {
+        params.push(("include_changelog", "false".into()));
+        let path = format!("project/{project}/version");
+        self.read(&path, &params, None, MAX_VERSION_LIST_BYTES)
+            .await
     }
 
     pub async fn versions(
@@ -164,14 +163,7 @@ impl ContentService {
                 params.push((name, json_string_array(std::slice::from_ref(value))));
             }
         }
-        let (versions, _) = self
-            .read(
-                &format!("project/{project}/version"),
-                &params,
-                None,
-                MAX_PROVIDER_METADATA_BYTES,
-            )
-            .await?;
+        let versions = self.version_list(&project, params).await?;
         let versions = map_project_versions(&project, versions)?;
         Ok(versions
             .into_iter()
@@ -194,7 +186,7 @@ impl ContentService {
     /// checked against their actual project and target by the resolver.
     pub async fn version(&self, version_id: &str) -> ContentResult<(CanonicalId, ContentVersion)> {
         validate_unique_identity_inputs("version", &[version_id.to_string()])?;
-        let (version, _): (dto::Version, usize) = self
+        let version: dto::Version = self
             .read(
                 &format!("version/{version_id}"),
                 &[],
@@ -223,18 +215,16 @@ impl ContentService {
         validate_unique_identity_inputs("project", &projects)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in projects.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
-            let (projects, bytes): (Vec<dto::Project>, usize) = self
+            let projects: Vec<dto::Project> = self
                 .read(
                     "projects",
                     &[("ids", json_string_array(chunk))],
                     None,
-                    budget.remaining(),
+                    MAX_PROVIDER_METADATA_BYTES,
                 )
                 .await?;
-            budget.admit(bytes)?;
             for project in projects {
                 validate_batch_result_identity("project", &project.id, &requested, &mut seen)?;
                 let kind = kind_from_project_type(&project.project_type).ok_or_else(|| {
@@ -261,14 +251,17 @@ impl ContentService {
         validate_unique_hash_inputs(hashes)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in hashes.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
             let body = serde_json::json!({"hashes": chunk, "algorithm": "sha512"});
-            let (versions, bytes): (dto::VersionFilesResponse, usize) = self
-                .read("version_files", &[], Some(body), budget.remaining())
+            let versions: dto::VersionFilesResponse = self
+                .read(
+                    "version_files",
+                    &[],
+                    Some(body),
+                    MAX_PROVIDER_METADATA_BYTES,
+                )
                 .await?;
-            budget.admit(bytes)?;
             for (hash, version) in versions.0 {
                 validate_batch_result_identity("hash", &hash, &requested, &mut seen)?;
                 if !version
@@ -294,47 +287,22 @@ impl ContentService {
         validate_unique_identity_inputs("version", ids)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in ids.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
-            let (versions, bytes): (Vec<dto::Version>, usize) = self
+            let versions: Vec<dto::Version> = self
                 .read(
                     "versions",
                     &[("ids", json_string_array(chunk))],
                     None,
-                    budget.remaining(),
+                    MAX_PROVIDER_METADATA_BYTES,
                 )
                 .await?;
-            budget.admit(bytes)?;
             for version in versions {
                 validate_batch_result_identity("version", &version.id, &requested, &mut seen)?;
                 result.insert(version.id.clone(), map_identity(version)?);
             }
         }
         Ok(result)
-    }
-}
-
-struct ProviderBatchBudget {
-    remaining_bytes: usize,
-}
-
-impl ProviderBatchBudget {
-    fn new() -> Self {
-        Self {
-            remaining_bytes: MAX_PROVIDER_METADATA_BYTES,
-        }
-    }
-    fn remaining(&self) -> usize {
-        self.remaining_bytes
-    }
-    fn admit(&mut self, bytes: usize) -> ContentResult<()> {
-        self.remaining_bytes = self.remaining_bytes.checked_sub(bytes).ok_or_else(|| {
-            ContentError::ProviderMetadataInvalid(
-                "content provider batch exceeded its aggregate size bound".into(),
-            )
-        })?;
-        Ok(())
     }
 }
 
@@ -672,16 +640,6 @@ mod tests {
             Err(ContentError::Cancelled)
         ));
         assert!(server.finish().requests.is_empty());
-    }
-
-    #[test]
-    fn aggregate_batch_budget_does_not_reset_between_requests() {
-        let mut budget = ProviderBatchBudget::new();
-        budget.admit(MAX_PROVIDER_METADATA_BYTES - 1).unwrap();
-        assert_eq!(budget.remaining(), 1);
-        budget.admit(1).unwrap();
-        assert_eq!(budget.remaining(), 0);
-        assert!(budget.admit(1).is_err());
     }
 
     #[tokio::test]

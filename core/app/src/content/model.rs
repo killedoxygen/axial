@@ -245,7 +245,8 @@ pub struct ContentVersion {
     pub downloads: u64,
     #[serde(default)]
     pub files: Vec<FileRef>,
-    #[serde(default)]
+    /// Not for the page: a large modpack names hundreds in each of its versions.
+    #[serde(skip)]
     pub dependencies: Vec<ContentDependency>,
 }
 

@@ -12,6 +12,7 @@ use super::{
         ContentManifest, LiveManagedContent, MANIFEST_FILE, MAX_MANIFEST_BYTES,
         ManagedContentFileName, ManifestEntry, PackInstallation, PackInstalledFile,
     },
+    recognise::{LocalFile, recognise},
     resolve::{ContentPlanState, ExistingFile, ResolutionSelection, TargetedPlan},
 };
 use crate::{
@@ -605,7 +606,8 @@ impl ContentMutations {
         })?;
         let mut after = before.clone();
         after.try_upsert(entry)?;
-        let members = identify_pack_members(service, &plan, &files, &canonical_id, cancel).await?;
+        let members =
+            identify_pack_members(service, &plan, &changes, &canonical_id, cancel).await?;
         after.try_upsert_batch(members)?;
         let mut relies_on = Vec::new();
         for (path, proof) in pack_stale_paths(&before, &after, &canonical_id)? {
@@ -881,7 +883,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: Vec<String>,
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        if &instance.record().instance.id != plan.state().instance_id() || replace.len() > 256 {
+        if &instance.record().instance.id != plan.state().instance_id() {
             return Err(MutationError::Changed);
         }
         let owner = self.clone();
@@ -991,10 +993,7 @@ impl ContentMutations {
         id: &InstanceId,
         ids: &[CanonicalId],
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        if ids.is_empty()
-            || ids.len() > 256
-            || ids.iter().collect::<HashSet<_>>().len() != ids.len()
-        {
+        if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(MutationError::Changed);
         }
         let instance = self
@@ -1528,68 +1527,32 @@ fn obstacles(
     obstacles
 }
 
+/// The files of the pack that a provider published, as content of the instance.
 async fn identify_pack_members(
     service: &ContentService,
     plan: &PackPlan,
-    files: &[FileRef],
+    changes: &[Change],
     pack_id: &CanonicalId,
     cancel: &CancellationToken,
 ) -> Result<Vec<ManifestEntry>, MutationError> {
-    let mut by_hash: HashMap<&str, Vec<(ContentKind, &FileRef)>> = HashMap::new();
-    for (member, file) in plan.files().iter().zip(files) {
-        let (Some(kind), Some(hash)) = (member.kind(), member.sha512.as_deref()) else {
-            continue;
-        };
-        by_hash.entry(hash).or_default().push((kind, file));
-    }
-    if by_hash.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut hashes = by_hash
-        .keys()
-        .map(|hash| (*hash).to_string())
-        .collect::<Vec<_>>();
-    hashes.sort();
-    let identities = super::recognise::identities(service, &hashes, cancel).await?;
-    let mut ids = HashSet::new();
-    for (hash, identity) in &identities {
-        let id = CanonicalId::for_project(identity.provider, &identity.project_id);
-        if &id == pack_id
-            || !ids.insert(id)
-            || by_hash
-                .get(hash.as_str())
-                .is_none_or(|files| files.len() != 1)
-        {
-            return Err(MutationError::Conflict);
-        }
-    }
-    // Display titles do not determine authenticated ownership or publication.
-    let titles = super::recognise::projects(service, ids, cancel).await;
-    if cancel.is_cancelled() {
-        return Err(MutationError::Cancelled);
-    }
-    let mut entries = Vec::new();
-    for hash in hashes {
-        let Some(identity) = identities.get(&hash) else {
-            continue;
-        };
-        let (kind, file) = by_hash[hash.as_str()][0];
-        let id = CanonicalId::for_project(identity.provider, &identity.project_id);
-        entries.push(ManifestEntry::managed(
-            id.clone(),
-            identity.provider,
-            identity.project_id.clone(),
-            identity.version_id.clone(),
-            kind,
-            file,
-            identity.dependencies.clone(),
-            titles
-                .get(&id)
-                .map(|metadata| metadata.title.clone())
-                .or_else(|| identity.title.clone()),
-        )?);
-    }
-    Ok(entries)
+    let files = plan
+        .files()
+        .iter()
+        .zip(changes)
+        .filter_map(|(file, change)| {
+            Some(LocalFile {
+                kind: file.kind()?,
+                filename: file.filename().into(),
+                enabled: file.enabled(),
+                proof: change.after.clone()?,
+            })
+        });
+    let known = recognise(service, files.collect(), cancel).await?;
+    let members = known.entries().iter();
+    Ok(members
+        .filter(|entry| entry.canonical_id() != pack_id)
+        .cloned()
+        .collect())
 }
 
 pub(crate) fn observe(
@@ -1821,20 +1784,14 @@ pub(crate) mod tests {
         ContentService::default()
     }
 
-    async fn identity_provider(
-        hash: &str,
-        title_response: bool,
-    ) -> (ContentService, tokio::task::JoinHandle<()>) {
-        let mut responses = vec![serde_json::json!({ hash: {
+    async fn identity_provider(hash: &str) -> (ContentService, tokio::task::JoinHandle<()>) {
+        let identity = serde_json::json!({ hash: {
             "project_id": "known", "id": "known-v1", "name": "Identified fixture", "version_number": "1",
             "version_type": "release", "loaders": [], "game_versions": ["1.21.4"],
             "files": [{"filename":"known.zip","url":"https://cdn.example.com/known.zip","size":5,
                 "primary":true,"hashes":{"sha512":hash}}], "dependencies": [],
-        }}).to_string()];
-        if title_response {
-            responses.push("malformed title metadata".into());
-        }
-        metadata_provider(responses).await
+        }}).to_string();
+        metadata_provider(vec![identity, "malformed title metadata".into()]).await
     }
 
     /// Answers each response in order. The handle joins the scripted server.
@@ -1891,15 +1848,6 @@ pub(crate) mod tests {
             archive: super::super::packs::PackArchive::read(writer.finish().unwrap().into_inner())
                 .unwrap(),
         }
-    }
-
-    async fn member_files(plan: &PackPlan) -> Vec<FileRef> {
-        let mut files = Vec::new();
-        for file in plan.files() {
-            let cancel = CancellationToken::new();
-            files.push(file.authenticated_file(&cancel).await.unwrap());
-        }
-        files
     }
 
     /// An exact durable intent for exercising crash/cancellation boundaries
@@ -3910,11 +3858,11 @@ pub(crate) mod tests {
         );
         let plan = pack.archive.plan_all(true).unwrap();
         let mut receipt = pack_record(&instance, &pack);
-        let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512, true).await;
+        let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
         let entries = identify_pack_members(
             &service,
             &plan,
-            &member_files(&plan).await,
+            &receipt.changes,
             &pack.canonical_id,
             &CancellationToken::new(),
         )
@@ -3992,11 +3940,11 @@ pub(crate) mod tests {
             );
             let plan = pack.archive.plan_all(true).unwrap();
             let mut receipt = pack_record(&instance, &pack);
-            let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512, true).await;
+            let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
             let members = identify_pack_members(
                 &service,
                 &plan,
-                &member_files(&plan).await,
+                &receipt.changes,
                 &pack.canonical_id,
                 &CancellationToken::new(),
             )
@@ -4089,7 +4037,7 @@ pub(crate) mod tests {
                 &[("resourcepacks/known.zip", b"known")],
                 &[("overrides/config/settings.txt", b"config")],
             );
-            let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512, true).await;
+            let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
             assert!(matches!(
                 owner
                     .install_pack(&service, &id, pack, true)
@@ -4115,40 +4063,56 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_identified_pack_member_is_refused_before_any_effect() {
-        let (_root, owner, id) = fixture().await;
-        let instance = owner.directories.admit(&id).unwrap();
-        let pack = pack(
-            &[
-                ("resourcepacks/first.zip", b"known"),
-                ("resourcepacks/second.zip", b"known"),
-            ],
-            &[],
-        );
-        let plan = pack.archive.plan_all(true).unwrap();
-        let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512, false).await;
-        assert!(matches!(
-            identify_pack_members(
-                &service,
-                &plan,
-                &member_files(&plan).await,
-                &pack.canonical_id,
-                &CancellationToken::new()
-            )
-            .await,
-            Err(MutationError::Conflict)
-        ));
-        provider.await.unwrap();
-        assert!(!owner.has_unsettled_effects());
-        assert!(
+    async fn a_pack_may_bring_a_project_twice_or_switched_off() {
+        for (paths, filename, enabled) in [
+            (
+                vec!["resourcepacks/a.zip.disabled", "resourcepacks/b.zip"],
+                "b.zip",
+                true,
+            ),
+            (vec!["resourcepacks/a.zip.disabled"], "a.zip", false),
+        ] {
+            let (root, owner, id) = fixture().await;
+            let instance = owner.directories.admit(&id).unwrap();
+            let files: Vec<(&str, &[u8])> =
+                paths.iter().map(|path| (*path, &b"known"[..])).collect();
+            let pack = pack(&files, &[]);
+            let plan = pack.archive.plan_all(true).unwrap();
+            let mut receipt = pack_record(&instance, &pack);
+            let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512).await;
+            let cancel = CancellationToken::new();
+            let changes = &receipt.changes;
+            let members =
+                identify_pack_members(&service, &plan, changes, &pack.canonical_id, &cancel)
+                    .await
+                    .unwrap();
+            provider.await.unwrap();
+            let mut after =
+                ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();
+            after.try_upsert_batch(members).unwrap();
+            receipt.set_after(after.encode_managed().unwrap());
+            let payloads = paths
+                .iter()
+                .map(|path| (path.to_string(), b"known".to_vec()));
             owner
-                .installed_pack_admitted(
-                    &instance,
-                    &pack.canonical_id,
-                    &pack.version_id,
-                    pack.archive.fingerprint()
+                .accept(
+                    instance,
+                    receipt,
+                    payloads.collect(),
+                    Some(&plan),
+                    None,
+                    &cancel,
                 )
-                .is_ok_and(|installed| !installed)
-        );
+                .await
+                .unwrap();
+            let known = CanonicalId::for_project(ProviderId::Modrinth, "known");
+            let (_, manifest, live) = owner.instance_context(&id).unwrap();
+            let known = manifest.find(&known).unwrap();
+            assert_eq!(known.managed_filename().unwrap().as_str(), filename);
+            assert_eq!(known.enabled(), enabled);
+            assert!(live.contains(known));
+            let game = root.path().join("instances").join(id.as_str());
+            assert!(paths.iter().all(|path| game.join(path).is_file()));
+        }
     }
 }
