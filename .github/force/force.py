@@ -36,7 +36,8 @@ subprocess.run([javac,'--release','8','-nowarn','-cp',str(boot),'-d',str(out),st
 exe=str(java/'bin'/('java.exe' if os.name=='nt' else 'java'))
 for n in range(rounds):
     room=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
-    cases=dict(last=[('feedback','1000',[],'Work'),('feedback','1000',[],'Loops'),('level','1000',room,'Loops')],
+    cases=dict(gap=[('level','1000',room,'Work')],
+               last=[('feedback','1000',[],'Work'),('feedback','1000',[],'Loops'),('level','1000',room,'Loops')],
                first=[('level','1000',[],'Work'),('none','1000',[],'Work'),('thresholds','1000',[],'Work'),('level','1000',room,'Work')],
                loops=[('level','1000',room,'Work'),('level','1000',room,'Loops'),('none','1000',[],'Loops'),('thresholds','1000',[],'Loops'),('level','100000',room,'Loops')])
     for how,pause,more,which in cases[sys.argv[4]]:
