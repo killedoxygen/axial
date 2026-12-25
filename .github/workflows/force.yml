@@ -1,0 +1,27 @@
+name: Gameplay check, force
+on:
+  push:
+    branches: [check/gameplay]
+    paths: ['.github/force/**', '.github/workflows/force.yml']
+permissions:
+  contents: read
+jobs:
+  force:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, java: java-runtime-delta}
+          - {os: ubuntu-24.04, java: java-runtime-gamma}
+          - {os: ubuntu-24.04, java: java-runtime-epsilon}
+          - {os: windows-2025, java: java-runtime-delta}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/force
+      - run: python -B .github/force/force.py ${{ matrix.java }} 60 4
+        env:
+          PYTHONUTF8: '1'
