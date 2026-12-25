@@ -600,7 +600,7 @@ impl Directory {
         let mut directory = self;
         let mut last_collision = None;
         for _ in 0..MAX_STAGE_ATTEMPTS {
-            let park_name = random_leaf(".axial-dir-park-");
+            let park_name = random_leaf(PARKED_DIRECTORY_PREFIX);
             match directory.park_as(park_name) {
                 DirectoryParkOutcome::NoEffect {
                     error,

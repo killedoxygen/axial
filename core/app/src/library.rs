@@ -1102,6 +1102,33 @@ impl LibraryLifecycle {
         Ok(pin.runtime_cache(directory)?)
     }
 
+    /// Deletes the folders that an exit left on their way out. Blocking I/O
+    /// for startup, before anything else removes folders.
+    pub fn finish_removals(&self) -> Result<(), LibraryError> {
+        let application = self.admit_application_root()?.read_projection()?;
+        let library = self.admit()?.read_projection()?;
+        let mut parents = vec![
+            application.join("runtime"),
+            library.join("compiled"),
+            library.join("cache/natives"),
+        ];
+        for instance in subfolders(&library.join("instances")) {
+            parents.push(instance.join("saves"));
+            parents.push(instance);
+        }
+        let mut result = Ok(());
+        for folder in parents.iter().flat_map(|parent| subfolders(parent)) {
+            let is_leaving = folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(axial_fs::PARKED_DIRECTORY_PREFIX));
+            if is_leaving && let Err(error) = std::fs::remove_dir_all(folder) {
+                result = Err(error.into());
+            }
+        }
+        result
+    }
+
     pub fn snapshot(&self) -> LibrarySnapshot {
         let state = lock(&self.inner.state);
         LibrarySnapshot {
@@ -1358,6 +1385,13 @@ impl LibraryLifecycle {
     }
 }
 
+fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+}
+
 #[must_use = "prepared selection must be committed after persistence or explicitly abandoned"]
 pub struct LibrarySwitch {
     owner: LibraryLifecycle,
@@ -1560,6 +1594,32 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_start_ends_the_removals_that_an_exit_interrupted() {
+        let profile = temporary();
+        let folder = |path: &str| profile.path().join(path);
+        let parents = [
+            "runtime",
+            "compiled",
+            "cache/natives",
+            "instances/one",
+            "instances/one/saves",
+        ];
+        for parent in parents {
+            for name in [".axial-dir-park-0a1b/inner", "stays"] {
+                std::fs::create_dir_all(folder(parent).join(name)).unwrap();
+                std::fs::write(folder(parent).join(name).join("file"), b"content").unwrap();
+            }
+        }
+        let owner = open(profile.path());
+        owner.finish_removals().unwrap();
+        for parent in parents {
+            assert!(!folder(parent).join(".axial-dir-park-0a1b").exists());
+            assert!(folder(parent).join("stays/file").exists());
+        }
+        revoke(&owner);
     }
 
     #[test]

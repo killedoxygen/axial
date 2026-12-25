@@ -809,6 +809,13 @@ async fn start_profile_inner(
         tasks.clone(),
     )
     .map_err(|error| StartupError::with_library(error.to_string(), library.clone()))?;
+    let leaving = library.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || leaving.finish_removals()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("some deleted folders are still in use; the next start removes them");
+    }
     if instances.recover_pending().await.is_err() {
         tracing::warn!(
             "instance startup settlement remains unresolved; affected instances stay unavailable"
