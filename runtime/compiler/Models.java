@@ -130,8 +130,11 @@ final class Models {
     /**
      * The bakery makes a model for every name and every state, and a game shows few of them. Points: where a block of
      * code runs for each name or state, and where the table begins that it fills. Symbols: that table, when it is a field.
+     * Whoever asks makes the model, often a thread that builds the land. Mods only know that from games that make their
+     * models beside the first thread, and those collect what the models miss.
      */
     static final Pass DEMAND = Edges.movable("models_on_demand", EACH, p -> {
+        if (missed(p).isEmpty()) return List.of();
         var blocks = new LinkedHashSet<>(bakes(p));
         for (var site : LOCATIONS.match(p)) for (var named : site.points()) {
             blocks.add(new Symbol(named.owner(), named.method().name, named.method().desc));
@@ -224,10 +227,13 @@ final class Models {
     }
 
     /** The game lists the textures that its models miss once all of them are made. Points: each such list. */
-    static final Pass MISSING = Edges.movable("missing_textures", ONE, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : Edges.grouped(p.facts().literal("Missing textures in model ").stream()
-        .flatMap(owner -> p.facts().calls(MAP, "forEach", EACH_PAIR).stream().filter(call -> call.owner().equals(owner)
-            && Facts.is(p.flow(call).definition(call.at(), 0), "com/google/common/collect/Multimap", "asMap", "()L" + MAP + ";"))).toList()),
+    static final Pass MISSING = Edges.movable("missing_textures", ONE, p -> DEMAND.match(p).isEmpty() && THREADED.match(p).isEmpty() ? List.of() : missed(p),
         (site, e) -> site.points().forEach(list -> e.replace(list, Edit.helper("Baked", "missing", "(L" + MAP + ";" + EACH_PAIR.substring(1)))));
+
+    private static List<Pass.Site> missed(Program p) {
+        return Edges.grouped(p.facts().literal("Missing textures in model ").stream().flatMap(owner -> p.facts().calls(MAP, "forEach", EACH_PAIR).stream().filter(call -> call.owner().equals(owner)
+            && Facts.is(p.flow(call).definition(call.at(), 0), "com/google/common/collect/Multimap", "asMap", "()L" + MAP + ";"))).toList());
+    }
 
     /** The colours of most blocks depend on none of their properties. Points: each request for the values of those properties. */
     static final Pass COLOURS = Edges.movable("state_colours", ONE, p -> {

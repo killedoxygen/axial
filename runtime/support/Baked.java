@@ -2,6 +2,7 @@ package axial.runtime;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.*;
 
 /**
@@ -10,8 +11,9 @@ import java.util.function.*;
  */
 public final class Baked extends AbstractMap<Object, Object> {
     /** A state asks for the model of its name, and a model asks for others. So one lock serves all tables. */
-    private static final Object LOCK = new Object();
-    private static final Object NOW = new Object(), NOTHING = new Object();
+    private static final ReentrantLock LOCK = new ReentrantLock();
+    /** What this thread makes now. */
+    private static final ThreadLocal<Making> NOW = new ThreadLocal<>();
     /** The table that the game filled last. */
     private static Baked last;
 
@@ -22,15 +24,48 @@ public final class Baked extends AbstractMap<Object, Object> {
         Made(Object model) { this.model = model; }
     }
 
-    /** The game's own table. Each value is a model, the block that makes it or a mark while it runs. A key stays where it is, so readers need no lock. */
+    private static final class Making {
+        final Baked table;
+        final Object key;
+        /** The one that asked for this one while it was made. */
+        final Making outer;
+        /** What the block put there so far. */
+        Object model;
+
+        Making(Baked table, Object key, Making outer) {
+            this.table = table;
+            this.key = key;
+            this.outer = outer;
+        }
+    }
+
+    /** The game's own table. Each value is a model or the block that makes it. A key stays where it is, so readers need no lock. */
     private final Map<Object, Object> own;
     /** What mods did to every model. */
     private final List<BiFunction<Object, Object, Object>> changes = new ArrayList<>();
     private Runnable report = () -> {};
-    /** What is made now, and what the block put there. */
-    private Object key, result;
 
     private Baked(Map<Object, Object> own) { this.own = own; }
+
+    /**
+     * The lock is held while code of a mod runs. If that code ever waits for a thread that asks for a model here, each
+     * would wait for the other. So a thread goes on without the lock after it found it taken this often, and it does not
+     * wait again until the model that it asked for is made.
+     */
+    private static <T> T alone(Supplier<T> task) {
+        boolean mine = LOCK.tryLock(), woken = false;
+        for (int i = NOW.get() == null ? 10 : 0; i > 0 && !mine; i--) try {
+            mine = LOCK.tryLock(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            woken = true;
+        }
+        if (woken) Thread.currentThread().interrupt();
+        try {
+            return task.get();
+        } finally {
+            if (mine) LOCK.unlock();
+        }
+    }
 
     /** In place of a table that the game is about to fill. */
     @SuppressWarnings("unchecked")
@@ -39,14 +74,15 @@ public final class Baked extends AbstractMap<Object, Object> {
     /** In place of running the block for each key. */
     @SuppressWarnings("unchecked")
     public static void each(Collection<?> keys, Consumer<?> block, Map<?, ?> into) {
-        Consumer<Object> make = (Consumer<Object>) block, both = make;
+        Consumer<Object> make = (Consumer<Object>) block;
         if (!(into instanceof Baked)) {
             ((Collection<Object>) keys).forEach(make);
             return;
         }
-        synchronized (LOCK) {
+        alone(() -> {
             last = (Baked) into;
             Object first = null;
+            Consumer<Object> both = make;
             for (Object key : keys) {
                 Object known = last.own.get(key);
                 if (known == null) last.own.put(key, make);
@@ -56,7 +92,8 @@ public final class Baked extends AbstractMap<Object, Object> {
                     last.own.put(key, both);
                 } else make.accept(key);
             }
-        }
+            return null;
+        });
     }
 
     @SuppressWarnings("unchecked")
@@ -95,15 +132,15 @@ public final class Baked extends AbstractMap<Object, Object> {
             ((Map) found).forEach(block);
             found.clear();
         };
-        synchronized (LOCK) {
+        alone(() -> {
             list.run();
-            if (last == null) return;
+            if (last == null) return null;
             Runnable before = last.report;
-            last.report = () -> {
+            return last.report = () -> {
                 before.run();
                 list.run();
             };
-        }
+        });
     }
 
     @Override public Object get(Object key) {
@@ -113,65 +150,67 @@ public final class Baked extends AbstractMap<Object, Object> {
 
     @SuppressWarnings("unchecked")
     private Object make(Object key) {
-        synchronized (LOCK) {
-            Object block = own.get(key), outer = this.key, before = result;
+        return alone(() -> {
+            Making outer = NOW.get();
             // A model that asks for itself finds what is there so far, as in the game.
-            if (block == NOW) return result == NOTHING || !key.equals(outer) ? null : result;
+            for (Making now = outer; now != null; now = now.outer) if (now.table == this && now.key.equals(key)) return now.model;
+            Object block = own.get(key);
             if (!(block instanceof Consumer)) return get(key);
-            own.put(key, NOW);
-            this.key = key;
-            result = NOTHING;
+            Making now = new Making(this, key, outer);
+            NOW.set(now);
             try {
+                // After a failure the block stays, and the next one who asks meets it again.
                 ((Consumer<Object>) block).accept(key);
-                Object model = result == NOTHING ? null : result;
+                Object model = now.model;
                 for (BiFunction<Object, Object, Object> change : changes) if (model != null) model = change.apply(key, model);
-                own.replace(key, NOW, new Made(model));
+                own.replace(key, block, new Made(model));
             } finally {
-                this.key = outer;
-                result = before;
-                // After a failure the next one who asks meets it again.
-                own.replace(key, NOW, block);
+                NOW.set(outer);
             }
-            if (outer == null) report.run();
+            report.run();
             return get(key);
-        }
+        });
     }
 
     @Override public Object put(Object key, Object model) {
-        synchronized (LOCK) {
+        return alone(() -> {
+            Making now = NOW.get();
+            boolean mine = now != null && now.table == this && now.key.equals(key);
             Object old = get(key);
-            if (key.equals(this.key) && own.get(key) == NOW) result = model;
+            if (mine) now.model = model;
             else own.put(key, new Made(model));
             return old;
-        }
+        });
     }
 
     /** One that nobody asked for yet gets the change when it is made. */
     @SuppressWarnings("unchecked")
     @Override public void replaceAll(BiFunction<? super Object, ? super Object, ?> change) {
-        synchronized (LOCK) {
+        alone(() -> {
             Map<Object, Object> made = new IdentityHashMap<>();
             own.forEach((key, value) -> {
                 if (value instanceof Made && ((Made) value).model != null) made.put(key, ((Made) value).model);
             });
             changes.add((BiFunction<Object, Object, Object>) change);
             made.forEach((key, model) -> own.put(key, new Made(change.apply(key, model))));
-        }
+            return null;
+        });
     }
 
     @Override public Object remove(Object key) {
-        synchronized (LOCK) {
+        return alone(() -> {
             Object old = get(key);
             own.remove(key);
             return old;
-        }
+        });
     }
 
     @Override public void clear() {
-        synchronized (LOCK) {
+        alone(() -> {
             own.clear();
             changes.clear();
-        }
+            return null;
+        });
     }
 
     @Override public int size() { return own.size(); }

@@ -394,6 +394,12 @@ public final class TestPreparation {
             results.add(List.of(seen, states.get("broken"), states.get("none"), new HashSet<>(states.values()), Collections.frequency(made, "stone")));
         }
         assert results.get(0).equals(results.get(1)) : results;
+        // The code that makes one model waits for a thread that asks for another with several parts. That thread waits once.
+        var parts = (Map<Object, Object>) Baked.table(new HashMap<>());
+        Baked.each(List.of(0, 1, 2, 3, 4), (Consumer<Object>) part -> parts.put(part, part.equals(0) ? CompletableFuture.supplyAsync(() -> parts.get(1)).join()
+            : part.equals(4) ? "made" : parts.get((Integer) part + 1)), parts);
+        long asked = System.nanoTime();
+        assert parts.get(0).equals("made") && System.nanoTime() - asked < 9e9 : System.nanoTime() - asked;
     }
 
     /** Newer games fill the table on all threads, copy it and then give each state without a model the missing one. */
