@@ -26,10 +26,6 @@ impl InstalledSnapshot {
         self.snapshot.dependencies().entry_count()
     }
 
-    pub(crate) fn is_degraded(&self) -> bool {
-        self.snapshot.report.state == VersionScanState::Degraded
-    }
-
     /// Whether `target` may be used despite this scan's other issues. It is
     /// refused when any issue is unattributed or concerns the versions root,
     /// when an issue names the target or any version it inherits from (by

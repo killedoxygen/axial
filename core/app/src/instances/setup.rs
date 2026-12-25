@@ -1395,16 +1395,9 @@ impl SetupService {
         let installed = crate::catalog::installed_snapshot(&pin)
             .await
             .map_err(|_| InstanceError::VersionUnavailable)?;
-        let displayed_installed = if installed.is_degraded() {
-            BTreeSet::new()
-        } else {
-            self.display_installed_ids(&pin, installed.versions())?
-        };
+        let displayed_installed = self.display_installed_ids(&pin, installed.versions())?;
         let mut notices = Vec::new();
-        let versions = if installed.is_degraded() {
-            notices.push(CreateNotice::library_scan_degraded());
-            Vec::new()
-        } else if let Some(component) = component {
+        let versions = if let Some(component) = component {
             let (mut versions, state) = self
                 .loader_version_catalog(&library, component, &cancel)
                 .await
@@ -1862,17 +1855,6 @@ impl CreateNotice {
             tone: Tone::Warn,
             message: "The catalog could not be refreshed. Previously installed versions remain available.",
             detail: None,
-        }
-    }
-
-    fn library_scan_degraded() -> Self {
-        Self {
-            state_id: "library_scan_degraded",
-            tone: Tone::Warn,
-            message: "Installed versions are unavailable",
-            detail: Some(
-                "Could not verify installed versions. Check the library folder and try again.",
-            ),
         }
     }
 }

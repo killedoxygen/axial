@@ -1581,215 +1581,46 @@ async fn unrelated_degraded_versions_neither_block_the_target_nor_get_repaired()
     }
 }
 
+/// A version that something damaged concerns only the instances that use it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn degraded_versions_block_create_view_and_create_without_mutation() {
-    use futures_util::FutureExt;
-
+async fn damaged_versions_do_not_stop_a_new_instance() {
     let _process_work = PROCESS_WORK.lock().await;
     let temporary = temporary_profile();
-    let profile = temporary.path().join("profile");
     let provider = Provider::start(false).await;
-    let services = provider.open_profile(&profile).await;
+    let services = provider
+        .open_profile(&temporary.path().join("profile"))
+        .await;
     let api = Api::new(&services);
-    let journey = std::panic::AssertUnwindSafe(async {
-        configure_offline(&api, json!({})).await;
-        let pin = services.library.admit().unwrap();
-        let operation = pin.managed_library().unwrap();
-        let root = pin.read_projection().unwrap();
-        let manifest = provider.seed_catalog(&operation);
-        let empty_cached =
-            axial_minecraft::manifest::read_cached_manifest_bytes(&operation).unwrap();
-        let empty_versions = api.get("/api/v1/versions").await;
-        let view_path = "/api/v1/instances/create-view?source=vanilla";
-        let empty_view = api.get(view_path).await;
-        let install = api
-            .post(
-                "/api/v1/install/queue",
-                json!({"kind":"vanilla","version_id":VERSION}),
-            )
-            .await;
-        let terminal = install_terminal(&api, &install).await;
-        axial_minecraft::manifest::persist_version_manifest_cache_fixture_for_test(
-            &operation,
-            &manifest,
-        )
-        .unwrap();
-        let cached = axial_minecraft::manifest::read_cached_manifest_bytes(&operation).unwrap();
-        let installed_versions = api.get("/api/v1/versions").await;
-        let installed_view = api.get(view_path).await;
-        let protected = installed_files(&root, &["cache/version_manifest_v2.json"]);
-        let client_source = provider.state.routes["GET /artifacts/client.jar"].clone();
-        let instances_before = api.get("/api/v1/instances").await;
-        let pending_before = api.get("/api/v1/instances/pending").await;
-        let queue_before = api.get("/api/v1/install/queue").await;
-        let requests_before = provider.state.requests.lock().unwrap().clone();
-        // An external malformed entry does not replace the managed target.
-        let unrelated = root.join("versions/external-degraded-entry");
-        let absent_before = std::fs::symlink_metadata(&unrelated)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        std::fs::create_dir(&unrelated).unwrap();
-        let metadata = unrelated.join("external-degraded-entry.json");
-        let malformed = b"{not valid external version metadata\n";
-        std::fs::write(&metadata, malformed).unwrap();
-        let degraded_versions = api.read("/api/v1/versions").await;
-        let degraded_view = api.read(view_path).await;
-        let (create_status, create_body) = api
-            .response(
-                reqwest::Method::POST,
-                "/api/v1/instances",
-                Some(json!({
-                    "name":"Degraded scan create","selection_id":format!("vanilla|{VERSION}")
-                })),
-            )
-            .await;
-        let instances_after = api.read("/api/v1/instances").await;
-        let pending_after = api.get("/api/v1/instances/pending").await;
-        let queue_after = api.get("/api/v1/install/queue").await;
-        let requests_after = provider.state.requests.lock().unwrap().clone();
-        let intact: Vec<_> = protected.iter()
-            .map(|(path, _)| std::fs::read(path).unwrap()).collect();
-        let malformed_after = std::fs::read(&metadata).unwrap();
-        let unexpected_cleanup = if create_status.is_success() {
-            let id = create_body["id"].as_str().unwrap().to_owned();
-            let operation = uuid::Uuid::new_v4().to_string();
-            let removed = api.request(
-                reqwest::Method::DELETE,
-                &format!("/api/v1/instances/{id}?keep_files=true&operation_id={operation}"),
-                None,
-            ).await;
-            let absent = api.read(&format!("/api/v1/instances/{id}")).await;
-            Some((id, operation, removed, absent))
-        } else {
-            None
-        };
-        std::fs::remove_file(&metadata).unwrap();
-        std::fs::remove_dir(&unrelated).unwrap();
-        let restored_versions = api.get("/api/v1/versions").await;
-        let restored_view = api.get(view_path).await;
-        let created = api.post(
-            "/api/v1/instances",
-            json!({"name":"Restored scan create","selection_id":format!("vanilla|{VERSION}")}),
-        ).await;
-        let created_id = created["id"].as_str().unwrap().to_owned();
-        let detail = api.get(&format!("/api/v1/instances/{created_id}")).await;
-        let restored_instances = api.get("/api/v1/instances").await;
-        let restored_pending = api.get("/api/v1/instances/pending").await;
-        let final_queue = api.get("/api/v1/install/queue").await;
-        let final_requests = provider.state.requests.lock().unwrap().clone();
-        let sessions = api.get("/api/v1/launch/sessions").await;
-        let reports = api.get("/api/v1/launch/reports").await;
-        drop(operation);
-        drop(pin);
-        move || {
-            assert!(absent_before);
-            assert_eq!(malformed_after, malformed);
-            assert!(std::fs::symlink_metadata(unrelated)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound));
-            assert_eq!(protected[1].1, client_source);
-            for ((path, before), observed) in protected.iter().zip(intact) {
-                assert_eq!(&observed, before);
-                assert_eq!(&std::fs::read(path).unwrap(), before);
-            }
-            if let Some((id, operation, removed, absent)) = unexpected_cleanup {
-                assert_eq!(removed, json!({"status":"removed","deletion":{
-                    "operation_id":operation,"instance_id":id,"intent":"keep_files","status":"removed"
-                }}));
-                assert_eq!(absent.0, StatusCode::NOT_FOUND);
-            }
-            assert_eq!(empty_versions["scan_state"]["state_id"], "empty");
-            assert_eq!(empty_versions["scan_state"]["degraded"], false);
-            assert_eq!(empty_versions["versions"], json!([]));
-            for cache in [empty_cached, cached] {
-                assert_eq!(cache, (manifest.clone(), true));
-            }
-            assert_eq!(terminal["outcome"], "succeeded");
-            assert!(requests_before.contains(&"GET /artifacts/client.jar".to_owned()));
-            for versions in [&installed_versions, &degraded_versions.1, &restored_versions] {
-                let target = versions["versions"].as_array().unwrap().iter()
-                    .find(|version| version["id"] == VERSION).unwrap();
-                assert_eq!(target["installed"], true);
-                assert_eq!(target["launchable"], true);
-            }
-            assert_eq!(degraded_versions.0, StatusCode::OK);
-            assert_eq!(degraded_versions.1["scan_state"]["degraded"], true);
-            assert_eq!(restored_versions["scan_state"]["degraded"], false);
-            for (view, download) in [
-                (&empty_view, "none"),
-                (&installed_view, "full"),
-                (&restored_view, "full"),
-            ] {
-                assert_eq!(view["defaults"]["source_id"], "vanilla");
-                assert_eq!(view["notices"], json!([]));
-                let rows = view["versions"].as_array().unwrap();
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0]["selection_id"], format!("vanilla|{VERSION}"));
-                assert_eq!(rows[0]["create_enabled"], true);
-                assert_eq!(rows[0]["download_state"], download);
-            }
-            assert_eq!(created["view_model"]["state_id"], "created");
-            assert!(created.get("install_queue").is_none());
-            assert_eq!(detail["id"], created_id);
-            assert_eq!(detail["version_id"], VERSION);
-            assert_eq!(detail["launch_action"]["primary_action"], "launch");
-            assert_eq!(restored_instances["instances"].as_array().unwrap().len(), 1);
-            assert_eq!(restored_instances["instances"][0]["id"], created_id);
-            assert_eq!(restored_pending, json!({"creations":[],"deletions":[]}));
-            assert_eq!(instances_before["instances"], json!([]));
-            assert_eq!(pending_before, json!({"creations":[],"deletions":[]}));
-            assert_eq!(degraded_view.0, StatusCode::OK, "{:?}", degraded_view.1);
-            assert_eq!(degraded_view.1["defaults"]["source_id"], "vanilla");
-            assert_eq!(degraded_view.1["notices"], json!([{
-                "state_id":"library_scan_degraded","tone":"warn",
-                "message":"Installed versions are unavailable",
-                "detail":"Could not verify installed versions. Check the library folder and try again."
-            }]));
-            assert_eq!(degraded_view.1["versions"], json!([]));
-            assert_eq!(create_status, StatusCode::PRECONDITION_FAILED, "{create_body}");
-            assert_eq!(create_body, json!({
-                "error":"Could not verify installed versions. Check the library folder and try again."
-            }));
-            assert_eq!(instances_after.0, StatusCode::OK);
-            assert_eq!(instances_after.1, instances_before);
-            assert_eq!(pending_after, pending_before);
-            assert_eq!(queue_after, queue_before);
-            assert_eq!(final_queue, queue_before);
-            assert_eq!(requests_after, requests_before);
-            assert_eq!(final_requests, requests_before);
-            assert_eq!(sessions, json!({"sessions":[]}));
-            assert_eq!(reports, json!({"reports":[]}));
-        }
-    })
-    .catch_unwind()
-    .await;
-    let shutdown = std::panic::AssertUnwindSafe(services.server.shutdown())
-        .catch_unwind()
+    configure_offline(&api, json!({})).await;
+    install_vanilla(&api).await;
+    let pin = services.library.admit().unwrap();
+    provider.seed_catalog(&pin.managed_library().unwrap());
+    let root = pin.read_projection().unwrap();
+    drop(pin);
+    let other = root.join("versions/other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("other.json"), b"{broken").unwrap();
+    let create = json!({"name":"New","selection_id":format!("vanilla|{VERSION}")});
+
+    let view = api
+        .get("/api/v1/instances/create-view?source=vanilla")
         .await;
-    let settled = services.server.is_shutdown_settled();
+    assert_eq!(view["versions"][0]["download_state"], "full", "{view}");
+    let created = api.post("/api/v1/instances", create.clone()).await;
+    assert!(created.get("install_queue").is_none(), "{created}");
+
+    let own = root.join(format!("versions/{VERSION}/{VERSION}.json"));
+    let right = std::fs::read(&own).unwrap();
+    std::fs::write(&own, b"{broken").unwrap();
+    let created = api.post("/api/v1/instances", create).await;
+    install_terminal(&api, &created["install_queue"]).await;
+    assert_eq!(std::fs::read(&own).unwrap(), right);
+    let detail = format!("/api/v1/instances/{}", created["id"].as_str().unwrap());
+    let action = api.get(&detail).await["launch_action"]["primary_action"].clone();
+    assert_eq!(action, "launch");
+    services.server.shutdown().await.unwrap();
     drop(services);
-    let provider_join = std::panic::AssertUnwindSafe(provider.shutdown())
-        .catch_unwind()
-        .await;
-    let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match shutdown {
-            Ok(result) => assert!(result.is_ok(), "{result:?}"),
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-        assert!(settled);
-        if let Err(panic) = provider_join {
-            std::panic::resume_unwind(panic);
-        }
-        match journey {
-            Ok(verify) => verify(),
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-    }));
-    if let Err(panic) = verification {
-        eprintln!(
-            "Retained degraded-scan create fixture: {}",
-            temporary.keep().display()
-        );
-        std::panic::resume_unwind(panic);
-    }
+    provider.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
