@@ -100,7 +100,7 @@ def main(p,java,plan):
         for f in (d/'config').rglob('*') if t.startswith('look') else ():
             if f.is_file() and f.stat().st_size<200000:to=p.out/f'{t}.config'/f.relative_to(d/'config'); to.parent.mkdir(parents=True,exist_ok=True); shutil.copy(f,to)
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
-    if mode=='before':return before(p,java,plan,order,tag,base,steps)
+    if mode=='before':return ancient(p,java,plan,order,tag,base,steps)
     plain=mode!='crash' and p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
     if mode=='crash':
         # Many short visits, to count how often Java itself breaks.
@@ -161,7 +161,7 @@ def played(p,java,plan,order,tag,base,steps,finish,plain):
         t=tag(kind,'old'); ok,d,_=p.play(base(kind),t,'scene',dict(old=old),steps('join old','sleep 3',*[f'command {c}' for c in STILL],'command kill @e[type=!player]',f'at 0 {H} 0 0 30','sleep 8','picture old-a',f'at -60 {H} 90 140 20','picture old-b','stop'),900,env=RASTER,settings=look,variant=kind.split(':')[1:])
         finish(kind,d,'old',t)
 
-def before(p,java,plan,order,tag,base,steps):
+def ancient(p,java,plan,order,tag,base,steps):
     """The same for 1.7.10 and 1.12.2, in a world of their own server."""
     import scene
     rules=['gamerule doDaylightCycle false','gamerule doWeatherCycle false','gamerule randomTickSpeed 0','gamerule doMobSpawning false','gamerule doFireTick false','time set 6000','weather clear 1000000']
