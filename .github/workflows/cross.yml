@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [windows-2025]
         game: [fabric-1.21.1, forge-1.18.2]
-        part: [dump, dump2, dump3, attach, attach2, loop]
+        part: [dump, dump2, dump3, dump4, dump5, dump6, dump7, loop]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
@@ -35,7 +35,7 @@ jobs:
         with:
           name: launcher-two
           path: bin-two
-          run-id: 51692965670
+          run-id: 51711063744
           github-token: ${{ github.token }}
       - if: runner.os == 'Windows'
         run: |

@@ -339,7 +339,7 @@ try:
         for turn in range(12):
             mark=play('first')
             app.close()
-            shutil.rmtree(root/'compiled'); shutil.copytree(root.parent/'compiled',root/'compiled')
+            [(f.chmod(0o666),f.unlink()) for f in (root/'compiled').rglob('*') if f.is_file()]; shutil.rmtree(root/'compiled'); shutil.copytree(root.parent/'compiled',root/'compiled')
             if turn%2:shutil.rmtree(game); shutil.copytree(root.parent/'fresh',game)
             app=Launcher(); app.open()
     else:mark=play('first')
