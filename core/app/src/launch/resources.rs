@@ -68,16 +68,12 @@ pub(super) fn reserve_heap(
 }
 
 /// The load of the last minute.
+#[cfg(not(windows))]
 fn load() -> Option<f64> {
-    #[cfg(unix)]
-    {
-        let mut values = [0.0];
-        // The native function writes at most the one supplied element.
-        let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 1) };
-        (observed == 1).then_some(values[0])
-    }
-    #[cfg(not(unix))]
-    None
+    let mut values = [0.0];
+    // The native function writes at most the one supplied element.
+    let observed = unsafe { libc::getloadavg(values.as_mut_ptr(), 1) };
+    (observed == 1).then_some(values[0])
 }
 
 // This budget covers bounded file work. Starting a JVM still requires
