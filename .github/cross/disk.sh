@@ -2,7 +2,8 @@
 # /hd behaves like a plain hard disk as soon as /tmp/disk-fast is gone.
 set -eux
 here=$(cd "$(dirname "$0")" && pwd)
-sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends nbdkit nbdkit-plugin-dev nbd-client gcc pkg-config "linux-modules-extra-$(uname -r)"
+sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends nbdkit nbdkit-plugin-dev nbd-client gcc pkg-config
+modinfo nbd >/dev/null || sudo apt-get install -y "linux-modules-extra-$(uname -r)" || sudo apt-get install -y "linux-modules-$(uname -r)"
 sudo modprobe nbd
 gcc -shared -fPIC -O2 "$here/disk.c" -o /tmp/disk.so $(pkg-config nbdkit --cflags)
 df -h / /mnt || true
