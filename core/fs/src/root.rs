@@ -202,7 +202,7 @@ impl Drop for RootSessionAcquireObligation {
     }
 }
 
-#[must_use = "a root session must be explicitly revoked or transferred into reset"]
+#[must_use = "a root session must be explicitly revoked"]
 pub struct RootSession {
     pub(crate) root_identity: DirectoryIdentity,
     pub(crate) authority: Arc<CapabilityAuthority>,
@@ -215,32 +215,20 @@ pub(crate) struct SessionDrainRecoveryState {
     pub(crate) files: Vec<ParkedFile>,
     pub(crate) directories: Vec<ParkedDirectory>,
     pub(crate) directory_create_preservations: Vec<DirectoryCreatePreservation>,
-    pub(crate) file_removals: Vec<FileRemovalObligation>,
     pub(crate) file_restores: Vec<FileRestoreObligation>,
-    pub(crate) directory_removals: Vec<DirectoryRemovalObligation>,
     pub(crate) directory_restores: Vec<DirectoryRestoreObligation>,
 }
 
 impl_redacted_debug!(SessionDrainRecoveryState);
 
-#[derive(Clone, Copy)]
-pub(crate) enum DrainRecoveryDecision {
-    Remove,
-    Restore,
-}
-
 impl SessionDrainRecoveryState {
     pub(crate) fn file_count(&self) -> usize {
-        self.files
-            .len()
-            .saturating_add(self.file_removals.len())
-            .saturating_add(self.file_restores.len())
+        self.files.len().saturating_add(self.file_restores.len())
     }
 
     pub(crate) fn directory_count(&self) -> usize {
         self.directories
             .len()
-            .saturating_add(self.directory_removals.len())
             .saturating_add(self.directory_restores.len())
     }
 
@@ -248,43 +236,16 @@ impl SessionDrainRecoveryState {
         self.files.is_empty()
             && self.directories.is_empty()
             && self.directory_create_preservations.is_empty()
-            && self.file_removals.is_empty()
             && self.file_restores.is_empty()
-            && self.directory_removals.is_empty()
             && self.directory_restores.is_empty()
     }
 
-    pub(crate) fn settle(
-        &mut self,
-        permits: &[DrainRecoveryPermit],
-        decision: DrainRecoveryDecision,
-    ) {
+    pub(crate) fn restore(&mut self, permits: &[DrainRecoveryPermit]) {
         let permit_by_park = permits
             .iter()
             .map(|permit| (permit.park_token_id, permit))
             .collect::<HashMap<_, _>>();
 
-        for obligation in std::mem::take(&mut self.file_removals) {
-            let token_id = obligation
-                .parked
-                .as_ref()
-                .expect("file removal recovery retains parked file")
-                .token
-                .id;
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::File(token_id)) else {
-                self.file_removals.push(obligation);
-                continue;
-            };
-            match obligation.reconcile_with_recovery(permit) {
-                FileRemovalResolution::Applied(()) => {}
-                FileRemovalResolution::NoEffect(parked) => {
-                    self.files.push(parked);
-                }
-                FileRemovalResolution::Indeterminate(obligation) => {
-                    self.file_removals.push(obligation);
-                }
-            };
-        }
         for obligation in std::mem::take(&mut self.file_restores) {
             let token_id = obligation
                 .parked
@@ -313,45 +274,15 @@ impl SessionDrainRecoveryState {
                 self.files.push(parked);
                 continue;
             };
-            match decision {
-                DrainRecoveryDecision::Remove => match parked.remove_with_recovery(permit) {
-                    FileRemovalOutcome::Applied(()) => {}
-                    FileRemovalOutcome::NoEffect { item: parked, .. } => self.files.push(parked),
-                    FileRemovalOutcome::AppliedUnverified(obligation) => {
-                        self.file_removals.push(obligation);
-                    }
-                },
-                DrainRecoveryDecision::Restore => match parked.restore_with_recovery(permit) {
-                    FileRestoreOutcome::Applied(_) => {}
-                    FileRestoreOutcome::NoEffect { item: parked, .. } => self.files.push(parked),
-                    FileRestoreOutcome::AppliedUnverified(obligation) => {
-                        self.file_restores.push(obligation);
-                    }
-                },
+            match parked.restore_with_recovery(permit) {
+                FileRestoreOutcome::Applied(_) => {}
+                FileRestoreOutcome::NoEffect { item: parked, .. } => self.files.push(parked),
+                FileRestoreOutcome::AppliedUnverified(obligation) => {
+                    self.file_restores.push(obligation);
+                }
             }
         }
 
-        for obligation in std::mem::take(&mut self.directory_removals) {
-            let token_id = obligation
-                .parked
-                .as_ref()
-                .expect("directory removal recovery retains parked directory")
-                .token
-                .id;
-            let Some(permit) = permit_by_park.get(&DrainRecoveryParkId::Directory(token_id)) else {
-                self.directory_removals.push(obligation);
-                continue;
-            };
-            match obligation.reconcile_with_recovery(permit) {
-                DirectoryRemovalResolution::Applied(()) => {}
-                DirectoryRemovalResolution::NoEffect(parked) => {
-                    self.directories.push(parked);
-                }
-                DirectoryRemovalResolution::Indeterminate(obligation) => {
-                    self.directory_removals.push(obligation);
-                }
-            };
-        }
         for obligation in std::mem::take(&mut self.directory_restores) {
             let token_id = obligation
                 .parked
@@ -380,76 +311,14 @@ impl SessionDrainRecoveryState {
                 self.directories.push(parked);
                 continue;
             };
-            match decision {
-                DrainRecoveryDecision::Remove => match parked.remove_empty_with_recovery(permit) {
-                    DirectoryRemovalOutcome::Applied(()) => {}
-                    DirectoryRemovalOutcome::NoEffect { item: parked, .. } => {
-                        self.directories.push(parked);
-                    }
-                    DirectoryRemovalOutcome::AppliedUnverified(obligation) => {
-                        self.directory_removals.push(obligation);
-                    }
-                },
-                DrainRecoveryDecision::Restore => match parked.restore_with_recovery(permit) {
-                    DirectoryRestoreOutcome::Applied(_) => {}
-                    DirectoryRestoreOutcome::NoEffect { item: parked, .. } => {
-                        self.directories.push(parked);
-                    }
-                    DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
-                        self.directory_restores.push(obligation);
-                    }
-                },
-            }
-        }
-    }
-
-    pub(crate) fn acknowledge_external_directory_creates(
-        &mut self,
-        permits: &[DrainRecoveryPermit],
-    ) {
-        let permit_by_effect = permits
-            .iter()
-            .map(|permit| (permit.park_token_id, permit))
-            .collect::<HashMap<_, _>>();
-        for preservation in std::mem::take(&mut self.directory_create_preservations) {
-            let token_id = preservation.token.id;
-            let Some(permit) =
-                permit_by_effect.get(&DrainRecoveryParkId::DirectoryCreate(token_id))
-            else {
-                self.directory_create_preservations.push(preservation);
-                continue;
-            };
-            if !permit
-                .authority
-                .directory_create_is_external(&preservation.token)
-            {
-                self.directory_create_preservations.push(preservation);
-                continue;
-            }
-            if let Err(preservation) = preservation.acknowledge_preserved_with_recovery(permit) {
-                self.directory_create_preservations.push(preservation);
-            }
-        }
-    }
-
-    pub(crate) fn transfer_preserved_directory_creates_to_reset(
-        &mut self,
-        permits: &[DrainRecoveryPermit],
-    ) {
-        let permit_by_effect = permits
-            .iter()
-            .map(|permit| (permit.park_token_id, permit))
-            .collect::<HashMap<_, _>>();
-        for preservation in std::mem::take(&mut self.directory_create_preservations) {
-            let token_id = preservation.token.id;
-            let Some(permit) =
-                permit_by_effect.get(&DrainRecoveryParkId::DirectoryCreate(token_id))
-            else {
-                self.directory_create_preservations.push(preservation);
-                continue;
-            };
-            if let Err(preservation) = preservation.transfer_to_reset(permit) {
-                self.directory_create_preservations.push(preservation);
+            match parked.restore_with_recovery(permit) {
+                DirectoryRestoreOutcome::Applied(_) => {}
+                DirectoryRestoreOutcome::NoEffect { item: parked, .. } => {
+                    self.directories.push(parked);
+                }
+                DirectoryRestoreOutcome::AppliedUnverified(obligation) => {
+                    self.directory_restores.push(obligation);
+                }
             }
         }
     }
@@ -606,23 +475,6 @@ impl RootSession {
             }
             .try_settle(),
             Err(error) => RootRevokeOutcome::Refused(RootRevokeStartFailure::new(self, error)),
-        }
-    }
-
-    pub(crate) fn begin_reset(self) -> ResetStartOutcome {
-        if let Err(error) = self
-            .authority
-            .validate_retained_process_image_outside_root()
-        {
-            return ResetStartOutcome::Refused(ResetStartFailure::new(self, error));
-        }
-        let start = self.authority.begin_terminal_drain();
-        match start {
-            Ok(()) => ResetDrainAuthority {
-                session: Some(self),
-            }
-            .try_settle(),
-            Err(error) => ResetStartOutcome::Refused(ResetStartFailure::new(self, error)),
         }
     }
 }
@@ -810,7 +662,7 @@ impl RootRevokeDrain {
     pub fn try_settle(mut self) -> RootRevokeOutcome {
         let session = self.session.take().expect("revoke drain retains session");
         let authority = session.authority.clone();
-        let settlement = authority.try_finish_terminal_drain(AUTHORITY_REVOKED, false);
+        let settlement = authority.try_finish_drain();
         match settlement {
             Ok(SessionDrainSettlement::Ready) => RootRevokeOutcome::Revoked,
             Ok(SessionDrainSettlement::Pending) => {
@@ -854,8 +706,7 @@ impl RootRevokeRecovery {
     }
 
     pub fn restore_all(mut self) -> RootRevokeOutcome {
-        self.recovery
-            .settle(&self.permits, DrainRecoveryDecision::Restore);
+        self.recovery.restore(&self.permits);
         self.finish()
     }
 
@@ -919,222 +770,3 @@ impl RootRevokeDrainFailure {
 }
 
 impl_error_accessor!(RootRevokeDrainFailure);
-
-#[must_use = "reset outcome retains linear session authority until it is terminal"]
-#[derive(Debug)]
-pub enum ResetStartOutcome {
-    Ready(RootResetAuthority),
-    Pending(ResetDrainAuthority),
-    Recovery { recovery: ResetDrainRecovery },
-    Refused(ResetStartFailure),
-    Failed(ResetDrainFailure),
-}
-
-#[must_use = "reset drain must be settled or transferred with recovery authority"]
-pub struct ResetDrainAuthority {
-    pub(crate) session: Option<RootSession>,
-}
-
-impl_redacted_debug!(ResetDrainAuthority);
-
-impl ResetDrainAuthority {
-    pub fn try_settle(mut self) -> ResetStartOutcome {
-        let session = self.session.take().expect("reset drain retains session");
-        let authority = session.authority.clone();
-        let settlement = authority.try_finish_terminal_drain(AUTHORITY_RESETTING, true);
-        match settlement {
-            Ok(SessionDrainSettlement::Ready) => ResetStartOutcome::Ready(RootResetAuthority {
-                session: Some(session),
-            }),
-            Ok(SessionDrainSettlement::Pending) => {
-                self.session = Some(session);
-                ResetStartOutcome::Pending(self)
-            }
-            Ok(SessionDrainSettlement::Recovery { recovery, permits }) => {
-                self.session = Some(session);
-                ResetStartOutcome::Recovery {
-                    recovery: ResetDrainRecovery {
-                        drain: self,
-                        recovery,
-                        permits,
-                    },
-                }
-            }
-            Err(error) => {
-                self.session = Some(session);
-                ResetStartOutcome::Failed(ResetDrainFailure::new(self, error))
-            }
-        }
-    }
-}
-
-#[must_use = "reset recovery must settle every abandoned effect before the drain can finish"]
-pub struct ResetDrainRecovery {
-    pub(crate) drain: ResetDrainAuthority,
-    pub(crate) recovery: SessionDrainRecoveryState,
-    pub(crate) permits: Vec<DrainRecoveryPermit>,
-}
-
-impl_redacted_debug!(ResetDrainRecovery);
-
-impl ResetDrainRecovery {
-    /// Removes abandoned parks: the reset deletes the tree anyway. Once none remain,
-    /// externally created directories are acknowledged and the rest move to the reset.
-    pub(crate) fn settle(mut self) -> ResetStartOutcome {
-        if self.recovery.file_count() > 0 || self.recovery.directory_count() > 0 {
-            self.recovery
-                .settle(&self.permits, DrainRecoveryDecision::Remove);
-        } else {
-            self.recovery
-                .acknowledge_external_directory_creates(&self.permits);
-            if !self.recovery.is_empty() {
-                self.recovery
-                    .transfer_preserved_directory_creates_to_reset(&self.permits);
-            }
-        }
-        self.finish()
-    }
-
-    pub(crate) fn finish(self) -> ResetStartOutcome {
-        if self.recovery.is_empty() {
-            self.drain.try_settle()
-        } else {
-            ResetStartOutcome::Recovery { recovery: self }
-        }
-    }
-}
-
-#[must_use = "reset start failure retains the sole session and must be retried or explicitly cancelled"]
-pub struct ResetStartFailure {
-    pub(crate) error: io::Error,
-    pub(crate) session: Option<RootSession>,
-}
-
-impl_redacted_debug!(ResetStartFailure);
-
-impl ResetStartFailure {
-    pub(crate) fn new(session: RootSession, error: io::Error) -> Self {
-        Self {
-            error,
-            session: Some(session),
-        }
-    }
-
-    pub fn retry(mut self) -> ResetStartOutcome {
-        self.session
-            .take()
-            .expect("reset start refusal retains session")
-            .begin_reset()
-    }
-}
-
-impl_error_accessor!(ResetStartFailure);
-
-impl Drop for ResetStartFailure {
-    fn drop(&mut self) {
-        if self.session.is_some() {
-            std::process::abort();
-        }
-    }
-}
-
-#[must_use = "reset drain failure retains authority and must be retried or cancelled into revocation"]
-pub struct ResetDrainFailure {
-    pub(crate) error: io::Error,
-    pub(crate) drain: Option<ResetDrainAuthority>,
-}
-
-impl_redacted_debug!(ResetDrainFailure);
-
-impl ResetDrainFailure {
-    pub(crate) fn new(drain: ResetDrainAuthority, error: io::Error) -> Self {
-        Self {
-            error,
-            drain: Some(drain),
-        }
-    }
-
-    pub fn retry(mut self) -> ResetStartOutcome {
-        self.drain
-            .take()
-            .expect("reset failure retains drain")
-            .try_settle()
-    }
-}
-
-impl_error_accessor!(ResetDrainFailure);
-
-impl Drop for ResetDrainFailure {
-    fn drop(&mut self) {
-        if self.drain.is_some() {
-            std::process::abort();
-        }
-    }
-}
-
-#[must_use = "reset authority must be explicitly cleared, preserved, or released"]
-pub struct RootResetAuthority {
-    pub(crate) session: Option<RootSession>,
-}
-
-impl_redacted_debug!(RootResetAuthority);
-
-impl RootResetAuthority {
-    pub(crate) fn try_clear_root(
-        &self,
-        preserved: &[(&OsStr, platform::Identity)],
-    ) -> io::Result<()> {
-        let session = self.session.as_ref().expect("reset session is retained");
-        let operation = session.authority.enter_reset_operation()?;
-        platform::validate_lease(&session.authority.lease)?;
-        platform::validate_root(&session.authority.root)?;
-        let lease_name = LeafName::new(ROOT_LEASE_NAME).expect("fixed lease name is valid");
-        platform::validate_process_image_outside_root(
-            &session.authority.process_image,
-            &session.authority.root,
-        )?;
-        platform::clear_root_children(
-            &session.authority.root,
-            &session.authority.lease,
-            lease_name.as_os_str(),
-            preserved,
-        )?;
-        session
-            .authority
-            .retire_reset_pending_directory_creates(&operation)
-    }
-
-    pub fn release(mut self) -> Result<(), Self> {
-        if self
-            .session
-            .as_ref()
-            .expect("reset session is retained")
-            .authority
-            .has_reset_pending_directory_creates()
-        {
-            return Err(self);
-        }
-        self.revoke();
-        drop(self.session.take());
-        Ok(())
-    }
-
-    pub(crate) fn revoke(&self) {
-        if let Some(session) = &self.session {
-            let mut state = session
-                .authority
-                .operations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            state.phase = AUTHORITY_REVOKED;
-        }
-    }
-}
-
-impl Drop for RootResetAuthority {
-    fn drop(&mut self) {
-        if self.session.is_some() {
-            std::process::abort();
-        }
-    }
-}
