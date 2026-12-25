@@ -7,6 +7,10 @@ import java.util.Arrays;
 /** The entry point of Axial at commit 84c3a717, with another level at which the compiler waits. */
 final class Hold extends Thread {
     private static final int QUICK = Integer.getInteger("look.hold", 2), THOROUGH = 4;
+    /** Raise what a method has to reach instead of changing the levels, or do not go back to the quick level. */
+    private static final boolean RAISE = "raise".equals(System.getProperty("look.how")), ONCE = "once".equals(System.getProperty("look.how"));
+    private static final String[] LIMITS = {"Tier4InvocationThreshold", "Tier4MinInvocationThreshold", "Tier4CompileThreshold", "Tier4BackEdgeThreshold"};
+    private static final long[] USUAL = {5000, 600, 15000, 40000};
     /** Milliseconds between two looks, and how many classes still make no news there. */
     private static final int LOOK = 100, FEW = 4;
     /** Milliseconds without news before the thorough compiler may work, and before the game counts as loaded. */
@@ -40,7 +44,10 @@ final class Hold extends Thread {
         compile = java < 17 ? null : box.getMethod("enqueueMethodForCompilation0", Executable.class, int.class, int.class);
     }
 
-    private void level(long highest) throws Exception { set.invoke(vm, "TieredStopAtLevel", highest); }
+    private void level(long highest) throws Exception {
+        if (!RAISE) set.invoke(vm, "TieredStopAtLevel", highest);
+        else for (int i = 0; i < LIMITS.length; i++) set.invoke(vm, LIMITS[i], highest == THOROUGH ? USUAL[i] : Integer.MAX_VALUE);
+    }
 
     /** Whether Java may end the threads of a compiler without work. LWJGL cannot load while any thread ends, see Threads. */
     private void rest(boolean end) throws Exception { turn.invoke(vm, "ReduceNumberOfCompilerThreads", end); }
@@ -87,6 +94,7 @@ final class Hold extends Thread {
             // A step of a large pack can run for long without any new class.
             if (quiet > Math.max(LOADED, (news - began) / 1_000_000 * 2 / 5)) return;
             int next = loaded > MANY || quiet > BREAK ? THOROUGH : QUICK;
+            if (ONCE) next = loaded > MANY ? THOROUGH : highest;
             if (next != highest) level(highest = next);
         }
     }

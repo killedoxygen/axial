@@ -60,8 +60,10 @@ def crashes(d,tag,args):
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},variant=()):
     value=dict(kinds[kind]); a=list(value['args'])
     # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.
-    if {'free','three'}&set(variant):a.remove('axial.start.Main')
+    if {'free','three','two','raise','once'}&set(variant):a.remove('axial.start.Main')
     if 'three' in variant:a[1:1]=['-Dlook.hold=3']
+    for how in {'two','raise','once'}&set(variant):a[1:1]=['-Dlook.hold=2','-Dlook.how='+how]
+    if 'room' in variant:a[1:1]=['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']
     if 'newer' in variant:
         # The original start on the Java that Axial would choose.
         other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]
