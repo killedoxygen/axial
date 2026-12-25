@@ -19,7 +19,7 @@ def write(pid,path,lab):
 
 def same(t):
     """Names that Java or a loader makes up anew in every start."""
-    t=re.sub(r'\$\$Lambda[^\s\]\[=;:"]*|\$axial\$[^\s\]\[=;:"]*','$$Lambda',t); t=re.sub(r'(EventHandler)_\d+_',r'\1_#_',t); t=re.sub(r'@[0-9a-f]{4,}\b|\b0x[0-9a-f]+','',t); t=re.sub(r'\$Proxy\d+|Accessor\d+','$Made',t)
+    t=re.sub(r'\$\$Lambda[^\s\]\[=;:"]*|\$axial\$[^\s\]\[=;:"]*','$$Lambda',t); t=re.sub(r'(EventHandler)_\d+_',r'\1_#_',t); t=re.sub(r'@[0-9a-f]{4,}\b|\b0x[0-9a-f]+','',t); t=re.sub(r'\$Proxy\d+|Accessor\d+','$Made',t); t=re.sub(r'(\$Anonymous\$)[0-9a-f#]+|(generated\.\w+_)\w{5}\b',r'\1\2',t)
     return re.sub(r'instances[\\/]+[\w-]+','instances/I',re.sub(r'\d{9,}','#',t))
 known={}
 def read(path):
@@ -32,7 +32,7 @@ def read(path):
     return all
 
 # What changes classes itself has less to do in a prepared start, and Java's own objects say nothing about the game.
-TOOLS=re.compile(r'\[*L?(org\.spongepowered\.|net\.fabricmc\.(loader|tinyremapper|mappingio|accesswidener|classtweaker)|org\.quiltmc\.(loader|parsers)|org\.objectweb\.asm|com\.llamalad7\.mixinextras|com\.bawnorton\.mixinsquared|oshi\.|java\.|javax\.|sun\.|jdk\.|com\.sun\.|axial\.|cpw\.mods\.(modlauncher|securejarhandler|bootstraplauncher|jarhandling|cl|niofs)|net\.minecraft\.launchwrapper)|^\[*[BCDFIJSZ]$')
+TOOLS=re.compile(r'\[*L?(org\.spongepowered\.|net\.fabricmc\.(loader|tinyremapper|mappingio|accesswidener|classtweaker)|org\.quiltmc\.(loader|parsers)|org\.objectweb\.asm|com\.llamalad7\.mixinextras|com\.bawnorton\.mixinsquared|oshi\.|java\.|javax\.|sun\.|jdk\.|com\.sun\.|axial\.|cpw\.mods\.(modlauncher|securejarhandler|bootstraplauncher|jarhandling|cl|niofs)|net\.minecraft\.launchwrapper|org\.sinytra\.(adapter|connector\.transformer)|reloc\.net\.minecraftforge|org\.openjdk\.nashorn|net\.minecraftforge\.(accesstransformer|coremod|srgutils|fart|eventbus\.Names|fml\.common\.asm)|com\.google\.gson|(\w+\.)*Axial[A-Z])|^\[*[BCDFIJSZ]$')
 def idle(kind,key,thing):
     if key[0]!='#':return '$$Lambda' in key or bool(TOOLS.match(key))
     # A class can be loaded earlier or stand ready in more places. Lambdas share classes there.

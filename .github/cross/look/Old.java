@@ -57,7 +57,7 @@ final class Old {
 
     private void join(String name) throws Exception {
         Look.say("open " + name);
-        call(game, "func_152344_a", (Runnable) () -> { try { call(game, "func_71371_a", name, name, null); } catch (Throwable t) { Look.say("open failed " + t); } });
+        call(game, "func_152344_a", (Runnable) () -> { try { call(game, "func_71371_a", name, name, null); } catch (Throwable t) { for (Throwable c = t; c != null; c = c.getCause()) for (int i = 0; i < Math.min(8, c.getStackTrace().length); i++) Look.say("trace " + (i == 0 ? c + " " : "") + c.getStackTrace()[i]); Look.say("open failed " + t); } });
         String last = "";
         while (player() == null || get(game, "field_71462_r") != null) {
             Object screen = get(game, "field_71462_r");
