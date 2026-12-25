@@ -151,8 +151,15 @@ def primed(source,commands,java):
     if not ok:raise SystemExit('The world has no start')
     to=work/('studied-'+source.parent.name); shutil.copytree(d/'saves/source',to); shutil.rmtree(d/'saves/source'); return to
 
-def speed(order,rounds,java,plan):
-    save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
+def speed(order,rounds,java,plan,old=False):
+    global version
+    if old:
+        # A save of an older version, which every play opens for the first time.
+        now,version=version,'1.15.2' if version=='1.16.5' else '1.16.5'
+        try:save=world(work/'old','level-seed=7\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java)
+        finally:version=now
+        plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0)
+    else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
     times=dict(y=HEIGHT,speed=10.9,**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
     for n in range(rounds):
@@ -180,6 +187,6 @@ if __name__=='__main__':
     if host.win:cpu=sp.run(['powershell','-NoProfile','-Command','(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed|ConvertTo-Json -Compress)'],capture_output=True).stdout.decode().strip()
     else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
     emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]
-    if os.environ['MODE']=='speed':speed(os.environ['ORDER'].split(),plan['rounds'],java,plan)
+    if os.environ['MODE'] in('speed','old'):speed(os.environ['ORDER'].split(),plan['rounds'],java,plan,os.environ['MODE']=='old')
     else:
         import looks; looks.main(sys.modules['__main__'],java,plan)
