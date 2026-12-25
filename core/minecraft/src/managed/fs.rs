@@ -15,7 +15,7 @@ use axial_fs::{
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use sha1::{Digest as _, Sha1};
-use sha2::{Sha256, Sha512};
+use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
@@ -23,24 +23,8 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-mod content_transaction;
 mod workspace;
 
-pub use content_transaction::{
-    ManagedContentCancelReceipt, ManagedContentCommitReceipt, ManagedContentCompleteTransfers,
-    ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
-    ManagedContentManifestObservationFailure, ManagedContentMutationPlan,
-    ManagedContentObservationError, ManagedContentObservedState, ManagedContentPathMutation,
-    ManagedContentPathObservation, ManagedContentPathResult, ManagedContentPayloadId,
-    ManagedContentPayloadPlan, ManagedContentPlanError, ManagedContentPlanningObservationFailure,
-    ManagedContentPlanningSession, ManagedContentPreparationError,
-    ManagedContentPreparationOutcome, ManagedContentPreparedTransaction,
-    ManagedContentReadyTransaction, ManagedContentRecordedFile, ManagedContentRecovery,
-    ManagedContentStageOutcome, ManagedContentTransactionFailure, ManagedContentTransactionOutcome,
-    ManagedContentTransactionRoot, ManagedContentTransactionSession, ManagedContentTransferAdvance,
-    ManagedContentTransferBatch, ManagedContentTransferSettlement, ManagedContentTransferStep,
-    ManagedContentTransferTask,
-};
 pub use workspace::{ManagedWorkspace, PublishedUse};
 
 pub(crate) const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 4096;
@@ -2693,49 +2677,6 @@ impl ManagedDir {
         })
     }
 
-    pub(crate) fn sha512_guarded_file(
-        &self,
-        name: &str,
-        guard: &ManagedFileGuard,
-        max_size: u64,
-    ) -> Result<String, LoaderError> {
-        if guard.size > max_size || !self.file_guard_matches(name, guard)? {
-            return Err(LoaderError::Verify(
-                "managed guarded hash source is invalid or exceeds its bound".to_string(),
-            ));
-        }
-        let digest = guard.identity.with_capability(|file| {
-            file.validate_revision(&guard.revision)?;
-            let mut reader = file.reader(max_size)?;
-            let mut hasher = Sha512::new();
-            let mut observed = 0_u64;
-            let mut chunk = [0_u8; 64 * 1024];
-            loop {
-                let read = reader.read(&mut chunk)?;
-                if read == 0 {
-                    break;
-                }
-                observed = observed.checked_add(read as u64).ok_or_else(|| {
-                    LoaderError::Verify("managed guarded hash size overflowed".to_string())
-                })?;
-                hasher.update(&chunk[..read]);
-            }
-            reader.finish()?;
-            if observed != guard.size {
-                return Err(LoaderError::Verify(
-                    "managed guarded hash source changed size".to_string(),
-                ));
-            }
-            Ok(<[u8; 64]>::from(hasher.finalize()))
-        })?;
-        if !self.file_guard_matches(name, guard)? {
-            return Err(LoaderError::Verify(
-                "managed guarded hash source changed during hashing".to_string(),
-            ));
-        }
-        Ok(hex::encode(&digest))
-    }
-
     fn create_stage(&self, slot: Option<&LeafName>) -> Result<StagedFile, LoaderError> {
         let root = self.inner.root.clone();
         let transition = root.transition();
@@ -3318,6 +3259,7 @@ impl ManagedDir {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn reproject_guard_at(
         &self,
         name: &str,
@@ -3647,32 +3589,6 @@ impl ManagedDir {
                 Err(unsettled("managed tree park remains unsettled"))
             }
         }
-    }
-
-    pub(super) fn discover_exact_child(
-        &self,
-        name: &str,
-    ) -> Result<Option<ManagedDir>, LoaderError> {
-        let name_leaf = leaf(name)?;
-        let root = self.inner.root.clone();
-        let transition = root.transition();
-        root.settle_locked(&transition)?;
-        self.revalidate_locked(&transition)?;
-        let Some(directory) = self.open_exact_directory_locked(&transition, name, &name_leaf)?
-        else {
-            return Ok(None);
-        };
-        let identity = directory.identity()?;
-        let child = Self::from_directory_inner(
-            directory,
-            identity,
-            Arc::clone(&root),
-            self.inner.operation_pin.clone(),
-            self.inner.path.join(name),
-            false,
-        );
-        child.revalidate_locked(&transition)?;
-        Ok(Some(child))
     }
 
     pub(super) fn settle_remove_exact_empty_child(
@@ -6341,12 +6257,6 @@ impl ManagedTreeRoot {
         };
         managed.revalidate()?;
         Ok(managed)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_for_test(path: &Path) -> io::Result<Self> {
-        let root = ManagedDir::open_root(path).map_err(loader_io)?;
-        Self::finish_construction(root)
     }
 
     pub fn try_acquire(&self) -> io::Result<ManagedTreeOperation> {

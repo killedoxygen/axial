@@ -267,10 +267,6 @@ impl Server {
         format!("{}{path}", self.origin)
     }
 
-    pub(crate) fn origins(&self) -> crate::network::OriginPolicy {
-        crate::network::OriginPolicy::loopback_for_tests([&self.origin], 0).unwrap()
-    }
-
     /// The next request, observed after its reply head was written, for a
     /// thread outside any async runtime.
     pub(crate) fn blocking_request(&mut self) -> Request {

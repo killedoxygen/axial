@@ -13,7 +13,6 @@ pub mod launch;
 pub mod library;
 pub mod media;
 pub mod music;
-pub mod network;
 pub mod profile;
 pub mod public;
 pub mod resources;

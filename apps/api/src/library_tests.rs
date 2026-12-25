@@ -688,19 +688,9 @@ async fn interrupted_content_exit_helper() {
         .unwrap();
     let storage = services.instances.registry().storage();
     if !queued {
-        let record = services
-            .instances
-            .registry()
-            .get_record(&instance.id)
-            .unwrap();
-        axial_minecraft::managed_path::ManagedContentTransactionRoot::before_manifest_revalidation_for_test(
-            &root.join("instances").join(record.directory_name),
-            || std::process::exit(INTERRUPTED_CONTENT_EXIT),
-        )
-        .unwrap();
+        axial_app::content::install::exit_after_moves_for_test(1);
     }
-    let service =
-        ContentService::new(ProviderClient::new(ClientConfig::default()).unwrap()).unwrap();
+    let service = ContentService::default();
     services
         .content_mutations
         .install_pack(&service, &instance.id, override_pack(), true)

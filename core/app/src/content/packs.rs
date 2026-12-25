@@ -10,17 +10,13 @@ use super::model::{
     LoaderGameFilter, ProviderId, VersionIdentity,
 };
 use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
-use crate::network::{
-    Checksum, DownloadError, DownloadRequest, HashAlgorithm, IntegrityPolicy, OriginPolicy,
-    ProviderClient, ResponseLimits,
-};
 use crate::tasks::CancellationToken;
+use axial_minecraft::fetch::{self, FetchError, Hash, Want};
 use axial_minecraft::loaders::LoaderComponentId;
 use axial_minecraft::portable_path::{
     PortableFileName, PortableRelativePath, managed_content_name_is_reserved,
 };
 use serde::{Deserialize, Serialize};
-use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read};
@@ -78,15 +74,21 @@ pub enum PackError {
 
 pub type PackResult<T> = Result<T, PackError>;
 
-fn download_error(error: DownloadError) -> PackError {
-    match error {
-        DownloadError::Cancelled => PackError::Cancelled,
-        DownloadError::ChecksumMismatch | DownloadError::SizeMismatch => PackError::Integrity,
-        DownloadError::EncodedLimitExceeded { .. } | DownloadError::DecodedLimitExceeded { .. } => {
-            PackError::TooLarge
-        }
-        _ => PackError::Download,
-    }
+async fn download(want: &Want, cancel: &CancellationToken) -> PackResult<Vec<u8>> {
+    let downloaded = cancel.run(fetch::fetch(want)).await;
+    downloaded
+        .ok_or(PackError::Cancelled)?
+        .map_err(|error| match error {
+            FetchError::WrongHash | FetchError::WrongSize { .. } => PackError::Integrity,
+            FetchError::TooLarge { .. } => PackError::TooLarge,
+            _ => PackError::Download,
+        })
+}
+
+/// The strongest hash that the metadata gives.
+fn published_hash(sha512: Option<&str>, sha1: Option<&str>) -> PackResult<Hash> {
+    let hash = sha512.or(sha1).and_then(Hash::from_hex);
+    hash.ok_or(PackError::Integrity)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -120,50 +122,20 @@ impl PackFile {
         }
     }
 
-    pub fn verify(&self, bytes: &[u8]) -> PackResult<()> {
-        verify_payload(
-            bytes,
-            self.size,
-            self.sha1.as_deref(),
-            self.sha512.as_deref(),
-        )
-    }
-
-    /// Complete older pack metadata one bounded file at a time. The eventual
-    /// native stream verifies these exact bytes again before publication.
+    /// Old packs leave out a size or the hash that Axial goes by. Then the file is read once
+    /// to learn them.
     pub(crate) async fn authenticated_file(
         &self,
-        client: &ProviderClient,
-        cancellation: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> PackResult<FileRef> {
-        let (size, sha512) = match (self.size, self.sha512.as_ref()) {
+        let (size, sha512) = match (self.size, &self.sha512) {
             (Some(size), Some(sha512)) => (size, sha512.clone()),
             _ => {
-                let url = validate_download_url(&self.url)?;
-                let (algorithm, hash) = match (self.sha512.as_deref(), self.sha1.as_deref()) {
-                    (Some(hash), _) => (HashAlgorithm::Sha512, hash),
-                    (_, Some(hash)) => (HashAlgorithm::Sha1, hash),
-                    _ => return Err(PackError::Integrity),
-                };
-                let bytes = client
-                    .fetch(
-                        DownloadRequest::get(
-                            self.url.clone(),
-                            OriginPolicy::https([url.origin().ascii_serialization()], 3)
-                                .map_err(|_| PackError::Download)?,
-                            ResponseLimits::new(MAX_PACK_FILE_BYTES, MAX_PACK_FILE_BYTES),
-                            IntegrityPolicy::Checksum {
-                                checksum: Checksum::from_hex(algorithm, hash)
-                                    .map_err(|_| PackError::Integrity)?,
-                                expected_size: self.size,
-                            },
-                        ),
-                        cancellation,
-                    )
-                    .await
-                    .map_err(download_error)?
-                    .into_bytes();
-                self.verify(&bytes)?;
+                let hash = published_hash(self.sha512.as_deref(), self.sha1.as_deref())?;
+                let want = Want::new(&self.url, MAX_PACK_FILE_BYTES)
+                    .size(self.size)
+                    .hash(hash);
+                let bytes = download(&want, cancel).await?;
                 (bytes.len() as u64, hex::encode(Sha512::digest(&bytes)))
             }
         };
@@ -191,7 +163,6 @@ pub struct PackIndex {
 struct PackOverride {
     path: String,
     archive_index: usize,
-    archive_path: String,
     size: u64,
     sha512: String,
 }
@@ -297,24 +268,21 @@ impl PackArchive {
             overrides,
         })
     }
+}
 
-    fn override_bytes(&self, source: &PackOverride) -> PackResult<Vec<u8>> {
-        let mut zip = zip::ZipArchive::new(Cursor::new(self.bytes.as_ref()))
-            .map_err(|_| PackError::Invalid("retained archive became unreadable"))?;
-        {
-            let entry = zip
-                .by_index(source.archive_index)
-                .map_err(|_| PackError::Invalid("override entry is missing"))?;
-            let name = entry
-                .name()
-                .map_err(|_| PackError::Invalid("override entry is missing"))?;
-            if name != source.archive_path || entry.size() != source.size {
-                return Err(PackError::Integrity);
-            }
-        }
-        let bytes = read_entry(&mut zip, source.archive_index, MAX_OVERRIDE_ENTRY_BYTES)?;
-        verify_payload(&bytes, Some(source.size), None, Some(&source.sha512))?;
-        Ok(bytes)
+/// The files that a pack brings itself.
+pub(crate) struct Overrides {
+    zip: zip::ZipArchive<Cursor<Arc<[u8]>>>,
+    positions: HashMap<String, usize>,
+}
+
+impl Overrides {
+    pub(crate) fn read(&mut self, path: &str) -> PackResult<Vec<u8>> {
+        let position = self
+            .positions
+            .get(path)
+            .ok_or(PackError::SelectionChanged)?;
+        read_entry(&mut self.zip, *position, MAX_OVERRIDE_ENTRY_BYTES)
     }
 }
 
@@ -430,47 +398,23 @@ pub async fn resolve_pack_version(
 /// selectable files.
 pub async fn resolve_pack(
     service: &ContentService,
-    client: &ProviderClient,
     canonical_id: &CanonicalId,
     version: PackVersion<'_>,
     cancellation: &CancellationToken,
 ) -> PackResult<ResolvedPack> {
     let (content, version) = resolve_pack_version(service, canonical_id, version).await?;
     let file = version.primary_file().ok_or(PackError::SelectionChanged)?;
-    let url = validate_download_url(&file.url)?;
-    let size = file.size;
-    if size.is_some_and(|size| size == 0 || size > MAX_PACK_ARCHIVE_BYTES) {
-        return Err(PackError::TooLarge);
-    }
-    let (algorithm, digest) = if let Some(digest) = file.sha512.as_deref() {
-        (HashAlgorithm::Sha512, digest)
-    } else if let Some(digest) = file.sha1.as_deref() {
-        (HashAlgorithm::Sha1, digest)
-    } else {
+    validate_download_url(&file.url)?;
+    if file.size == Some(0) {
         return Err(PackError::Integrity);
-    };
-    let checksum = Checksum::from_hex(algorithm, digest).map_err(|_| PackError::Integrity)?;
-    let origins = OriginPolicy::https([url.origin().ascii_serialization()], 3)
-        .map_err(|_| PackError::Download)?;
-    let bytes = Box::pin(client.fetch(
-        DownloadRequest::get(
-            file.url.clone(),
-            origins,
-            ResponseLimits::new(
-                MAX_PACK_ARCHIVE_BYTES,
-                size.unwrap_or(MAX_PACK_ARCHIVE_BYTES),
-            ),
-            IntegrityPolicy::Checksum {
-                checksum,
-                expected_size: size,
-            },
-        ),
-        cancellation,
-    ))
-    .await
-    .map_err(download_error)?
-    .into_bytes();
-    verify_payload(&bytes, size, file.sha1.as_deref(), file.sha512.as_deref())?;
+    }
+    let want = Want::new(&file.url, MAX_PACK_ARCHIVE_BYTES)
+        .size(file.size)
+        .hash(published_hash(
+            file.sha512.as_deref(),
+            file.sha1.as_deref(),
+        )?);
+    let bytes = download(&want, cancellation).await?;
     let archive = PackArchive::read(bytes)?;
     Ok(ResolvedPack {
         canonical_id: content.canonical_id,
@@ -540,8 +484,7 @@ impl PreviewFile {
     /// The file exactly as the pack names it.
     pub(crate) async fn planned(
         self,
-        client: &ProviderClient,
-        cancellation: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<PlannedFile, MutationError> {
         let identity = self.identity.ok_or(PackError::SelectionChanged)?;
         Ok(PlannedFile::new(
@@ -550,7 +493,7 @@ impl PreviewFile {
             identity.project_id,
             identity.version_id,
             self.option.kind,
-            self.file.authenticated_file(client, cancellation).await?,
+            self.file.authenticated_file(cancel).await?,
             identity.dependencies,
             Some(self.option.title),
         )?)
@@ -780,13 +723,15 @@ impl PackPlan {
             .map(|source| (source.path.as_str(), source.size, source.sha512.as_str()))
     }
 
-    pub(crate) fn override_bytes(&self, path: &str) -> PackResult<Vec<u8>> {
-        let source = self
-            .overrides
-            .iter()
-            .find(|source| source.path == path)
-            .ok_or(PackError::SelectionChanged)?;
-        self.archive.override_bytes(source)
+    pub(crate) fn open_overrides(&self) -> PackResult<Overrides> {
+        let overrides = self.overrides.iter();
+        Ok(Overrides {
+            zip: zip::ZipArchive::new(Cursor::new(self.archive.bytes.clone()))
+                .map_err(|_| PackError::Invalid("retained archive became unreadable"))?,
+            positions: overrides
+                .map(|source| (source.path.clone(), source.archive_index))
+                .collect(),
+        })
     }
 }
 
@@ -916,7 +861,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
                 return Err(PackError::Invalid("override is not a regular file"));
             }
             validate_pack_path(&path)?;
-            let archive_path = name.into_owned();
             let declared_size = entry.size();
             drop(entry);
             total_files += 1;
@@ -948,7 +892,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
             let source = PackOverride {
                 path,
                 archive_index,
-                archive_path,
                 size: bytes.len() as u64,
                 sha512: hex::encode(Sha512::digest(&bytes)),
             };
@@ -1005,25 +948,6 @@ fn validate_hash(value: Option<String>, len: usize) -> PackResult<Option<String>
         return Err(PackError::Invalid("integrity hash is invalid"));
     }
     Ok(Some(value.to_ascii_lowercase()))
-}
-
-fn verify_payload(
-    bytes: &[u8],
-    size: Option<u64>,
-    sha1: Option<&str>,
-    sha512: Option<&str>,
-) -> PackResult<()> {
-    if bytes.len() as u64 > MAX_PACK_FILE_BYTES {
-        return Err(PackError::TooLarge);
-    }
-    if size.is_some_and(|size| size != bytes.len() as u64)
-        || (sha1.is_none() && sha512.is_none())
-        || sha1.is_some_and(|hash| hex::encode(Sha1::digest(bytes)) != hash)
-        || sha512.is_some_and(|hash| hex::encode(Sha512::digest(bytes)) != hash)
-    {
-        return Err(PackError::Integrity);
-    }
-    Ok(())
 }
 
 fn validate_coordinate(value: &str) -> PackResult<()> {
@@ -1245,7 +1169,10 @@ mod tests {
         let plan = archive.plan_all(true).unwrap();
         assert_eq!(plan.destinations(), vec!["config/settings.txt"]);
         assert_eq!(
-            archive.override_bytes(&plan.overrides[0]).unwrap(),
+            plan.open_overrides()
+                .unwrap()
+                .read("config/settings.txt")
+                .unwrap(),
             b"client"
         );
         assert!(archive.plan_all(false).unwrap().destinations().is_empty());
@@ -1290,31 +1217,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_file_proofs_need_no_fetch_and_older_metadata_fetch_is_cancellable() {
-        let client = ProviderClient::new(crate::network::ClientConfig::default()).unwrap();
+    async fn an_old_pack_without_sizes_is_read_once_to_learn_them() {
         let bytes = b"pack payload";
+        let server = crate::testing::Server::start(vec![crate::testing::Reply::ok(*bytes)]);
         let mut file = PackFile {
             path: "config/nested/data.bin".into(),
             url: "https://offline-fixture.invalid/data.bin".into(),
             size: Some(bytes.len() as u64),
             sha512: Some(hex::encode(Sha512::digest(bytes))),
-            sha1: Some(hex::encode(Sha1::digest(bytes))),
+            sha1: Some(hex::encode(sha1::Sha1::digest(bytes))),
         };
-        let authenticated = file
-            .authenticated_file(&client, &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(authenticated.filename, "data.bin");
-        assert_eq!(authenticated.size, file.size);
-        assert_eq!(authenticated.sha512, file.sha512);
+        let cancel = CancellationToken::new();
+        let complete = file.authenticated_file(&cancel).await.unwrap();
+        file.url = server.url("/data.bin");
         file.sha512 = None;
         file.size = None;
-        file.verify(bytes).unwrap();
-        assert!(matches!(file.verify(b"changed"), Err(PackError::Integrity)));
-        let cancel = CancellationToken::new();
+        let learned = file.authenticated_file(&cancel).await.unwrap();
+        assert_eq!(learned.filename, "data.bin");
+        assert_eq!(learned.size, complete.size);
+        assert_eq!(learned.sha512, complete.sha512);
         cancel.cancel();
         assert!(matches!(
-            file.authenticated_file(&client, &cancel).await,
+            file.authenticated_file(&cancel).await,
             Err(PackError::Cancelled)
         ));
     }

@@ -76,7 +76,9 @@ fn read_failure(error: ContentError) -> ApiError {
             StatusCode::BAD_GATEWAY,
             "Modrinth sent a response Axial could not read. Try again later.",
         ),
-        ContentError::Provider(_) | ContentError::Unavailable => unavailable(),
+        ContentError::Provider(_) | ContentError::Cancelled | ContentError::Unavailable => {
+            unavailable()
+        }
     }
 }
 fn id(value: &str) -> Result<InstanceId, ApiError> {

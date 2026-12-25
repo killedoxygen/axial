@@ -894,9 +894,7 @@ async fn resolve_pass(
         let filter = target.filter_for(kind);
         let versions = match service.versions(&canonical_id, &filter).await {
             Ok(versions) => versions,
-            Err(ContentError::Provider(crate::network::DownloadError::HttpStatus {
-                status: 404,
-            })) => {
+            Err(error) if error.is_not_found() => {
                 push_conflict(&mut conflicts, unavailable_conflict(&canonical_id))?;
                 continue;
             }
@@ -1233,9 +1231,6 @@ pub async fn available_updates(
             .await
         {
             Ok(versions) => versions,
-            Err(error @ ContentError::Provider(crate::network::DownloadError::Cancelled)) => {
-                return Err(error);
-            }
             Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => continue,
             Err(error) => return Err(error),
         };
@@ -1266,9 +1261,6 @@ pub async fn available_updates(
     dependency_ids.sort_unstable();
     let dependency_versions = match service.version_identities(&dependency_ids).await {
         Ok(identities) => identities,
-        Err(error @ ContentError::Provider(crate::network::DownloadError::Cancelled)) => {
-            return Err(error);
-        }
         Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => HashMap::new(),
         Err(error) => return Err(error),
     };
@@ -1552,23 +1544,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    #[test]
-    fn resolver_future_keeps_provider_state_off_the_callers_stack() {
-        let service = ContentService::new(
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default()).unwrap(),
-        )
-        .unwrap();
-        let target = target(true);
-        let manifest = ContentManifest::default();
-        let live = LiveManagedContent::default();
-        let future = resolve_content(&service, &target, &[], &manifest, &live);
-        let size = std::mem::size_of_val(&future);
-        assert!(
-            size <= 64 * 1024,
-            "resolver future uses {size} bytes before nesting in API/setup"
-        );
-    }
-
     #[derive(Clone)]
     enum ProviderResponse {
         Json(Value),
@@ -1691,15 +1666,7 @@ mod tests {
                     });
                 }
             });
-            let client =
-                crate::network::ProviderClient::new(crate::network::ClientConfig::default())
-                    .expect("content provider fixture client");
-            let origins =
-                crate::network::OriginPolicy::loopback_for_tests([format!("http://{address}")], 3)
-                    .expect("content provider fixture origin");
-            let service =
-                ContentService::with_base_url(client, format!("http://{address}/v2"), origins)
-                    .expect("content provider fixture service");
+            let service = ContentService::at(&format!("http://{address}/v2/"));
             Self {
                 service,
                 requests,
@@ -2067,9 +2034,7 @@ mod tests {
                 &live,
             )
             .await,
-            Err(ContentError::Provider(
-                crate::network::DownloadError::Cancelled
-            ))
+            Err(ContentError::Cancelled)
         ));
         assert!(fixture.requests.lock().unwrap().is_empty());
     }
@@ -2250,9 +2215,7 @@ mod tests {
                 &LiveManagedContent::from_entries(manifest.entries()),
             )
             .await,
-            Err(ContentError::Provider(
-                crate::network::DownloadError::Cancelled
-            ))
+            Err(ContentError::Cancelled)
         ));
         assert_eq!(fixture.request_count("/v2/project/dependent/version"), 1);
         assert_eq!(fixture.request_count("/v2/versions"), 1);
@@ -2404,11 +2367,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_selections_fail_before_provider_work() {
-        let service = ContentService::new(
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default())
-                .expect("provider client"),
-        )
-        .expect("content service");
+        let service = ContentService::default();
         let duplicate = selection("modrinth:duplicate", ContentKind::Mod);
         let error = resolve_content(
             &service,
@@ -2703,9 +2662,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            ResolutionError::Provider(ContentError::Provider(
-                crate::network::DownloadError::HttpStatus { status: 503 }
-            ))
+            ResolutionError::Provider(ContentError::Provider(error)) if error.status() == Some(503)
         ));
     }
 

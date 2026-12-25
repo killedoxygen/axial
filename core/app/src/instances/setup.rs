@@ -2458,28 +2458,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn settled_content_completes_setup_offline_but_never_accepts_changed_evidence() {
-        use crate::{
-            content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry},
-            network::{ClientConfig, OriginPolicy, ProviderClient},
-        };
+        use crate::content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry};
         for drift in ["none", "file", "missing", "manifest", "intent", "witness"] {
             let (root, instances) = super::super::create::tests::fixture();
             let instances = Arc::new(instances);
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            let client = ProviderClient::new(ClientConfig::default()).unwrap();
-            let content = Arc::new(
-                ContentService::with_base_url(
-                    client.clone(),
-                    &origin,
-                    OriginPolicy::loopback_for_tests([&origin], 0).unwrap(),
-                )
-                .unwrap(),
-            );
+            let content = Arc::new(ContentService::at(&format!("{origin}/")));
             let mutations = Arc::new(ContentMutations::new(
                 instances.directories().clone(),
-                client,
                 instances.tasks.clone(),
             ));
             let mut work = pending_content_work(instances.clone(), content, mutations).await;

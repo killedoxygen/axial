@@ -1024,7 +1024,6 @@ mod tests {
             directory::Registry,
         },
         library::{LibraryLifecycle, LibraryOpenOutcome},
-        network::{ClientConfig, ProviderClient},
         storage::MetadataStore,
         tasks::Exclusions,
     };
@@ -1053,8 +1052,7 @@ mod tests {
         let directories =
             InstanceDirectories::new(Registry::new(storage), library, Exclusions::new());
         let tasks = TaskOwner::new(16).unwrap();
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let content = ContentMutations::new(directories.clone(), client, tasks.clone());
+        let content = ContentMutations::new(directories.clone(), tasks.clone());
         ResourceService::new(directories, content, tasks)
     }
 

@@ -911,17 +911,11 @@ async fn bounded_response_body(
     response: reqwest::Response,
     step: MicrosoftAuthStep,
 ) -> Result<Vec<u8>, MicrosoftAuthError> {
-    use axial_minecraft::http::{FetchError, admit};
-    let read = async {
-        admit(response, MAX_MICROSOFT_AUTH_RESPONSE_BYTES as u64)?
-            .bytes()
-            .await
-    };
+    use axial_minecraft::fetch::{FetchError, read};
+    let read = read(response, MAX_MICROSOFT_AUTH_RESPONSE_BYTES as u64);
     read.await.map_err(|error| match error {
         FetchError::Request(error) => MicrosoftAuthError::request(error, step),
-        FetchError::TooLarge { .. } | FetchError::Allocation => {
-            MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step)
-        }
+        FetchError::TooLarge { .. } => MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step),
         _ => MicrosoftAuthError::new(MicrosoftAuthErrorKind::Request, step),
     })
 }
@@ -929,7 +923,7 @@ async fn bounded_response_body(
 fn auth_client() -> Result<&'static Client, MicrosoftAuthError> {
     MICROSOFT_AUTH_CLIENT
         .get_or_init(|| {
-            axial_minecraft::http::builder()
+            axial_minecraft::fetch::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(MICROSOFT_AUTH_TIMEOUT)
                 .build()

@@ -6,6 +6,7 @@ mod test_fs;
 pub(crate) use test_fs::test_temp_root;
 
 pub mod download;
+pub mod fetch;
 pub mod http;
 pub mod known_good;
 mod known_good_libraries;
@@ -20,25 +21,12 @@ pub mod managed_path {
     #[cfg(feature = "test-support")]
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
-        FileAbsence, FileObservation, ManagedContentCancelReceipt, ManagedContentCommitReceipt,
-        ManagedContentCompleteTransfers, ManagedContentEncodedManifest,
-        ManagedContentIssuedTransfer, ManagedContentManifestObservationFailure,
-        ManagedContentMutationPlan, ManagedContentObservationError, ManagedContentObservedState,
-        ManagedContentPathMutation, ManagedContentPathObservation, ManagedContentPathResult,
-        ManagedContentPayloadId, ManagedContentPayloadPlan, ManagedContentPlanError,
-        ManagedContentPlanningObservationFailure, ManagedContentPlanningSession,
-        ManagedContentPreparationError, ManagedContentPreparationOutcome,
-        ManagedContentPreparedTransaction, ManagedContentReadyTransaction,
-        ManagedContentRecordedFile, ManagedContentRecovery, ManagedContentStageOutcome,
-        ManagedContentTransactionFailure, ManagedContentTransactionOutcome,
-        ManagedContentTransactionRoot, ManagedContentTransactionSession,
-        ManagedContentTransferAdvance, ManagedContentTransferBatch,
-        ManagedContentTransferSettlement, ManagedContentTransferStep, ManagedContentTransferTask,
-        ManagedInputRevision, ManagedLibraryBinding, ManagedLibraryFile, ManagedLibraryFileBatch,
-        ManagedLibraryOperation, ManagedLibraryRoot, ManagedLibraryWitness, ManagedNativeDirectory,
-        ManagedNativePublicationFailure, ManagedTreeCopyFailure, ManagedTreeCopyLimits,
-        ManagedTreeCopyOutcome, ManagedTreeDirectory, ManagedTreeOperation, ManagedTreeRoot,
-        ManagedWorkspace, PublishedUse,
+        FileAbsence, FileObservation, ManagedInputRevision, ManagedLibraryBinding,
+        ManagedLibraryFile, ManagedLibraryFileBatch, ManagedLibraryOperation, ManagedLibraryRoot,
+        ManagedLibraryWitness, ManagedNativeDirectory, ManagedNativePublicationFailure,
+        ManagedTreeCopyFailure, ManagedTreeCopyLimits, ManagedTreeCopyOutcome,
+        ManagedTreeDirectory, ManagedTreeOperation, ManagedTreeRoot, ManagedWorkspace,
+        PublishedUse,
     };
 }
 pub mod manifest;

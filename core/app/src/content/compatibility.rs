@@ -63,9 +63,7 @@ pub async fn compatibility(
         let versions = if project.is_some() {
             match service.versions(&id, &LoaderGameFilter::default()).await {
                 Ok(versions) => versions,
-                Err(super::catalog::ContentError::Provider(
-                    crate::network::DownloadError::HttpStatus { status: 404 },
-                )) => Vec::new(),
+                Err(error) if error.is_not_found() => Vec::new(),
                 Err(error) => return Err(error.into()),
             }
         } else {

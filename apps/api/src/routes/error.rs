@@ -223,7 +223,6 @@ impl PublicError for MutationError {
             }
             Self::Integrity | Self::Pack(PackError::Integrity) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
-            Self::StreamingUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Pack(_) | Self::Content(_) => StatusCode::BAD_REQUEST,
             Self::Files | Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -431,7 +430,6 @@ impl PublicError for MusicError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::NotFound => StatusCode::NOT_FOUND,
             Self::DownloadFailed => StatusCode::BAD_GATEWAY,
         }
     }

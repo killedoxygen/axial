@@ -231,7 +231,6 @@ mod tests {
         faults::pack::tests::jar,
         files::ScopedDirectory,
         library::{LibraryLifecycle, LibraryOpenOutcome},
-        network::{ClientConfig, OriginPolicy, ProviderClient},
     };
     use std::fs;
 
@@ -245,16 +244,11 @@ mod tests {
         let pin = library.admit().unwrap();
         let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
         // Nobody answers there, like without a network.
-        let nobody = "http://127.0.0.1:9";
-        let content = ContentService::with_base_url(
-            ProviderClient::new(ClientConfig::default()).unwrap(),
-            nobody,
-            OriginPolicy::loopback_for_tests([nobody], 0).unwrap(),
-        );
+        let content = ContentService::at("http://127.0.0.1:9/");
         let guard = || {
             let storage = Arc::new(MetadataStore::in_memory().unwrap());
             storage.migrate(&[MIGRATION]).unwrap();
-            Guard::new(storage, content.as_ref().unwrap().clone())
+            Guard::new(storage, content.clone())
         };
         let id = InstanceId::new();
         let mods = || ModSet::observe(&game).unwrap();

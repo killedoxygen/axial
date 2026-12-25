@@ -746,23 +746,6 @@ mod tests {
         assert_eq!(service.registry().list().unwrap().len(), 1);
     }
 
-    /// A transfer client admitting only the scripted loopback `member.zip`.
-    fn member_client(
-        server: &crate::testing::Server,
-    ) -> (reqwest::Url, axial_minecraft::download::TransferClient) {
-        use axial_minecraft::download::{TransferClient, TransferClientConfig, TransferOrigin};
-        use std::time::Duration;
-        let url = reqwest::Url::parse(&server.url("/member.zip")).unwrap();
-        let origin = TransferOrigin::from_loopback_http_for_test_support(&url).unwrap();
-        let config = TransferClientConfig::bounded(
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-            vec![origin],
-        );
-        (url, TransferClient::build(config.unwrap()).unwrap())
-    }
-
     #[tokio::test]
     async fn local_pack_setup_resumes_from_its_stored_copy_and_retires_it() {
         use sha1::Sha1;
@@ -837,13 +820,11 @@ mod tests {
             crate::testing::Reply::ok(b"member BYTES".as_slice()),
             crate::testing::Reply::ok(MEMBER),
         ]);
-        let (url, client) = member_client(&cdn);
         let mutations = ContentMutations::new(
             service.directories().clone(),
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default()).unwrap(),
             crate::tasks::TaskOwner::new(16).unwrap(),
         )
-        .with_transfer_fixture(CDN, url, client);
+        .with_transfer_fixture(CDN, cdn.url("/member.zip"));
         let (content, provider) =
             crate::content::install::tests::metadata_provider(vec!["{}".into(), "{}".into()]).await;
         let install = || async {

@@ -2659,9 +2659,7 @@ fn content_failure(error: &MutationError) -> InstallError {
         MutationError::Capacity | MutationError::Pack(PackError::TooLarge) => {
             InstallError::ContentTooLarge
         }
-        MutationError::Files | MutationError::StreamingUnsupported | MutationError::Storage(_) => {
-            InstallError::ContentFiles
-        }
+        MutationError::Files | MutationError::Storage(_) => InstallError::ContentFiles,
         MutationError::Content(
             ContentError::Parse(_) | ContentError::ProviderMetadataInvalid(_),
         )
@@ -2674,9 +2672,9 @@ fn content_failure(error: &MutationError) -> InstallError {
         }
         MutationError::StorageFull => InstallError::StorageFull,
         MutationError::Pending => InstallError::SettlementRequired,
-        MutationError::Cancelled | MutationError::Pack(PackError::Cancelled) => {
-            InstallError::Cancelled
-        }
+        MutationError::Cancelled
+        | MutationError::Content(ContentError::Cancelled)
+        | MutationError::Pack(PackError::Cancelled) => InstallError::Cancelled,
         MutationError::Unavailable
         | MutationError::Content(ContentError::Provider(_))
         | MutationError::Pack(PackError::Download | PackError::Provider) => InstallError::Failed,
@@ -2948,7 +2946,7 @@ pub(crate) mod tests {
             ),
             (
                 MutationError::Content(ContentError::Provider(
-                    crate::network::DownloadError::Network,
+                    axial_minecraft::fetch::FetchError::Refused,
                 )),
                 InstallError::Failed,
             ),
@@ -3705,12 +3703,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn active_count_excludes_queued_and_terminal_and_counts_all_restored_content() {
-        use crate::{
-            instances::{
-                create::{InstanceService, tests::create},
-                directory::{InstanceDirectories, Registry},
-            },
-            network::{ClientConfig, ProviderClient},
+        use crate::instances::{
+            create::{InstanceService, tests::create},
+            directory::{InstanceDirectories, Registry},
         };
 
         let (_root, storage, library, exclusions, owner, queue) = fixture();
@@ -3730,10 +3725,9 @@ pub(crate) mod tests {
         let instances = InstanceService::new(directories.clone(), owner.clone());
         let first = create(&instances, "First census target").await;
         let second = create(&instances, "Second census target").await;
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
         let queue = queue.with_content(
-            Arc::new(ContentService::new(client.clone()).unwrap()),
-            Arc::new(ContentMutations::new(directories, client, owner.clone())),
+            Arc::new(ContentService::default()),
+            Arc::new(ContentMutations::new(directories, owner.clone())),
         );
         let mut ids = Vec::new();
         for (index, instance) in [&first, &first, &first, &second].into_iter().enumerate() {
@@ -4402,12 +4396,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn setup_retry_restores_prerequisite_order_and_removal_only_deletes_pristine_instances() {
-        use crate::{
-            instances::{
-                create::InstanceService,
-                directory::{InstanceDirectories, Registry},
-            },
-            network::{ClientConfig, ProviderClient},
+        use crate::instances::{
+            create::InstanceService,
+            directory::{InstanceDirectories, Registry},
         };
         for user_edit in [false, true] {
             let (_root, storage, library, exclusions, owner, queue) = fixture();
@@ -4425,9 +4416,8 @@ pub(crate) mod tests {
                 exclusions.clone(),
             );
             let instances = Arc::new(InstanceService::new(directories.clone(), owner.clone()));
-            let client = ProviderClient::new(ClientConfig::default()).unwrap();
-            let content = Arc::new(ContentService::new(client.clone()).unwrap());
-            let mutations = Arc::new(ContentMutations::new(directories, client, owner.clone()));
+            let content = Arc::new(ContentService::default());
+            let mutations = Arc::new(ContentMutations::new(directories, owner.clone()));
             let work = crate::instances::setup::tests::pending_content_work(
                 instances.clone(),
                 content.clone(),
@@ -4534,10 +4524,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn content_restart_without_receipt_never_invents_installed_success() {
-        use crate::{
-            instances::directory::{InstanceDirectories, Registry},
-            network::{ClientConfig, ProviderClient},
-        };
+        use crate::instances::directory::{InstanceDirectories, Registry};
         let (_root, storage, library, exclusions, owner, queue) = fixture();
         storage
             .migrate(&[
@@ -4584,15 +4571,13 @@ pub(crate) mod tests {
         }).unwrap();
         queue.close_admission();
         queue.shutdown_queued().unwrap();
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let content = Arc::new(ContentService::new(client.clone()).unwrap());
+        let content = Arc::new(ContentService::default());
         let mutations = Arc::new(ContentMutations::new(
             InstanceDirectories::new(
                 Registry::new(storage.clone()),
                 library.clone(),
                 exclusions.clone(),
             ),
-            client,
             owner.clone(),
         ));
         let restarted = open_queue(

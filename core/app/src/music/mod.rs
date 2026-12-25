@@ -1,31 +1,15 @@
-//! Fixed background tracks with lazy, bounded, application-owned cache work.
+//! Background music. Each track is downloaded when it plays for the first time.
 
-mod cache;
-
-use crate::{
-    library::{ApplicationRootPin, LibraryLifecycle},
-    tasks::{CancellationToken, RetainedEffects, TaskOwner},
-};
-use axial_minecraft::download::{
-    CreateOnlyTransferTarget, ManagedTransferAuthority, RetryPolicy, TransferClient,
-    TransferClientConfig, TransferContract, TransferOrigin, start_create_only_transfer,
-    transfer_cancellation_channel,
-};
+use crate::tasks::TaskOwner;
+use axial_minecraft::fetch::{self, Want};
 use serde::Serialize;
-use std::{
-    num::NonZeroU64,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::sync::watch;
+use std::{io, path::PathBuf, sync::Arc};
+use tokio::sync::Mutex;
 use ts_rs::TS;
 
 pub const MUSIC_MAX_BYTES: u64 = 32 * 1024 * 1024;
 pub const MUSIC_FILES: [&str; 2] = ["vapor-halo.mp3", "sublunar-hum.mp3"];
-const MUSIC_SOURCES: [&str; 2] = [
-    "https://github.com/killedoxygen/axial/releases/download/music-v2/vapor-halo.mp3",
-    "https://github.com/killedoxygen/axial/releases/download/music-v2/sublunar-hum.mp3",
-];
+const MUSIC_SOURCE: &str = "https://github.com/killedoxygen/axial/releases/download/music-v2/";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, TS)]
 pub struct MusicTrackStatus {
@@ -39,23 +23,13 @@ pub struct MusicStatusResponse {
     pub count: usize,
 }
 
-#[derive(Clone)]
-pub struct MusicTrackBytes {
-    pub bytes: Arc<[u8]>,
-    pub content_type: &'static str,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum MusicError {
     #[error("Background music is temporarily unavailable.")]
     Unavailable,
-    #[error("Background music was not found.")]
-    NotFound,
     #[error("Could not load background music. Check your connection and try again.")]
     DownloadFailed,
 }
-
-type FlightResult = Option<Result<MusicTrackBytes, MusicError>>;
 
 #[derive(Clone)]
 pub struct MusicService {
@@ -63,226 +37,97 @@ pub struct MusicService {
 }
 
 struct Shared {
-    library: LibraryLifecycle,
+    folder: PathBuf,
+    source: String,
     tasks: TaskOwner,
-    client: TransferClient,
-    sources: [reqwest::Url; 2],
-    flights: Mutex<[Option<watch::Receiver<FlightResult>>; 2]>,
-    directory_creation: Mutex<()>,
-    effects: RetainedEffects<Vec<cache::RetainedEffect>>,
+    loading: [Mutex<()>; 2],
 }
 
 impl MusicService {
-    /// No filesystem mutation or provider request occurs during construction.
-    pub fn new(library: LibraryLifecycle, tasks: TaskOwner) -> Result<Self, MusicError> {
-        let sources =
-            MUSIC_SOURCES.map(|source| reqwest::Url::parse(source).expect("fixed music URL"));
-        let origin = TransferOrigin::from_url(&sources[0]).expect("fixed HTTPS music origin");
-        Self::with_sources(library, tasks, sources, origin)
+    /// `folder` is created with the first track.
+    pub fn new(folder: PathBuf, tasks: TaskOwner) -> Self {
+        Self::from(MUSIC_SOURCE.into(), folder, tasks)
     }
 
-    fn with_sources(
-        library: LibraryLifecycle,
-        tasks: TaskOwner,
-        sources: [reqwest::Url; 2],
-        origin: TransferOrigin,
-    ) -> Result<Self, MusicError> {
-        let config = TransferClientConfig::bounded(
-            Duration::from_secs(10),
-            Duration::from_secs(120),
-            Duration::from_secs(120),
-            vec![origin],
-        )
-        .map_err(|_| MusicError::Unavailable)?;
-        let client = TransferClient::build(config).map_err(|_| MusicError::Unavailable)?;
-        Ok(Self {
+    fn from(source: String, folder: PathBuf, tasks: TaskOwner) -> Self {
+        Self {
             shared: Arc::new(Shared {
-                library,
+                folder,
+                source,
                 tasks,
-                client,
-                sources,
-                flights: Mutex::new([None, None]),
-                directory_creation: Mutex::new(()),
-                effects: RetainedEffects::default(),
+                loading: Default::default(),
             }),
-        })
+        }
     }
 
-    pub async fn status(&self) -> Result<MusicStatusResponse, MusicError> {
-        let pin = self
-            .shared
-            .library
-            .admit_application_root()
-            .map_err(|_| MusicError::Unavailable)?;
-        let worker_pin = pin.clone();
-        let task = self
-            .shared
-            .tasks
-            .try_spawn(pin, move |cancellation| async move {
-                if cancellation.is_cancelled() {
-                    return Err(MusicError::Unavailable);
-                }
-                tokio::task::spawn_blocking(move || cache::status(&worker_pin))
-                    .await
-                    .map_err(|_| MusicError::Unavailable)
-            })
-            .map_err(|_| MusicError::Unavailable)?;
-        task.join().await.map_err(|_| MusicError::Unavailable)?
+    pub fn status(&self) -> MusicStatusResponse {
+        let tracks = MUSIC_FILES.map(|file| MusicTrackStatus {
+            cached: self.shared.folder.join(file).is_file(),
+            file: file.into(),
+        });
+        MusicStatusResponse {
+            count: tracks.len(),
+            tracks: tracks.into(),
+        }
     }
 
-    /// An absent index selects the first track and clamps large indices.
-    /// Dropping an HTTP waiter leaves the shared, owned operation running.
-    pub async fn track(&self, index: Option<usize>) -> Result<MusicTrackBytes, MusicError> {
+    /// Without an index the first track, and the last one for an index beyond it. A
+    /// download goes on when nobody waits for it any more.
+    pub async fn track(&self, index: Option<usize>) -> Result<Vec<u8>, MusicError> {
         let index = index.unwrap_or(0).min(MUSIC_FILES.len() - 1);
-        let mut receiver = {
-            let mut flights = self
-                .shared
-                .flights
-                .lock()
-                .map_err(|_| MusicError::Unavailable)?;
-            if self.shared.tasks.status().closing {
-                return Err(MusicError::Unavailable);
-            }
-            if let Some(receiver) = flights[index]
-                .as_ref()
-                .filter(|receiver| receiver.borrow().is_none())
-            {
-                receiver.clone()
-            } else {
-                let pin = self
-                    .shared
-                    .library
-                    .admit_application_root()
-                    .map_err(|_| MusicError::Unavailable)?;
-                let (completion, receiver) = watch::channel(None);
-                let service = self.clone();
-                let worker_pin = pin.clone();
-                // The task owner retains admission and effects if its future panics.
-                let accepted = self
-                    .shared
-                    .tasks
-                    .try_spawn(pin, move |cancellation| async move {
-                        let result = service.load_track(worker_pin, index, cancellation).await;
-                        completion.send_replace(Some(result));
-                    })
-                    .map_err(|_| MusicError::Unavailable)?;
-                drop(accepted);
-                flights[index] = Some(receiver.clone());
-                receiver
-            }
-        };
-        loop {
-            if let Some(result) = receiver.borrow_and_update().clone() {
-                return result;
-            }
-            receiver
-                .changed()
-                .await
-                .map_err(|_| MusicError::Unavailable)?;
-        }
-    }
-
-    /// Call on a blocking worker after the shared TaskOwner drains and before
-    /// releasing the library root. Unresolved effects retain their exact pin.
-    pub fn settle(&self) -> Result<(), MusicError> {
-        {
-            let mut effects = self.shared.effects.lock();
-            let remaining = std::mem::take(&mut *effects)
-                .into_iter()
-                .filter_map(cache::RetainedEffect::reconcile)
-                .collect();
-            *effects = remaining;
-        }
-        if self.has_unsettled_effects() {
-            Err(MusicError::Unavailable)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub fn has_unsettled_effects(&self) -> bool {
-        !self.shared.effects.is_settled(Vec::is_empty)
-    }
-
-    async fn load_track(
-        &self,
-        pin: ApplicationRootPin,
-        index: usize,
-        cancellation: CancellationToken,
-    ) -> Result<MusicTrackBytes, MusicError> {
-        if cancellation.is_cancelled() {
-            return Err(MusicError::Unavailable);
-        }
-        let service = self.clone();
-        let check_pin = pin.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            service.settle()?;
-            if let Some(bytes) = cache::read(&check_pin, index)? {
-                return Ok(Prepared::Cached(bytes));
-            }
-            let directory = cache::prepare_directory(&service, &check_pin)?;
-            match directory.admit_transient_destination(cache::track_name(index)) {
-                Ok(destination) => Ok(Prepared::Target(CreateOnlyTransferTarget::new(
-                    destination,
-                    ManagedTransferAuthority::retain(Arc::new(check_pin)),
-                ))),
-                Err(_) => cache::read(&check_pin, index)?
-                    .map(Prepared::Cached)
-                    .ok_or(MusicError::DownloadFailed),
-            }
-        })
-        .await
-        .expect("music cache preparation was interrupted")?;
-        let target = match prepared {
-            Prepared::Cached(bytes) => return Ok(track_bytes(bytes)),
-            Prepared::Target(target) => target,
-        };
-        let (cancel_sender, transfer_cancellation) = transfer_cancellation_channel();
-        let transfer = start_create_only_transfer(
-            self.shared.client.clone(),
-            self.shared.sources[index].clone(),
-            target,
-            TransferContract::unauthenticated_at_most(
-                NonZeroU64::new(MUSIC_MAX_BYTES).expect("positive music limit"),
-            ),
-            RetryPolicy::none(),
-            transfer_cancellation,
-        );
-        let joined = transfer.join();
-        tokio::pin!(joined);
-        let outcome = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => { cancel_sender.cancel(); joined.await },
-            outcome = &mut joined => outcome,
-        };
-        drop(cancel_sender);
-        let service = self.clone();
-        tokio::task::spawn_blocking(move || {
-            cache::finish(&service, &pin, index, outcome, &cancellation).map(track_bytes)
-        })
-        .await
-        .expect("music cache settlement was interrupted")
-    }
-
-    fn retain_effect(&self, pin: ApplicationRootPin, effect: cache::Effect) {
-        self.shared
-            .effects
-            .lock()
-            .push(cache::RetainedEffect { pin, effect });
+        let shared = self.shared.clone();
+        let work = self.shared.tasks.try_spawn((), move |cancel| async move {
+            let track = cancel.run(shared.load(index)).await;
+            track.unwrap_or(Err(MusicError::Unavailable))
+        });
+        let work = work.map_err(|_| MusicError::Unavailable)?;
+        work.join().await.map_err(|_| MusicError::Unavailable)?
     }
 }
 
-enum Prepared {
-    Cached(Vec<u8>),
-    Target(CreateOnlyTransferTarget),
-}
-
-fn track_bytes(bytes: Vec<u8>) -> MusicTrackBytes {
-    MusicTrackBytes {
-        bytes: bytes.into(),
-        content_type: "audio/mpeg",
+impl Shared {
+    async fn load(&self, index: usize) -> Result<Vec<u8>, MusicError> {
+        let _only_one = self.loading[index].lock().await;
+        let path = self.folder.join(MUSIC_FILES[index]);
+        match tokio::fs::read(&path).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            read => return read.map_err(|_| MusicError::DownloadFailed),
+        }
+        let want = Want::new(self.source.clone() + MUSIC_FILES[index], MUSIC_MAX_BYTES);
+        let bytes = fetch::fetch(&want).await;
+        let bytes = Arc::new(bytes.map_err(|_| MusicError::DownloadFailed)?);
+        let (folder, copy) = (self.folder.clone(), bytes.clone());
+        // Music that cannot be kept plays all the same.
+        let _ = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(folder)?;
+            axial_fs::write(&path, &copy)
+        })
+        .await;
+        Ok(Arc::unwrap_or_clone(bytes))
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::testing::{Reply, Server};
+
+    #[tokio::test]
+    async fn a_track_is_downloaded_once_and_a_failure_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("music");
+        let server = Server::start(vec![Reply::status(404, ""), Reply::ok("sound")]);
+        let tasks = TaskOwner::new(4).unwrap();
+        let music = MusicService::from(server.url("/"), folder.clone(), tasks);
+        assert_eq!(music.track(Some(9)).await, Err(MusicError::DownloadFailed));
+        assert!(!folder.exists());
+        let (first, second) = tokio::join!(music.track(Some(1)), music.track(Some(1)));
+        assert_eq!(first.unwrap(), b"sound");
+        assert_eq!(second.unwrap(), b"sound");
+        let requests = server.finish().requests;
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].path().ends_with(MUSIC_FILES[1]));
+        let cached = music.status().tracks.into_iter().map(|track| track.cached);
+        assert_eq!(cached.collect::<Vec<_>>(), [false, true]);
+    }
+}

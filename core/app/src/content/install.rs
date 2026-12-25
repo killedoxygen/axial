@@ -1,12 +1,11 @@
-//! Content batches bind exact byte preconditions to a registered instance.
+//! Installs, removes and switches mods, packs and shaders of an instance.
 //!
-//! The SQLite receipt is durable before the first payload effect. Each native
-//! replacement uses the retained streamed content transaction, and the receipt is
-//! removed once that has settled. Until then it fences ordinary instance admission.
-//! The next start finishes or undoes a change that an exit interrupted.
+//! A change is planned from what is really in the folder. `change` then carries it out,
+//! or undoes it.
 
 use super::{
     catalog::{ContentError, ContentResult, ContentService},
+    change::{self, Change, Receipt, Report, Source, Work},
     model::{CanonicalId, ContentDependency, ContentKind, FileRef, ProviderId},
     packs::{LocalPacks, PackPlan, ResolvedPack, validate_download_url},
     provenance::{
@@ -21,39 +20,30 @@ use crate::{
         directory::{InstanceDirectories, RegisteredInstance},
         model::InstanceId,
     },
-    network::ProviderClient,
     storage::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
-use axial_minecraft::{
-    DownloadProgress,
-    download::{
-        ExpectedTransferDigests, ManagedTransferAuthority, TransferContract, TransferFailureKind,
-        WriteBudget, has_install_space, is_storage_full, transfer_cancellation_channel,
-    },
-    managed_path::*,
-    portable_path::{managed_content_name_is_reserved, managed_content_name_key},
-};
+use axial_minecraft::{DownloadProgress, portable_path::managed_content_name_key};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
+    path::Path,
     sync::Arc,
 };
 
 pub const MAX_CONTENT_FILE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_BATCH_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: usize = 16 * 1024 * 1024;
 
 pub const MIGRATION: Migration = Migration {
     id: "content-batches.v1",
     sql: "CREATE TABLE content_batches (
         instance_id TEXT PRIMARY KEY NOT NULL,
-        operation_id TEXT NOT NULL UNIQUE,
         receipt_json TEXT NOT NULL CHECK(length(receipt_json) <= 16777216)
     ) STRICT;",
 };
@@ -67,6 +57,9 @@ pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, Sto
         )?)
     })
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub use change::exit_after_moves_for_test;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,14 +156,7 @@ pub fn validate_planned_artifact(
     }
     let admitted_url = validate_download_url(&file.url).is_ok();
     #[cfg(any(test, feature = "test-support"))]
-    let admitted_url = admitted_url
-        || reqwest::Url::parse(&file.url).is_ok_and(|url| {
-            url.fragment().is_none()
-                && axial_minecraft::download::TransferOrigin::from_loopback_http_for_test_support(
-                    &url,
-                )
-                .is_ok()
-        });
+    let admitted_url = admitted_url || file.url.starts_with("http://127.0.0.1:");
     if !admitted_url {
         return Err(invalid());
     }
@@ -207,8 +193,6 @@ pub enum MutationError {
     Files,
     #[error("There is not enough disk space for this content. Free some space and try again.")]
     StorageFull,
-    #[error("safe streaming content publication is unavailable on this filesystem")]
-    StreamingUnsupported,
     #[error("content metadata could not be persisted")]
     Storage(#[from] StorageError),
     #[error("content request could not be completed")]
@@ -259,12 +243,20 @@ impl Proof {
         })
     }
 
-    fn bytes(bytes: &[u8]) -> Self {
+    pub(super) fn bytes(bytes: &[u8]) -> Self {
         Self {
             size: bytes.len() as u64,
             sha512: hex::encode(Sha512::digest(bytes)),
         }
     }
+
+    fn of(file: &FileRef) -> Result<Self, MutationError> {
+        Ok(Self {
+            size: file.size.ok_or(MutationError::Integrity)?,
+            sha512: file.sha512.clone().ok_or(MutationError::Integrity)?,
+        })
+    }
+
     fn entry(entry: &ManifestEntry) -> Result<Self, MutationError> {
         Ok(Self {
             size: entry.size().ok_or(MutationError::Changed)?,
@@ -273,77 +265,9 @@ impl Proof {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Change {
-    path: String,
-    before: Option<Proof>,
-    after: Option<Proof>,
-    /// Downloads are provider-authored. A local copy is an exact source
-    /// selector below the same registered directory.
-    source: Option<Source>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Source {
-    Download {
-        file: FileRef,
-    },
-    Local {
-        path: String,
-        proof: Proof,
-    },
-    PackDownload {
-        file: FileRef,
-    },
-    PackOverride,
-    /// Bytes supplied by the person.
-    Import,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    schema: u32,
-    operation_id: uuid::Uuid,
-    instance_id: InstanceId,
-    instance_revision: u64,
-    before_manifest: Option<Vec<u8>>,
-    before_observed_manifest: Vec<u8>,
-    after_manifest: Vec<u8>,
-    changes: Vec<Change>,
-    kind: Kind,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Kind {
-    Content {
-        /// Untracked files whose exact bytes became managed without a payload write.
-        adopted: Vec<String>,
-        /// Untracked files the person chose to replace; their bytes are change preconditions.
-        displaced: Vec<String>,
-    },
-    Pack(CanonicalId),
-    LocalMod(LocalModIntent),
-    /// Adds untracked mod files without changing managed provenance.
-    Import,
-}
-
-impl Kind {
-    fn adopted(&self) -> &[String] {
-        match self {
-            Self::Content { adopted, .. } => adopted,
-            _ => &[],
-        }
-    }
-}
-
 /// Screens downloaded mod jars against the instance's loader and the mods that
-/// stay installed, after staging and before publication. Observed before the
-/// transaction; a refusal rolls the staged batch back without file effects.
-struct JarScreen {
+/// stay installed, before any file moves.
+pub(super) struct JarScreen {
     target: super::requirements::Target,
     installed: super::requirements::Inventory,
     titles: HashMap<String, String>,
@@ -354,12 +278,12 @@ impl JarScreen {
         use super::requirements::{Inventory, Jar, Target};
         let target =
             Target::of(&instance.record().instance.version_id).filter(Target::is_checked)?;
-        let after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).ok()?;
+        let after = ContentManifest::decode_managed(Some(receipt.after_manifest())).ok()?;
         let titles: HashMap<String, String> = receipt
             .changes
             .iter()
             .filter(|change| change.after.is_some())
-            .filter(|change| matches!(change.source, Some(Source::Download { .. })))
+            .filter(|change| matches!(change.source, Some(Source::Download(_))))
             .filter(|change| change.path.starts_with("mods/") && change.path.ends_with(".jar"))
             .map(|change| {
                 let title = after
@@ -398,11 +322,8 @@ impl JarScreen {
         })
     }
 
-    fn refusals(
-        &self,
-        receipt: &Receipt,
-        ready: &axial_minecraft::managed_path::ManagedContentReadyTransaction,
-    ) -> Vec<String> {
+    /// `folder` holds the new files under the numbers of their changes.
+    pub(super) fn refusals(&self, receipt: &Receipt, folder: &Path) -> Vec<String> {
         use super::requirements::Jar;
         let candidates: Vec<_> = receipt
             .changes
@@ -410,11 +331,8 @@ impl JarScreen {
             .enumerate()
             .filter_map(|(index, change)| {
                 let title = self.titles.get(&change.path)?;
-                let id = ManagedContentPayloadId::new(&format!("payload-{index}")).ok()?;
-                match Jar::read(
-                    &self.target,
-                    &ready.read_staged(&id, MAX_CONTENT_FILE_BYTES)?,
-                ) {
+                let bytes = std::fs::read(folder.join(index.to_string())).ok()?;
+                match Jar::read(&self.target, &bytes) {
                     Jar::Mod(declared) => Some((title.clone(), declared)),
                     Jar::NotAMod | Jar::Unreadable => None,
                 }
@@ -422,21 +340,6 @@ impl JarScreen {
             .collect();
         super::requirements::refusals(&self.target, &candidates, &self.installed)
     }
-}
-
-fn encoded_receipt(receipt: &Receipt) -> Result<String, MutationError> {
-    let encoded = serde_json::to_string(receipt).map_err(|_| MutationError::Capacity)?;
-    if encoded.len() > MAX_RECEIPT_BYTES {
-        return Err(MutationError::Capacity);
-    }
-    Ok(encoded)
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalModIntent {
-    source: String,
-    destination: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -450,26 +353,20 @@ pub struct MutationReceipt {
 #[derive(Clone)]
 pub struct ContentMutations {
     directories: InstanceDirectories,
-    _client: ProviderClient,
     tasks: TaskOwner,
-    progress: Option<Arc<dyn Fn(DownloadProgress) + Send + Sync>>,
+    progress: Report,
     local_packs: LocalPacks,
+    /// Serves one recorded address from this machine.
     #[cfg(test)]
-    /// Serves one recorded download URL from a loopback origin.
-    transfer_fixture: Option<(
-        String,
-        reqwest::Url,
-        axial_minecraft::download::TransferClient,
-    )>,
+    transfer_fixture: Option<(String, String)>,
 }
 
 impl ContentMutations {
-    pub fn new(directories: InstanceDirectories, client: ProviderClient, tasks: TaskOwner) -> Self {
+    pub fn new(directories: InstanceDirectories, tasks: TaskOwner) -> Self {
         Self {
             directories,
-            _client: client,
             tasks,
-            progress: None,
+            progress: Arc::new(|_| ()),
             local_packs: LocalPacks::default(),
             #[cfg(test)]
             transfer_fixture: None,
@@ -481,7 +378,7 @@ impl ContentMutations {
         mut self,
         callback: Arc<dyn Fn(DownloadProgress) + Send + Sync>,
     ) -> Self {
-        self.progress = Some(callback);
+        self.progress = callback;
         self
     }
 
@@ -507,14 +404,10 @@ impl ContentMutations {
                     super::packs::PackError::SelectionChanged,
                 ));
         }
-        Ok(super::packs::resolve_pack(
-            service,
-            &self._client,
-            canonical_id,
-            version,
-            &CancellationToken::new(),
+        Ok(
+            super::packs::resolve_pack(service, canonical_id, version, &CancellationToken::new())
+                .await?,
         )
-        .await?)
     }
 
     pub fn install_pack(
@@ -548,13 +441,8 @@ impl ContentMutations {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_transfer_fixture(
-        mut self,
-        recorded: &str,
-        url: reqwest::Url,
-        client: axial_minecraft::download::TransferClient,
-    ) -> Self {
-        self.transfer_fixture = Some((recorded.into(), url, client));
+    pub(crate) fn with_transfer_fixture(mut self, recorded: &str, url: String) -> Self {
+        self.transfer_fixture = Some((recorded.into(), url));
         self
     }
 
@@ -650,25 +538,16 @@ impl ContentMutations {
                 return Err(MutationError::Conflict);
             }
         }
+        let files = plan.files().iter();
+        let files: Vec<_> = files.map(|file| file.authenticated_file(cancel)).collect();
+        let files: Vec<_> = stream::iter(files).buffered(4).try_collect().await?;
         let mut changes = Vec::new();
-        for file in plan.files() {
-            if cancel.is_cancelled() {
-                return Err(MutationError::Cancelled);
-            }
-            let authenticated = file.authenticated_file(&self._client, cancel).await?;
+        for (member, file) in plan.files().iter().zip(&files) {
             changes.push(Change {
-                path: file.path.clone(),
+                path: member.path.clone(),
                 before: None,
-                after: Some(Proof {
-                    size: authenticated.size.ok_or(MutationError::Integrity)?,
-                    sha512: authenticated
-                        .sha512
-                        .clone()
-                        .ok_or(MutationError::Integrity)?,
-                }),
-                source: Some(Source::PackDownload {
-                    file: authenticated,
-                }),
+                after: Some(Proof::of(file)?),
+                source: Some(Source::Download(file.url.clone())),
             });
         }
         for (path, size, sha512) in plan.overrides() {
@@ -679,7 +558,7 @@ impl ContentMutations {
                     size,
                     sha512: sha512.into(),
                 }),
-                source: Some(Source::PackOverride),
+                source: Some(Source::Override),
             });
         }
         let mut entry = ManifestEntry::provenance(
@@ -709,9 +588,9 @@ impl ContentMutations {
         })?;
         let mut after = before.clone();
         after.try_upsert(entry)?;
-        let members =
-            identify_pack_members(service, &plan, &changes, &canonical_id, cancel).await?;
+        let members = identify_pack_members(service, &plan, &files, &canonical_id, cancel).await?;
         after.try_upsert_batch(members)?;
+        let mut relies_on = Vec::new();
         for (path, proof) in pack_stale_paths(&before, &after, &canonical_id)? {
             match observe_path(instance.game_directory(), &path)? {
                 Some(current) if current == proof => changes.push(Change {
@@ -721,20 +600,10 @@ impl ContentMutations {
                     source: None,
                 }),
                 Some(_) => return Err(MutationError::Conflict),
-                None => {}
+                None => relies_on.push((path, None)),
             }
         }
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: target.id.clone(),
-            instance_revision: instance.record().revision,
-            before_manifest: raw,
-            before_observed_manifest: before.encode_managed()?,
-            after_manifest: after.encode_managed()?,
-            changes,
-            kind: Kind::Pack(canonical_id),
-        };
+        let receipt = Receipt::new(&instance, raw, after.encode_managed()?, changes, relies_on);
         self.accept(instance, receipt, HashMap::new(), Some(&plan), None, cancel)
             .await
     }
@@ -824,7 +693,7 @@ impl ContentMutations {
             .try_spawn(instance.clone(), move |cancel| async move {
                 let mut planned = Vec::with_capacity(files.len());
                 for file in files {
-                    planned.push(file.planned(&owner._client, &cancel).await?);
+                    planned.push(file.planned(&cancel).await?);
                 }
                 let receipt = owner.prepare_selected_pack(&instance, planned)?;
                 owner.install_screened(instance, receipt, &cancel).await
@@ -1085,7 +954,7 @@ impl ContentMutations {
                             .find(&file.canonical_id)
                             .ok_or(MutationError::Changed)?,
                     )?,
-                    Source::Download { file: file.file },
+                    Source::Download(file.file.url),
                 ))
             })
             .collect::<Result<HashMap<_, _>, MutationError>>()?;
@@ -1184,13 +1053,7 @@ impl ContentMutations {
                     let new = after
                         .find(old.canonical_id())
                         .ok_or(MutationError::NotFound)?;
-                    sources.insert(
-                        entry_path(new)?,
-                        Source::Local {
-                            path: entry_path(old)?,
-                            proof: Proof::entry(old)?,
-                        },
-                    );
+                    sources.insert(entry_path(new)?, Source::Local(entry_path(old)?));
                 }
                 owner
                     .begin(instance, before, raw, after, sources, &cancel)
@@ -1230,12 +1093,10 @@ impl ContentMutations {
         }) else {
             return Ok(None);
         };
-        let intent = LocalModIntent {
-            source: format!("mods/{}", from.as_str()),
-            destination: to.map(|name| format!("mods/{}", name.as_str())),
-        };
-        let proof = observe_path(instance.game_directory(), &intent.source)?
-            .ok_or(MutationError::NotFound)?;
+        let source = format!("mods/{}", from.as_str());
+        let destination = to.map(|name| format!("mods/{}", name.as_str()));
+        let proof =
+            observe_path(instance.game_directory(), &source)?.ok_or(MutationError::NotFound)?;
         if proof == Proof::entry(entry)? {
             return Err(MutationError::Managed);
         }
@@ -1243,39 +1104,28 @@ impl ContentMutations {
             return Ok(None);
         }
         let mut changes = Vec::new();
-        if let Some(destination) = &intent.destination {
-            if observe_path(instance.game_directory(), destination)?.is_some() {
-                return Err(MutationError::Conflict);
-            }
+        if let Some(path) = destination {
             changes.push(Change {
-                path: destination.clone(),
+                path,
                 before: None,
                 after: Some(proof.clone()),
-                source: Some(Source::Local {
-                    path: intent.source.clone(),
-                    proof: proof.clone(),
-                }),
+                source: Some(Source::Local(source.clone())),
             });
         }
         changes.push(Change {
-            path: intent.source.clone(),
+            path: source,
             before: Some(proof),
             after: None,
             source: None,
         });
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
-            instance_revision: instance.record().revision,
-            after_manifest: raw.clone().ok_or(MutationError::Changed)?,
-            before_manifest: raw,
-            before_observed_manifest: before.encode_managed()?,
+        let after = raw.clone().ok_or(MutationError::Changed)?;
+        Ok(Some(Receipt::new(
+            instance,
+            raw,
+            after,
             changes,
-            kind: Kind::LocalMod(intent),
-        };
-        validate_receipt(&receipt)?;
-        Ok(Some(receipt))
+            Vec::new(),
+        )))
     }
 
     /// Add untracked jars beside managed content. Names must be free in both
@@ -1353,22 +1203,11 @@ impl ContentMutations {
                 path,
                 before: None,
                 after: Some(proof),
-                source: Some(Source::Import),
+                source: None,
             });
         }
-        let encoded = before.encode_managed()?;
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
-            instance_revision: instance.record().revision,
-            after_manifest: raw.clone().unwrap_or_else(|| encoded.clone()),
-            before_manifest: raw,
-            before_observed_manifest: encoded,
-            changes,
-            kind: Kind::Import,
-        };
-        validate_receipt(&receipt)?;
+        let after = raw.clone().map_or_else(|| before.encode_managed(), Ok)?;
+        let receipt = Receipt::new(instance, raw, after, changes, Vec::new());
         Ok((receipt, payloads))
     }
 
@@ -1403,8 +1242,7 @@ impl ContentMutations {
         paths.sort();
         paths.dedup();
         let mut changes = Vec::new();
-        let mut adopted = Vec::new();
-        let mut displaced = Vec::new();
+        let mut relies_on = Vec::new();
         for path in paths {
             if old.get(&path) == new.get(&path) {
                 continue;
@@ -1415,13 +1253,13 @@ impl ContentMutations {
                     return Err(MutationError::Changed);
                 };
                 if before.as_ref() == new.get(&path) {
-                    adopted.push(path);
+                    relies_on.push((alternate_path(&path), None));
+                    relies_on.push((path, before));
                     continue;
                 }
                 if !replace.contains(&path) {
                     return Err(MutationError::Conflict);
                 }
-                displaced.push(path.clone());
             }
             let after = new.get(&path).cloned();
             if before != after {
@@ -1431,6 +1269,10 @@ impl ContentMutations {
                     source: sources.get(&path).cloned(),
                     path,
                 });
+            } else {
+                // Only the entry goes. Its file must not come back unseen.
+                relies_on.push((alternate_path(&path), None));
+                relies_on.push((path, before));
             }
         }
         if let Some(replace) = untracked {
@@ -1445,7 +1287,6 @@ impl ContentMutations {
                 if !replace.contains(&alternate) {
                     return Err(MutationError::Conflict);
                 }
-                displaced.push(alternate.clone());
                 changes.push(Change {
                     path: alternate,
                     before: Some(proof),
@@ -1454,20 +1295,8 @@ impl ContentMutations {
                 });
             }
         }
-        // Publish additions before removing displaced names, including toggles.
-        changes.sort_by_key(|change| change.after.is_none());
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
-            instance_revision: instance.record().revision,
-            before_manifest: raw,
-            before_observed_manifest: before.encode_managed()?,
-            after_manifest: after.encode_managed()?,
-            changes,
-            kind: Kind::Content { adopted, displaced },
-        };
-        Ok(receipt)
+        let after = after.encode_managed()?;
+        Ok(Receipt::new(instance, raw, after, changes, relies_on))
     }
 
     async fn accept_batch(
@@ -1486,43 +1315,55 @@ impl ContentMutations {
         &self,
         instance: RegisteredInstance,
         receipt: Receipt,
-        mut payloads: HashMap<String, Vec<u8>>,
+        payloads: HashMap<String, Vec<u8>>,
         pack: Option<&PackPlan>,
         screen: Option<&JarScreen>,
         cancel: &CancellationToken,
     ) -> Result<MutationReceipt, MutationError> {
-        validate_receipt(&receipt)?;
         if cancel.is_cancelled() {
             return Err(MutationError::Cancelled);
         }
-        validate_instance(&instance, &receipt)?;
-        preflight(instance.game_directory(), &receipt)?;
+        instance
+            .validate_current()
+            .map_err(|_| MutationError::Changed)?;
+        #[cfg(test)]
+        let receipt = receipt.with_fixture(self.transfer_fixture.as_ref());
         self.persist_receipt(&receipt)?;
-        let result = apply_streamed(
-            self,
-            &instance,
-            &receipt,
-            &mut payloads,
+        change::apply(Work {
+            instance: &instance,
+            receipt: &receipt,
+            payloads,
             pack,
             screen,
+            report: self.progress.clone(),
             cancel,
-        )
-        .await;
+        })
+        .await
+        .inspect_err(|error| {
+            if !matches!(error, MutationError::Pending) {
+                let _ = self.clear_receipt(&receipt.instance_id);
+            }
+        })?;
         self.clear_receipt(&receipt.instance_id)?;
-        result?;
-        report_progress(self.progress.as_deref(), "content_commit", 1, 1, None);
+        change::tell_complete(&self.progress);
         Ok(receipt.completed())
     }
 
     fn persist_receipt(&self, receipt: &Receipt) -> Result<(), MutationError> {
-        let json = encoded_receipt(receipt)?;
-        self.directories.registry().storage().transaction(|tx| -> Result<(), MutationError> {
-            tx.execute(
-                "INSERT INTO content_batches(instance_id, operation_id, receipt_json) VALUES(?1, ?2, ?3)",
-                params![receipt.instance_id.as_str(), receipt.operation_id.to_string(), json],
-            )?;
-            Ok(())
-        })
+        let json = serde_json::to_string(receipt).map_err(|_| MutationError::Capacity)?;
+        if json.len() > MAX_RECEIPT_BYTES {
+            return Err(MutationError::Capacity);
+        }
+        self.directories
+            .registry()
+            .storage()
+            .transaction(|tx| -> Result<(), MutationError> {
+                tx.execute(
+                    "INSERT INTO content_batches(instance_id, receipt_json) VALUES(?1, ?2)",
+                    params![receipt.instance_id.as_str(), json],
+                )?;
+                Ok(())
+            })
     }
 
     /// A record that cannot be removed keeps the instance fenced until the next start.
@@ -1598,7 +1439,7 @@ impl ContentMutations {
                 };
                 let completed = receipt.completed();
                 let complete =
-                    tokio::task::spawn_blocking(move || settle_interrupted(&instance, &receipt))
+                    tokio::task::spawn_blocking(move || change::settle(&instance, &receipt))
                         .await
                         .unwrap_or(Err(MutationError::Pending))?;
                 owner.clear_receipt(&id)?;
@@ -1619,32 +1460,6 @@ impl Receipt {
             changed_files: self.changes.len(),
         }
     }
-}
-
-/// Tells whether the change is complete; otherwise it is undone.
-fn settle_interrupted(
-    instance: &RegisteredInstance,
-    receipt: &Receipt,
-) -> Result<bool, MutationError> {
-    let files = receipt
-        .changes
-        .iter()
-        .map(|change| {
-            Ok(ManagedContentRecordedFile {
-                path: axial_minecraft::portable_path::PortableRelativePath::new_exact(&change.path)
-                    .map_err(|_| MutationError::Pending)?,
-                before: observed(change.before.as_ref()),
-                after: observed(change.after.as_ref()),
-            })
-        })
-        .collect::<Result<Vec<_>, MutationError>>()?;
-    transaction_root(instance, receipt)?
-        .settle_interrupted(
-            &files,
-            receipt.before_manifest.as_deref(),
-            &receipt.after_manifest,
-        )
-        .map_err(|_| MutationError::Pending)
 }
 
 /// Only a provider hash match grants direct managed-file provenance. Nested
@@ -1692,17 +1507,14 @@ fn obstacles(
 async fn identify_pack_members(
     service: &ContentService,
     plan: &PackPlan,
-    changes: &[Change],
+    files: &[FileRef],
     pack_id: &CanonicalId,
     cancel: &CancellationToken,
 ) -> Result<Vec<ManifestEntry>, MutationError> {
     let mut by_hash: HashMap<&str, Vec<(ContentKind, &FileRef)>> = HashMap::new();
-    for (member, change) in plan.files().iter().zip(changes) {
+    for (member, file) in plan.files().iter().zip(files) {
         let (Some(kind), Some(hash)) = (member.kind(), member.sha512.as_deref()) else {
             continue;
-        };
-        let Some(Source::PackDownload { file }) = &change.source else {
-            return Err(MutationError::Changed);
         };
         by_hash.entry(hash).or_default().push((kind, file));
     }
@@ -1821,7 +1633,7 @@ fn entry_path(entry: &ManifestEntry) -> Result<String, MutationError> {
     ))
 }
 
-fn alternate_path(path: &str) -> String {
+pub(super) fn alternate_path(path: &str) -> String {
     path.strip_suffix(".disabled")
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{path}.disabled"))
@@ -1868,7 +1680,10 @@ fn portable(name: &str) -> Result<PortableName, MutationError> {
     PortableName::new_exact(name).map_err(|_| MutationError::Changed)
 }
 
-fn read_path(game: &ScopedDirectory, path: &str) -> Result<Option<Vec<u8>>, MutationError> {
+pub(super) fn read_path(
+    game: &ScopedDirectory,
+    path: &str,
+) -> Result<Option<Vec<u8>>, MutationError> {
     let path = crate::files::ScopedPath::new_exact(path).map_err(|_| MutationError::Changed)?;
     let limit = if path.as_str() == MANIFEST_FILE {
         MAX_MANIFEST_BYTES as u64
@@ -1884,7 +1699,10 @@ fn read_path(game: &ScopedDirectory, path: &str) -> Result<Option<Vec<u8>>, Muta
 
 /// Hash payloads through the exact retained file reader, not a payload-sized
 /// allocation. Finishing the reader proves the observed revision stayed fixed.
-fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, MutationError> {
+pub(super) fn observe_path(
+    game: &ScopedDirectory,
+    path: &str,
+) -> Result<Option<Proof>, MutationError> {
     let path = crate::files::ScopedPath::new_exact(path).map_err(|_| MutationError::Changed)?;
     let (parent, name) = path
         .as_str()
@@ -1907,386 +1725,6 @@ fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, Mut
         Err(_) => return Err(MutationError::Files),
     };
     Proof::read(|limit| file.reader(limit)).map(Some)
-}
-
-fn validate_instance(
-    instance: &RegisteredInstance,
-    receipt: &Receipt,
-) -> Result<(), MutationError> {
-    instance
-        .validate_current()
-        .map_err(|_| MutationError::Changed)?;
-    if instance.record().instance.id != receipt.instance_id
-        || instance.record().revision != receipt.instance_revision
-    {
-        return Err(MutationError::Changed);
-    }
-    Ok(())
-}
-
-fn validate_receipt(receipt: &Receipt) -> Result<(), MutationError> {
-    if receipt.schema != 1
-        || receipt.changes.len()
-            > if matches!(receipt.kind, Kind::Pack(_)) {
-                20_000 + 8192
-            } else {
-                8192
-            }
-    {
-        return Err(MutationError::Changed);
-    }
-    let recorded = ContentManifest::decode_managed(receipt.before_manifest.as_deref())?;
-    let before = ContentManifest::decode_managed(Some(&receipt.before_observed_manifest))?;
-    match &receipt.kind {
-        Kind::LocalMod(intent) => validate_local_mod_receipt(receipt, intent, &recorded, &before),
-        Kind::Import => validate_import_receipt(receipt, &recorded, &before),
-        Kind::Pack(pack) => {
-            let after = managed_after(receipt, recorded, &before)?;
-            validate_pack_receipt(receipt, pack, &before, &after)
-        }
-        Kind::Content { adopted, displaced } => {
-            let after = managed_after(receipt, recorded, &before)?;
-            validate_content_receipt(receipt, adopted, displaced, &before, &after)
-        }
-    }
-}
-
-/// Observation may correct only enabled/disabled spelling. It cannot invent
-/// provenance or change a provider identity, digest, dependency, or filename.
-fn managed_after(
-    receipt: &Receipt,
-    mut recorded: ContentManifest,
-    before: &ContentManifest,
-) -> Result<ContentManifest, MutationError> {
-    for entry in before.entries() {
-        recorded.try_set_enabled(entry.canonical_id(), entry.enabled())?;
-    }
-    if &recorded != before {
-        return Err(MutationError::Changed);
-    }
-    Ok(ContentManifest::decode_managed(Some(
-        &receipt.after_manifest,
-    ))?)
-}
-
-fn validate_content_receipt(
-    receipt: &Receipt,
-    adopted_paths: &[String],
-    displaced_paths: &[String],
-    before: &ContentManifest,
-    after: &ContentManifest,
-) -> Result<(), MutationError> {
-    let before = manifest_paths(before)?;
-    let after = manifest_paths(after)?;
-    let adopted = adopted_paths.iter().collect::<HashSet<_>>();
-    let displaced = displaced_paths.iter().collect::<HashSet<_>>();
-    if adopted.len() != adopted_paths.len()
-        || displaced.len() != displaced_paths.len()
-        || adopted_paths.iter().chain(displaced_paths).any(|path| {
-            before.contains_key(path)
-                || !direct_managed_path(path)
-                || adopted.contains(path) && displaced.contains(path)
-        })
-        || adopted_paths.iter().any(|path| {
-            !after.contains_key(path) || receipt.changes.iter().any(|change| &change.path == path)
-        })
-        || displaced_paths.iter().any(|path| {
-            !receipt
-                .changes
-                .iter()
-                .any(|change| &change.path == path && change.before.is_some())
-        })
-    {
-        return Err(MutationError::Changed);
-    }
-    let mut paths = HashSet::new();
-    let mut bytes = 0_u64;
-    for change in &receipt.changes {
-        if !paths.insert(&change.path)
-            || change.before.as_ref().is_some_and(|proof| {
-                before.get(&change.path) != Some(proof) && !displaced.contains(&change.path)
-            })
-            || change.after != after.get(&change.path).cloned()
-            || change.before == change.after
-        {
-            return Err(MutationError::Changed);
-        }
-        if let Some(proof) = &change.after {
-            bytes = bytes
-                .checked_add(proof.size)
-                .filter(|bytes| *bytes <= MAX_BATCH_BYTES)
-                .ok_or(MutationError::Capacity)?;
-            match change.source.as_ref().ok_or(MutationError::Changed)? {
-                Source::Download { file } => {
-                    let kind = if change.path.starts_with("mods/") {
-                        ContentKind::Mod
-                    } else if change.path.starts_with("resourcepacks/") {
-                        ContentKind::ResourcePack
-                    } else {
-                        ContentKind::ShaderPack
-                    };
-                    validate_planned_artifact(kind, file)?;
-                    if file.size != Some(proof.size) || file.sha512.as_ref() != Some(&proof.sha512)
-                    {
-                        return Err(MutationError::Changed);
-                    }
-                }
-                Source::Local {
-                    path,
-                    proof: source,
-                } => {
-                    if before.get(path) != Some(source) || source != proof {
-                        return Err(MutationError::Changed);
-                    }
-                }
-                Source::PackDownload { .. } | Source::PackOverride | Source::Import => {
-                    return Err(MutationError::Changed);
-                }
-            }
-        } else if change.source.is_some() {
-            return Err(MutationError::Changed);
-        }
-    }
-    for path in before.keys().chain(after.keys()) {
-        if before.get(path) != after.get(path)
-            && after.contains_key(path)
-            && !paths.contains(path)
-            && !adopted.contains(path)
-        {
-            return Err(MutationError::Changed);
-        }
-    }
-    Ok(())
-}
-
-fn validate_import_receipt(
-    receipt: &Receipt,
-    recorded: &ContentManifest,
-    before: &ContentManifest,
-) -> Result<(), MutationError> {
-    let after = ContentManifest::decode_managed(Some(&receipt.after_manifest))?;
-    if recorded != before
-        || &after != before
-        || receipt
-            .before_manifest
-            .as_ref()
-            .is_some_and(|raw| raw != &receipt.after_manifest)
-        || receipt.changes.is_empty()
-        || receipt.changes.len() > crate::resources::mods::MOD_IMPORT_MAX_FILES
-    {
-        return Err(MutationError::Changed);
-    }
-    let mut owned = HashSet::new();
-    for entry in before.entries() {
-        if let Some(name) = entry.managed_filename() {
-            owned.insert(name.key().as_str().to_owned());
-        }
-    }
-    let mut names = HashSet::new();
-    let mut bytes = 0_u64;
-    for change in &receipt.changes {
-        let name = portable(
-            change
-                .path
-                .strip_prefix("mods/")
-                .ok_or(MutationError::Changed)?,
-        )?;
-        let key = managed_content_name_key(&name);
-        let proof = change.after.as_ref().ok_or(MutationError::Changed)?;
-        if !name.key().as_str().ends_with(".jar")
-            || managed_content_name_is_reserved(&name)
-            || owned.contains(key.as_str())
-            || !names.insert(key)
-            || change.before.is_some()
-            || !matches!(change.source, Some(Source::Import))
-            || proof.size == 0
-            || proof.size > MAX_CONTENT_FILE_BYTES
-            || !super::provenance::valid_sha512(&proof.sha512)
-        {
-            return Err(MutationError::Changed);
-        }
-        bytes = bytes
-            .checked_add(proof.size)
-            .filter(|bytes| *bytes <= MAX_BATCH_BYTES)
-            .ok_or(MutationError::Capacity)?;
-    }
-    Ok(())
-}
-
-fn validate_local_mod_receipt(
-    receipt: &Receipt,
-    intent: &LocalModIntent,
-    recorded: &ContentManifest,
-    before: &ContentManifest,
-) -> Result<(), MutationError> {
-    if recorded != before
-        || receipt.before_manifest.as_deref() != Some(receipt.after_manifest.as_slice())
-        || receipt.changes.len() != 1 + usize::from(intent.destination.is_some())
-    {
-        return Err(MutationError::Changed);
-    }
-    let source_name = portable(
-        intent
-            .source
-            .strip_prefix("mods/")
-            .ok_or(MutationError::Changed)?,
-    )?;
-    let source_key = source_name.key();
-    let alternate = if source_key.as_str().ends_with(".jar.disabled") {
-        intent.source[..intent.source.len() - ".disabled".len()].to_string()
-    } else if source_key.as_str().ends_with(".jar") {
-        format!("{}.disabled", intent.source)
-    } else {
-        return Err(MutationError::Changed);
-    };
-    if intent
-        .destination
-        .as_ref()
-        .is_some_and(|path| path != &alternate)
-    {
-        return Err(MutationError::Changed);
-    }
-    let key = managed_content_name_key(&source_name);
-    let entry = recorded
-        .entries()
-        .iter()
-        .find(|entry| {
-            entry.kind() == ContentKind::Mod
-                && entry
-                    .managed_filename()
-                    .is_some_and(|name| name.key() == key)
-        })
-        .ok_or(MutationError::Changed)?;
-    let source = receipt
-        .changes
-        .iter()
-        .find(|change| change.path == intent.source)
-        .ok_or(MutationError::Changed)?;
-    let proof = source.before.as_ref().ok_or(MutationError::Changed)?;
-    if source.after.is_some()
-        || source.source.is_some()
-        || proof.size > MAX_CONTENT_FILE_BYTES
-        || !super::provenance::valid_sha512(&proof.sha512)
-        || proof == &Proof::entry(entry)?
-    {
-        return Err(MutationError::Changed);
-    }
-    if let Some(destination) = &intent.destination {
-        let target = receipt
-            .changes
-            .iter()
-            .find(|change| &change.path == destination)
-            .ok_or(MutationError::Changed)?;
-        if target.before.is_some()
-            || target.after.as_ref() != Some(proof)
-            || !matches!(&target.source, Some(Source::Local { path, proof: copied }) if path == &intent.source && copied == proof)
-        {
-            return Err(MutationError::Changed);
-        }
-    }
-    Ok(())
-}
-
-fn validate_pack_receipt(
-    receipt: &Receipt,
-    canonical_id: &CanonicalId,
-    before: &ContentManifest,
-    after: &ContentManifest,
-) -> Result<(), MutationError> {
-    let entry = after.find(canonical_id).ok_or(MutationError::Changed)?;
-    let installation = entry.pack_installation().ok_or(MutationError::Changed)?;
-    if before
-        .find(canonical_id)
-        .is_some_and(|entry| entry.kind() != ContentKind::Modpack)
-        || installation.files.len() > receipt.changes.len()
-    {
-        return Err(MutationError::Changed);
-    }
-    let mut expected = before.clone();
-    let mut additions = vec![entry.clone()];
-    let changes_by_path = receipt
-        .changes
-        .iter()
-        .map(|change| (change.path.as_str(), change))
-        .collect::<HashMap<_, _>>();
-    if changes_by_path.len() != receipt.changes.len() {
-        return Err(MutationError::Changed);
-    }
-    for entry in after.entries() {
-        if entry.canonical_id() == canonical_id || before.find(entry.canonical_id()) == Some(entry)
-        {
-            continue;
-        }
-        if !entry.enabled() || entry.kind() == ContentKind::Modpack {
-            return Err(MutationError::Changed);
-        }
-        let path = entry_path(entry)?;
-        let change = changes_by_path
-            .get(path.as_str())
-            .ok_or(MutationError::Changed)?;
-        if !matches!(change.source, Some(Source::PackDownload { .. }))
-            || change.after.as_ref() != Some(&Proof::entry(entry)?)
-        {
-            return Err(MutationError::Changed);
-        }
-        additions.push(entry.clone());
-    }
-    expected.try_upsert_batch(additions)?;
-    if &expected != after {
-        return Err(MutationError::Changed);
-    }
-    let mut override_bytes = 0u64;
-    for (change, installed) in receipt.changes.iter().zip(&installation.files) {
-        let proof = change.after.as_ref().ok_or(MutationError::Changed)?;
-        if change.path != installed.path
-            || change.before.is_some()
-            || proof.size != installed.size
-            || proof.sha512 != installed.sha512
-        {
-            return Err(MutationError::Changed);
-        }
-        match change.source.as_ref() {
-            Some(Source::PackDownload { file }) => {
-                if file.filename
-                    != change
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .ok_or(MutationError::Changed)?
-                    || file.size != Some(proof.size)
-                    || file.sha512.as_ref() != Some(&proof.sha512)
-                    || file.sha1.as_ref().is_some_and(|hash| {
-                        hash.len() != 40 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-                {
-                    return Err(MutationError::Changed);
-                }
-                validate_download_url(&file.url)?;
-            }
-            Some(Source::PackOverride) => {
-                override_bytes = override_bytes
-                    .checked_add(proof.size)
-                    .ok_or(MutationError::Capacity)?;
-                if proof.size > super::packs::MAX_OVERRIDE_ENTRY_BYTES
-                    || override_bytes > super::packs::MAX_OVERRIDE_TOTAL_BYTES
-                {
-                    return Err(MutationError::Capacity);
-                }
-            }
-            _ => return Err(MutationError::Changed),
-        }
-    }
-    let stale = pack_stale_paths(before, after, canonical_id)?;
-    for change in &receipt.changes[installation.files.len()..] {
-        if change.after.is_some()
-            || change.source.is_some()
-            || change.before.as_ref() != stale.get(&change.path)
-            || change.before.is_none()
-        {
-            return Err(MutationError::Changed);
-        }
-    }
-    Ok(())
 }
 
 /// A renamed member can retire both spellings, but pack destinations and
@@ -2336,516 +1774,10 @@ fn pack_stale_paths(
     Ok(stale)
 }
 
-fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(), MutationError> {
-    if read_path(game, MANIFEST_FILE)? != receipt.before_manifest {
-        return Err(MutationError::Changed);
-    }
-    // Removing stale provenance has no file mutation, but its absence remains
-    // an exact read precondition. A reappearing enabled or disabled file must
-    // not disappear from ownership metadata under a successful remove result.
-    for path in removed_absence_preconditions(receipt)? {
-        if observe_path(game, &path)?.is_some() {
-            return Err(MutationError::Conflict);
-        }
-    }
-    for (path, proof) in adopted_proofs(receipt)? {
-        if observe_path(game, &path)? != Some(proof)
-            || observe_path(game, &alternate_path(&path))?.is_some()
-        {
-            return Err(MutationError::Conflict);
-        }
-    }
-    for change in &receipt.changes {
-        if observe_path(game, &change.path)? != change.before {
-            return Err(MutationError::Conflict);
-        }
-        if matches!(receipt.kind, Kind::Pack(_)) && !direct_managed_path(&change.path) {
-            continue;
-        }
-        let alternate = change
-            .path
-            .strip_suffix(".disabled")
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{}.disabled", change.path));
-        if !receipt
-            .changes
-            .iter()
-            .any(|change| change.path == alternate)
-            && observe_path(game, &alternate)?.is_some()
-        {
-            return Err(MutationError::Conflict);
-        }
-    }
-    Ok(())
-}
-
-fn adopted_proofs(receipt: &Receipt) -> Result<Vec<(String, Proof)>, MutationError> {
-    if receipt.kind.adopted().is_empty() {
-        return Ok(Vec::new());
-    }
-    let after = manifest_paths(&ContentManifest::decode_managed(Some(
-        &receipt.after_manifest,
-    ))?)?;
-    receipt
-        .kind
-        .adopted()
-        .iter()
-        .map(|path| {
-            Ok((
-                path.clone(),
-                after.get(path).cloned().ok_or(MutationError::Changed)?,
-            ))
-        })
-        .collect()
-}
-
-fn direct_managed_path(path: &str) -> bool {
+pub(super) fn is_direct_content(path: &str) -> bool {
     path.split_once('/').is_some_and(|(parent, name)| {
         matches!(parent, "mods" | "resourcepacks" | "shaderpacks") && !name.contains('/')
     })
-}
-
-fn removed_absence_preconditions(receipt: &Receipt) -> Result<Vec<String>, MutationError> {
-    let before = ContentManifest::decode_managed(Some(&receipt.before_observed_manifest))?;
-    let after = ContentManifest::decode_managed(Some(&receipt.after_manifest))?;
-    if let Kind::Pack(pack) = &receipt.kind {
-        return Ok(pack_stale_paths(&before, &after, pack)?
-            .into_keys()
-            .filter(|path| !receipt.changes.iter().any(|change| &change.path == path))
-            .collect());
-    }
-    let before = manifest_paths(&before)?;
-    let after = manifest_paths(&after)?;
-    let mut paths = Vec::new();
-    for path in before.keys() {
-        if !after.contains_key(path) && !receipt.changes.iter().any(|change| &change.path == path) {
-            paths.push(path.clone());
-            paths.push(
-                path.strip_suffix(".disabled")
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{path}.disabled")),
-            );
-        }
-    }
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
-}
-
-struct ContentAuthority {
-    _instance: RegisteredInstance,
-    tree: ManagedTreeRoot,
-}
-
-/// Packs and imports may publish into a content folder that does not exist yet.
-fn creates_parents(receipt: &Receipt) -> bool {
-    matches!(receipt.kind, Kind::Pack(_) | Kind::Import)
-}
-
-fn transaction_root(
-    instance: &RegisteredInstance,
-    receipt: &Receipt,
-) -> Result<ManagedContentTransactionRoot, MutationError> {
-    let directory = instance.game_directory().capability();
-    let effects = directory
-        .create_effect_owner()
-        .map_err(|_| MutationError::Files)?;
-    let tree = ManagedTreeRoot::from_directory(directory.clone(), effects)
-        .map_err(|_| MutationError::Files)?;
-    let authority = Arc::new(ContentAuthority {
-        _instance: instance.clone(),
-        tree,
-    });
-    let operation = authority
-        .tree
-        .try_acquire()
-        .map_err(|_| MutationError::Files)?;
-    let root = ManagedContentTransactionRoot::bind(
-        operation.directory().map_err(|_| MutationError::Files)?,
-        ManagedTransferAuthority::retain(authority),
-        receipt.operation_id,
-    );
-    Ok(if creates_parents(receipt) {
-        root.for_pack()
-    } else {
-        root
-    })
-}
-
-fn observed(proof: Option<&Proof>) -> ManagedContentObservedState {
-    match proof {
-        Some(proof) => ManagedContentObservedState::Exact {
-            size: proof.size,
-            sha512: proof.sha512.clone().into_boxed_str(),
-        },
-        None => ManagedContentObservedState::Absent,
-    }
-}
-
-async fn transaction_outcome(
-    mut outcome: ManagedContentTransactionOutcome,
-) -> Result<(), MutationError> {
-    const DELAYS_MS: [u64; 4] = [25, 100, 250, 1_000];
-    let mut retry = 0;
-    loop {
-        match outcome {
-            ManagedContentTransactionOutcome::Committed(_) => return Ok(()),
-            ManagedContentTransactionOutcome::Cancelled(_) => return Err(MutationError::Cancelled),
-            ManagedContentTransactionOutcome::Failed(
-                ManagedContentTransactionFailure::ObservationDrift,
-            ) => return Err(MutationError::Changed),
-            ManagedContentTransactionOutcome::Failed(_) => return Err(MutationError::Files),
-            ManagedContentTransactionOutcome::RecoveryRequired(recovery) => {
-                tokio::time::sleep(std::time::Duration::from_millis(DELAYS_MS[retry])).await;
-                retry = (retry + 1).min(DELAYS_MS.len() - 1);
-                // Cancellation cannot release native effects; the accepted task
-                // retains instance admission until this exact recovery settles.
-                outcome = tokio::task::spawn_blocking(move || recovery.reconcile())
-                    .await
-                    .unwrap_or_else(|error| {
-                        if error.is_panic() {
-                            std::panic::resume_unwind(error.into_panic());
-                        }
-                        panic!("content recovery worker stopped before settlement");
-                    });
-            }
-        }
-    }
-}
-
-/// A cancelled native transaction can be a successful compensation for a
-/// failed transfer. Preserve that original failure instead of telling the user
-/// they cancelled an operation which actually lacked a platform primitive.
-async fn unwind_outcome(
-    outcome: ManagedContentTransactionOutcome,
-    failure: MutationError,
-) -> Result<(), MutationError> {
-    let _ = transaction_outcome(outcome).await;
-    Err(failure)
-}
-
-/// The existing leaf owns private staging, authenticated stream copies,
-/// displacement, compensation, and exact cleanup. This adapter only supplies
-/// the domain intent and keeps the registered instance alive with every leaf.
-async fn apply_streamed(
-    owner: &ContentMutations,
-    instance: &RegisteredInstance,
-    receipt: &Receipt,
-    payloads: &mut HashMap<String, Vec<u8>>,
-    pack: Option<&PackPlan>,
-    screen: Option<&JarScreen>,
-    cancel: &CancellationToken,
-) -> Result<(), MutationError> {
-    // Before native preparation every refusal has no payload effects. Once
-    // prepared, all exits below settle the native outcome.
-    let progress = owner.progress.as_deref();
-    let root = transaction_root(instance, receipt)?;
-    let planning = root
-        .observe_manifest()
-        .map_err(|_| MutationError::Changed)?;
-    if planning.manifest_bytes() != receipt.before_manifest.as_deref() {
-        return Err(MutationError::Changed);
-    }
-    let paths = receipt
-        .changes
-        .iter()
-        .map(|change| {
-            axial_minecraft::portable_path::PortableRelativePath::new_exact(&change.path)
-                .map_err(|_| MutationError::Changed)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut observed_paths = paths.clone();
-    let absent_paths = removed_absence_preconditions(receipt)?;
-    let adopted = adopted_proofs(receipt)?;
-    for path in absent_paths
-        .iter()
-        .chain(adopted.iter().map(|(path, _)| path))
-    {
-        let path = axial_minecraft::portable_path::PortableRelativePath::new_exact(path)
-            .map_err(|_| MutationError::Changed)?;
-        if !observed_paths.contains(&path) {
-            observed_paths.push(path);
-        }
-    }
-    // Empty observation batches are refused by the leaf. Manifest-only
-    // transactions still finish its original exact manifest observation, and
-    // absent removed paths remain read-preconditions rather than fake writes.
-    let planning = if observed_paths.is_empty() {
-        planning
-    } else {
-        planning
-            .observe_more(observed_paths)
-            .map_err(|_| MutationError::Changed)?
-    };
-    if planning.observations().iter().any(|observation| {
-        let path = observation.path().as_str();
-        absent_paths.iter().any(|absent| absent == path)
-            && observation.state() != &ManagedContentObservedState::Absent
-            || adopted.iter().any(|(adopted, proof)| {
-                adopted == path && observation.state() != &observed(Some(proof))
-            })
-    }) {
-        return Err(MutationError::Changed);
-    }
-    let session = planning
-        .finish(paths.clone())
-        .map_err(|_| MutationError::Changed)?;
-    let observations = session.observations();
-    let manifest = session
-        .bind_encoded_manifest(receipt.after_manifest.clone())
-        .map_err(|_| MutationError::Changed)?;
-    let mut mutations = Vec::new();
-    let mut plans = Vec::new();
-    let mut bodies = HashMap::new();
-    let mut downloads = HashMap::new();
-    let mut override_paths = HashMap::new();
-    let mut payload_sizes = HashMap::new();
-    for (index, (change, path)) in receipt.changes.iter().zip(paths).enumerate() {
-        let result = if let Some(after) = &change.after {
-            let id = ManagedContentPayloadId::new(&format!("payload-{index}"))
-                .map_err(|_| MutationError::Changed)?;
-            payload_sizes.insert(id.as_str().to_owned(), after.size);
-            let sha1 = match change.source.as_ref() {
-                Some(Source::Download { file } | Source::PackDownload { file }) => {
-                    file.sha1.as_deref()
-                }
-                _ => None,
-            };
-            let digest = ExpectedTransferDigests::from_hex(sha1, Some(&after.sha512))
-                .map_err(|_| MutationError::Integrity)?;
-            let contract = match std::num::NonZeroU64::new(after.size) {
-                Some(size) => TransferContract::authenticated_exact(size, digest),
-                None => TransferContract::authenticated_below(
-                    std::num::NonZeroU64::new(1).expect("positive limit"),
-                    digest,
-                ),
-            }
-            .map_err(|_| MutationError::Integrity)?;
-            if let Some(bytes) = payloads.remove(&change.path) {
-                plans.push(ManagedContentPayloadPlan::from_external_source(
-                    id.clone(),
-                    contract,
-                ));
-                bodies.insert(id.as_str().to_owned(), bytes);
-            } else {
-                match change.source.as_ref().ok_or(MutationError::Changed)? {
-                    Source::Download { file } | Source::PackDownload { file } => {
-                        plans.push(ManagedContentPayloadPlan::new(id.clone(), contract));
-                        downloads.insert(id.as_str().to_owned(), file.url.clone());
-                    }
-                    Source::Local { path, .. } => {
-                        plans.push(ManagedContentPayloadPlan::from_observation(
-                            id.clone(),
-                            contract,
-                            axial_minecraft::portable_path::PortableRelativePath::new_exact(path)
-                                .map_err(|_| MutationError::Changed)?,
-                        ))
-                    }
-                    Source::PackOverride => {
-                        plans.push(ManagedContentPayloadPlan::from_external_source(
-                            id.clone(),
-                            contract,
-                        ));
-                        override_paths.insert(id.as_str().to_owned(), change.path.clone());
-                    }
-                    Source::Import => return Err(MutationError::Changed),
-                }
-            }
-            ManagedContentPathResult::Download(id)
-        } else {
-            ManagedContentPathResult::Absent
-        };
-        mutations.push(ManagedContentPathMutation::new(
-            path,
-            observed(change.before.as_ref()),
-            result,
-        ));
-    }
-    let plan = ManagedContentMutationPlan::new(&observations, mutations, plans, manifest)
-        .map_err(|_| MutationError::Changed)?;
-    let payload_count = i32::try_from(payload_sizes.len()).map_err(|_| MutationError::Capacity)?;
-    let bytes_total = payload_sizes.values().try_fold(0_u64, |total, size| {
-        total.checked_add(*size).ok_or(MutationError::Capacity)
-    })?;
-    let available = || instance.game_directory().capability().available_bytes();
-    if bytes_total > 0 && available().is_some_and(|free| !has_install_space(free, bytes_total)) {
-        return Err(MutationError::StorageFull);
-    }
-    let mut writes = WriteBudget::default();
-    let mut completed = 0;
-    let mut bytes_done = 0;
-    let mut transfers = match session.prepare(plan) {
-        ManagedContentPreparationOutcome::Prepared(prepared) => prepared.into_transfer_batch(),
-        ManagedContentPreparationOutcome::Refused { .. } => {
-            return Err(MutationError::Changed);
-        }
-        ManagedContentPreparationOutcome::RecoveryRequired(effect) => {
-            return transaction_outcome(ManagedContentTransactionOutcome::RecoveryRequired(effect))
-                .await;
-        }
-    };
-    loop {
-        if completed > 0 {
-            report_progress(
-                progress,
-                "content_download",
-                completed,
-                payload_count,
-                Some((bytes_done, bytes_total)),
-            );
-        }
-        match transfers.next() {
-            ManagedContentTransferStep::Issued(issued) => {
-                if cancel.is_cancelled() {
-                    return transaction_outcome(issued.cancel()).await;
-                }
-                let Some(size) = payload_sizes.remove(issued.id().as_str()) else {
-                    return unwind_outcome(issued.cancel(), MutationError::Changed).await;
-                };
-                if writes.admit(size, available).is_err() {
-                    return unwind_outcome(issued.cancel(), MutationError::StorageFull).await;
-                }
-                if completed == 0 {
-                    report_progress(
-                        progress,
-                        "content_download",
-                        0,
-                        payload_count,
-                        Some((0, bytes_total)),
-                    );
-                }
-                let (cancel_sender, cancellation) = transfer_cancellation_channel();
-                let settlement = if issued.is_external() {
-                    let bytes = match bodies.remove(issued.id().as_str()) {
-                        Some(bytes) => Ok(bytes),
-                        None => override_paths
-                            .remove(issued.id().as_str())
-                            .and_then(|path| pack.map(|pack| pack.override_bytes(&path)))
-                            .ok_or(MutationError::Changed)
-                            .and_then(|result| result.map_err(MutationError::from)),
-                    };
-                    let bytes = match bytes {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            return unwind_outcome(issued.cancel(), error).await;
-                        }
-                    };
-                    match issued.copy_external(io::Cursor::new(bytes), cancellation) {
-                        Ok(settlement) => settlement,
-                        Err(issued) => {
-                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
-                        }
-                    }
-                } else if issued.is_local() {
-                    issued.copy_local(cancellation)
-                } else {
-                    let Some(raw_url) = downloads.remove(issued.id().as_str()) else {
-                        return unwind_outcome(issued.cancel(), MutationError::Changed).await;
-                    };
-                    let transfer = || {
-                        #[cfg(test)]
-                        if let Some((recorded, url, client)) = &owner.transfer_fixture {
-                            if &raw_url == recorded {
-                                return Some((client.clone(), url.clone()));
-                            }
-                        }
-                        let url = validate_download_url(&raw_url).ok()?;
-                        Some((crate::network::transfer_client(&url)?, url))
-                    };
-                    let Some((client, url)) = transfer() else {
-                        return unwind_outcome(issued.cancel(), MutationError::Unavailable).await;
-                    };
-                    let running = match issued.start(
-                        client,
-                        url,
-                        crate::network::managed_transfer_retry_policy(),
-                        cancellation,
-                    ) {
-                        Ok(running) => running,
-                        Err(issued) => {
-                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
-                        }
-                    };
-                    let joined = running.join();
-                    tokio::pin!(joined);
-                    tokio::select! {
-                        settlement = &mut joined => settlement,
-                        _ = cancel.cancelled() => { cancel_sender.cancel(); joined.await },
-                    }
-                };
-                let failure = match settlement.failure_report().map(|report| report.last()) {
-                    Some(TransferFailureKind::Cancelled) => MutationError::Cancelled,
-                    Some(
-                        TransferFailureKind::StageCreate(kind)
-                        | TransferFailureKind::StageWrite(kind)
-                        | TransferFailureKind::StageSeal(kind),
-                    ) if is_storage_full(kind) => MutationError::StorageFull,
-                    Some(TransferFailureKind::StageCreate(io::ErrorKind::Unsupported)) => {
-                        MutationError::StreamingUnsupported
-                    }
-                    Some(
-                        TransferFailureKind::DigestMismatch(_)
-                        | TransferFailureKind::SizeMismatch { .. }
-                        | TransferFailureKind::ByteLimitExceeded { .. },
-                    ) => MutationError::Integrity,
-                    _ => MutationError::Files,
-                };
-                transfers = match settlement.advance() {
-                    ManagedContentTransferAdvance::Continue(transfers) => transfers,
-                    ManagedContentTransferAdvance::Unwind(outcome) => {
-                        return unwind_outcome(outcome, failure).await;
-                    }
-                };
-                completed += 1;
-                bytes_done += size;
-            }
-            ManagedContentTransferStep::Complete(complete) => {
-                return match complete.stage() {
-                    ManagedContentStageOutcome::Ready(ready) => {
-                        if let Some(screen) = screen {
-                            let refused = screen.refusals(receipt, &ready);
-                            if !refused.is_empty() {
-                                return unwind_outcome(
-                                    ready.cancel(),
-                                    MutationError::Incompatible(refused),
-                                )
-                                .await;
-                            }
-                        }
-                        report_progress(progress, "content_commit", 0, 1, None);
-                        if cancel.is_cancelled() {
-                            return transaction_outcome(ready.cancel()).await;
-                        }
-                        transaction_outcome(ready.commit()).await
-                    }
-                    ManagedContentStageOutcome::Unwind(outcome) => {
-                        unwind_outcome(outcome, MutationError::Files).await
-                    }
-                };
-            }
-        }
-    }
-}
-
-fn report_progress(
-    callback: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
-    phase: &str,
-    current: i32,
-    total: i32,
-    bytes: Option<(u64, u64)>,
-) {
-    if let Some(callback) = callback {
-        callback(DownloadProgress {
-            phase: phase.into(),
-            current,
-            total,
-            file: None,
-            error: None,
-            done: false,
-            bytes_done: bytes.map(|(done, _)| done),
-            bytes_total: bytes.map(|(_, total)| total),
-        });
-    }
 }
 
 #[cfg(test)]
@@ -2857,13 +1789,12 @@ pub(crate) mod tests {
             directory::Registry,
         },
         library::{LibraryLifecycle, LibraryOpenOutcome},
-        network::ClientConfig,
         tasks::Exclusions,
     };
     use std::io::Write;
 
-    fn catalog(owner: &ContentMutations) -> ContentService {
-        ContentService::new(owner._client.clone()).unwrap()
+    fn catalog(_: &ContentMutations) -> ContentService {
+        ContentService::default()
     }
 
     async fn identity_provider(
@@ -2892,12 +1823,7 @@ pub(crate) mod tests {
                 .map(crate::testing::Reply::ok)
                 .collect(),
         );
-        let service = ContentService::with_base_url(
-            ProviderClient::new(ClientConfig::default()).unwrap(),
-            &server.origin,
-            server.origins(),
-        )
-        .unwrap();
+        let service = ContentService::at(&server.url("/"));
         let joined = tokio::task::spawn_blocking(move || {
             server.finish();
         });
@@ -2943,6 +1869,15 @@ pub(crate) mod tests {
         }
     }
 
+    async fn member_files(plan: &PackPlan) -> Vec<FileRef> {
+        let mut files = Vec::new();
+        for file in plan.files() {
+            let cancel = CancellationToken::new();
+            files.push(file.authenticated_file(&cancel).await.unwrap());
+        }
+        files
+    }
+
     /// An exact durable intent for exercising crash/cancellation boundaries
     /// after acceptance, before the native transaction completes.
     fn pack_record(instance: &RegisteredInstance, pack: &ResolvedPack) -> Receipt {
@@ -2963,16 +1898,7 @@ pub(crate) mod tests {
                 path: file.path.clone(),
                 before: None,
                 after: Some(proof),
-                source: Some(Source::PackDownload {
-                    file: FileRef {
-                        filename: file.filename().into(),
-                        url: file.url.clone(),
-                        size: file.size,
-                        sha512: file.sha512.clone(),
-                        sha1: file.sha1.clone(),
-                        primary: true,
-                    },
-                }),
+                source: Some(Source::Download(file.url.clone())),
             });
         }
         for (path, size, sha512) in plan.overrides() {
@@ -2988,7 +1914,7 @@ pub(crate) mod tests {
                     size,
                     sha512: sha512.into(),
                 }),
-                source: Some(Source::PackOverride),
+                source: Some(Source::Override),
             });
         }
         let mut entry = ManifestEntry::provenance(
@@ -3008,24 +1934,13 @@ pub(crate) mod tests {
         let (before, _, raw) = observe(instance.game_directory()).unwrap();
         let mut after = before.clone();
         after.try_upsert(entry).unwrap();
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
-            instance_revision: instance.record().revision,
-            before_manifest: raw,
-            before_observed_manifest: before.encode_managed().unwrap(),
-            after_manifest: after.encode_managed().unwrap(),
+        Receipt::new(
+            instance,
+            raw,
+            after.encode_managed().unwrap(),
             changes,
-            kind: Kind::Pack(pack.canonical_id.clone()),
-        };
-        validate_receipt(&receipt).unwrap();
-        receipt
-    }
-
-    fn mutations(directories: InstanceDirectories, tasks: TaskOwner) -> ContentMutations {
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        ContentMutations::new(directories, client, tasks)
+            Vec::new(),
+        )
     }
 
     fn open_crash_fixture(
@@ -3040,7 +1955,7 @@ pub(crate) mod tests {
         storage.migrate(crate::storage::SCHEMA).unwrap();
         let directories =
             InstanceDirectories::new(Registry::new(storage.clone()), library, Exclusions::new());
-        mutations(directories, TaskOwner::new(8).unwrap())
+        ContentMutations::new(directories, TaskOwner::new(8).unwrap())
     }
 
     async fn fixture() -> (tempfile::TempDir, ContentMutations, InstanceId) {
@@ -3067,7 +1982,7 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        let owner = mutations(fixture.directories, fixture.tasks);
+        let owner = ContentMutations::new(fixture.directories, fixture.tasks);
         (fixture.root, owner, instance.id)
     }
 
@@ -3096,38 +2011,16 @@ pub(crate) mod tests {
         let (before, _, raw) = observe(instance.game_directory()).unwrap();
         let mut after = before.clone();
         after.try_upsert(entry(bytes)).unwrap();
-        let path = "resourcepacks/pack.zip".to_string();
-        let receipt = Receipt {
-            schema: 1,
-            operation_id: uuid::Uuid::new_v4(),
-            instance_id: instance.record().instance.id.clone(),
-            instance_revision: instance.record().revision,
-            before_manifest: raw,
-            before_observed_manifest: before.encode_managed().unwrap(),
-            after_manifest: after.encode_managed().unwrap(),
-            kind: Kind::Content {
-                adopted: Vec::new(),
-                displaced: Vec::new(),
-            },
-            changes: vec![Change {
-                path,
-                before: before
-                    .find(&CanonicalId("modrinth:pack".into()))
-                    .map(|entry| Proof::entry(entry).unwrap()),
-                after: Some(Proof::bytes(bytes)),
-                source: Some(Source::Download {
-                    file: FileRef {
-                        url: "https://example.invalid/pack.zip".into(),
-                        filename: "pack.zip".into(),
-                        sha512: Some(Proof::bytes(bytes).sha512),
-                        sha1: None,
-                        size: Some(bytes.len() as u64),
-                        primary: true,
-                    },
-                }),
-            }],
+        let change = Change {
+            path: "resourcepacks/pack.zip".into(),
+            before: before
+                .find(&CanonicalId("modrinth:pack".into()))
+                .map(|entry| Proof::entry(entry).unwrap()),
+            after: Some(Proof::bytes(bytes)),
+            source: Some(Source::Download("https://example.invalid/pack.zip".into())),
         };
-        receipt
+        let after = after.encode_managed().unwrap();
+        Receipt::new(instance, raw, after, vec![change], Vec::new())
     }
 
     #[tokio::test]
@@ -3208,7 +2101,7 @@ pub(crate) mod tests {
             let record = local_mod_record(&owner, &instance);
             let source = game.join("mods/recorded.jar");
             let destination = game.join("mods/recorded.jar.disabled");
-            let mut expected_manifest = record.after_manifest.clone();
+            let mut expected_manifest = record.after_manifest().to_vec();
             match change {
                 "source-bytes" => std::fs::write(&source, b"later bytes").unwrap(),
                 "source-identity" => {
@@ -3252,57 +2145,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn local_mod_receipt_rejects_unrelated_or_managed_mutation_authority() {
-        let (_root, owner, id) = fixture().await;
-        let instance = owner.directories.admit(&id).unwrap();
-        let original = local_mod_record(&owner, &instance);
-        for tamper in [
-            "source",
-            "destination",
-            "managed",
-            "download",
-            "extra",
-            "manifest",
-            "digest",
-        ] {
-            let mut record = original.clone();
-            let Kind::LocalMod(intent) = &mut record.kind else {
-                panic!("local mod receipt");
-            };
-            match tamper {
-                "source" => intent.source = "mods/unrelated.jar".into(),
-                "destination" => intent.destination = Some("mods/unrelated.jar".into()),
-                "managed" => {
-                    let managed = Proof::bytes(b"managed");
-                    record.changes[1].before = Some(managed.clone());
-                    record.changes[0].after = Some(managed.clone());
-                    record.changes[0].source = Some(Source::Local {
-                        path: "mods/recorded.jar".into(),
-                        proof: managed,
-                    });
-                }
-                "download" => record.changes[0].source = Some(Source::PackOverride),
-                "extra" => record.changes.push(record.changes[1].clone()),
-                "manifest" => record.after_manifest.push(b' '),
-                "digest" => record.changes[1].before.as_mut().unwrap().sha512 = "invalid".into(),
-                _ => unreachable!(),
-            }
-            assert!(validate_receipt(&record).is_err(), "{tamper}");
-        }
-        let encoded = serde_json::to_string(&original).unwrap();
-        validate_receipt(&serde_json::from_str(&encoded).unwrap()).unwrap();
-        let mut forged = serde_json::to_value(&original).unwrap();
-        forged["pack"] =
-            serde_json::to_value(CanonicalId::for_project(ProviderId::Modrinth, "pack")).unwrap();
-        assert!(serde_json::from_value::<Receipt>(forged).is_err());
-    }
-
-    #[tokio::test]
     async fn cancelled_local_mod_receipt_keeps_files_and_releases_admission() {
         let (root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
         let record = local_mod_record(&owner, &instance);
-        let expected = record.after_manifest.clone();
+        let expected = record.after_manifest().to_vec();
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
@@ -3659,7 +2506,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn staged_mods_needing_a_newer_loader_or_a_missing_mod_are_refused_before_publication() {
-        let (root, mut owner, id) = fixture_for(
+        let (root, owner, id) = fixture_for(
             CreateTarget::loader_for_tests(
                 axial_minecraft::LoaderComponentId::Fabric,
                 "1.21.4",
@@ -3707,23 +2554,7 @@ pub(crate) mod tests {
                 .map(crate::testing::Reply::ok)
                 .collect(),
         );
-        let url = reqwest::Url::parse(&server.url("/extra.jar")).unwrap();
-        let client = axial_minecraft::download::TransferClient::build(
-            axial_minecraft::download::TransferClientConfig::bounded(
-                std::time::Duration::from_secs(5),
-                std::time::Duration::from_secs(5),
-                std::time::Duration::from_secs(10),
-                vec![
-                    axial_minecraft::download::TransferOrigin::from_loopback_http_for_test_support(
-                        &url,
-                    )
-                    .unwrap(),
-                ],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        owner.transfer_fixture = Some((url.to_string(), url.clone(), client));
+        let url = server.url("/extra.jar");
         for (index, bytes) in payloads.iter().enumerate() {
             let version = format!("v{index}");
             let (service, provider) = metadata_provider(vec![
@@ -3891,14 +2722,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(receipt.changes.len(), 1);
-        let Some(Source::Download { file }) = &receipt.changes[0].source else {
+        let Some(Source::Download(url)) = &receipt.changes[0].source else {
             panic!("the file does not come from the provider");
         };
-        assert_eq!(file.url, "https://cdn.example.com/archive-member.zip");
+        assert_eq!(url, "https://cdn.example.com/archive-member.zip");
         assert_eq!(receipt.changes[0].after, Some(Proof::bytes(b"known")));
         assert_eq!(receipt.changes[0].path, "resourcepacks/chosen.zip");
-        validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt).unwrap();
         owner
             .accept(
                 instance,
@@ -3977,10 +2806,8 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(receipt.changes.len(), 2);
-        let after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
+        let after = ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();
         assert!(after.find(&member_id).unwrap().enabled());
-        validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt).unwrap();
         owner
             .accept(
                 instance,
@@ -4067,22 +2894,9 @@ pub(crate) mod tests {
         let instance = owner.directories.admit(&id).unwrap();
         let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
         assert!(receipt.changes.is_empty());
-        assert_eq!(
-            receipt.kind.adopted(),
-            ["resourcepacks/known.zip".to_string()]
-        );
-        validate_receipt(&receipt).unwrap();
-        let mut forged = receipt.clone();
-        if let Kind::Content { adopted, .. } = &mut forged.kind {
-            adopted.push("resourcepacks/other.zip".into());
-        }
-        assert!(matches!(
-            validate_receipt(&forged),
-            Err(MutationError::Changed)
-        ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"later").unwrap();
         assert!(matches!(
-            preflight(instance.game_directory(), &receipt),
+            change::preflight(instance.game_directory(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"known").unwrap();
@@ -4143,23 +2957,10 @@ pub(crate) mod tests {
         let receipt = owner
             .prepare_install(&instance, &plan, false, &["resourcepacks/known.zip".into()])
             .unwrap();
-        assert!(matches!(
-            &receipt.kind,
-            Kind::Content { displaced, .. } if displaced == &["resourcepacks/known.zip".to_string()]
-        ));
         assert_eq!(receipt.changes[0].before, Some(Proof::bytes(b"mine!")));
-        validate_receipt(&receipt).unwrap();
-        let mut forged = receipt.clone();
-        if let Kind::Content { displaced, .. } = &mut forged.kind {
-            displaced.clear();
-        }
-        assert!(matches!(
-            validate_receipt(&forged),
-            Err(MutationError::Changed)
-        ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"edit!").unwrap();
         assert!(matches!(
-            preflight(instance.game_directory(), &receipt),
+            change::preflight(instance.game_directory(), &receipt),
             Err(MutationError::Conflict)
         ));
         std::fs::write(directory.join("resourcepacks/known.zip"), b"mine!").unwrap();
@@ -4196,10 +2997,7 @@ pub(crate) mod tests {
         let plan = known_pack_plan(&owner, &id).await;
         let instance = owner.directories.admit(&id).unwrap();
         let receipt = owner.prepare_install(&instance, &plan, false, &[]).unwrap();
-        assert_eq!(
-            receipt.kind.adopted(),
-            ["resourcepacks/known.zip.disabled".to_string()]
-        );
+        assert!(receipt.changes.is_empty());
         owner
             .accept(
                 instance,
@@ -4482,10 +3280,7 @@ pub(crate) mod tests {
             .select(&[shown.files[0].selection_id.clone()])
             .unwrap()
         {
-            files.push(
-                file.planned(&owner._client, &CancellationToken::new())
-                    .await?,
-            );
+            files.push(file.planned(&CancellationToken::new()).await?);
         }
         owner.prepare_selected_pack(instance, files)
     }
@@ -4852,64 +3647,6 @@ pub(crate) mod tests {
         assert_eq!(files(&game), before);
     }
 
-    /// A file that is not ours in the private folder holds up its removal.
-    #[tokio::test]
-    async fn a_change_keeps_its_instance_until_its_own_files_are_gone() {
-        for cancelled in [false, true] {
-            let (root, owner, id) = fixture().await;
-            let game = root.path().canonicalize().unwrap();
-            let game = game.join("instances").join(id.as_str());
-            let instance = owner.directories.admit(&id).unwrap();
-            let pack = pack(&[], &[("overrides/config/added.txt", b"published")]);
-            let record = pack_record(&instance, &pack);
-            let plan = pack.archive.plan_all(true).unwrap();
-            let cancel = CancellationToken::new();
-            let stage = game
-                .join(format!(".axial-content-{}", record.operation_id.simple()))
-                .join("stage");
-            let block = move || std::fs::write(stage.join("blocker.txt"), b"not ours").unwrap();
-            let owner = if cancelled {
-                let cancel = cancel.clone();
-                owner.with_progress(Arc::new(move |event| {
-                    if event.phase == "content_commit" {
-                        block();
-                        cancel.cancel();
-                    }
-                }))
-            } else {
-                ManagedContentTransactionRoot::before_manifest_revalidation_for_test(&game, block)
-                    .unwrap();
-                owner
-            };
-            let mutations = owner.clone();
-            let task = tokio::spawn(async move {
-                mutations
-                    .accept(instance, record, HashMap::new(), Some(&plan), None, &cancel)
-                    .await
-            });
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            assert!(!task.is_finished());
-            assert!(owner.directories.admit(&id).is_err());
-            // Emptying a folder first moves it to a name of its own.
-            let blocker = files(&game)
-                .into_keys()
-                .find(|path| path.ends_with("blocker.txt"))
-                .unwrap();
-            std::fs::remove_file(game.join(blocker)).unwrap();
-            let result = task.await.unwrap();
-            assert_eq!(result.is_ok(), !cancelled, "{result:?}");
-            assert_eq!(files(&game).contains_key("config/added.txt"), !cancelled);
-            assert!(std::fs::read_dir(&game).unwrap().all(|entry| {
-                !entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with('.')
-            }));
-            assert!(owner.directories.admit(&id).is_ok());
-        }
-    }
-
     /// Replaces one file, removes one and adds one, and exits after `stop` of its
     /// five file moves. Step 0 exits once everything is staged, step 6 with the
     /// change complete but still recorded.
@@ -4964,7 +3701,7 @@ pub(crate) mod tests {
                 manifest.try_upsert(entry.unwrap()).unwrap();
                 let path = format!("resourcepacks/{project}.zip");
                 payloads.insert(path.clone(), bytes.as_bytes().to_vec());
-                sources.insert(path, Source::Download { file });
+                sources.insert(path, Source::Download(file.url));
             }
             (manifest, payloads, sources)
         };
@@ -4997,14 +3734,10 @@ pub(crate) mod tests {
             if event.phase != "content_commit" {
                 return;
             }
-            match std::num::NonZeroUsize::new(stop) {
-                None => std::process::exit(42),
-                Some(moves) if stop < 6 => {
-                    ManagedContentTransactionRoot::after_moves_for_test(&game, moves, || {
-                        std::process::exit(42)
-                    })
-                }
-                Some(_) => {}
+            match stop {
+                0 => std::process::exit(42),
+                1..6 => change::exit_after_moves_for_test(stop),
+                _ => {}
             }
         }));
         let result = owner
@@ -5132,7 +3865,7 @@ pub(crate) mod tests {
         let entries = identify_pack_members(
             &service,
             &plan,
-            &receipt.changes,
+            &member_files(&plan).await,
             &pack.canonical_id,
             &CancellationToken::new(),
         )
@@ -5142,10 +3875,9 @@ pub(crate) mod tests {
         assert_eq!(entries.len(), 1);
         let member = entries[0].canonical_id().clone();
         assert_eq!(entries[0].title(), Some("Identified fixture"));
-        let mut after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
+        let mut after = ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();
         after.try_upsert_batch(entries).unwrap();
-        receipt.after_manifest = after.encode_managed().unwrap();
-        validate_receipt(&receipt).unwrap();
+        receipt.set_after(after.encode_managed().unwrap());
         owner
             .accept(
                 instance,
@@ -5215,16 +3947,17 @@ pub(crate) mod tests {
             let members = identify_pack_members(
                 &service,
                 &plan,
-                &receipt.changes,
+                &member_files(&plan).await,
                 &pack.canonical_id,
                 &CancellationToken::new(),
             )
             .await
             .unwrap();
             provider.await.unwrap();
-            let mut after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
+            let mut after =
+                ContentManifest::decode_managed(Some(receipt.after_manifest())).unwrap();
             after.try_upsert_batch(members).unwrap();
-            receipt.after_manifest = after.encode_managed().unwrap();
+            receipt.set_after(after.encode_managed().unwrap());
             for variant in &variants {
                 receipt.changes.push(Change {
                     path: format!("resourcepacks/{variant}"),
@@ -5233,8 +3966,6 @@ pub(crate) mod tests {
                     source: None,
                 });
             }
-            validate_receipt(&receipt).unwrap();
-            preflight(instance.game_directory(), &receipt).unwrap();
             let result = owner
                 .accept(
                     instance,
@@ -5335,73 +4066,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn pack_update_guards_absent_old_variants_and_rejects_unrelated_deletion_authority() {
-        let (root, owner, id) = fixture().await;
-        let directory = root.path().join("instances").join(id.as_str());
-        let mut before = ContentManifest::default();
-        before
-            .try_upsert_batch(vec![known_member("old.zip", b"old"), entry(b"unrelated")])
-            .unwrap();
-        std::fs::write(
-            directory.join(MANIFEST_FILE),
-            before.encode_managed().unwrap(),
-        )
-        .unwrap();
-        let instance = owner.directories.admit(&id).unwrap();
-        let pack = pack(&[("resourcepacks/known.zip", b"known")], &[]);
-        let mut receipt = pack_record(&instance, &pack);
-        let mut after = ContentManifest::decode_managed(Some(&receipt.after_manifest)).unwrap();
-        after
-            .try_upsert(known_member("known.zip", b"known"))
-            .unwrap();
-        receipt.after_manifest = after.encode_managed().unwrap();
-        validate_receipt(&receipt).unwrap();
-        preflight(instance.game_directory(), &receipt).unwrap();
-        assert_eq!(
-            removed_absence_preconditions(&receipt).unwrap(),
-            ["resourcepacks/old.zip", "resourcepacks/old.zip.disabled",]
-        );
-        receipt.changes.push(Change {
-            path: "resourcepacks/pack.zip".into(),
-            before: Some(Proof::bytes(b"unrelated")),
-            after: None,
-            source: None,
-        });
-        assert!(matches!(
-            validate_receipt(&receipt),
-            Err(MutationError::Changed)
-        ));
-        receipt.changes.pop();
-        std::fs::write(
-            directory.join("resourcepacks/old.zip.disabled"),
-            b"reappeared",
-        )
-        .unwrap();
-        assert!(matches!(
-            preflight(instance.game_directory(), &receipt),
-            Err(MutationError::Conflict)
-        ));
-        assert!(
-            apply_streamed(
-                &owner,
-                &instance,
-                &receipt,
-                &mut HashMap::from([("resourcepacks/known.zip".into(), b"known".to_vec())]),
-                None,
-                None,
-                &CancellationToken::new(),
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(
-            std::fs::read(directory.join("resourcepacks/old.zip.disabled")).unwrap(),
-            b"reappeared"
-        );
-        assert!(!directory.join("resourcepacks/known.zip").exists());
-    }
-
-    #[tokio::test]
     async fn repeated_identified_pack_member_is_refused_before_any_effect() {
         let (_root, owner, id) = fixture().await;
         let instance = owner.directories.admit(&id).unwrap();
@@ -5412,13 +4076,13 @@ pub(crate) mod tests {
             ],
             &[],
         );
-        let receipt = pack_record(&instance, &pack);
+        let plan = pack.archive.plan_all(true).unwrap();
         let (service, provider) = identity_provider(&Proof::bytes(b"known").sha512, false).await;
         assert!(matches!(
             identify_pack_members(
                 &service,
-                &pack.archive.plan_all(true).unwrap(),
-                &receipt.changes,
+                &plan,
+                &member_files(&plan).await,
                 &pack.canonical_id,
                 &CancellationToken::new()
             )

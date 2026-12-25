@@ -30,7 +30,6 @@ use axial_app::{
     launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
     music::MusicService,
-    network::{ClientConfig, ProviderClient},
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
     resources::{ResourceService, folders::FolderService},
@@ -190,7 +189,6 @@ pub struct ServerHandle {
     skins: Arc<ProfileMedia>,
     content_mutations: Arc<ContentMutations>,
     resources: Arc<ResourceService>,
-    music: Arc<MusicService>,
     runtime_cache: ManagedRuntimeCache,
     shutdown: watch::Sender<bool>,
     serving: Mutex<ServerTask>,
@@ -319,7 +317,6 @@ impl ServerHandle {
             let resources = self.resources.clone();
             let installs = self.installs.clone();
             let runtime = self.runtime_cache.clone();
-            let music = self.music.clone();
             let library = self.library.clone();
             *pending = Some(tokio::task::spawn_blocking(move || {
                 if instances.settle_shutdown(&receipt).is_err() || resources.has_unsettled_effects()
@@ -336,9 +333,6 @@ impl ServerHandle {
                 installs.preserve_shutdown(&receipt).map_err(|_| {
                     "Installation publication has not settled. The local API remains available."
                         .to_string()
-                })?;
-                music.settle().map_err(|_| {
-                    "Music files have not settled. The local API remains available.".to_string()
                 })?;
                 runtime.settle().map_err(|_| {
                     "Java runtime files have not settled. The local API remains available."
@@ -625,6 +619,7 @@ async fn start_profile_inner(
         let accounts = accounts.clone();
         let auth = auth.clone();
         let telemetry = telemetry.clone();
+        let music_folder = profile.root().join("music");
         tokio::task::spawn_blocking(move || {
             let retained_library = library.clone();
             let mut retained_runtime = None;
@@ -671,32 +666,13 @@ async fn start_profile_inner(
                     Some(endpoints) => installs.with_test_endpoints(endpoints),
                     None => installs,
                 };
-                let client = ProviderClient::new(ClientConfig::default())
-                    .map_err(|error| error.to_string())?;
-                let catalog = Arc::new(Catalog::new(client.clone()));
-                let content =
-                    ContentService::new(client.clone()).map_err(|error| error.to_string())?;
+                let catalog = Arc::new(Catalog::default());
+                let content = ContentService::default();
                 #[cfg(test)]
-                let content = match content_base_url {
-                    Some(base_url) => {
-                        let origin = url::Url::parse(&base_url)
-                            .map_err(|error| error.to_string())?
-                            .origin()
-                            .ascii_serialization();
-                        let origins =
-                            axial_app::network::OriginPolicy::loopback_for_tests([origin], 0)
-                                .map_err(|error| error.to_string())?;
-                        ContentService::with_base_url(client.clone(), base_url, origins)
-                            .map_err(|error| error.to_string())?
-                    }
-                    None => content,
-                };
+                let content = content_base_url.map_or(content, |url| ContentService::at(&url));
                 let content = Arc::new(content);
-                let content_mutations = Arc::new(ContentMutations::new(
-                    directories.clone(),
-                    client.clone(),
-                    tasks.clone(),
-                ));
+                let content_mutations =
+                    Arc::new(ContentMutations::new(directories.clone(), tasks.clone()));
                 let installs =
                     Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
                 let resources = Arc::new(ResourceService::new(
@@ -704,10 +680,7 @@ async fn start_profile_inner(
                     content_mutations.as_ref().clone(),
                     tasks.clone(),
                 ));
-                let music = Arc::new(
-                    MusicService::new(library.clone(), tasks.clone())
-                        .map_err(|error| error.to_string())?,
-                );
+                let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
                 let content_routes = Arc::new(routes::content::ContentRoutes {
                     service: content.as_ref().clone(),
                     mutations: content_mutations.as_ref().clone(),
@@ -748,7 +721,6 @@ async fn start_profile_inner(
                     launch.as_ref().clone(),
                     content.as_ref().clone(),
                     content_mutations.as_ref().clone(),
-                    client,
                     sessions.clone(),
                     metadata,
                     tasks,
@@ -914,7 +886,6 @@ async fn start_profile_inner(
         runtime_cache: installs.runtime_cache().clone(),
         content_mutations: content_mutations.clone(),
         resources: resources.clone(),
-        music: music.clone(),
         serving: Mutex::new(ServerTask {
             join: Some(join),
             result: None,

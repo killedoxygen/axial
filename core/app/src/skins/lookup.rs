@@ -215,7 +215,7 @@ impl ProfileLookup {
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client, ProfileMediaError> {
-    axial_minecraft::http::builder()
+    axial_minecraft::fetch::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
@@ -227,7 +227,7 @@ pub(crate) async fn read_response(
     response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, ProfileMediaError> {
-    use axial_minecraft::http::{FetchError, admit};
+    use axial_minecraft::fetch::{FetchError, read};
     match response.status().as_u16() {
         200..=299 => (),
         401 | 403 => return Err(ProfileMediaError::AccountRequired),
@@ -236,11 +236,12 @@ pub(crate) async fn read_response(
         400..=499 => return Err(ProfileMediaError::Rejected),
         _ => return Err(ProfileMediaError::Unavailable),
     }
-    let read = async { admit(response, limit as u64)?.bytes().await };
-    read.await.map_err(|error| match error {
-        FetchError::TooLarge { .. } => ProfileMediaError::TooLarge,
-        _ => ProfileMediaError::Unavailable,
-    })
+    read(response, limit as u64)
+        .await
+        .map_err(|error| match error {
+            FetchError::TooLarge { .. } => ProfileMediaError::TooLarge,
+            _ => ProfileMediaError::Unavailable,
+        })
 }
 
 #[derive(Deserialize)]

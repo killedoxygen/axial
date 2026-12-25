@@ -13,11 +13,9 @@ use crate::{
     },
     instances::model::InstanceId,
     launch::tool::blocking,
-    network::{
-        Checksum, DownloadRequest, HashAlgorithm, IntegrityPolicy, OriginPolicy, ResponseLimits,
-    },
     tasks::CancellationToken,
 };
+use axial_minecraft::fetch::{self, Hash, Want};
 use std::{collections::BTreeSet, io, sync::Arc};
 
 /// Trying an update must stay cheap.
@@ -91,18 +89,10 @@ pub(super) async fn plan(
         files: Vec::new(),
     };
     for file in wanted {
-        let hash = Checksum::from_hex(HashAlgorithm::Sha512, file.file.sha512.as_deref()?).ok()?;
-        let origin = url::Url::parse(&file.file.url).ok()?.origin();
-        let request = DownloadRequest::get(
-            &file.file.url,
-            OriginPolicy::https([origin.ascii_serialization()], 0).ok()?,
-            ResponseLimits::new(MAX_BYTES, MAX_BYTES),
-            IntegrityPolicy::Checksum {
-                checksum: hash,
-                expected_size: file.file.size,
-            },
-        );
-        let bytes = finder.client.fetch(request, cancel).await.ok()?;
+        let want = Want::new(&file.file.url, MAX_BYTES)
+            .size(file.file.size)
+            .hash(Hash::from_hex(file.file.sha512.as_deref()?)?);
+        let bytes = cancel.run(fetch::fetch(&want)).await?.ok()?;
         let old = manifest.find(&file.canonical_id);
         let old_name = old.and_then(|entry| entry.managed_filename());
         out.replaced
@@ -118,8 +108,7 @@ pub(super) async fn plan(
             version_id: file.version_id,
             is_new: old.is_none(),
         });
-        out.files
-            .push((file.file.filename, Arc::new(bytes.into_bytes())));
+        out.files.push((file.file.filename, Arc::new(bytes)));
     }
     Some(out)
 }

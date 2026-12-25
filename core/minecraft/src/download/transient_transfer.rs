@@ -585,11 +585,6 @@ impl TransferFailureReport {
             events: vec![TransferFailureEvent { attempt: 0, kind }],
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(kind: TransferFailureKind) -> Self {
-        Self::single(kind)
-    }
 }
 
 struct FailureTrace {
@@ -1056,14 +1051,6 @@ impl TransferUnsettledObligation {
         Self { report, authority }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        report: TransferFailureReport,
-        authority: ManagedTransferAuthority,
-    ) -> Self {
-        Self::new(report, authority)
-    }
-
     pub fn report(&self) -> &TransferFailureReport {
         &self.report
     }
@@ -1214,32 +1201,6 @@ impl fmt::Debug for VerifiedCreateOnly {
 impl VerifiedCreateOnly {
     pub fn report(&self) -> &TransferReport {
         &self.report
-    }
-
-    pub(crate) fn shares_retained_authority(&self, authority: &ManagedTransferAuthority) -> bool {
-        self.authority.shares_retained_authority(authority)
-    }
-
-    pub(crate) fn into_content_stage(
-        self,
-    ) -> (
-        TransientStageSealed,
-        TransferReport,
-        ManagedTransferAuthority,
-    ) {
-        (self.sealed, self.report, self.authority)
-    }
-
-    pub(crate) fn from_content_stage(
-        sealed: TransientStageSealed,
-        report: TransferReport,
-        authority: ManagedTransferAuthority,
-    ) -> Self {
-        Self {
-            sealed,
-            report,
-            authority,
-        }
     }
 
     /// Publishes one independently terminal singleton destination.
