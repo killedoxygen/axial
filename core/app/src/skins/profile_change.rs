@@ -467,7 +467,7 @@ impl ProfileMedia {
         // Reserve bounded execution before changing the user's previous choice.
         let handle = self
             .tasks
-            .try_spawn(self.root.clone(), move |_| async move {
+            .try_observe(self.root.clone(), move |_| async move {
                 if let Ok(Some(pending)) = receive.await {
                     service.run_scheduled(&pending).await;
                     service.finished_worker(&pending);
@@ -698,7 +698,7 @@ impl ProfileMedia {
                 service.finished_worker(&pending);
             });
         self.tasks
-            .try_spawn(self.root.clone(), move |_| work)
+            .try_observe(self.root.clone(), move |_| work)
             .map_err(|_| ProfileMediaError::Busy)?;
         admission.active.insert(generation);
         Ok(())
@@ -756,7 +756,7 @@ impl ProfileMedia {
                 .map_err(|_| ProfileMediaError::ShuttingDown)?;
             let handle = self
                 .tasks
-                .try_spawn(self.root.clone(), move |_| async move {
+                .try_observe(self.root.clone(), move |_| async move {
                     let outcome = apply(service.clone()).await;
                     service
                         .admission
@@ -1065,7 +1065,7 @@ impl ProfileMedia {
             let (send, receive) = oneshot::channel::<CapturedAccount>();
             let handle = self
                 .tasks
-                .try_spawn(self.root.clone(), move |_| async move {
+                .try_observe(self.root.clone(), move |_| async move {
                     let capture = receive.await.map_err(|_| ProfileMediaError::Cancelled)?;
                     let outcome = service.reset_account(&capture, skin).await;
                     {
@@ -1945,6 +1945,15 @@ mod tests {
                 .await,
             Err(SkinError::Profile(ProfileMediaError::ShuttingDown))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_skin_change_does_not_keep_the_app_open() {
+        let (base, _requests, server) = server(Vec::new()).await;
+        let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
+        queue(&service, &first);
+        service.tasks.try_close_idle().unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]

@@ -2087,7 +2087,6 @@ mod tests {
             .current
             .unwrap()
             .pins;
-        let idle_close_refused = service.tasks.try_close_idle().is_err();
         drop(service);
 
         assert!(matches!(
@@ -2098,7 +2097,6 @@ mod tests {
         assert_eq!(status.unsettled, vec![task_id]);
         assert!(exclusion_held);
         assert!(pins > 0);
-        assert!(idle_close_refused);
         assert_eq!(
             std::fs::read(game.join("saves/Original/level.dat")).unwrap(),
             b"world bytes"
