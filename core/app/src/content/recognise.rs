@@ -12,7 +12,7 @@ use super::{
 use crate::tasks::CancellationToken;
 use std::collections::{HashMap, HashSet};
 
-pub(super) async fn identities(
+async fn identities(
     service: &ContentService,
     hashes: &[String],
     cancel: &CancellationToken,
@@ -32,7 +32,7 @@ pub(super) async fn identities(
 }
 
 /// Best-effort display metadata: a provider failure leaves projects out.
-pub(super) async fn projects(
+async fn projects(
     service: &ContentService,
     ids: impl IntoIterator<Item = CanonicalId>,
     cancel: &CancellationToken,
@@ -53,7 +53,7 @@ pub(crate) struct LocalFile {
     /// The name without `.disabled`.
     pub filename: String,
     pub enabled: bool,
-    proof: Proof,
+    pub(super) proof: Proof,
 }
 
 impl LocalFile {

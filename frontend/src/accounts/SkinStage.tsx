@@ -12,7 +12,7 @@ import {
   wardrobeOp,
 } from './wardrobe-state';
 import { profileCape } from './player-skin';
-import { Button, Empty, IconButton, Status } from '../ui/Atoms';
+import { Button, IconButton, Status } from '../ui/Atoms';
 import { openContextMenu, type ContextMenuItem } from '../ui/ContextMenu';
 import { capeFileUrl, lookupCapeFileUrl, lookupSkinFileUrl, profileSkinFileUrl, savedSkinFileUrl } from './api';
 import { LazySkinThreePreview } from './LazySkinThreePreview';
@@ -24,7 +24,7 @@ import type { SkinVariant } from '../generated/SkinVariant';
 const FIT = { top: 0.15, bottom: 0.14, side: 0.08 };
 
 export type SkinStageModel =
-  | { kind: 'empty'; loading: boolean }
+  | { kind: 'loading' }
   | { kind: 'lookup'; profile: UsernameProfile; variant: SkinVariant }
   | { kind: 'default'; skin: DefaultSkin; worn: boolean }
   | { kind: 'profile' }
@@ -57,12 +57,10 @@ export function SkinStage({
   model,
   back,
   onSaveLookup,
-  onOpenUploadPicker,
 }: {
   model: SkinStageModel;
   back: StageBack | null;
   onSaveLookup: (wear: boolean) => void;
-  onOpenUploadPicker: () => void;
 }): JSX.Element {
   const op = wardrobeOp.value;
   const busy = op !== null;
@@ -97,7 +95,7 @@ export function SkinStage({
           variant: model.edit?.variant ?? model.skin.variant,
           capeSrc: model.edit ? model.edit.capeSrc : model.capeSrc,
         };
-      case 'empty':
+      case 'loading':
         return null;
     }
   };
@@ -210,7 +208,7 @@ export function SkinStage({
           </>
         );
       }
-      case 'empty':
+      case 'loading':
         return null;
     }
   };
@@ -236,17 +234,8 @@ export function SkinStage({
             <div class="cp-stage-state">{state()}</div>
           </div>
         </>
-      ) : model.kind === 'empty' && model.loading ? (
-        <Status busy>Loading skins</Status>
       ) : (
-        <Empty
-          title="No skin yet"
-          actions={
-            <Button variant="secondary" icon="plus" disabled={busy} onClick={onOpenUploadPicker}>
-              Add skin
-            </Button>
-          }
-        />
+        <Status busy>Loading skins</Status>
       )}
     </section>
   );

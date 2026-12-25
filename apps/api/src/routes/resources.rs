@@ -6,10 +6,10 @@ use super::{
 };
 use axial_app::public::StatusResponse;
 use axial_app::{
-    instances::model::InstanceId,
+    instances::{create::InstanceService, model::InstanceId},
     resources::{
         ResourceCommand, ResourceError, ResourceService,
-        folders::{FolderError, FolderService},
+        folders::{self, FolderError},
         mods::{MOD_IMPORT_MAX_BYTES, ModImportError, ModImportResponse, UpdateModRequest},
         packs::PackFolder,
         screenshots::RenameScreenshotRequest,
@@ -17,6 +17,7 @@ use axial_app::{
     },
     tasks::TaskHandle,
 };
+use axial_fs::FileTrouble;
 use axum::{
     Json, Router,
     extract::{
@@ -146,7 +147,7 @@ async fn blocking<T: Send + 'static>(
     let id = id(raw)?;
     Ok(tokio::task::spawn_blocking(move || read(&state, &id))
         .await
-        .map_err(|_| ResourceError::Files)??)
+        .map_err(|_| ResourceError::Files(FileTrouble::Unknown))??)
 }
 
 fn listing<T: Serialize + Send + 'static>(
@@ -246,7 +247,7 @@ async fn import_mod(
     ))
 }
 
-pub fn folders_router(state: Arc<FolderService>) -> Router {
+pub fn folders_router(state: Arc<InstanceService>) -> Router {
     Router::new()
         .route("/api/v1/instances/{id}/open-folder", post(open_folder))
         .with_state(state)
@@ -259,12 +260,17 @@ struct FolderQuery {
 }
 
 async fn open_folder(
-    State(state): State<Arc<FolderService>>,
+    State(state): State<Arc<InstanceService>>,
     Path(raw): Path<String>,
     query: Result<Query<FolderQuery>, QueryRejection>,
 ) -> ApiResult<StatusResponse> {
     let query = query.or_refuse(|| FolderError::InvalidFolder)?;
-    state.open(&id(&raw)?, query.sub.as_deref())?.wait().await?;
+    let id = id(&raw)?;
+    let folder =
+        tokio::task::spawn_blocking(move || folders::folder(&state, &id, query.sub.as_deref()))
+            .await
+            .map_err(|_| FolderError::Prepare(FileTrouble::Unknown))??;
+    crate::player_programs::open_folder(folder).await?;
     Ok(Json(StatusResponse::OK))
 }
 
@@ -342,7 +348,7 @@ mod tests {
         let before = std::fs::read_dir(&game).unwrap().count();
         let invalid_folder = (
             StatusCode::BAD_REQUEST,
-            json!({"error":"invalid instance folder"}),
+            json!({"error":"This folder can't be opened from here."}),
         );
         let mut cases = [
             "?sub=",
@@ -362,14 +368,17 @@ mod tests {
         cases.push((
             InstanceId::new().to_string(),
             "?sub=logs",
-            (StatusCode::NOT_FOUND, json!({"error":"instance not found"})),
+            (
+                StatusCode::NOT_FOUND,
+                json!({"error":"The instance was not found."}),
+            ),
         ));
         cases.push((
             "missing".into(),
             "",
             (
                 StatusCode::BAD_REQUEST,
-                json!({"error":"invalid resource name or file type"}),
+                json!({"error":"This name can't be used for a file."}),
             ),
         ));
         for (target, suffix, expected) in cases {

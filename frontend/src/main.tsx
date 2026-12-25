@@ -2,10 +2,8 @@ import { render } from 'preact';
 import './app/styles';
 import { App } from './app/App';
 import { startApplicationBootstrap } from './app/bootstrap';
-import { local } from './app/local-state';
 import { initErrorReporting } from './app/error-reporting';
-import { applyTheme } from './app/theme';
-import { Sound, bindButtonSounds } from './app/sound';
+import { Sound } from './app/sound';
 import {
   hasNativeDesktopRuntime,
   isRecord,
@@ -14,32 +12,15 @@ import {
 } from './platform/native';
 import { installWindowChrome } from './app/shell/window';
 import { toast } from './app/toast';
-import { restoreRoute } from './app/route';
-import { nativePreferencesHydrated, reloadApplication } from './app/preferences/persistence';
+import { reloadApplication, saveEditsOnClose } from './settings/autosave';
 
 async function init(): Promise<void> {
-  if (hasNativeDesktopRuntime()) Sound.enabled = false;
   initErrorReporting();
   await installWindowChrome();
 
-  // Theme before anything else so the first paint is tinted correctly
-  if (!hasNativeDesktopRuntime()) {
-    applyTheme(local.theme, local.customHue, {
-      silent: true,
-      vibrancy: local.customVibrancy,
-      lightness: local.lightness,
-    });
-  }
-
   render(<App />, document.getElementById('app')!);
-  restoreRoute();
   registerNativeCloseBlockedToast();
-
-  if (!hasNativeDesktopRuntime()) {
-    Sound.enabled = local.sounds;
-    if (Sound.enabled) void Sound.warmup();
-    bindButtonSounds();
-  }
+  void saveEditsOnClose();
 
   window.addEventListener(
     'keydown',
@@ -57,8 +38,7 @@ async function init(): Promise<void> {
   await startApplicationBootstrap();
 
   const activateSound = (): void => {
-    if (!Sound.enabled || (hasNativeDesktopRuntime() && !nativePreferencesHydrated())) return;
-    Sound.activate();
+    if (Sound.enabled) Sound.activate();
   };
   window.addEventListener('pointerdown', activateSound, { once: true, capture: true });
   window.addEventListener('touchstart', activateSound, { once: true, capture: true });

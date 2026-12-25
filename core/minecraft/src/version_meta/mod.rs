@@ -3,7 +3,6 @@ mod tokenize;
 
 use crate::lifecycle::{LifecycleChannel, LifecycleLabel, LifecycleMeta};
 use crate::loaders::types::LoaderGameVersion;
-use crate::types::VersionEntry;
 use crate::{ManifestEntry, manifest::VersionManifest};
 use parse::{ParsedVersionId, VersionShape, parse_version_id};
 use serde::{Deserialize, Serialize};
@@ -116,41 +115,6 @@ pub fn enrich_loader_game_versions(
     }
 }
 
-pub fn enrich_version_entries(entries: &mut [VersionEntry], releases: &[ReleaseReference]) {
-    for entry in entries {
-        let analysis_id = version_entry_analysis_id(entry).to_string();
-        let release_reference = releases.iter().find(|release| release.id == analysis_id);
-        let raw_kind = if release_reference.is_some() && entry.raw_kind.trim().is_empty() {
-            "release"
-        } else {
-            entry.raw_kind.as_str()
-        };
-        let release_time = release_reference
-            .map(|release| release.release_time.as_str())
-            .unwrap_or(entry.release_time.as_str());
-        let analysis =
-            analyze_minecraft_version(&analysis_id, raw_kind, release_time, None, releases);
-        entry.lifecycle = analysis.lifecycle;
-        entry.minecraft_meta = analysis.minecraft_meta;
-        if let Some(release) = release_reference {
-            if entry.raw_kind.trim().is_empty() {
-                entry.raw_kind = "release".to_string();
-            }
-            if entry.release_time.trim().is_empty() {
-                entry.release_time = release.release_time.clone();
-            }
-        }
-    }
-}
-
-fn version_entry_analysis_id(entry: &VersionEntry) -> &str {
-    if entry.inherits_from.trim().is_empty() {
-        entry.id.as_str()
-    } else {
-        entry.inherits_from.as_str()
-    }
-}
-
 pub fn compare_version_like(left: &str, right: &str) -> Ordering {
     let left_parsed = parse_version_id(left);
     let right_parsed = parse_version_id(right);
@@ -158,17 +122,6 @@ pub fn compare_version_like(left: &str, right: &str) -> Ordering {
     compare_special_shapes(&left_parsed, &right_parsed)
         .then_with(|| compare_tokenized_like(left, right))
         .then_with(|| left.cmp(right))
-}
-
-pub fn compare_version_entries(left: &VersionEntry, right: &VersionEntry) -> Ordering {
-    version_lifecycle_priority(&left.lifecycle, &left.minecraft_meta)
-        .cmp(&version_lifecycle_priority(
-            &right.lifecycle,
-            &right.minecraft_meta,
-        ))
-        .then_with(|| compare_release_time_desc(&left.release_time, &right.release_time))
-        .then_with(|| compare_version_meta_desc(&left.minecraft_meta, &right.minecraft_meta))
-        .then_with(|| compare_version_like(&right.id, &left.id))
 }
 
 fn classify_lifecycle(
@@ -657,89 +610,6 @@ pub(crate) fn weekly_snapshot(id: &str) -> Option<(u32, u32)> {
 
 pub(crate) fn parse_release_components(value: &str) -> Option<Vec<u32>> {
     value.split('.').map(|part| part.parse().ok()).collect()
-}
-
-fn compare_version_meta_desc(
-    left: &MinecraftVersionMeta,
-    right: &MinecraftVersionMeta,
-) -> Ordering {
-    compare_version_like(
-        effective_version_or_base(right),
-        effective_version_or_base(left),
-    )
-    .then_with(|| family_priority(&left.family).cmp(&family_priority(&right.family)))
-    .then_with(|| compare_version_like(&right.base_id, &left.base_id))
-    .then_with(|| variant_priority(&left.variant_kind).cmp(&variant_priority(&right.variant_kind)))
-}
-
-fn effective_version_or_base(meta: &MinecraftVersionMeta) -> &str {
-    if !meta.effective_version.is_empty() {
-        meta.effective_version.as_str()
-    } else if !meta.base_id.is_empty() {
-        meta.base_id.as_str()
-    } else {
-        ""
-    }
-}
-
-fn compare_release_time_desc(left: &str, right: &str) -> Ordering {
-    match (left.is_empty(), right.is_empty()) {
-        (false, false) if left != right => right.cmp(left),
-        (false, true) => Ordering::Less,
-        (true, false) => Ordering::Greater,
-        _ => Ordering::Equal,
-    }
-}
-
-fn version_lifecycle_priority(lifecycle: &LifecycleMeta, meta: &MinecraftVersionMeta) -> i32 {
-    match lifecycle.channel {
-        LifecycleChannel::Stable => 0,
-        LifecycleChannel::Preview => {
-            if lifecycle.has_label(LifecycleLabel::ReleaseCandidate) {
-                1
-            } else if lifecycle.has_label(LifecycleLabel::PreRelease) {
-                2
-            } else {
-                3
-            }
-        }
-        LifecycleChannel::Experimental => 4,
-        LifecycleChannel::Legacy => {
-            if meta.family == "old_beta" {
-                5
-            } else {
-                6
-            }
-        }
-        LifecycleChannel::Unknown => 7,
-    }
-}
-
-fn family_priority(family: &str) -> i32 {
-    match family {
-        "release" => 0,
-        "release_candidate" => 1,
-        "pre_release" => 2,
-        "weekly_snapshot" => 3,
-        "release_snapshot" => 4,
-        "potato_snapshot" => 5,
-        "experimental_snapshot" => 6,
-        "deep_dark_experimental_snapshot" => 7,
-        "combat_test" => 8,
-        "snapshot" => 9,
-        "old_beta" => 10,
-        "old_alpha" => 11,
-        _ => 12,
-    }
-}
-
-fn variant_priority(variant_kind: &str) -> i32 {
-    match variant_kind {
-        "" => 0,
-        "original" => 1,
-        "unobfuscated" => 2,
-        _ => 3,
-    }
 }
 
 #[cfg(test)]

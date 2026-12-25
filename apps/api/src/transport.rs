@@ -335,19 +335,7 @@ fn canonical_origin(origin: &str) -> Result<String, String> {
 }
 
 fn is_stream_path(path: &str) -> bool {
-    if ["/api/v1/install/queue/events", "/api/v1/activity/events"].contains(&path) {
-        return true;
-    }
-    if !safe_segments(path) {
-        return false;
-    }
-    let parts = path.split('/').collect::<Vec<_>>();
-    matches!(parts.as_slice(), ["", "api", "v1", "install", _, "events"])
-        || matches!(
-            parts.as_slice(),
-            ["", "api", "v1", "loaders", "install", _, "events"]
-        )
-        || matches!(parts.as_slice(), ["", "api", "v1", "launch", _, "events"])
+    path == "/api/v1/events"
 }
 
 fn is_media_path(path: &str) -> bool {
@@ -390,18 +378,6 @@ fn fresh_capability() -> String {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     )
-}
-
-fn safe_segments(path: &str) -> bool {
-    path.starts_with('/')
-        && path[1..].split('/').all(|segment| {
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        })
 }
 
 /// Wrap the completed route tree once, before a body extractor or domain handler runs.
@@ -673,15 +649,12 @@ mod tests {
         let stream = authority
             .mint(TicketRequest {
                 audience: TicketAudience::Stream,
-                target: Some("/api/v1/launch/session/events".to_string()),
+                target: Some("/api/v1/events".to_string()),
             })
             .unwrap();
-        let stream_uri = format!(
-            "/api/v1/launch/session/events?{TICKET_QUERY}={}",
-            stream.ticket
-        )
-        .parse::<Uri>()
-        .unwrap();
+        let stream_uri = format!("/api/v1/events?{TICKET_QUERY}={}", stream.ticket)
+            .parse::<Uri>()
+            .unwrap();
         assert!(authority.authenticate_ticket(&Method::GET, &stream_uri));
         assert!(!authority.authenticate_ticket(&Method::GET, &stream_uri));
 

@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub const MANIFEST_FILE: &str = "axial.content.json";
-pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MANIFEST_ENTRIES: usize = 4096;
+/// It names every file that a modpack brought, and some bring thousands.
+pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ManagedContentFileName {
@@ -104,7 +104,6 @@ impl PackInstallation {
                 .fingerprint
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit())
-            || self.files.len() > 20_000
             || self.files.iter().any(|file| {
                 file.size > super::packs::MAX_PACK_FILE_BYTES || !valid_sha512(&file.sha512)
             })
@@ -339,9 +338,6 @@ impl ManifestEntry {
                 ));
             }
         }
-        if self.dependencies.len() > 256 {
-            return Err(invalid("too many content dependencies"));
-        }
         for dependency in &self.dependencies {
             if dependency.project_id.is_none() && dependency.version_id.is_none() {
                 return Err(invalid("content dependency has no identity"));
@@ -547,9 +543,6 @@ impl ContentManifest {
         &mut self,
         additions: Vec<ManifestEntry>,
     ) -> ContentResult<Vec<ManifestEntry>> {
-        if additions.len() > MAX_MANIFEST_ENTRIES {
-            return Err(invalid("too many content entries"));
-        }
         let mut ids = HashSet::new();
         let mut candidate = self.clone();
         let mut displaced = Vec::new();
@@ -607,8 +600,8 @@ impl ContentManifest {
     }
 
     fn validate(&self) -> ContentResult<()> {
-        if self.schema_version != 3 || self.entries.len() > MAX_MANIFEST_ENTRIES {
-            return Err(invalid("unsupported or oversized content manifest"));
+        if self.schema_version != 3 {
+            return Err(invalid("unsupported content manifest"));
         }
         let mut identities = HashSet::new();
         let mut names = HashSet::new();

@@ -6,7 +6,7 @@ use super::model::{
     InstanceResult, validate_name,
 };
 use crate::storage::{
-    MetadataStore, Migration, StorageError,
+    MetadataStore, Migration,
     rusqlite::{self, OptionalExtension, Transaction, params},
 };
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     library::{GenerationPin, LibraryLifecycle},
     tasks::{ExclusionLease, Exclusions},
 };
+use axial_fs::FileTrouble;
 use std::sync::Arc;
 
 /// Sole issuer of registered instance file authority. Mutations reserve the
@@ -77,8 +78,22 @@ impl InstanceDirectories {
             return Err(InstanceError::Conflict);
         }
         let current = validate_live_binding(&self.registry, &admitted.record, &admitted.directory)?;
-        self.registry
-            .update(&current.instance.id, current.revision, patch)
+        self.registry.update(&current.instance.id, patch)
+    }
+
+    /// A game shares the library with other games, but its instance with nobody.
+    pub(crate) fn admit_to_play(&self, id: &InstanceId) -> InstanceResult<RegisteredInstance> {
+        let pin = self
+            .library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let library = crate::install::queue::library_artifact(&pin.library_id().to_string());
+        let exclusion = self
+            .exclusions
+            .try_acquire_read_artifacts([id.as_str()], [library])
+            .map_err(|_| InstanceError::Busy)?;
+        let record = self.registry.get_live(id)?;
+        Self::admit_record(self.registry.clone(), record, pin, exclusion)
     }
 
     pub(crate) fn admit_content_settlement(
@@ -144,11 +159,8 @@ fn open_registered_directory(
         return Err(InstanceError::LibraryUnavailable);
     }
     let parent = instances_parent(pin)?;
-    let name = PortableName::new_exact(&record.directory_name)
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    parent
-        .open_directory(&name)
-        .map_err(|_| InstanceError::DirectoryUnavailable)
+    let name = PortableName::new_exact(&record.directory_name).map_err(|_| FileTrouble::Unknown)?;
+    Ok(parent.open_directory(&name)?)
 }
 
 /// Bounded resource reads retain the directory's generation pin, not a mutation
@@ -182,9 +194,7 @@ fn validate_live_binding(
         .pin()
         .revalidate()
         .map_err(|_| InstanceError::LibraryUnavailable)?;
-    directory
-        .revalidate()
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
+    directory.revalidate()?;
     let id = &captured.instance.id;
     let current = registry.get_live(id)?;
     if current.library_id != captured.library_id
@@ -238,9 +248,7 @@ impl RegisteredInstance {
         self.pin
             .revalidate()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        self.directory
-            .revalidate()
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
+        self.directory.revalidate()?;
         let current = self.registry.get_live(&self.record.instance.id)?;
         if current != self.record {
             return Err(InstanceError::Conflict);
@@ -262,10 +270,8 @@ impl RegisteredInstance {
 }
 
 pub(crate) fn instances_parent(pin: &GenerationPin) -> InstanceResult<ScopedDirectory> {
-    pin.files()
-        .map_err(|_| InstanceError::LibraryUnavailable)?
-        .open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))
-        .map_err(|_| InstanceError::DirectoryUnavailable)
+    let root = pin.files().map_err(|_| InstanceError::LibraryUnavailable)?;
+    Ok(root.open_directory(&PortableName::new_exact("instances").expect("fixed portable name"))?)
 }
 
 pub const MIGRATION: Migration = Migration {
@@ -302,6 +308,10 @@ impl Registry {
         &self.storage
     }
 
+    pub(crate) fn shared_storage(&self) -> Arc<MetadataStore> {
+        self.storage.clone()
+    }
+
     pub fn list(&self) -> InstanceResult<Vec<InstanceRecord>> {
         self.storage.read(|connection| {
             let mut statement = connection.prepare(
@@ -314,51 +324,16 @@ impl Registry {
         })
     }
 
-    pub(crate) fn list_admitted(
-        &self,
-        budget: &mut crate::install::artifacts::InventoryBudget,
-    ) -> InstanceResult<(
-        Vec<InstanceRecord>,
-        Option<axial_resource::PhysicalScratchPermit>,
-    )> {
-        self.storage.read(|connection| {
-            let transaction = connection.unchecked_transaction()?;
-            let (count, bytes): (u64, u64) = transaction.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(CAST(record_json AS BLOB))), 0)
-                 FROM instances WHERE lifecycle = 'live'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            budget
-                .reserve_checks(count)
-                .and_then(|()| budget.reserve_record(bytes))
-                .map_err(|_| StorageError::BudgetExceeded)?;
-            // Charge encoded input, its transient row copy and concrete slots;
-            // serde's decoded heap and SQLite internals are not a hard bound.
-            let scratch_bytes = count
-                .checked_mul(std::mem::size_of::<InstanceRecord>() as u64)
-                .and_then(|slots| bytes.checked_mul(2)?.checked_add(slots))
-                .ok_or(StorageError::BudgetExceeded)?;
-            let scratch = axial_resource::process_physical_work()
-                .try_reserve_scratch(scratch_bytes)
-                .map_err(|_| StorageError::BudgetExceeded)?;
-            let mut records = Vec::new();
-            records
-                .try_reserve_exact(
-                    usize::try_from(count).map_err(|_| StorageError::BudgetExceeded)?,
-                )
-                .map_err(|_| StorageError::BudgetExceeded)?;
-            {
-                let mut statement = transaction.prepare(
-                    "SELECT record_json FROM instances WHERE lifecycle = 'live' ORDER BY rowid",
-                )?;
-                for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-                    records.push(decode(&row?)?);
-                }
-            }
-            transaction.commit()?;
-            Ok((records, scratch))
-        })
+    /// Removes the records that can't be read. Their folders are still there.
+    pub(crate) fn keep_readable(&self, tx: &Transaction<'_>) -> InstanceResult<()> {
+        let mut statement = tx.prepare("SELECT id, record_json FROM instances")?;
+        let records = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        for (id, _) in records.iter().filter(|(_, json)| decode(json).is_err()) {
+            tx.execute("DELETE FROM instances WHERE id = ?1", [id])?;
+        }
+        Ok(())
     }
 
     pub fn pending(&self) -> InstanceResult<Vec<InstanceRecord>> {
@@ -434,15 +409,12 @@ impl Registry {
     }
 
     /// Call only inside an admitted operation holding this instance's exclusion.
-    pub fn update(
-        &self,
-        id: &InstanceId,
-        expected_revision: u64,
-        patch: InstancePatch,
-    ) -> InstanceResult<InstanceRecord> {
+    pub fn update(&self, id: &InstanceId, patch: InstancePatch) -> InstanceResult<InstanceRecord> {
         self.storage.transaction(|tx| {
             let mut record = get_in(tx, id)?;
-            require(&record, expected_revision, InstanceLifecycle::Live)?;
+            if record.lifecycle != InstanceLifecycle::Live {
+                return Err(InstanceError::Busy);
+            }
             patch.apply(&mut record.instance)?;
             if name_taken(tx, &record.instance.name, Some(id))? {
                 return Err(InstanceError::NameConflict);
@@ -718,7 +690,6 @@ mod tests {
             settings: InstanceSettings::default(),
             java_selection: None,
             icon: String::new(),
-            accent: String::new(),
             loader_key: "vanilla".to_owned(),
             minecraft_version: "1.21.1".to_owned(),
             revision: 0,
@@ -785,7 +756,6 @@ mod tests {
             registry
                 .update(
                     &created.instance.id,
-                    created.revision,
                     InstancePatch {
                         name: Some("Renamed / display label".to_owned()),
                         max_memory_mb: Some(4096),
@@ -877,35 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_edit_and_version_retarget_leave_stored_instance_unchanged() {
-        let registry = memory();
-        let current = publish(&registry, "Survival");
-        assert!(matches!(
-            registry.update(
-                &current.instance.id,
-                current.revision - 1,
-                InstancePatch {
-                    name: Some("Changed".to_owned()),
-                    ..Default::default()
-                }
-            ),
-            Err(InstanceError::Conflict)
-        ));
-        assert!(matches!(
-            registry.update(
-                &current.instance.id,
-                current.revision,
-                InstancePatch {
-                    version_id: Some("different-version".to_owned()),
-                    ..Default::default()
-                }
-            ),
-            Err(InstanceError::Conflict)
-        ));
-        assert_eq!(registry.get_live(&current.instance.id).unwrap(), current);
-    }
-
-    #[test]
     fn launch_recency_rolls_back_both_fields_when_selection_write_fails() {
         let registry = memory();
         let previous = publish(&registry, "Previous");
@@ -942,7 +883,6 @@ mod tests {
         let edited = registry
             .update(
                 &captured.instance.id,
-                captured.revision,
                 InstancePatch {
                     max_memory_mb: Some(4096),
                     ..Default::default()
@@ -973,11 +913,7 @@ mod tests {
             .unwrap();
         assert!(registry.list().unwrap().is_empty());
         assert!(matches!(
-            registry.update(
-                &current.instance.id,
-                deleting.revision,
-                InstancePatch::default()
-            ),
+            registry.update(&current.instance.id, InstancePatch::default()),
             Err(InstanceError::Busy)
         ));
         registry

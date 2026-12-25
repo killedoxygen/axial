@@ -13,11 +13,9 @@ import { LoaderLogo } from '../create/loader-logos';
 import type { InstallItem } from '../generated/InstallItem';
 import {
   activeDownload,
-  activeInstallRetryPending,
   downloadFailures,
   downloadQueue,
   removeQueuedInstall,
-  retryActiveInstall,
   dismissInstallFailure,
   type DownloadFailure,
 } from './queue';
@@ -183,17 +181,6 @@ export function DownloadsView(): JSX.Element {
                 )}
               </div>
             </div>
-            {active.installId && active.retryAction?.action === 'retry' && (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!active.retryAction.enabled || activeInstallRetryPending.value}
-                title={active.retryAction.disabled_reason || undefined}
-                onClick={() => void retryActiveInstall(active.installId)}
-              >
-                {active.retryAction.label}
-              </Button>
-            )}
             <span class="cp-dl-pct" title="Estimated install progress">
               {pct}
               <small>%</small>

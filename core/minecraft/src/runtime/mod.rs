@@ -32,9 +32,7 @@ pub use install::{
     ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError,
 };
 pub(crate) use layout::runtime_java_relative_path;
-pub use layout::{
-    ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt, RuntimeAbsence,
-};
+pub use layout::{ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt};
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
     JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeOverride,
@@ -43,7 +41,8 @@ pub use model::{
 #[cfg(any(test, feature = "test-support"))]
 pub use probe::probe_java_within;
 pub use probe::{
-    JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java, probe_java_with_options,
+    JavaAnswers, JavaArchitecture, JavaProbeError, JavaProbeReceipt, probe_java,
+    probe_java_with_options,
 };
 
 #[cfg(test)]

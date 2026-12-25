@@ -25,6 +25,6 @@ pub async fn choose_import_folder(
     };
     let invalid = |_| "The folder picker returned an invalid path.".to_string();
     let folder = folder.into_path().map_err(invalid)?;
-    let state = import.look(Some(folder));
-    state.map(|_| true).map_err(|error| error.to_string())
+    let accepted = import.look(Some(folder));
+    accepted.map(|()| true).map_err(|error| error.to_string())
 }

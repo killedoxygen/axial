@@ -18,7 +18,6 @@ test('production flag actions preserve the local default, override, reset, and i
   const originalFetch = globalThis.fetch;
   const requests: Array<{ body: unknown; method: string; path: string }> = [];
   let failNextGet = true;
-  let revision = 7;
 
   context.after(() => {
     globalThis.fetch = originalFetch;
@@ -37,10 +36,7 @@ test('production flag actions preserve the local default, override, reset, and i
       return Response.json({ error: 'temporary flag failure' }, { status: 503, statusText: 'Unavailable' });
     }
 
-    const payload = await mockApi(method, path, body);
-    assert.ok(payload && typeof payload === 'object' && !Array.isArray(payload));
-    if (method === 'PUT') revision += 1;
-    return Response.json({ ...payload, revision });
+    return Response.json(await mockApi(method, path, body));
   }) as typeof fetch;
 
   featureFlags.value = null;
@@ -72,7 +68,7 @@ test('production flag actions preserve the local default, override, reset, and i
   assert.deepEqual(requests, [
     { method: 'GET', path: '/flags', body: undefined },
     { method: 'GET', path: '/flags', body: undefined },
-    { method: 'PUT', path: `/flags/${inspectorKey}`, body: { enabled: true, expected_revision: 7 } },
-    { method: 'PUT', path: `/flags/${inspectorKey}`, body: { enabled: null, expected_revision: 8 } },
+    { method: 'PUT', path: `/flags/${inspectorKey}`, body: { enabled: true } },
+    { method: 'PUT', path: `/flags/${inspectorKey}`, body: { enabled: null } },
   ]);
 });

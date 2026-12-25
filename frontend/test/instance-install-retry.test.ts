@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, launchActions, loadSource, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 import * as installItems from '../src/install/item';
 import * as launchPresenters from '../src/launch/presenters';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
-import type { LaunchSession, LaunchState } from '../src/launch/state';
+import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
+import type { LaunchState } from '../src/launch/state';
 import type { ActiveDownload, DownloadFailure } from '../src/install/queue';
 import type { InstallItem } from '../src/generated/InstallItem';
 import type { InstallQueuedItemViewModel } from '../src/generated/InstallQueuedItemViewModel';
@@ -41,7 +42,7 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
   return enrichedInstance({
     id: 'registered-instance',
     name: 'Survival',
-    version_id: installTarget?.version_id ?? 'unavailable-loader',
+    version_id: installTarget?.version_id ?? 'unfinished-loader',
     version_display: {
       loader_key: 'fabric',
       loader_label: 'Fabric',
@@ -51,16 +52,12 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
       summary_label: '1.21.4, Fabric',
       supports_mods: true,
     },
-    launchable: false,
     launch_action: {
       quick_play: false,
-      state_id: installTarget ? 'install' : 'blocked',
-      label: installTarget ? 'Install' : 'Unavailable',
-      tone: 'warn',
-      launchable: false,
-      primary_action: installTarget ? 'install' : 'blocked',
+      state_id: installTarget ? 'install' : 'setup_pending',
+      label: installTarget ? 'Install' : 'Resume setup',
+      primary_action: 'install',
     },
-    needs_install: installTarget?.version_id ?? 'unavailable-loader',
     install_target: installTarget,
   });
 }
@@ -138,7 +135,7 @@ for (const component of [
   }
 }
 
-test('an explicit unavailable target cannot become a vanilla install or inherit a stale failure', () => {
+test('an instance without a target cannot become a vanilla install or inherit a stale failure', () => {
   const h = harness();
   const wire = instance(null);
   const stale = target('net.fabricmc.fabric-loader');
@@ -147,7 +144,6 @@ test('an explicit unavailable target cannot become a vanilla install or inherit 
   h.downloads.downloadQueue.value.items = [queued(stale)];
   const parsed = wire;
   assert.equal(parsed.install_target, null);
-  assert.equal(parsed.launch_action.primary_action, 'blocked');
   const status = h.instanceInstallStatus(parsed);
   assert.equal(status.item, null);
   assert.equal(status.target, '');
@@ -176,12 +172,10 @@ function detailHarness(inst: EnrichedInstance) {
   const h = harness();
   const store = {
     instances: { value: [inst] as EnrichedInstance[] },
-    launchSessions: { value: {} as Record<string, LaunchSession> },
+    launchSessions: { value: {} as Record<string, SessionSnapshot> },
     launchNotices: { value: {} },
     launchState: { value: { status: 'idle' } as LaunchState },
   };
-  const reads: string[] = [];
-  let read = async (): Promise<unknown> => inst;
   const values: unknown[] = [];
   let cursor = 0;
   let effects: Array<{ run: () => void | (() => void); deps?: unknown[] }> = [];
@@ -189,26 +183,12 @@ function detailHarness(inst: EnrichedInstance) {
   const cleanups: Array<() => void> = [];
   let resourceReads = 0;
   const instanceApi = apiModule<typeof import('../src/instances/api')>('instances/api.ts', async (_method, path) => {
-    if (path.endsWith('/resources')) {
-      resourceReads += 1;
-      throw new Error('Resources unavailable');
-    }
-    reads.push(path);
-    return read();
+    assert.match(path, /\/resources$/);
+    resourceReads += 1;
+    throw new Error('Resources unavailable');
   });
   const instanceState = { instances: store.instances, selectInstance: () => {} };
   const launchState = { ...store, clearLaunchNotice: () => {} };
-  const readiness = loadSource<typeof import('../src/instances/readiness')>(
-    'instances/readiness.ts',
-    {
-      'instances/api': instanceApi,
-      'settings/state': { config: { value: null } },
-      'instances/state': instanceState,
-      'launch/state': launchState,
-      'app/toast': { showError: assert.fail },
-    },
-    { window: { setTimeout } },
-  );
   const jsx = requireDependency('preact/jsx-runtime');
   const launchControls = loadSource<typeof import('../src/instances/detail/components/launch')>(
     'instances/detail/components/launch.tsx',
@@ -267,13 +247,13 @@ function detailHarness(inst: EnrichedInstance) {
       'instances/state': instanceState,
       'launch/state': launchState,
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
+      'launch/action': launchActions(h.downloads.activeDownload),
       'launch/controller': { warmGame: () => undefined },
       'install/queue': {},
       'install/DownloadFailureNotice': { RetryInstall: 'RetryInstall' },
       'app/toast': { errMessage: (error: Error) => error.message },
       'ui/format': { fmtRelative: () => 'Never' },
       'install/status': h,
-      'instances/readiness': readiness,
       'instances/setup': {},
       'launch/presenters': launchPresenters,
       'instances/api': instanceApi,
@@ -330,13 +310,9 @@ function detailHarness(inst: EnrichedInstance) {
   return {
     ...h,
     store,
-    reads,
     render,
     status,
     primaryLabel,
-    respond(next: typeof read) {
-      read = next;
-    },
     resourceReads: () => resourceReads,
     mount() {
       render();
@@ -400,35 +376,21 @@ test('the real instance header follows installation and backend readiness instea
     h.downloads.downloadFailures.value[0],
   );
   store.instances.value = [
-    { ...inst, launch_action: { ...inst.launch_action, primary_action: 'blocked', label: 'Unavailable' } },
-  ];
-  assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Unavailable');
-  store.instances.value = [
     {
       ...inst,
-      launchable: true,
-      launch_action: {
-        quick_play: false,
-        state_id: 'ready',
-        primary_action: 'launch',
-        label: 'Launch',
-        launchable: true,
-        tone: 'ok',
-      },
+      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
     },
   ];
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Launch');
-  store.launchState.value = { status: 'preparing', instanceId: inst.id, pct: 10, label: 'Preparing launch' };
+  store.launchState.value = { status: 'preparing', instanceId: inst.id, label: 'Preparing launch' };
   assert.equal(status(), undefined);
   assert.equal(h.primaryLabel(), 'Preparing launch');
   store.launchSessions.value = {
     [inst.id]: {
-      sessionId: 'session-1',
-      launchedAt: '2026-09-27T09:00:00Z',
-      statusRevision: 1,
-      viewModel: {
+      session_id: 'session-1',
+      launched_at: '2026-09-27T09:00:00Z',
+      view_model: {
         state_id: 'running',
         label: 'Playing',
         progress_pct: 100,
@@ -437,49 +399,9 @@ test('the real instance header follows installation and backend readiness instea
         process_live: true,
         can_stop: true,
       },
-    },
+    } as SessionSnapshot,
   };
   assert.equal(status(), 'Playing');
-});
-
-test('entering instance details and refreshing Mods recover stale availability while retaining resource errors', async () => {
-  const busy = instance(null);
-  const ready: EnrichedInstance = {
-    ...busy,
-    launchable: true,
-    launch_action: {
-      quick_play: false,
-      state_id: 'ready',
-      primary_action: 'launch',
-      label: 'Launch',
-      launchable: true,
-      tone: 'ok',
-    },
-  };
-  const h = detailHarness(busy);
-  h.respond(async () => ready);
-  h.mount();
-  await new Promise((done) => setImmediate(done));
-  assert.equal(h.status(), undefined);
-  assert.equal(h.primaryLabel(), 'Launch');
-  assert.deepEqual(h.reads, [`/instances/${busy.id}`]);
-  h.store.instances.value = [busy];
-  const mods = h.render().find((node) => node.type === 'ModsPane');
-  assert.ok(mods);
-  (mods.props.onRefresh as () => void)();
-  await new Promise((done) => setImmediate(done));
-  assert.equal(h.status(), undefined);
-  assert.equal(h.primaryLabel(), 'Launch');
-  assert.deepEqual(h.reads, [`/instances/${busy.id}`, `/instances/${busy.id}`]);
-  const resources = h.render().find((node) => node.type === 'ModsPane')?.props.resources as {
-    status: string;
-    data: unknown;
-    error: string;
-  };
-  assert.equal(resources.status, 'error');
-  assert.equal(resources.data, null);
-  assert.equal(resources.error, 'Resources unavailable');
-  h.unmount();
 });
 
 test('instance details reread resources once setup releases the instance', async () => {
@@ -490,18 +412,9 @@ test('instance details reread resources once setup releases the instance', async
   };
   const ready: EnrichedInstance = {
     ...pending,
-    launchable: true,
-    launch_action: {
-      quick_play: false,
-      state_id: 'ready',
-      primary_action: 'launch',
-      label: 'Launch',
-      launchable: true,
-      tone: 'ok',
-    },
+    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
   };
   const h = detailHarness(settling);
-  h.respond(async () => h.store.instances.value[0]);
   h.mount();
   await new Promise((done) => setImmediate(done));
   assert.equal(h.resourceReads(), 1);

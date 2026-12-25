@@ -87,6 +87,11 @@ impl Exclusions {
         self.released.subscribe()
     }
 
+    /// Its holder has finished too, but had to leave the target reserved.
+    pub(crate) fn left_unfinished(&self, id: &str) {
+        let _ = self.released.send(id.into());
+    }
+
     /// Readiness checks share a marker. An admitted writer replaces it, so
     /// even a completed intervening operation invalidates the old checks.
     pub(crate) fn observe_target(

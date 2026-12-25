@@ -134,7 +134,7 @@ final class Atlas {
     }
 
     private static Symbol constructor(Program p, String owner, String desc) {
-        var method = unique(p.code(owner).methods, m -> m.name.equals("<init>") && m.desc.matches(desc), owner + desc);
+        var method = unique(p.methods(owner), m -> m.name.equals("<init>") && m.desc.matches(desc), owner + desc);
         return new Symbol(owner, method.name, method.desc);
     }
 
@@ -142,7 +142,7 @@ final class Atlas {
     private static Symbol extent(Program p, String owner, Symbol constructor, int parameter) {
         var write = (FieldInsnNode) unique(p.method(constructor).instructions, node -> node.getOpcode() == PUTFIELD
             && node.getPrevious() instanceof VarInsnNode load && load.var == parameter, "extent");
-        var getter = unique(p.code(owner).methods, m -> m.desc.equals("()I") && m.instructions.size() > 0
+        var getter = unique(p.methods(owner), m -> m.desc.equals("()I") && m.instructions.size() > 0
             && Flow.entry(m) instanceof VarInsnNode self && self.getNext() instanceof FieldInsnNode read
             && read.name.equals(write.name) && read.getNext().getOpcode() == IRETURN, "extent");
         return new Symbol(owner, getter.name, getter.desc);

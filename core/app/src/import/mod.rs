@@ -25,7 +25,7 @@ pub use service::{
     StartImportRequest,
 };
 
-use crate::settings::InstanceSettings;
+use crate::{files::ScopedDirectory, library::GenerationPin, settings::InstanceSettings};
 use axial_minecraft::LoaderComponentId;
 use outside::Outside;
 use payload::Listed;
@@ -171,6 +171,24 @@ impl Found {
         }
         self
     }
+}
+
+/// What the game and its loader wrote into one of Axial's own instances.
+pub(crate) struct OwnGame {
+    pub minecraft: String,
+    pub loader: Option<(LoaderComponentId, String)>,
+    pub last_played: Option<String>,
+}
+
+pub(crate) fn own_game(folder: &ScopedDirectory, root: &GenerationPin) -> Option<OwnGame> {
+    let folder = Outside::own(folder, root).ok()?;
+    let found = described::game(&folder, Launcher::Folder)?;
+    let Version { minecraft, loader } = found.version.ok()?;
+    Some(OwnGame {
+        minecraft,
+        loader,
+        last_played: found.last_played,
+    })
 }
 
 /// What one installation brings along from a folder it shares with others.

@@ -6,9 +6,7 @@
 use super::catalog::ContentService;
 use super::model::LoaderGameFilter;
 use super::model::{CanonicalId, ContentKind};
-use super::resolve::{
-    ResolutionError, ResolutionLimitExceeded, ResolutionLimitKind, ResolutionSelection,
-};
+use super::resolve::{ResolutionError, ResolutionSelection};
 use axial_minecraft::LoaderComponentId;
 use serde::Serialize;
 use ts_rs::TS;
@@ -30,13 +28,6 @@ pub async fn compatibility(
 ) -> Result<Vec<CompatCandidate>, ResolutionError> {
     if selections.is_empty() {
         return Ok(Vec::new());
-    }
-    if selections.len() > 256 {
-        return Err(ResolutionError::LimitExceeded(ResolutionLimitExceeded {
-            kind: ResolutionLimitKind::Selections,
-            maximum: 256,
-            observed: selections.len() as u64,
-        }));
     }
     let mut seen = std::collections::HashSet::new();
     if selections
@@ -63,9 +54,7 @@ pub async fn compatibility(
         let versions = if project.is_some() {
             match service.versions(&id, &LoaderGameFilter::default()).await {
                 Ok(versions) => versions,
-                Err(super::catalog::ContentError::Provider(
-                    crate::network::DownloadError::HttpStatus { status: 404 },
-                )) => Vec::new(),
+                Err(error) if error.is_not_found() => Vec::new(),
                 Err(error) => return Err(error.into()),
             }
         } else {

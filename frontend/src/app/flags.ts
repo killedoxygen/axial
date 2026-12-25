@@ -16,10 +16,8 @@ export const featureFlagsLoadState = signal<FeatureFlagsLoadState>({ status: 'id
 
 let pendingFlagsRefresh: Promise<void> | null = null;
 let pendingFlagsAction: Promise<void> = Promise.resolve();
-let flagsRevision: number | null = null;
 
 function acceptFlags(response: FlagsResponse): void {
-  flagsRevision = response.revision;
   featureFlags.value = response.flags;
   featureFlagsLoadState.value = { status: 'ready', error: null };
 }
@@ -64,13 +62,11 @@ export function flagEnabled(key: KnownFlagKey): boolean {
 export async function setFlagOverride(key: string, enabled: boolean | null): Promise<void> {
   try {
     await queueFlagsAction(async () => {
-      if (flagsRevision === null) await loadFlags();
       try {
-        acceptFlags(await setFlag(key, enabled, flagsRevision as number));
+        acceptFlags(await setFlag(key, enabled));
       } catch (err) {
         // A rejected or uncertain write is reconciled with a read. Never replay
         // a mutation merely to infer whether the previous request committed.
-        flagsRevision = null;
         try {
           await loadFlags();
         } catch (refreshError) {

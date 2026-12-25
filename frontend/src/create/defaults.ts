@@ -1,4 +1,3 @@
-import type { VersionEntry } from '../generated/VersionEntry';
 import type { LoaderComponentId } from '../generated/LoaderComponentId';
 
 export type LoaderKey = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge';
@@ -48,11 +47,6 @@ export function loaderKeyFromWire(value: string | null | undefined): LoaderKey {
   if (!value || value === 'vanilla') return 'vanilla';
   if (value === 'fabric' || value === 'quilt' || value === 'forge' || value === 'neoforge') return value;
   throw new Error('Create loader response was invalid.');
-}
-
-export function loaderKeyFromVersion(version: VersionEntry | null | undefined): LoaderKey {
-  if (!version?.loader) return 'vanilla';
-  return loaderKeyFromComponentId(version.loader.component_id);
 }
 
 export function defaultNameFor(loader: LoaderKey, mcVersion: string): string {

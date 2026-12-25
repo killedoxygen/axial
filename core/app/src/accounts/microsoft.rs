@@ -56,6 +56,7 @@ pub enum MicrosoftAuthErrorKind {
     MissingUserHash,
     InvalidCallback,
     Cancelled,
+    GrantRefused,
     OwnershipMissing,
 }
 
@@ -67,7 +68,7 @@ pub struct MicrosoftAuthError {
 }
 
 impl MicrosoftAuthError {
-    fn new(kind: MicrosoftAuthErrorKind, step: MicrosoftAuthStep) -> Self {
+    pub(super) fn new(kind: MicrosoftAuthErrorKind, step: MicrosoftAuthStep) -> Self {
         Self {
             kind,
             step,
@@ -118,6 +119,7 @@ impl MicrosoftAuthError {
             }
             MicrosoftAuthErrorKind::InvalidCallback => "Microsoft sign-in callback was rejected",
             MicrosoftAuthErrorKind::Cancelled => "Microsoft sign-in was cancelled",
+            MicrosoftAuthErrorKind::GrantRefused => "Microsoft sign-in has expired",
             MicrosoftAuthErrorKind::OwnershipMissing => {
                 "This Microsoft account does not own Minecraft Java"
             }
@@ -206,6 +208,16 @@ pub(super) async fn finish_login(
     let game =
         minecraft_session_from_oauth(&oauth, &flow.device_pair, Some(&flow.session_id)).await?;
     Ok(MicrosoftMinecraftSession { oauth, game })
+}
+
+/// The renewed Microsoft sign-in, and the game session that can still fail after it.
+pub(super) type Renewal = (OAuthToken, Result<MinecraftSession, MicrosoftAuthError>);
+
+pub(super) async fn renew(refresh_token: &str) -> Result<Renewal, MicrosoftAuthError> {
+    let device = DeviceTokenPair::new(UtcDateTime::now()).await?;
+    let oauth = oauth_refresh(refresh_token).await?;
+    let game = minecraft_session_from_oauth(&oauth, &device, None).await;
+    Ok((oauth, game))
 }
 
 #[derive(Clone)]
@@ -370,13 +382,13 @@ pub(super) struct MinecraftSession {
     pub profile: MinecraftProfile,
 }
 
-pub(super) struct DeviceTokenPair {
+struct DeviceTokenPair {
     token: DeviceToken,
     key: DeviceProofKey,
 }
 
 impl DeviceTokenPair {
-    pub(super) async fn new(current_date: UtcDateTime) -> Result<Self, MicrosoftAuthError> {
+    async fn new(current_date: UtcDateTime) -> Result<Self, MicrosoftAuthError> {
         let key = DeviceProofKey::new()?;
         let token = device_token(&key, current_date).await?;
         Ok(Self { token, key })
@@ -563,7 +575,7 @@ async fn oauth_token(code: &str, verifier: &str) -> Result<OAuthToken, Microsoft
     .await
 }
 
-pub(super) async fn oauth_refresh(refresh_token: &str) -> Result<OAuthToken, MicrosoftAuthError> {
+async fn oauth_refresh(refresh_token: &str) -> Result<OAuthToken, MicrosoftAuthError> {
     let mut oauth = exchange_token(
         MicrosoftAuthStep::OAuthRefresh,
         &[
@@ -595,6 +607,9 @@ async fn exchange_token(
         .send()
         .await
         .map_err(|error| MicrosoftAuthError::request(error, step))?;
+    if response.status() == StatusCode::BAD_REQUEST {
+        return Err(token_refusal(response, step).await);
+    }
     let current_date = get_date_header(response.headers());
     let body: OAuthTokenResponse = parse_response(response, step).await?;
     if body.expires_in == 0 || body.access_token.trim().is_empty() {
@@ -608,7 +623,21 @@ async fn exchange_token(
     })
 }
 
-pub(super) async fn minecraft_session_from_oauth(
+/// Only `invalid_grant` means that the player has to sign in again.
+async fn token_refusal(response: reqwest::Response, step: MicrosoftAuthStep) -> MicrosoftAuthError {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    match response.json::<Refusal>().await {
+        Ok(refusal) if refusal.error == "invalid_grant" => {
+            MicrosoftAuthError::new(MicrosoftAuthErrorKind::GrantRefused, step)
+        }
+        _ => MicrosoftAuthError::upstream(StatusCode::BAD_REQUEST, step),
+    }
+}
+
+async fn minecraft_session_from_oauth(
     oauth: &OAuthToken,
     device_pair: &DeviceTokenPair,
     session_id: Option<&str>,
@@ -882,17 +911,11 @@ async fn bounded_response_body(
     response: reqwest::Response,
     step: MicrosoftAuthStep,
 ) -> Result<Vec<u8>, MicrosoftAuthError> {
-    use axial_minecraft::http::{FetchError, admit};
-    let read = async {
-        admit(response, MAX_MICROSOFT_AUTH_RESPONSE_BYTES as u64)?
-            .bytes()
-            .await
-    };
+    use axial_minecraft::fetch::{FetchError, read};
+    let read = read(response, MAX_MICROSOFT_AUTH_RESPONSE_BYTES as u64);
     read.await.map_err(|error| match error {
         FetchError::Request(error) => MicrosoftAuthError::request(error, step),
-        FetchError::TooLarge { .. } | FetchError::Allocation => {
-            MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step)
-        }
+        FetchError::TooLarge { .. } => MicrosoftAuthError::new(MicrosoftAuthErrorKind::Parse, step),
         _ => MicrosoftAuthError::new(MicrosoftAuthErrorKind::Request, step),
     })
 }
@@ -900,7 +923,7 @@ async fn bounded_response_body(
 fn auth_client() -> Result<&'static Client, MicrosoftAuthError> {
     MICROSOFT_AUTH_CLIENT
         .get_or_init(|| {
-            axial_minecraft::http::builder()
+            axial_minecraft::fetch::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(MICROSOFT_AUTH_TIMEOUT)
                 .build()

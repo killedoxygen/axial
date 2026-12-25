@@ -1,307 +1,26 @@
-//! OS-selected files are captured once, read through exact filesystem authority,
-//! and reduced to bounded validated bytes before the frontend can consume them.
+//! Skin pictures the player drops, picks or saves.
 use crate::{
     bootstrap::DesktopBootstrap,
-    native_files::{self, FileTarget, Files, Phase},
+    native_files::{self, FileTarget, Files, Phase, has_extension},
 };
-use axial_app::{
-    library::{
-        ApplicationRootPin, LibraryLifecycle, NativeFileAdmission, NativeFileDestination,
-        NativeFilePublishOutcome,
-    },
-    media::{
-        AdmittedSkinFile, MediaError, NativeSelection, NativeSkinAdmission, NativeSkinScope,
-        SKIN_PNG_MAX_BYTES,
-    },
-    skins::library::{SavedSkinLibrary, SavedSkinRecord},
-    tasks::{CancellationToken, TaskOwner},
-};
+use axial_app::media::{MediaError, SKIN_PNG_MAX_BYTES, validate_skin_png};
 use serde::Serialize;
 use std::{
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex},
 };
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
-const CLOSED: &str = "Skin file selection is unavailable while Axial is closing.";
+#[derive(Clone, Default)]
+pub struct NativeSkinFiles(Files<()>);
 
-#[derive(Clone)]
-pub struct NativeSkinFiles {
-    library: LibraryLifecycle,
-    export: Arc<StdMutex<ExportState>>,
-    files: Files<()>,
-    admission: NativeSkinAdmission,
-    scope: NativeSkinScope,
-}
-
-#[derive(Default)]
-struct ExportState {
-    closed: bool,
-    saved: Option<Arc<SavedSkinLibrary>>,
-    destination: Option<NativeFileDestination>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkinExportResult {
-    Published,
-    Cancelled,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "status", content = "message", rename_all = "snake_case")]
-pub enum SkinExportError {
-    Refused(String),
-    Unknown,
-}
-
-impl SkinExportError {
-    fn from_message(message: String) -> Self {
-        if message == EXPORT_UNKNOWN {
-            Self::Unknown
-        } else {
-            Self::Refused(message)
-        }
-    }
-}
-
-const EXPORT_UNKNOWN: &str =
-    "Skin PNG export outcome is unknown. Check the chosen destination before trying again.";
-
-pub struct SelectedSkin {
-    selection: NativeSelection,
-    name: String,
-    file: NativeFileAdmission,
-}
-
-impl NativeSkinFiles {
-    pub fn new(library: LibraryLifecycle, tasks: TaskOwner, saved: Arc<SavedSkinLibrary>) -> Self {
-        Self {
-            library,
-            export: Arc::new(StdMutex::new(ExportState {
-                saved: Some(saved),
-                ..ExportState::default()
-            })),
-            files: Files::new(tasks),
-            admission: NativeSkinAdmission::new(),
-            scope: NativeSkinScope::for_window(crate::window::MAIN_WINDOW)
-                .expect("fixed main window scope"),
-        }
-    }
-
-    pub fn close(&self) {
-        self.admission.close();
-        crate::lock(&self.export).closed = true;
-    }
-
-    pub async fn drain(&self) -> Result<(), String> {
-        self.admission.drain().await;
-        // The original accepted task retains this lease through the dialog and write.
-        let _picker = self.files.picker.lock().await;
-        let export = self.export.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut state = crate::lock(&export);
-            if !state.closed {
-                return Err(CLOSED.to_string());
-            }
-            if let Some(destination) = state.destination.as_mut() {
-                let outcome = match destination.reconcile() {
-                    NativeFilePublishOutcome::Pending(_) => destination.preserve(),
-                    outcome => outcome,
-                };
-                if matches!(outcome, NativeFilePublishOutcome::Pending(_)) {
-                    return Err(EXPORT_UNKNOWN.to_string());
-                }
-                state.destination = None;
-            }
-            let saved = state.saved.take();
-            drop(state);
-            drop(saved);
-            Ok(())
-        })
-        .await
-        .map_err(|_| EXPORT_UNKNOWN.to_string())?
-    }
-
-    fn admit_selection(&self, path: &Path) -> Result<SelectedSkin, String> {
-        let selection = self.admission.begin(&self.scope).map_err(media_message)?;
-        self.capture(selection, path)
-    }
-
-    fn capture(&self, selection: NativeSelection, path: &Path) -> Result<SelectedSkin, String> {
-        if !path.is_absolute() || !has_png_extension(path) {
-            return Err("Choose a PNG skin file.".into());
-        }
-        let root = self
-            .library
-            .admit_application_root()
-            .map_err(|_| CLOSED.to_string())?;
-        let file = root
-            .admit_native_file(path, SKIN_PNG_MAX_BYTES as u64)
-            .map_err(read_message)?;
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("skin.png")
-            .to_owned();
-        Ok(SelectedSkin {
-            selection,
-            name,
-            file,
-        })
-    }
-
-    async fn pick(
-        &self,
-        app: AppHandle,
-        cancel: CancellationToken,
-    ) -> Result<Option<AdmittedSkinFile>, String> {
-        let (sender, receiver) = oneshot::channel();
-        let owner = self.clone();
-        let callback_cancel = cancel.clone();
-        app.dialog()
-            .file()
-            .add_filter("PNG skin", &["png"])
-            .pick_file(move |selected| {
-                if sender.is_closed() || callback_cancel.is_cancelled() {
-                    return;
-                }
-                let selected = selected
-                    .map(|selected| {
-                        let path = selected.into_path().map_err(|_| {
-                            "Native skin picker returned an invalid file.".to_string()
-                        })?;
-                        // Capture the handle/revision before passing into an async read.
-                        owner.admit_selection(&path)
-                    })
-                    .transpose();
-                let _ = sender.send(selected);
-            });
-        let Some(selected) = wait_for_picker(receiver, &cancel).await? else {
-            return Ok(None);
-        };
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let token = read_selection(selected).await?;
-        self.consume(&token).map(Some)
-    }
-
-    async fn export_saved(
-        &self,
-        app: AppHandle,
-        root: ApplicationRootPin,
-        saved: Arc<SavedSkinLibrary>,
-        expected: SavedSkinRecord,
-        cancel: CancellationToken,
-    ) -> Result<SkinExportResult, String> {
-        let captured = tokio::task::spawn_blocking(move || saved.capture_export(&expected))
-            .await
-            .map_err(|_| "Could not capture the saved skin PNG.".to_string())?
-            .map_err(|error| error.to_string())?;
-        if cancel.is_cancelled() {
-            return Ok(SkinExportResult::Cancelled);
-        }
-        let (sender, receiver) = oneshot::channel::<Result<bool, String>>();
-        let export = self.export.clone();
-        let callback_cancel = cancel.clone();
-        app.dialog()
-            .file()
-            .add_filter("PNG skin", &["png"])
-            .set_file_name(download_filename(&captured.skin.record.name))
-            .save_file(move |selected| {
-                let selection = (|| {
-                    if callback_cancel.is_cancelled() {
-                        return Ok(false);
-                    }
-                    let Some(selected) = selected else {
-                        return Ok(false);
-                    };
-                    let path = selected.into_path().map_err(|_| {
-                        "Native save dialog returned an invalid destination.".to_string()
-                    })?;
-                    if !has_png_extension(&path) {
-                        return Err("Choose a destination ending in .png.".into());
-                    }
-                    let mut state = crate::lock(&export);
-                    if state.closed {
-                        return Ok(false);
-                    }
-                    if state.destination.is_some() {
-                        return Err(EXPORT_UNKNOWN.into());
-                    }
-                    let destination = root
-                        .admit_native_destination(&path)
-                        .map_err(export_message)?;
-                    state.destination = Some(destination);
-                    Ok(true)
-                })();
-                let _ = sender.send(selection);
-            });
-        // Cancellation cannot drop a dialog callback retaining the root. Wait for
-        // its actual response before releasing the accepted task's picker lease.
-        let selected = receiver.await.map_err(|_| {
-            "Native save dialog stopped before selecting a destination.".to_string()
-        })??;
-        if !selected {
-            return Ok(SkinExportResult::Cancelled);
-        }
-        let export = self.export.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut state = crate::lock(&export);
-            let destination = state
-                .destination
-                .as_mut()
-                .ok_or_else(|| EXPORT_UNKNOWN.to_string())?;
-            let outcome = if cancel.is_cancelled() {
-                destination.cancel()
-            } else {
-                destination.publish(&captured.png)
-            };
-            finish_export(&mut state, outcome)
-        })
-        .await
-        .map_err(|_| EXPORT_UNKNOWN.to_string())?
-    }
-
-    fn consume(&self, token: &str) -> Result<AdmittedSkinFile, String> {
-        if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("Dropped skin file token is invalid.".into());
-        }
-        self.admission
-            .consume(&self.scope, token)
-            .map_err(media_message)
-    }
-}
-
-async fn wait_for_picker(
-    receiver: oneshot::Receiver<Result<Option<SelectedSkin>, String>>,
-    cancel: &CancellationToken,
-) -> Result<Option<SelectedSkin>, String> {
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Ok(None),
-        selected = receiver => selected.map_err(|_| "Native skin picker stopped before returning a selection.".to_string())?,
-    }
-}
-
-async fn read_selection(selected: SelectedSkin) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let SelectedSkin {
-            selection,
-            name,
-            file,
-        } = selected;
-        let bytes = file.read().map_err(read_message)?;
-        selection
-            .publish(&name, bytes)
-            .map(|handle| handle.token)
-            .map_err(media_message)
-    })
-    .await
-    .map_err(|_| "Could not read skin file.".to_string())?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkinFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 #[tauri::command]
@@ -310,151 +29,80 @@ pub async fn pick_skin_file(
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,
     skin: State<'_, NativeSkinFiles>,
-) -> Result<Option<AdmittedSkinFile>, String> {
+) -> Result<Option<SkinFile>, String> {
     crate::window::require_main_window(&window, &bootstrap)?;
-    let owner = skin.inner().clone();
-    native_files::pick(skin.inner(), move |cancel| async move {
-        owner.pick(app, cancel).await
+    native_files::pick(skin.inner(), (), |answer| {
+        app.dialog()
+            .file()
+            .add_filter("PNG skin", &["png"])
+            .pick_file(|file| answer(file.map(|file| vec![file])));
     })
     .await
 }
 
+/// Returns false when the player closed the dialog.
 #[tauri::command]
-pub async fn export_saved_skin_png(
+pub async fn save_skin_png(
     app: AppHandle,
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,
     skin: State<'_, NativeSkinFiles>,
-    expected: SavedSkinRecord,
-) -> Result<SkinExportResult, SkinExportError> {
-    crate::window::require_main_window(&window, &bootstrap).map_err(SkinExportError::Refused)?;
-    let skin = skin.inner().clone();
-    let permit =
-        skin.files.picker.clone().try_lock_owned().map_err(|_| {
-            SkinExportError::Refused("The skin file dialog is already open.".into())
-        })?;
-    let root = skin
-        .library
-        .admit_application_root()
-        .map_err(|_| SkinExportError::Refused(CLOSED.into()))?;
-    let tasks = skin.files.tasks.clone();
-    let export = skin.export.clone();
-    let handle = {
-        let state = crate::lock(&export);
-        if state.closed {
-            return Err(SkinExportError::Refused(CLOSED.into()));
-        }
-        if state.destination.is_some() {
-            return Err(SkinExportError::Unknown);
-        }
-        let saved = state
-            .saved
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| SkinExportError::Refused(CLOSED.into()))?;
-        tasks
-            .try_spawn((permit, root.clone()), move |cancel| async move {
-                skin.export_saved(app, root, saved, expected, cancel).await
-            })
-            .map_err(|_| SkinExportError::Refused(CLOSED.into()))?
-    };
-    handle
-        .join()
-        .await
-        .map_err(|_| SkinExportError::Unknown)?
-        .map_err(SkinExportError::from_message)
-}
-
-fn finish_export(
-    state: &mut ExportState,
-    outcome: NativeFilePublishOutcome,
-) -> Result<SkinExportResult, String> {
-    match outcome {
-        NativeFilePublishOutcome::Pending(_) => Err(EXPORT_UNKNOWN.into()),
-        NativeFilePublishOutcome::Preserved => {
-            state.destination = None;
-            Err(EXPORT_UNKNOWN.into())
-        }
-        NativeFilePublishOutcome::Published => {
-            state.destination = None;
-            Ok(SkinExportResult::Published)
-        }
-        NativeFilePublishOutcome::Cancelled => {
-            state.destination = None;
-            Ok(SkinExportResult::Cancelled)
-        }
-        NativeFilePublishOutcome::NoEffect(error) => {
-            state.destination = None;
-            Err(export_message(error))
-        }
-    }
-}
-
-fn export_message(error: std::io::Error) -> String {
-    match error.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            "A file already exists at that destination. Choose a new filename."
-        }
-        std::io::ErrorKind::PermissionDenied => {
-            "Skin PNG destination access was denied. Choose another destination."
-        }
-        std::io::ErrorKind::StorageFull => {
-            "The skin PNG destination is full. Free space and try again."
-        }
-        std::io::ErrorKind::InvalidInput
-        | std::io::ErrorKind::InvalidData
-        | std::io::ErrorKind::NotFound => {
-            "Skin PNG destination changed or is unavailable. Choose it again."
-        }
-        _ => "Could not save skin PNG. No file was published.",
-    }
-    .into()
-}
-
-fn download_filename(name: &str) -> String {
-    let normalized: String = name
-        .trim()
-        .chars()
-        .map(|value| {
-            if matches!(value, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                || (value as u32) < 32
-            {
-                ' '
-            } else {
-                value
-            }
-        })
-        .collect();
-    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
-    let units: Vec<u16> = normalized.encode_utf16().take(80).collect();
-    let bounded = String::from_utf16_lossy(&units);
-    let mut base = bounded.trim();
-    if base.len() >= 4
-        && base
-            .get(base.len() - 4..)
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".png"))
-    {
-        base = &base[..base.len() - 4];
-    }
-    base = base.trim_end_matches(['.', ' ']).trim();
-    format!("{}.png", if base.is_empty() { "saved-skin" } else { base })
-}
-
-#[tauri::command]
-pub fn consume_skin_drop(
-    window: WebviewWindow,
-    bootstrap: State<'_, DesktopBootstrap>,
-    skin: State<'_, NativeSkinFiles>,
-    token: String,
-) -> Result<AdmittedSkinFile, String> {
+    name: String,
+    bytes: Vec<u8>,
+) -> Result<bool, String> {
     crate::window::require_main_window(&window, &bootstrap)?;
-    skin.consume(&token)
+    let _open = skin
+        .0
+        .picker
+        .try_lock()
+        .map_err(|_| "The skin file dialog is already open.")?;
+    let (sender, receiver) = oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("PNG skin", &["png"])
+        .set_file_name(name)
+        .save_file(move |file| {
+            let _ = sender.send(file);
+        });
+    let file = receiver
+        .await
+        .map_err(|_| "Native save dialog stopped before selecting a destination.")?;
+    let Some(file) = file else {
+        return Ok(false);
+    };
+    let path = file
+        .into_path()
+        .map_err(|_| "Native save dialog returned an invalid destination.")?;
+    if !has_extension(&path, "png") {
+        return Err("Choose a destination ending in .png.".into());
+    }
+    tokio::task::spawn_blocking(move || save(&path, &bytes))
+        .await
+        .map_err(|_| "Could not save skin PNG.")?
+        .map_err(save_message)?;
+    Ok(true)
+}
+
+/// Writes beside the destination first, so that a file already there stays
+/// whole until the new one is.
+fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let part = path.with_file_name(format!(".{}.part", uuid::Uuid::new_v4().simple()));
+    let written = File::create_new(&part)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&part, path));
+    if written.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    written
 }
 
 /// Paths without a PNG are not for this target; several files are refused.
-fn drop_selection(paths: &[PathBuf]) -> Result<&Path, Option<String>> {
+fn single_png(paths: &[PathBuf]) -> Result<&Path, Option<String>> {
     match paths {
-        _ if !paths.iter().any(|path| has_png_extension(path)) => Err(None),
+        _ if !paths.iter().any(|path| has_extension(path, "png")) => Err(None),
         [path] => Ok(path),
         _ => Err(Some("Drop one PNG skin file.".into())),
     }
@@ -463,60 +111,66 @@ fn drop_selection(paths: &[PathBuf]) -> Result<&Path, Option<String>> {
 #[derive(Clone, Serialize)]
 pub struct DragFields {
     eligible: bool,
-    token: Option<String>,
+    file: Option<SkinFile>,
 }
 
 impl FileTarget for NativeSkinFiles {
     const EVENT: &'static str = "axial:desktop:skin-drag";
-    const CLOSED: &'static str = CLOSED;
     const PICKER_BUSY: &'static str = "The skin file picker is already open.";
-    const PICKER_STOPPED: &'static str = "Skin file selection stopped before it could finish.";
     type Kind = ();
-    type Captured = SelectedSkin;
-    type Selection = String;
+    type Selection = SkinFile;
     type Fields = DragFields;
 
     fn files(&self) -> &Files<()> {
-        &self.files
+        &self.0
     }
 
     fn classify(&self, paths: &[PathBuf]) -> Result<(), Option<String>> {
-        drop_selection(paths).map(|_| ())
+        single_png(paths).map(|_| ())
     }
 
-    fn capture(&self, _: (), paths: &[PathBuf]) -> Result<SelectedSkin, String> {
-        let path = drop_selection(paths).map_err(Option::unwrap_or_default)?;
-        self.admit_selection(path)
+    fn read(&self, (): (), paths: &[PathBuf]) -> Result<SkinFile, String> {
+        let path = single_png(paths)
+            .map_err(|error| error.unwrap_or_else(|| "Choose a PNG skin file.".into()))?;
+        let bytes =
+            native_files::read_file(path, SKIN_PNG_MAX_BYTES as u64).map_err(read_message)?;
+        validate_skin_png(&bytes).map_err(media_message)?;
+        let name = path.file_name().unwrap_or_default();
+        Ok(SkinFile {
+            name: name.to_string_lossy().into_owned(),
+            bytes,
+        })
     }
 
-    async fn read(&self, selected: SelectedSkin) -> Result<String, String> {
-        read_selection(selected).await
-    }
-
-    /// A drop is eligible only once it has produced a token.
-    fn fields(phase: Phase, kind: Option<()>, token: Option<String>) -> DragFields {
+    /// A drop is eligible only once its file was read.
+    fn fields(phase: Phase, kind: Option<()>, file: Option<SkinFile>) -> DragFields {
         DragFields {
             eligible: match phase {
-                Phase::Drop => token.is_some(),
+                Phase::Drop => file.is_some(),
                 _ => kind.is_some(),
             },
-            token,
+            file,
         }
     }
 }
 
-fn has_png_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case("png"))
+fn save_message(error: io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "Skin PNG destination access was denied. Choose another destination."
+        }
+        io::ErrorKind::StorageFull => "The skin PNG destination is full. Free space and try again.",
+        io::ErrorKind::NotFound => {
+            "Skin PNG destination changed or is unavailable. Choose it again."
+        }
+        _ => "Could not save skin PNG.",
+    }
+    .into()
 }
 
-fn read_message(error: std::io::Error) -> String {
+fn read_message(error: io::Error) -> String {
     match error.kind() {
-        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
-            "Skin file changed while it was being read. Choose it again."
-        }
-        std::io::ErrorKind::FileTooLarge => "Skin file is too large; choose a PNG under 256 KiB.",
+        io::ErrorKind::FileTooLarge => "Skin file is too large; choose a PNG under 256 KiB.",
         _ => "Could not read skin file.",
     }
     .into()
@@ -527,11 +181,7 @@ fn media_message(error: MediaError) -> String {
         MediaError::TooLarge => "Skin file is too large; choose a PNG under 256 KiB.",
         MediaError::InvalidPng => "Choose a valid PNG skin file.",
         MediaError::InvalidDimensions => "Skin image must be 64x64 or 64x32.",
-        MediaError::Closed => CLOSED,
-        MediaError::Busy => "Another skin file is still being checked.",
-        MediaError::InvalidSelection => "Dropped skin file is no longer available. Drop it again.",
-        MediaError::FileChanged => "Skin file changed while it was being read. Choose it again.",
-        _ => "Could not read skin file.",
+        MediaError::EncodingFailed => "Could not read skin file.",
     }
     .into()
 }
@@ -540,228 +190,24 @@ fn media_message(error: MediaError) -> String {
 mod tests {
     use super::*;
 
-    fn fixture() -> (tempfile::TempDir, NativeSkinFiles) {
-        let directory =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let library = match LibraryLifecycle::open(directory.path()) {
-            axial_app::library::LibraryOpenOutcome::Ready(library) => library,
-            axial_app::library::LibraryOpenOutcome::NoEffect(error) => {
-                panic!("fixture acquisition failed: {error}")
-            }
-            axial_app::library::LibraryOpenOutcome::Unresolved(obligation) => {
-                let result = obligation.acknowledge_preserved();
-                assert!(result.is_ok(), "fixture acquisition could not be preserved");
-                panic!("fixture acquisition was unresolved")
-            }
-        };
-        let metadata = Arc::new(axial_app::storage::MetadataStore::in_memory().unwrap());
-        axial_app::accounts::directory::AccountDirectory::new(metadata.clone()).unwrap();
-        metadata
-            .migrate(&[axial_app::skins::store::MIGRATION])
-            .unwrap();
-        let saved = Arc::new(SavedSkinLibrary::new(
-            axial_app::skins::store::SavedSkinStore::new(metadata),
-            library.admit_application_root().unwrap(),
-        ));
-        (
-            directory,
-            NativeSkinFiles::new(library, TaskOwner::new(4).unwrap(), saved),
-        )
-    }
-
-    fn png() -> Vec<u8> {
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&vec![128; 64 * 64 * 4])
-                .unwrap();
-        }
-        bytes
-    }
-
-    async fn finish(skin: &NativeSkinFiles) {
-        skin.close();
-        skin.drain().await.unwrap();
-        skin.library.try_preserve().unwrap();
-    }
-
-    #[tokio::test]
-    async fn accepted_export_outlives_its_waiter_and_never_changes_the_library_or_existing_target()
-    {
-        let (_directory, skin) = fixture();
-        let external =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let source = skin.export.lock().unwrap().saved.as_ref().unwrap().clone();
-        let saved = source
-            .save_upload(
-                &png(),
-                axial_app::skins::library::SaveSkinOptions {
-                    name: "Export skin".into(),
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
-        let captured = source.capture_export(&saved).unwrap();
-        let before = source.get(&saved.texture_key).unwrap();
-        let bytes = captured.png;
-        let path = external.path().join(download_filename(&saved.name));
-        let root = skin.library.admit_application_root().unwrap();
-        skin.export.lock().unwrap().destination =
-            Some(root.admit_native_destination(&path).unwrap());
-        let export = skin.export.clone();
-        let expected = bytes.clone();
-        let permit = skin.files.picker.clone().try_lock_owned().unwrap();
-        let (start, started) = oneshot::channel();
-        let (settled, result) = oneshot::channel();
-        let handle = skin
-            .files
-            .tasks
-            .try_spawn((permit, root), move |_cancel| async move {
-                started.await.unwrap();
-                let result = tokio::task::spawn_blocking(move || {
-                    let mut state = export.lock().unwrap();
-                    let outcome = state.destination.as_mut().unwrap().publish(&expected);
-                    finish_export(&mut state, outcome)
-                })
-                .await
-                .unwrap();
-                let _ = settled.send(result);
-            })
-            .unwrap();
-        drop(handle);
-        start.send(()).unwrap();
-        assert_eq!(result.await.unwrap().unwrap(), SkinExportResult::Published);
-        skin.files
-            .tasks
-            .shutdown(std::time::Duration::from_secs(2))
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(source.get(&saved.texture_key).unwrap(), before);
-        let root = skin.library.admit_application_root().unwrap();
-        match root.admit_native_destination(&path) {
-            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
-            Ok(mut destination) => {
-                assert!(matches!(
-                    destination.publish(b"replacement"),
-                    NativeFilePublishOutcome::NoEffect(_)
-                ));
-            }
-        }
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
-        drop(source);
-        finish(&skin).await;
-    }
-
-    #[tokio::test]
-    async fn selected_png_returns_exact_bytes_and_only_one_valid_token_consumption() {
-        let (directory, skin) = fixture();
-        let path = directory.path().join("selected.PNG");
-        let bytes = png();
-        std::fs::write(&path, &bytes).unwrap();
-        let token = read_selection(skin.admit_selection(&path).unwrap())
-            .await
-            .unwrap();
-        assert!(skin.consume("../../selected.PNG").is_err());
-        assert!(skin.consume(&"0".repeat(64)).is_err());
-        assert_eq!(
-            skin.consume(&token).unwrap(),
-            AdmittedSkinFile {
-                name: "selected.PNG".into(),
-                bytes
-            }
-        );
-        assert!(skin.consume(&token).is_err());
-        finish(&skin).await;
-    }
-
-    #[tokio::test]
-    async fn invalid_png_revokes_previous_drop_and_cannot_return_bytes() {
-        let (directory, skin) = fixture();
-        let previous = skin
-            .admission
-            .begin(&skin.scope)
-            .unwrap()
-            .publish("previous.png", png())
-            .unwrap();
-        let path = directory.path().join("invalid.png");
-        std::fs::write(&path, b"not a PNG").unwrap();
-        let error = read_selection(skin.admit_selection(&path).unwrap())
-            .await
-            .unwrap_err();
-        assert_eq!(error, "Choose a valid PNG skin file.");
-        assert!(skin.consume(&previous.token).is_err());
-        assert_eq!(std::fs::read(path).unwrap(), b"not a PNG");
-        finish(&skin).await;
-    }
-
-    #[tokio::test]
-    async fn close_waits_for_selected_file_and_refuses_late_publication() {
-        let (directory, skin) = fixture();
-        let path = directory.path().join("selected.png");
-        std::fs::write(&path, png()).unwrap();
-        let selected = skin.admit_selection(&path).unwrap();
-        skin.close();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(5), skin.drain())
-                .await
-                .is_err()
-        );
-        assert_eq!(read_selection(selected).await.unwrap_err(), CLOSED);
-        assert!(skin.admit_selection(&path).is_err());
-        finish(&skin).await;
-    }
-
-    #[tokio::test]
-    async fn cancelled_picker_returns_no_file_and_no_native_admission() {
-        let (sender, receiver) = oneshot::channel();
-        sender.send(Ok(None)).ok().unwrap();
-        assert!(
-            wait_for_picker(receiver, &CancellationToken::new())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let (_sender, receiver) = oneshot::channel();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        assert!(wait_for_picker(receiver, &cancel).await.unwrap().is_none());
+    #[test]
+    fn saving_replaces_the_chosen_file_and_leaves_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("skin.png");
+        fs::write(&path, b"old").unwrap();
+        save(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert!(save(&folder.path().join("missing/skin.png"), b"new").is_err());
     }
 
     #[test]
-    fn export_response_encodes_only_settled_success_and_owner_classified_refusal() {
+    fn drops_accept_one_png() {
+        assert!(single_png(&[PathBuf::from("skin.PNG")]).is_ok());
         assert_eq!(
-            serde_json::to_value(SkinExportResult::Published).unwrap(),
-            serde_json::json!("published")
-        );
-        assert_eq!(
-            serde_json::to_value(SkinExportResult::Cancelled).unwrap(),
-            serde_json::json!("cancelled")
-        );
-        assert_eq!(
-            serde_json::to_value(SkinExportError::Unknown).unwrap(),
-            serde_json::json!({"status": "unknown"})
-        );
-        assert_eq!(
-            serde_json::to_value(SkinExportError::Refused("Destination unavailable.".into()))
-                .unwrap(),
-            serde_json::json!({"status": "refused", "message": "Destination unavailable."})
-        );
-    }
-
-    #[test]
-    fn drop_selection_preserves_single_png_and_rejects_mixed_or_multiple_files() {
-        assert!(drop_selection(&[PathBuf::from("skin.PNG")]).is_ok());
-        assert_eq!(
-            drop_selection(&[PathBuf::from("skin.png"), PathBuf::from("other.txt")]),
+            single_png(&[PathBuf::from("skin.png"), PathBuf::from("other.txt")]),
             Err(Some("Drop one PNG skin file.".into()))
         );
-        assert_eq!(drop_selection(&[PathBuf::from("notes.txt")]), Err(None));
+        assert_eq!(single_png(&[PathBuf::from("notes.txt")]), Err(None));
     }
 }

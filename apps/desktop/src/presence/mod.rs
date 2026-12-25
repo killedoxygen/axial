@@ -36,10 +36,8 @@ impl Presence {
         settings: &SettingsStore,
         instances: Arc<InstanceService>,
         sessions: SessionManager,
-    ) -> Result<Self, String> {
-        let mut settings_changes = settings
-            .subscribe()
-            .map_err(|_| "Could not read desktop presence preferences.")?;
+    ) -> Self {
+        let mut settings_changes = settings.subscribe();
         let (stop, mut stopping) = watch::channel(false);
         let worker = configured_client_id().map(|client_id| {
             let mut session_changes = sessions.subscribe_changes();
@@ -68,10 +66,10 @@ impl Presence {
                 tokio::join!(observe, run);
             })
         });
-        Ok(Self {
+        Self {
             stop: Arc::new(stop),
             worker: Arc::new(Mutex::new(worker)),
-        })
+        }
     }
 
     #[cfg(test)]

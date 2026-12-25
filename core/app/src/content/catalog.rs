@@ -2,12 +2,10 @@
 
 use super::model::*;
 use super::provider::*;
-use crate::network::{
-    DownloadError, DownloadRequest, IntegrityPolicy, OriginPolicy, ProviderClient, ResponseLimits,
-    UnhashedReason,
-};
 use crate::tasks::CancellationToken;
+use axial_minecraft::fetch::{self, FetchError, Want};
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_BASE_URL: &str = "https://api.modrinth.com/v2/";
@@ -19,7 +17,9 @@ pub enum ContentError {
     #[error("content metadata could not be decoded: {0}")]
     Parse(#[from] serde_json::Error),
     #[error("content provider request failed: {0}")]
-    Provider(#[from] DownloadError),
+    Provider(#[from] FetchError),
+    #[error("content provider request was cancelled")]
+    Cancelled,
     #[error("content provider metadata was not valid: {0}")]
     ProviderMetadataInvalid(String),
     #[error("content request was invalid: {0}")]
@@ -28,50 +28,33 @@ pub enum ContentError {
     Unavailable,
 }
 
+impl ContentError {
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Provider(error) if error.status() == Some(404))
+    }
+}
+
 pub type ContentResult<T> = Result<T, ContentError>;
 
 #[derive(Clone)]
 pub struct ContentService {
-    client: ProviderClient,
     base_url: reqwest::Url,
-    origins: OriginPolicy,
     cancellation: CancellationToken,
 }
 
-impl ContentService {
-    pub fn new(client: ProviderClient) -> ContentResult<Self> {
-        Self::with_base_url(
-            client,
-            DEFAULT_BASE_URL,
-            OriginPolicy::https(["https://api.modrinth.com"], 3)?,
-        )
+impl Default for ContentService {
+    fn default() -> Self {
+        Self::at(DEFAULT_BASE_URL)
     }
+}
 
-    /// The composition owner supplies an admitted provider origin. Tests use
-    /// the network owner's loopback policy with a real local HTTP fixture.
-    pub fn with_base_url(
-        client: ProviderClient,
-        base_url: impl AsRef<str>,
-        origins: OriginPolicy,
-    ) -> ContentResult<Self> {
-        let base_url = format!("{}/", base_url.as_ref().trim_end_matches('/'));
-        let base_url = reqwest::Url::parse(&base_url)
-            .map_err(|_| ContentError::Invalid("invalid content provider endpoint".into()))?;
-        if !base_url.username().is_empty()
-            || base_url.password().is_some()
-            || base_url.fragment().is_some()
-            || base_url.query().is_some()
-        {
-            return Err(ContentError::Invalid(
-                "invalid content provider endpoint".into(),
-            ));
-        }
-        Ok(Self {
-            client,
-            base_url,
-            origins,
+impl ContentService {
+    /// The address ends with a slash. Tests answer from this machine.
+    pub fn at(base_url: &str) -> Self {
+        Self {
+            base_url: reqwest::Url::parse(base_url).expect("the address of the content service"),
             cancellation: CancellationToken::new(),
-        })
+        }
     }
 
     /// Bind a retained content operation to its own cancellation request.
@@ -100,30 +83,22 @@ impl ContentService {
         query: &[(&str, String)],
         body: Option<serde_json::Value>,
         max_bytes: usize,
-    ) -> ContentResult<(T, usize)> {
-        if max_bytes == 0 {
-            return Err(ContentError::ProviderMetadataInvalid(
-                "content provider batch exceeded its aggregate size bound".into(),
-            ));
-        }
-        let url = self.endpoint(path, query)?;
-        let limits = ResponseLimits::new(max_bytes as u64, max_bytes as u64);
-        let integrity = IntegrityPolicy::Unhashed {
-            reason: UnhashedReason::ProviderMetadata,
-            expected_size: None,
-        };
-        let request = match body {
-            Some(body) => {
-                DownloadRequest::post_json(url, body, self.origins.clone(), limits, integrity)
+    ) -> ContentResult<T> {
+        let want = Want::new(self.endpoint(path, query)?, max_bytes as u64);
+        let answer = async {
+            match &body {
+                Some(body) => fetch::post(&want, body).await,
+                None => fetch::get(&want).await,
             }
-            None => DownloadRequest::get(url, self.origins.clone(), limits, integrity),
         };
-        let response = Box::pin(self.client.fetch(request, &self.cancellation)).await?;
-        let bytes = response.bytes();
-        let value = serde_json::from_slice(bytes).map_err(|_| {
+        let bytes = self
+            .cancellation
+            .run(answer)
+            .await
+            .ok_or(ContentError::Cancelled)??;
+        serde_json::from_slice(&bytes).map_err(|_| {
             ContentError::ProviderMetadataInvalid("content provider returned malformed JSON".into())
-        })?;
-        Ok((value, bytes.len()))
+        })
     }
 
     pub async fn search(&self, query: &ContentQuery) -> ContentResult<Page<CanonicalContent>> {
@@ -141,7 +116,7 @@ impl ContentService {
         {
             params.push(("query", search.clone()));
         }
-        let (response, _) = self
+        let response = self
             .read("search", &params, None, MAX_PROVIDER_METADATA_BYTES)
             .await?;
         map_search_page(query, response)
@@ -149,7 +124,7 @@ impl ContentService {
 
     pub async fn detail(&self, id: &CanonicalId) -> ContentResult<ContentDetail> {
         let project = project_id_of(id)?;
-        let (metadata, _) = self
+        let metadata = self
             .read(
                 &format!("project/{project}"),
                 &[],
@@ -157,15 +132,19 @@ impl ContentService {
                 MAX_PROVIDER_DETAIL_BYTES,
             )
             .await?;
-        let (versions, _) = self
-            .read(
-                &format!("project/{project}/version"),
-                &[],
-                None,
-                MAX_PROVIDER_METADATA_BYTES,
-            )
-            .await?;
+        let versions = self.version_list(&project, vec![]).await?;
         map_project_detail(&project, metadata, versions)
+    }
+
+    async fn version_list(
+        &self,
+        project: &str,
+        mut params: Vec<(&str, String)>,
+    ) -> ContentResult<Vec<Box<RawValue>>> {
+        params.push(("include_changelog", "false".into()));
+        let path = format!("project/{project}/version");
+        self.read(&path, &params, None, MAX_VERSION_LIST_BYTES)
+            .await
     }
 
     pub async fn versions(
@@ -184,14 +163,7 @@ impl ContentService {
                 params.push((name, json_string_array(std::slice::from_ref(value))));
             }
         }
-        let (versions, _) = self
-            .read(
-                &format!("project/{project}/version"),
-                &params,
-                None,
-                MAX_PROVIDER_METADATA_BYTES,
-            )
-            .await?;
+        let versions = self.version_list(&project, params).await?;
         let versions = map_project_versions(&project, versions)?;
         Ok(versions
             .into_iter()
@@ -214,7 +186,7 @@ impl ContentService {
     /// checked against their actual project and target by the resolver.
     pub async fn version(&self, version_id: &str) -> ContentResult<(CanonicalId, ContentVersion)> {
         validate_unique_identity_inputs("version", &[version_id.to_string()])?;
-        let (version, _): (dto::Version, usize) = self
+        let version: dto::Version = self
             .read(
                 &format!("version/{version_id}"),
                 &[],
@@ -243,18 +215,16 @@ impl ContentService {
         validate_unique_identity_inputs("project", &projects)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in projects.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
-            let (projects, bytes): (Vec<dto::Project>, usize) = self
+            let projects: Vec<dto::Project> = self
                 .read(
                     "projects",
                     &[("ids", json_string_array(chunk))],
                     None,
-                    budget.remaining(),
+                    MAX_PROVIDER_METADATA_BYTES,
                 )
                 .await?;
-            budget.admit(bytes)?;
             for project in projects {
                 validate_batch_result_identity("project", &project.id, &requested, &mut seen)?;
                 let kind = kind_from_project_type(&project.project_type).ok_or_else(|| {
@@ -281,14 +251,17 @@ impl ContentService {
         validate_unique_hash_inputs(hashes)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in hashes.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
             let body = serde_json::json!({"hashes": chunk, "algorithm": "sha512"});
-            let (versions, bytes): (dto::VersionFilesResponse, usize) = self
-                .read("version_files", &[], Some(body), budget.remaining())
+            let versions: dto::VersionFilesResponse = self
+                .read(
+                    "version_files",
+                    &[],
+                    Some(body),
+                    MAX_PROVIDER_METADATA_BYTES,
+                )
                 .await?;
-            budget.admit(bytes)?;
             for (hash, version) in versions.0 {
                 validate_batch_result_identity("hash", &hash, &requested, &mut seen)?;
                 if !version
@@ -314,18 +287,16 @@ impl ContentService {
         validate_unique_identity_inputs("version", ids)?;
         let mut result = HashMap::new();
         let mut seen = HashSet::new();
-        let mut budget = ProviderBatchBudget::new();
         for chunk in ids.chunks(MAX_BULK_IDS) {
             let requested = chunk.iter().map(String::as_str).collect::<HashSet<_>>();
-            let (versions, bytes): (Vec<dto::Version>, usize) = self
+            let versions: Vec<dto::Version> = self
                 .read(
                     "versions",
                     &[("ids", json_string_array(chunk))],
                     None,
-                    budget.remaining(),
+                    MAX_PROVIDER_METADATA_BYTES,
                 )
                 .await?;
-            budget.admit(bytes)?;
             for version in versions {
                 validate_batch_result_identity("version", &version.id, &requested, &mut seen)?;
                 result.insert(version.id.clone(), map_identity(version)?);
@@ -335,41 +306,15 @@ impl ContentService {
     }
 }
 
-struct ProviderBatchBudget {
-    remaining_bytes: usize,
-}
-
-impl ProviderBatchBudget {
-    fn new() -> Self {
-        Self {
-            remaining_bytes: MAX_PROVIDER_METADATA_BYTES,
-        }
-    }
-    fn remaining(&self) -> usize {
-        self.remaining_bytes
-    }
-    fn admit(&mut self, bytes: usize) -> ContentResult<()> {
-        self.remaining_bytes = self.remaining_bytes.checked_sub(bytes).ok_or_else(|| {
-            ContentError::ProviderMetadataInvalid(
-                "content provider batch exceeded its aggregate size bound".into(),
-            )
-        })?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::ClientConfig;
     use crate::testing::{Reply, Request, Server};
     use serde_json::{Value, json};
 
     fn fixture(replies: Vec<Reply>) -> (ContentService, Server) {
         let server = Server::start(replies);
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let service =
-            ContentService::with_base_url(client, server.url("/v2"), server.origins()).unwrap();
+        let service = ContentService::at(&server.url("/v2/"));
         (service, server)
     }
 
@@ -647,10 +592,7 @@ mod tests {
             .search(&ContentQuery::new(ContentKind::Mod))
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            ContentError::Provider(DownloadError::HttpStatus { status: 429 })
-        ));
+        assert!(matches!(&error, ContentError::Provider(error) if error.status() == Some(429)));
         assert!(!error.to_string().contains("sensitive"));
         assert!(matches!(
             service.version("v1").await,
@@ -695,26 +637,15 @@ mod tests {
         let cancelled = service.with_cancellation(cancellation);
         assert!(matches!(
             cancelled.version("v1").await,
-            Err(ContentError::Provider(DownloadError::Cancelled))
+            Err(ContentError::Cancelled)
         ));
         assert!(server.finish().requests.is_empty());
-    }
-
-    #[test]
-    fn aggregate_batch_budget_does_not_reset_between_requests() {
-        let mut budget = ProviderBatchBudget::new();
-        budget.admit(MAX_PROVIDER_METADATA_BYTES - 1).unwrap();
-        assert_eq!(budget.remaining(), 1);
-        budget.admit(1).unwrap();
-        assert_eq!(budget.remaining(), 0);
-        assert!(budget.admit(1).is_err());
     }
 
     #[tokio::test]
     #[ignore = "performs read-only requests against the live Modrinth API"]
     async fn live_modrinth_search_detail_versions_and_hash_identity_roundtrip() {
-        let service =
-            ContentService::new(ProviderClient::new(ClientConfig::default()).unwrap()).unwrap();
+        let service = ContentService::default();
         let mut query = ContentQuery::new(ContentKind::Mod);
         query.search = Some("sodium".into());
         query.loader = Some("fabric".into());

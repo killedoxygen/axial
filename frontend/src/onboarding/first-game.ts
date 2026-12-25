@@ -93,10 +93,10 @@ async function withLoader(loader: LoaderKey, version: string): Promise<string> {
 async function create(
   loader: LoaderKey,
   args: Pick<CreateInstanceArgs, 'name' | 'selectionId' | 'setupPlanId' | 'modpack'>,
-): Promise<string | undefined> {
-  const { ok, instance, error } = await createInstance({ ...args, icon: defaultIconFor(loader), accent: '' });
-  if (!ok) throw new Error(error);
-  return instance?.id;
+): Promise<string> {
+  const result = await createInstance({ ...args, icon: defaultIconFor(loader) });
+  if (!result.ok) throw new Error(result.error);
+  return result.id;
 }
 
 async function installWithShaders(version: string): Promise<void> {

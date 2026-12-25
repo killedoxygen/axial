@@ -27,7 +27,6 @@ use crate::{
         session::{SessionManager, SessionPhase, SessionSnapshot},
         tool::blocking,
     },
-    network::ProviderClient,
     storage::{MetadataStore, Migration, StorageError},
     tasks::{CancellationToken, TaskId, TaskOwner},
 };
@@ -105,7 +104,6 @@ pub struct Finder {
     pub(super) launch: LaunchCoordinator,
     pub(super) content: ContentService,
     pub(super) mutations: ContentMutations,
-    pub(super) client: ProviderClient,
     sessions: SessionManager,
     storage: Arc<MetadataStore>,
     tasks: TaskOwner,
@@ -114,13 +112,11 @@ pub struct Finder {
 }
 
 impl Finder {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         instances: InstanceDirectories,
         launch: LaunchCoordinator,
         content: ContentService,
         mutations: ContentMutations,
-        client: ProviderClient,
         sessions: SessionManager,
         storage: Arc<MetadataStore>,
         tasks: TaskOwner,
@@ -130,7 +126,6 @@ impl Finder {
             launch,
             content,
             mutations,
-            client,
             sessions,
             storage,
             tasks,

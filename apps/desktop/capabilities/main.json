@@ -9,13 +9,13 @@
     "core:event:allow-unlisten",
     "allow-microsoft-sign-in",
     "allow-pick-skin-file",
-    "allow-consume-skin-drop",
-    "allow-export-saved-skin-png",
+    "allow-save-skin-png",
     "allow-pick-content-files",
     "allow-take-content-file",
     "allow-choose-import-folder",
     "allow-api-transport-bootstrap",
     "allow-desktop-chrome",
+    "allow-open-link",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
     "allow-window-is-maximized",
@@ -23,8 +23,6 @@
     "allow-window-set-resize-background",
     "allow-window-close",
     "allow-app-restart",
-    "allow-pending-interface-preferences",
-    "allow-complete-interface-preferences",
-    {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
+    "allow-edits-saved"
   ]
 }

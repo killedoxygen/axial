@@ -1,5 +1,6 @@
-use super::api::loader_reconstruction_plan;
-use super::types::{LoaderError, LoaderInstallPlan, LoaderInstallStrategy};
+use super::api::{InstalledLoaderIdentity, decode_installed_version_id};
+use super::providers::common::forge_install_source;
+use super::types::{LoaderComponentId, LoaderError, LoaderInstallStrategy};
 use sha2::{Digest as _, Sha256};
 use std::io::{Cursor, Read};
 
@@ -171,7 +172,7 @@ impl Requirement {
 /// Inspect already authenticated archive/client bytes. Callers retain the
 /// original client and library guards; recognition grants no file authority.
 pub fn recognize(version_id: &str, bytes: &[u8]) -> Result<Option<Requirements>, LoaderError> {
-    let Some(plan) = early(version_id) else {
+    let Some(loader) = early(version_id) else {
         return Ok(None);
     };
     let entries = bounded_directory_entries(bytes)?;
@@ -197,7 +198,7 @@ pub fn recognize(version_id: &str, bytes: &[u8]) -> Result<Option<Requirements>,
         found = Some(
             declared(
                 &hex::encode(Sha256::digest(&declaration)),
-                &plan.record.minecraft_version,
+                loader.minecraft_version(),
             )
             .ok_or_else(invalid)?,
         );
@@ -212,10 +213,16 @@ pub fn applies_to(version_id: &str) -> bool {
     early(version_id).is_some()
 }
 
-fn early(version_id: &str) -> Option<LoaderInstallPlan> {
-    loader_reconstruction_plan(version_id)
+fn early(version_id: &str) -> Option<InstalledLoaderIdentity> {
+    decode_installed_version_id(version_id)
         .ok()
-        .filter(|plan| plan.record.strategy == LoaderInstallStrategy::ForgeEarliestLegacy)
+        .filter(|loader| {
+            loader.component_id() == LoaderComponentId::Forge
+                && forge_install_source(loader.minecraft_version(), loader.loader_version())
+                    .is_ok_and(|(strategy, ..)| {
+                        strategy == LoaderInstallStrategy::ForgeEarliestLegacy
+                    })
+        })
 }
 
 pub fn scratch_bytes(archive_size: u64) -> Result<u64, LoaderError> {
@@ -281,7 +288,6 @@ fn invalid() -> LoaderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loaders::types::LoaderComponentId;
     use base64::Engine as _;
     use std::io::Write;
     use zip::write::SimpleFileOptions;

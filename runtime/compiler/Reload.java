@@ -166,7 +166,7 @@ record Reload(Program.Point start, Symbol run, Symbol done) {
         if (p.type(owner).isInterface()) owner = unique(facts.implementors(owner),
             type -> p.declares(type, call.name, call.desc), "reload");
         String instance = Type.getReturnType(call.desc).getInternalName();
-        var done = unique(p.code(instance).methods, m -> m.desc.equals("()" + FUTURE), "reload");
+        var done = unique(p.methods(instance), m -> m.desc.equals("()" + FUTURE), "reload");
         return new Reload(start, new Symbol(owner, call.name, call.desc), new Symbol(instance, done.name, done.desc));
     }
 }

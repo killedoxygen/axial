@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use tokio::sync::watch;
 
 /// A cooperative cancellation request, not a terminal operation outcome.
@@ -40,6 +40,15 @@ impl CancellationToken {
             if receiver.changed().await.is_err() {
                 return;
             }
+        }
+    }
+
+    /// Does the work until somebody cancels.
+    pub async fn run<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = self.cancelled() => None,
+            result = work => Some(result),
         }
     }
 }

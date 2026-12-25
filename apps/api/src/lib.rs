@@ -8,9 +8,11 @@ mod frontend;
 mod library_tests;
 #[cfg(all(test, unix))]
 mod offline_journey_tests;
-mod open_folder;
+mod player_programs;
 pub mod routes;
 pub mod transport;
+
+pub use player_programs::open_link;
 
 use axial_app::{
     accounts::{
@@ -27,21 +29,16 @@ use axial_app::{
         directory::{InstanceDirectories, Registry},
         setup::SetupService,
     },
-    launch::{
-        coordinator::{LaunchCoordinator, LaunchIntents},
-        reports::LaunchReportStore,
-        session::SessionManager,
-    },
+    launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
+    live::Live,
     music::MusicService,
-    network::{ClientConfig, ProviderClient},
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
-    resources::{ResourceService, folders::FolderService},
+    resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
-    storage::{MetadataStore, StorageError},
     tasks::{Exclusions, TaskOwner, retry_until_settled},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
@@ -67,11 +64,7 @@ use transport::{ApiTransportBootstrap, LocalApiAuthority};
 #[cfg(test)]
 use {
     axial_app::profile::MARKER as PROFILE_MARKER,
-    std::{
-        fs,
-        io::{Read, Write},
-        path::Path,
-    },
+    std::{fs, io::Write, path::Path},
 };
 
 const DOMAIN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -198,7 +191,6 @@ pub struct ServerHandle {
     skins: Arc<ProfileMedia>,
     content_mutations: Arc<ContentMutations>,
     resources: Arc<ResourceService>,
-    music: Arc<MusicService>,
     runtime_cache: ManagedRuntimeCache,
     shutdown: watch::Sender<bool>,
     serving: Mutex<ServerTask>,
@@ -219,7 +211,6 @@ impl ServerHandle {
     /// The recovery obligations that refuse an update.
     pub fn recovery(&self) -> Recovery {
         Recovery {
-            library: self.library.clone(),
             instances: self.instances.clone(),
             installs: self.installs.clone(),
             content: self.content_mutations.clone(),
@@ -251,7 +242,6 @@ impl ServerHandle {
 
     /// Mutations settle before HTTP bodies are closed. A timeout never aborts
     /// application work or discards the task owner's retained obligations.
-    /// Historical interrupted launches stay fenced and preserved, not settled.
     pub async fn shutdown(&self) -> Result<(), String> {
         self.installs.close_admission();
         self.library.close_admission();
@@ -292,7 +282,6 @@ impl ServerHandle {
             );
         }
         self.settle_files().await?;
-        self.installs.close_events();
         self.shutdown.send_replace(true);
         let http = self.wait().await;
         let telemetry = Self::join_owned(
@@ -326,11 +315,9 @@ impl ServerHandle {
             })?;
             let instances = self.instances.clone();
             let setup = self.setup.clone();
-            let content = self.content_mutations.clone();
             let resources = self.resources.clone();
             let installs = self.installs.clone();
             let runtime = self.runtime_cache.clone();
-            let music = self.music.clone();
             let library = self.library.clone();
             *pending = Some(tokio::task::spawn_blocking(move || {
                 if instances.settle_shutdown(&receipt).is_err() || resources.has_unsettled_effects()
@@ -340,10 +327,6 @@ impl ServerHandle {
                             .into(),
                     );
                 }
-                content.release_shutdown_admissions(&receipt).map_err(|_| {
-                    "Content file effects have not settled. The local API remains available."
-                        .to_string()
-                })?;
                 setup.release_shutdown_admissions(&receipt).map_err(|_| {
                     "Instance setup effects have not settled. The local API remains available."
                         .to_string()
@@ -351,9 +334,6 @@ impl ServerHandle {
                 installs.preserve_shutdown(&receipt).map_err(|_| {
                     "Installation publication has not settled. The local API remains available."
                         .to_string()
-                })?;
-                music.settle().map_err(|_| {
-                    "Music files have not settled. The local API remains available.".to_string()
                 })?;
                 runtime.settle().map_err(|_| {
                     "Java runtime files have not settled. The local API remains available."
@@ -543,7 +523,7 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
+    let (profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library_id = LibraryId::parse(&profile.id().to_string()).map_err(|_| "The profile identity is invalid.")?;
         let library = match LibraryLifecycle::open_with_id(profile.root(), library_id) {
@@ -563,33 +543,14 @@ async fn start_profile_inner(
         }
         let retained_library = library.clone();
         (|| {
-        library.restore_startup_selection(library_id)
-            .map_err(|error| error.to_string())?;
-        let metadata = Arc::new(MetadataStore::open(profile.root().join("metadata.sqlite"))
-            .map_err(|error| match error {
-                StorageError::Busy => "Profile metadata is in use. Close other profile tools and try again.",
-                StorageError::BudgetExceeded => "The profile metadata check exceeded its limit. Try again when the disk is less busy.",
-                StorageError::Corrupt => "Profile metadata failed its integrity check. Existing data has been preserved.",
-                StorageError::WrongApplication => "The selected folder contains metadata for a different application.",
-                _ => "Could not open profile metadata. Existing data has been preserved.",
-            }.to_string())?);
-        metadata.migrate(axial_app::storage::SCHEMA)
-            .map_err(|error| match error {
-                StorageError::InvalidMigration(_) => format!(
-                    "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
-                    profile.root().display(),
-                ),
-                _ => "Could not set up profile metadata. Existing data has been preserved.".to_string(),
-            })?;
-        let settings = Arc::new(SettingsStore::new_with_telemetry_identity(metadata.clone(), telemetry_for_init.export_configured())
-            .map_err(|error| error.to_string())?);
-        let accounts = Arc::new(AccountDirectory::new(metadata.clone()).map_err(|error| error.to_string())?);
+        let axial_app::rescue::Records { metadata, settings, accounts, warnings } =
+            axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
         let consent = settings.current().map_err(|error| error.to_string())?.telemetry_enabled;
         let identity = settings.telemetry_identity().map_err(|error| error.to_string())?;
         let inspector_override = settings.list_flags().map_err(|error| error.to_string())?.flags.iter()
             .any(|flag| flag.key == axial_app::settings::STATE_INSPECTOR_FLAG && flag.enabled != flag.default_enabled);
         let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints))
+        Ok::<_, String>((profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints))
         })().map_err(|message| StartupError::with_library(message, retained_library))
     }).await.map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
@@ -620,7 +581,6 @@ async fn start_profile_inner(
         instances,
         installs,
         runtimes,
-        catalog,
         skins,
         reports,
         sessions,
@@ -640,6 +600,7 @@ async fn start_profile_inner(
         let accounts = accounts.clone();
         let auth = auth.clone();
         let telemetry = telemetry.clone();
+        let music_folder = profile.root().join("music");
         tokio::task::spawn_blocking(move || {
             let retained_library = library.clone();
             let mut retained_runtime = None;
@@ -652,9 +613,11 @@ async fn start_profile_inner(
                 );
                 let reports =
                     LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
-                let intents =
-                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories, &tasks)
-                        .map_err(|error| error.to_string())?;
+                let sessions = SessionManager::new(tasks.clone(), metadata.clone())
+                    .map_err(|error| error.to_string())?;
+                sessions
+                    .take_back(&directories)
+                    .map_err(|error| error.to_string())?;
                 let runtime_cache = library
                     .runtime_cache()
                     .map_err(|error| error.to_string())?
@@ -684,32 +647,13 @@ async fn start_profile_inner(
                     Some(endpoints) => installs.with_test_endpoints(endpoints),
                     None => installs,
                 };
-                let client = ProviderClient::new(ClientConfig::default())
-                    .map_err(|error| error.to_string())?;
-                let catalog = Arc::new(Catalog::new(client.clone()));
-                let content =
-                    ContentService::new(client.clone()).map_err(|error| error.to_string())?;
+                let catalog = Arc::new(Catalog::default());
+                let content = ContentService::default();
                 #[cfg(test)]
-                let content = match content_base_url {
-                    Some(base_url) => {
-                        let origin = url::Url::parse(&base_url)
-                            .map_err(|error| error.to_string())?
-                            .origin()
-                            .ascii_serialization();
-                        let origins =
-                            axial_app::network::OriginPolicy::loopback_for_tests([origin], 0)
-                                .map_err(|error| error.to_string())?;
-                        ContentService::with_base_url(client.clone(), base_url, origins)
-                            .map_err(|error| error.to_string())?
-                    }
-                    None => content,
-                };
+                let content = content_base_url.map_or(content, |url| ContentService::at(&url));
                 let content = Arc::new(content);
-                let content_mutations = Arc::new(ContentMutations::new(
-                    directories.clone(),
-                    client.clone(),
-                    tasks.clone(),
-                ));
+                let content_mutations =
+                    Arc::new(ContentMutations::new(directories.clone(), tasks.clone()));
                 let installs =
                     Arc::new(installs.with_content(content.clone(), content_mutations.clone()));
                 let resources = Arc::new(ResourceService::new(
@@ -717,18 +661,13 @@ async fn start_profile_inner(
                     content_mutations.as_ref().clone(),
                     tasks.clone(),
                 ));
-                let music = Arc::new(
-                    MusicService::new(library.clone(), tasks.clone())
-                        .map_err(|error| error.to_string())?,
-                );
+                let music = Arc::new(MusicService::new(music_folder, tasks.clone()));
                 let content_routes = Arc::new(routes::content::ContentRoutes {
                     service: content.as_ref().clone(),
                     mutations: content_mutations.as_ref().clone(),
                     queue: installs.clone(),
                 });
-                let root_pin = library
-                    .admit_application_root()
-                    .map_err(|error| error.to_string())?;
+                let root_pin = library.admit().map_err(|error| error.to_string())?;
                 let skin_library = Arc::new(SavedSkinLibrary::new(
                     SavedSkinStore::new(metadata.clone()),
                     root_pin.clone(),
@@ -741,7 +680,6 @@ async fn start_profile_inner(
                     root_pin,
                 )
                 .map_err(|error| error.to_string())?;
-                let sessions = SessionManager::with_reports(tasks.clone(), reports.clone());
                 let launch = Arc::new(
                     LaunchCoordinator::new(
                         directories.clone(),
@@ -754,7 +692,6 @@ async fn start_profile_inner(
                         sessions.clone(),
                         tasks.clone(),
                     )
-                    .with_intents(intents)
                     .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
                     .with_telemetry(telemetry.clone()),
                 );
@@ -763,7 +700,6 @@ async fn start_profile_inner(
                     launch.as_ref().clone(),
                     content.as_ref().clone(),
                     content_mutations.as_ref().clone(),
-                    client,
                     sessions.clone(),
                     metadata,
                     tasks,
@@ -771,10 +707,9 @@ async fn start_profile_inner(
                 let setup = Arc::new(
                     SetupService::new(
                         instances.clone(),
-                        catalog.clone(),
+                        catalog,
                         installs.clone(),
                         settings.clone(),
-                        launch.clone(),
                     )
                     .with_content(content.clone(), content_mutations.clone()),
                 );
@@ -783,7 +718,6 @@ async fn start_profile_inner(
                     instances,
                     installs,
                     runtimes,
-                    catalog,
                     skins,
                     reports,
                     sessions,
@@ -818,6 +752,13 @@ async fn start_profile_inner(
         tasks.clone(),
     )
     .map_err(|error| StartupError::with_library(error.to_string(), library.clone()))?;
+    let leaving = library.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || leaving.finish_removals()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("some deleted folders are still in use; the next start removes them");
+    }
     if instances.recover_pending().await.is_err() {
         tracing::warn!(
             "instance startup settlement remains unresolved; affected instances stay unavailable"
@@ -826,6 +767,11 @@ async fn start_profile_inner(
     if installs.recover_interrupted().await.is_err() {
         tracing::warn!(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
+        );
+    }
+    if content_mutations.recover_interrupted().await.is_err() {
+        tracing::warn!(
+            "interrupted content changes could not all be settled; affected instances stay unavailable"
         );
     }
     let recovering = installs.clone();
@@ -840,15 +786,20 @@ async fn start_profile_inner(
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
-    let catalogs =
-        axial_app::catalog::CatalogService::new(library.clone(), catalog.clone(), tasks.clone());
-    let folders = Arc::new(FolderService::new(
-        instances.clone(),
-        tasks.clone(),
-        Arc::new(open_folder::PlatformFolderOpener),
-    ));
+    let (shutdown, receiver) = watch::channel(false);
+    let live = Live {
+        installs: installs.clone(),
+        setup: setup.clone(),
+        sessions: sessions.clone(),
+        finder: finder.clone(),
+        skins: skins.clone(),
+        updates: updates.clone(),
+        import: import.clone(),
+        accounts: accounts.clone(),
+    };
     let router = Router::new()
-        .merge(routes::status_router(settings.clone(), library.clone()))
+        .merge(routes::status_router(warnings))
+        .merge(routes::events::router(live, receiver.clone()))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
         .merge(routes::telemetry::router(telemetry.clone()))
@@ -860,7 +811,6 @@ async fn start_profile_inner(
         ))
         .merge(routes::install::router(installs.clone(), setup.clone()))
         .merge(routes::import::router(import.clone()))
-        .merge(routes::versions::router(catalogs))
         .merge(routes::java::router(runtimes))
         .merge(routes::launch::router(
             launch.as_ref().clone(),
@@ -871,7 +821,7 @@ async fn start_profile_inner(
         .merge(routes::skin::router(skins.clone()))
         .merge(routes::content::router(content_routes))
         .merge(routes::resources::router(resources.clone()))
-        .merge(routes::resources::folders_router(folders))
+        .merge(routes::resources::folders_router(instances.clone()))
         .merge(routes::system::router())
         .merge(routes::music::router(music.clone()));
     let router = transport::protected_router(router, authority.clone());
@@ -887,7 +837,6 @@ async fn start_profile_inner(
     telemetry.emit(TelemetryEvent::AppStarted {
         state_inspector: inspector_override,
     });
-    let (shutdown, receiver) = watch::channel(false);
     let telemetry_worker = {
         let telemetry = telemetry.clone();
         let receiver = receiver.clone();
@@ -917,7 +866,6 @@ async fn start_profile_inner(
         runtime_cache: installs.runtime_cache().clone(),
         content_mutations: content_mutations.clone(),
         resources: resources.clone(),
-        music: music.clone(),
         serving: Mutex::new(ServerTask {
             join: Some(join),
             result: None,
@@ -1170,7 +1118,7 @@ mod tests {
         let updated: serde_json::Value = client
             .put(&url)
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision": 0, "theme": "nether"}))
+            .json(&serde_json::json!({"music_track": 1}))
             .send()
             .await
             .unwrap()
@@ -1180,7 +1128,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated["revision"], 1);
-        assert_eq!(updated["theme"], "nether");
+        assert_eq!(updated["music_track"], 1);
         let account: serde_json::Value = client
             .post(format!("{}/api/v1/accounts/offline", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
@@ -1201,10 +1149,7 @@ mod tests {
         let reopened = start_in_profile(root, None).await.unwrap();
         assert_ne!(bootstrap.capability, reopened.server.bootstrap().capability);
         assert_eq!(reopened.settings.current().unwrap().revision, 1);
-        assert_eq!(
-            reopened.settings.current().unwrap().theme.as_str(),
-            "nether"
-        );
+        assert_eq!(reopened.settings.current().unwrap().music_track, 1);
         assert_eq!(
             reopened.accounts.capture_selected().unwrap().display_name(),
             "FixturePlayer"
@@ -1339,7 +1284,7 @@ mod tests {
         reqwest::Client::new()
             .put(format!("{}/api/v1/config", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":true}))
+            .json(&serde_json::json!({"telemetry_enabled":true}))
             .send()
             .await
             .unwrap()
@@ -1406,7 +1351,7 @@ mod tests {
             reqwest::Client::new()
                 .put(format!("{}/api/v1/config", bootstrap.base_url))
                 .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-                .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":enabled}))
+                .json(&serde_json::json!({"telemetry_enabled":enabled}))
                 .send()
                 .await
                 .unwrap()
@@ -1553,7 +1498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn real_queue_stream_uses_one_use_ticket_and_closes_on_shutdown() {
+    async fn the_event_stream_uses_a_one_use_ticket_and_closes_on_shutdown() {
         let temporary = tempfile::tempdir().unwrap();
         let services = start_in_profile(
             temporary.path().join("replacement"),
@@ -1578,7 +1523,7 @@ mod tests {
         let ticket: serde_json::Value = client
             .post(format!("{}/api/v1/transport/tickets", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"audience":"stream","target":"/api/v1/install/queue/events"}))
+            .json(&serde_json::json!({"audience":"stream","target":"/api/v1/events"}))
             .send()
             .await
             .unwrap()
@@ -1588,7 +1533,7 @@ mod tests {
             .await
             .unwrap();
         let url = format!(
-            "{}/api/v1/install/queue/events?axial_ticket={}",
+            "{}/api/v1/events?axial_ticket={}",
             bootstrap.base_url,
             ticket["ticket"].as_str().unwrap()
         );
@@ -1609,16 +1554,7 @@ mod tests {
         .await
         .unwrap();
         let initial = String::from_utf8(initial).unwrap();
-        let data = initial
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("data: ")
-                    .or_else(|| line.strip_prefix("data:"))
-            })
-            .unwrap();
-        let event: serde_json::Value = serde_json::from_str(data).unwrap();
-        assert_eq!(event["revision"], services.installs.snapshot().revision);
-        assert_eq!(event["value"]["active"], serde_json::Value::Null);
+        assert!(initial.starts_with("data:"), "{initial}");
         assert_eq!(
             client.get(&url).send().await.unwrap().status(),
             reqwest::StatusCode::UNAUTHORIZED

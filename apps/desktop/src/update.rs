@@ -5,8 +5,7 @@ use crate::lifecycle::DesktopLifecycle;
 use axial_app::{
     tasks::TaskOwner,
     update::{
-        NativeUpdateAdapter, UpdateAttempt, UpdateError, UpdateFlow, UpdateFuture, UpdateInfo,
-        UpdateService,
+        NativeUpdateAdapter, UpdateAttempt, UpdateError, UpdateFuture, UpdateInfo, UpdateService,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -28,7 +27,8 @@ const CONFIG_REQUIRED: &str =
 const CHECK_FAILED: &str = "Could not check the trusted update feed. Try again later.";
 const DOWNLOAD_FAILED: &str = "The update could not be downloaded and its signature verified. Check for updates and try again.";
 const INSTALL_FAILED: &str = "The installation could not be confirmed. Restart Axial and check its version before trying again.";
-const INTERRUPTED: &str = "The update operation did not settle. Restart remains blocked until application work is settled.";
+const INTERRUPTED: &str =
+    "The update was interrupted. Restart Axial and check its version before trying again.";
 
 /// Called during native setup, before the main window accepts update commands.
 /// Missing release inputs are an explicit unsupported state, never no-update success.
@@ -171,12 +171,7 @@ impl NativeUpdateAdapter for NativeUpdates {
     fn check(&self, service: UpdateService) -> UpdateFuture<UpdateInfo> {
         let native = self.clone();
         Box::pin(async move {
-            let attempt = {
-                let mut state = native.state.lock().expect("native update state poisoned");
-                let attempt = service.begin_check()?;
-                state.release = None;
-                attempt
-            };
+            let attempt = service.begin_check()?;
             let work_service = service.clone();
             let tasks = native.tasks.clone();
             let work = tasks.try_spawn((), move |cancel| async move {
@@ -216,7 +211,7 @@ impl NativeUpdateAdapter for NativeUpdates {
         })
     }
 
-    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<UpdateFlow> {
+    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
             let (attempt, update) = {
@@ -246,11 +241,11 @@ impl NativeUpdateAdapter for NativeUpdates {
                 return Err(UpdateError::Busy);
             }
             // Dropping this waiter does not cancel TaskOwner's accepted download.
-            Ok(service.snapshot().flow)
+            Ok(())
         })
     }
 
-    fn apply(&self, service: UpdateService) -> UpdateFuture<UpdateFlow> {
+    fn apply(&self, service: UpdateService) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
             {
@@ -276,10 +271,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                         .applying = false;
                     return Err(UpdateError::Failed(message));
                 }
-                let mut installation = InstallationSettlement {
-                    lifecycle: native.lifecycle.clone(),
-                    started: false,
-                };
+                let installation = InstallationSettlement(native.lifecycle.clone());
                 let attempt = service.begin_apply()?;
                 let guard = AttemptGuard::new(service.clone(), attempt);
                 #[cfg(windows)]
@@ -287,7 +279,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     // The Windows plugin exits the process after spawning its
                     // installer. Release the HTTP response first, then join that
                     // server before permitting the native installation effect.
-                    let _ = accepted.send(service.snapshot().flow);
+                    let _ = accepted.send(());
                     if let Err(message) = native.lifecycle.prepare_update_process_exit().await {
                         let error = UpdateError::Failed(message);
                         guard.finish(&Err::<(), _>(error.clone()));
@@ -301,7 +293,6 @@ impl NativeUpdateAdapter for NativeUpdates {
                     .staged
                     .take()
                     .ok_or(UpdateError::NotReady)?;
-                installation.started = true;
                 let result = tokio::task::spawn_blocking(move || {
                     #[cfg(windows)]
                     return package.update.install(&package.bytes);
@@ -318,21 +309,16 @@ impl NativeUpdateAdapter for NativeUpdates {
                     native.image.replace_bundle(&package.bytes, valid_bundle)
                 })
                 .await;
+                drop(installation);
                 let result = match result {
-                    Ok(result) => {
-                        installation.finish()?;
-                        result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into()))
-                    }
-                    // Unwinding or runtime interruption cannot prove installation
-                    // settled, so the lifecycle intentionally refuses restart.
+                    Ok(result) => result.map_err(|_| UpdateError::Failed(INSTALL_FAILED.into())),
                     Err(_) => Err(UpdateError::Failed(INTERRUPTED.into())),
                 };
                 if result.is_ok() {
                     service.installed(attempt);
                 }
                 guard.finish(&result);
-                result?;
-                Ok(service.snapshot().flow)
+                result
             });
             #[cfg(not(windows))]
             {
@@ -373,26 +359,13 @@ fn valid_bundle(path: &std::path::Path) -> bool {
         .is_ok()
 }
 
-/// Once shutdown is prepared, errors before the installer starts have no native
-/// effect to join. After it starts, only its actual return can release the fence.
-struct InstallationSettlement {
-    lifecycle: DesktopLifecycle,
-    started: bool,
-}
-
-impl InstallationSettlement {
-    fn finish(&self) -> Result<(), UpdateError> {
-        self.lifecycle
-            .finish_update_settled()
-            .map_err(UpdateError::Failed)
-    }
-}
+/// Exit waits for an installation that shutdown was prepared for. Dropping this
+/// says that it is over: done, failed, crashed or never begun.
+struct InstallationSettlement(DesktopLifecycle);
 
 impl Drop for InstallationSettlement {
     fn drop(&mut self) {
-        if !self.started {
-            let _ = self.lifecycle.finish_update_settled();
-        }
+        let _ = self.0.finish_update_settled();
     }
 }
 
@@ -668,8 +641,7 @@ mod tests {
         let services = axial_api::start_in_profile(directory.path().join("profile"), None)
             .await
             .unwrap();
-        let lifecycle =
-            DesktopLifecycle::for_test(&services).without_interface_preferences_for_test();
+        let lifecycle = DesktopLifecycle::for_test(&services);
         (directory, lifecycle, services.tasks)
     }
 
@@ -810,30 +782,6 @@ mod tests {
             .await
             .unwrap();
         assert!(!lifecycle.exit_allowed());
-    }
-
-    #[tokio::test]
-    async fn losing_an_installation_waiter_cannot_claim_its_effects_settled() {
-        let (_directory, lifecycle, _tasks) = lifecycle_fixture().await;
-        lifecycle.prepare_update().await.unwrap();
-        let installation = InstallationSettlement {
-            lifecycle: lifecycle.clone(),
-            started: true,
-        };
-        drop(installation);
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(10),
-                lifecycle.shutdown_after_event_loop()
-            )
-            .await
-            .is_err()
-        );
-        assert!(!lifecycle.exit_allowed());
-        // The retained owner supplies settlement separately after its effects
-        // return. No installer is invoked by this fixture.
-        lifecycle.finish_update_settled().unwrap();
-        lifecycle.shutdown_after_event_loop().await;
     }
 
     #[test]

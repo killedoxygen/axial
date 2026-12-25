@@ -9,20 +9,12 @@ use super::model::{
     CanonicalId, ContentDependency, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProjectMetadata, ProviderId, ReleaseChannel, VersionIdentity,
 };
-use super::packs::{PackError, PackFileSelection};
 use super::provenance::{ContentManifest, LiveManagedContent, ManifestEntry};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-const MAX_RESOLUTION_SELECTIONS: usize = 256;
-const MAX_RESOLUTION_NODES: usize = 256;
-const MAX_RESOLUTION_DEPTH: usize = 32;
-const MAX_DEPENDENCIES_PER_NODE: usize = 256;
-const MAX_RESOLUTION_EDGES: usize = 4096;
-const MAX_RESOLUTION_QUEUE: usize = MAX_RESOLUTION_SELECTIONS + MAX_RESOLUTION_EDGES;
-const MAX_RESOLUTION_CONFLICTS: usize = 256;
-const MAX_RESOLUTION_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CONTENT_GRAPH_BYTES: u64 = 512 * 1024 * 1024;
+/// An exact version that turns up late starts the search again with it.
+const MAX_PASSES: usize = 34;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -131,38 +123,8 @@ pub enum ResolutionError {
     ModLoaderRequired,
     #[error("an installed exact dependency could not be identified")]
     InstalledDependencyUnidentified,
-    #[error("content resolution exceeded the {0} limit")]
-    LimitExceeded(ResolutionLimitExceeded),
     #[error(transparent)]
     Provider(#[from] ContentError),
-    #[error(transparent)]
-    Pack(#[from] PackError),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResolutionLimitKind {
-    Selections,
-    Nodes,
-    Depth,
-    DependenciesPerNode,
-    Edges,
-    Queue,
-    Conflicts,
-    GraphBytes,
-    StructuredOutput,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResolutionLimitExceeded {
-    pub kind: ResolutionLimitKind,
-    pub maximum: u64,
-    pub observed: u64,
-}
-
-impl std::fmt::Display for ResolutionLimitExceeded {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{:?}", self.kind)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -267,12 +229,6 @@ impl ContentPlanState {
         .map_err(|_| {
             ContentError::Invalid("content preconditions could not be represented".into())
         })?;
-        if encoded.len() > MAX_RESOLUTION_OUTPUT_BYTES {
-            return Err(ContentError::Invalid(
-                "content preconditions exceed their byte bound".into(),
-            )
-            .into());
-        }
         Ok(Self {
             instance_id: instance.id.clone(),
             instance_revision: record.revision,
@@ -306,7 +262,6 @@ pub struct TargetedPlan {
     state: ContentPlanState,
     resolution: ContentResolution,
     expires_at: std::time::Instant,
-    selected_pack: bool,
     existing_files: Vec<ExistingFile>,
 }
 
@@ -326,40 +281,8 @@ impl TargetedPlan {
             state,
             resolution,
             expires_at,
-            selected_pack: false,
             existing_files: Vec::new(),
         })
-    }
-
-    pub(crate) async fn resolve_selected_pack(
-        service: &ContentService,
-        state: ContentPlanState,
-        selection: PackFileSelection,
-        manifest: &ContentManifest,
-        live: &LiveManagedContent,
-    ) -> Result<Self, ResolutionError> {
-        let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        let resolution = resolve_content_with_pack(
-            service,
-            state.target(),
-            selection.selections(),
-            manifest,
-            live,
-            Some(&selection),
-        )
-        .await?;
-        selection.finish(&resolution)?;
-        Ok(Self {
-            state,
-            resolution,
-            expires_at,
-            selected_pack: true,
-            existing_files: Vec::new(),
-        })
-    }
-
-    pub(crate) fn preserves_enabled_state(&self) -> bool {
-        !self.selected_pack
     }
 
     pub fn resolution(&self) -> &ContentResolution {
@@ -449,160 +372,6 @@ pub fn validated_target(
     })
 }
 
-#[derive(Debug, Default)]
-struct ResolutionBudget {
-    nodes: usize,
-    edges: usize,
-    graph_bytes: u64,
-    structured_bytes: usize,
-}
-
-impl ResolutionBudget {
-    fn admit_node(&mut self, depth: usize) -> Result<(), ResolutionError> {
-        ensure_within_limit(
-            ResolutionLimitKind::Depth,
-            depth as u64,
-            MAX_RESOLUTION_DEPTH as u64,
-        )?;
-        self.nodes = self.nodes.saturating_add(1);
-        ensure_within_limit(
-            ResolutionLimitKind::Nodes,
-            self.nodes as u64,
-            MAX_RESOLUTION_NODES as u64,
-        )
-    }
-
-    fn admit_dependencies(&mut self, count: usize) -> Result<(), ResolutionError> {
-        ensure_within_limit(
-            ResolutionLimitKind::DependenciesPerNode,
-            count as u64,
-            MAX_DEPENDENCIES_PER_NODE as u64,
-        )?;
-        self.edges = self.edges.saturating_add(count);
-        ensure_within_limit(
-            ResolutionLimitKind::Edges,
-            self.edges as u64,
-            MAX_RESOLUTION_EDGES as u64,
-        )
-    }
-
-    fn admit_artifact(&mut self, size: u64) -> Result<(), ResolutionError> {
-        self.graph_bytes = self.graph_bytes.saturating_add(size);
-        ensure_within_limit(
-            ResolutionLimitKind::GraphBytes,
-            self.graph_bytes,
-            MAX_CONTENT_GRAPH_BYTES,
-        )
-    }
-
-    fn admit_output<T: Serialize>(&mut self, value: &T) -> Result<usize, ResolutionError> {
-        let remaining = MAX_RESOLUTION_OUTPUT_BYTES.saturating_sub(self.structured_bytes);
-        let encoded_len = bounded_serialized_len(value, remaining)?;
-        self.admit_output_len(encoded_len)?;
-        Ok(encoded_len)
-    }
-
-    fn admit_output_len(&mut self, encoded_len: usize) -> Result<(), ResolutionError> {
-        self.structured_bytes = self.structured_bytes.saturating_add(encoded_len);
-        validate_structured_output_length(self.structured_bytes)
-    }
-
-    fn admit_provider_text(&mut self, value: &str) -> Result<usize, ResolutionError> {
-        self.admit_output_len(value.len())?;
-        Ok(value.len())
-    }
-}
-
-fn ensure_within_limit(
-    kind: ResolutionLimitKind,
-    observed: u64,
-    maximum: u64,
-) -> Result<(), ResolutionError> {
-    if observed > maximum {
-        return Err(ResolutionError::LimitExceeded(ResolutionLimitExceeded {
-            kind,
-            maximum,
-            observed,
-        }));
-    }
-    Ok(())
-}
-
-fn push_conflict(
-    conflicts: &mut Vec<ResolutionConflict>,
-    conflict: ResolutionConflict,
-) -> Result<(), ResolutionError> {
-    ensure_within_limit(
-        ResolutionLimitKind::Conflicts,
-        conflicts.len().saturating_add(1) as u64,
-        MAX_RESOLUTION_CONFLICTS as u64,
-    )?;
-    conflicts.push(conflict);
-    Ok(())
-}
-
-fn validate_resolution_output(resolution: &ContentResolution) -> Result<(), ResolutionError> {
-    bounded_serialized_len(resolution, MAX_RESOLUTION_OUTPUT_BYTES).map(|_| ())
-}
-
-fn validate_structured_output_length(encoded_len: usize) -> Result<(), ResolutionError> {
-    ensure_within_limit(
-        ResolutionLimitKind::StructuredOutput,
-        encoded_len as u64,
-        MAX_RESOLUTION_OUTPUT_BYTES as u64,
-    )
-}
-
-struct BoundedCountingWriter {
-    written: usize,
-    maximum: usize,
-    overflowed: bool,
-}
-
-impl std::io::Write for BoundedCountingWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let remaining = self.maximum.saturating_sub(self.written);
-        if bytes.len() > remaining {
-            self.overflowed = true;
-            return Err(std::io::Error::other(
-                "structured output exceeded its bound",
-            ));
-        }
-        self.written += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn bounded_serialized_len<T: Serialize>(
-    value: &T,
-    maximum: usize,
-) -> Result<usize, ResolutionError> {
-    let mut writer = BoundedCountingWriter {
-        written: 0,
-        maximum,
-        overflowed: false,
-    };
-    match serde_json::to_writer(&mut writer, value) {
-        Ok(()) => Ok(writer.written),
-        Err(_) if writer.overflowed => {
-            Err(ResolutionError::LimitExceeded(ResolutionLimitExceeded {
-                kind: ResolutionLimitKind::StructuredOutput,
-                maximum: MAX_RESOLUTION_OUTPUT_BYTES as u64,
-                observed: MAX_RESOLUTION_OUTPUT_BYTES as u64 + 1,
-            }))
-        }
-        Err(_) => Err(ResolutionError::Provider(
-            ContentError::ProviderMetadataInvalid(
-                "content resolution could not be represented".to_string(),
-            ),
-        )),
-    }
-}
-
 /// Reject a provider-authored type the target cannot physically accept.
 fn require_installable_kind(
     kind: ContentKind,
@@ -650,25 +419,9 @@ pub async fn resolve_content(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
 ) -> Result<ContentResolution, ResolutionError> {
-    resolve_content_with_pack(service, target, selections, manifest, live_content, None).await
-}
-
-async fn resolve_content_with_pack(
-    service: &ContentService,
-    target: &ResolutionTarget,
-    selections: &[ResolutionSelection],
-    manifest: &ContentManifest,
-    live_content: &LiveManagedContent,
-    pack: Option<&PackFileSelection>,
-) -> Result<ContentResolution, ResolutionError> {
     if selections.is_empty() {
         return Err(ResolutionError::NoSelection);
     }
-    ensure_within_limit(
-        ResolutionLimitKind::Selections,
-        selections.len() as u64,
-        MAX_RESOLUTION_SELECTIONS as u64,
-    )?;
     let mut selected_once = HashSet::with_capacity(selections.len());
     if selections
         .iter()
@@ -677,19 +430,12 @@ async fn resolve_content_with_pack(
         return Err(ResolutionError::DuplicateSelection);
     }
     let mut exact_requirements = HashMap::new();
-    let mut work_budget = ResolutionBudget::default();
     let replacing: HashSet<CanonicalId> = selections
         .iter()
         .map(|selection| CanonicalId(selection.canonical_id.clone()))
         .collect();
-    for (canonical_id, version_id) in installed_exact_requirements(
-        service,
-        manifest,
-        live_content,
-        &replacing,
-        &mut work_budget,
-    )
-    .await?
+    for (canonical_id, version_id) in
+        installed_exact_requirements(service, manifest, live_content, &replacing).await?
     {
         if let Some(conflict) =
             insert_exact_requirement(&mut exact_requirements, canonical_id, version_id)
@@ -698,7 +444,6 @@ async fn resolve_content_with_pack(
                 items: Vec::new(),
                 conflicts: vec![conflict],
             };
-            validate_resolution_output(&resolution)?;
             return Ok(resolution);
         }
     }
@@ -714,12 +459,11 @@ async fn resolve_content_with_pack(
                 items: Vec::new(),
                 conflicts: vec![conflict],
             };
-            validate_resolution_output(&resolution)?;
             return Ok(resolution);
         }
     }
 
-    for _ in 0..=(MAX_RESOLUTION_DEPTH + 1) {
+    for _ in 0..MAX_PASSES {
         // Provider reads contain the HTTP/decompression state. Keep each
         // iterative pass behind a heap boundary instead of embedding its
         // complete future in every caller (API and setup both wrap this).
@@ -730,12 +474,9 @@ async fn resolve_content_with_pack(
             manifest,
             live_content,
             &exact_requirements,
-            &mut work_budget,
-            pack,
         ))
         .await?;
         if pass.retry_with_exact.is_empty() {
-            validate_resolution_output(&pass.resolution)?;
             return Ok(pass.resolution);
         }
         for (canonical_id, required_version) in pass.retry_with_exact {
@@ -751,7 +492,6 @@ async fn resolve_content_with_pack(
             reason: ResolutionConflictReason::StabilizationFailed,
         }],
     };
-    validate_resolution_output(&resolution)?;
     Ok(resolution)
 }
 
@@ -770,7 +510,6 @@ async fn installed_exact_requirements(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
     replacing: &HashSet<CanonicalId>,
-    work_budget: &mut ResolutionBudget,
 ) -> Result<Vec<(CanonicalId, String)>, ResolutionError> {
     let live_entries: Vec<&ManifestEntry> = manifest
         .entries()
@@ -778,17 +517,6 @@ async fn installed_exact_requirements(
         .filter(|entry| !replacing.contains(entry.canonical_id()))
         .filter(|entry| live_content.contains(entry))
         .collect();
-    let installed_edges = live_entries.iter().fold(0_usize, |total, entry| {
-        total.saturating_add(entry.dependencies().len())
-    });
-    for entry in &live_entries {
-        work_budget.admit_dependencies(entry.dependencies().len())?;
-    }
-    ensure_within_limit(
-        ResolutionLimitKind::Edges,
-        installed_edges as u64,
-        MAX_RESOLUTION_EDGES as u64,
-    )?;
     let installed_versions: HashMap<&str, &ManifestEntry> = live_entries
         .iter()
         .map(|entry| (entry.version_id(), *entry))
@@ -845,8 +573,6 @@ async fn resolve_pass(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
     exact_requirements: &HashMap<CanonicalId, String>,
-    work_budget: &mut ResolutionBudget,
-    pack: Option<&PackFileSelection>,
 ) -> Result<ResolvePass, ResolutionError> {
     let selected_ids: Vec<CanonicalId> = selections
         .iter()
@@ -862,11 +588,10 @@ async fn resolve_pass(
     let mut incompatibilities: HashSet<(CanonicalId, CanonicalId)> = HashSet::new();
     let mut dependency_versions: HashMap<String, VersionIdentity> = HashMap::new();
     let mut dependency_versions_requested: HashSet<String> = HashSet::new();
-    let mut budget = ResolutionBudget::default();
     let mut retry_with_exact = HashMap::<CanonicalId, String>::new();
     let mut retry_pin_conflict = false;
 
-    let mut queue: VecDeque<(CanonicalId, Option<String>, ResolutionReason, usize)> = selections
+    let mut queue: VecDeque<(CanonicalId, Option<String>, ResolutionReason)> = selections
         .iter()
         .map(|selection| {
             let canonical_id = CanonicalId(selection.canonical_id.clone());
@@ -874,20 +599,21 @@ async fn resolve_pass(
                 .version_id
                 .clone()
                 .or_else(|| exact_requirements.get(&canonical_id).cloned());
-            (canonical_id, version_id, ResolutionReason::Selected, 0)
+            (canonical_id, version_id, ResolutionReason::Selected)
         })
         .collect();
 
-    while let Some((canonical_id, forced_version, reason, depth)) = queue.pop_front() {
+    while let Some((canonical_id, forced_version, reason)) = queue.pop_front() {
         let pinned_version = exact_requirements.get(&canonical_id);
         if let (Some(forced_version), Some(pinned_version)) =
             (forced_version.as_deref(), pinned_version)
             && forced_version != pinned_version
         {
-            push_conflict(
-                &mut conflicts,
-                exact_dependency_conflict(&canonical_id, forced_version, pinned_version),
-            )?;
+            conflicts.push(exact_dependency_conflict(
+                &canonical_id,
+                forced_version,
+                pinned_version,
+            ));
             continue;
         }
         let forced_version = forced_version.or_else(|| pinned_version.cloned());
@@ -901,23 +627,22 @@ async fn resolve_pass(
                         canonical_id.clone(),
                         required_version.to_string(),
                     ) {
-                        push_conflict(&mut conflicts, conflict)?;
+                        conflicts.push(conflict);
                         retry_pin_conflict = true;
                     }
                     continue;
                 }
-                push_conflict(
-                    &mut conflicts,
-                    exact_dependency_conflict(&canonical_id, chosen_version, required_version),
-                )?;
+                conflicts.push(exact_dependency_conflict(
+                    &canonical_id,
+                    chosen_version,
+                    required_version,
+                ));
             }
             continue;
         }
         if !visited.insert(canonical_id.clone()) {
             continue;
         }
-        budget.admit_node(depth)?;
-        work_budget.admit_node(depth)?;
 
         if !metadata_requested.contains(&canonical_id) {
             let mut missing_ids = HashSet::new();
@@ -925,8 +650,8 @@ async fn resolve_pass(
             missing_ids.extend(
                 queue
                     .iter()
-                    .filter(|(queued_id, _, _, _)| !metadata_requested.contains(queued_id))
-                    .map(|(queued_id, _, _, _)| queued_id.clone()),
+                    .filter(|(queued_id, _, _)| !metadata_requested.contains(queued_id))
+                    .map(|(queued_id, _, _)| queued_id.clone()),
             );
             let missing_ids: Vec<CanonicalId> = missing_ids.into_iter().collect();
             let fetched = service.metadata(&missing_ids).await?;
@@ -934,7 +659,7 @@ async fn resolve_pass(
             metadata_requested.extend(missing_ids);
         }
         let Some(project) = metadata.get(&canonical_id).cloned() else {
-            push_conflict(&mut conflicts, unavailable_conflict(&canonical_id))?;
+            conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
         let kind = project.kind;
@@ -943,10 +668,8 @@ async fn resolve_pass(
         let filter = target.filter_for(kind);
         let versions = match service.versions(&canonical_id, &filter).await {
             Ok(versions) => versions,
-            Err(ContentError::Provider(crate::network::DownloadError::HttpStatus {
-                status: 404,
-            })) => {
-                push_conflict(&mut conflicts, unavailable_conflict(&canonical_id))?;
+            Err(error) if error.is_not_found() => {
+                conflicts.push(unavailable_conflict(&canonical_id));
                 continue;
             }
             Err(error) => return Err(ResolutionError::Provider(error)),
@@ -955,23 +678,11 @@ async fn resolve_pass(
         let Some(version) =
             pick_compatible_version(&versions, forced_version.as_deref(), target, kind)
         else {
-            push_conflict(&mut conflicts, unavailable_conflict(&canonical_id))?;
+            conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
-        let pack_file = pack
-            .map(|pack| pack.artifact_for(&canonical_id, kind, version))
-            .transpose()?
-            .flatten();
-        let selected_pack = pack_file.is_some();
-        let file = match pack_file {
-            Some(file) => file,
-            None => unambiguous_install_artifact(version)?.clone(),
-        };
-        let (artifact_bytes, _) = validate_planned_artifact(kind, &file)?;
-        budget.admit_artifact(artifact_bytes)?;
-        work_budget.admit_artifact(artifact_bytes)?;
-        budget.admit_dependencies(version.dependencies.len())?;
-        work_budget.admit_dependencies(version.dependencies.len())?;
+        let file = unambiguous_install_artifact(version)?.clone();
+        validate_planned_artifact(kind, &file)?;
         resolved_versions.insert(canonical_id.clone(), version.id.clone());
 
         let missing_dependency_versions: Vec<String> = version
@@ -996,26 +707,17 @@ async fn resolve_pass(
             match dependency.kind {
                 DependencyKind::Required => {
                     if let Some(project_id) = &dependency.project_id {
-                        ensure_within_limit(
-                            ResolutionLimitKind::Queue,
-                            queue.len().saturating_add(1) as u64,
-                            MAX_RESOLUTION_QUEUE as u64,
-                        )?;
                         queue.push_back((
                             CanonicalId::for_project(ProviderId::Modrinth, project_id),
                             dependency.version_id.clone(),
                             ResolutionReason::Dependency,
-                            depth.saturating_add(1),
                         ));
                     } else {
-                        push_conflict(
-                            &mut conflicts,
-                            ResolutionConflict {
-                                canonical_id: Some(canonical_id.clone()),
-                                subject_title: None,
-                                reason: ResolutionConflictReason::RequiredDependencyUnidentified,
-                            },
-                        )?;
+                        conflicts.push(ResolutionConflict {
+                            canonical_id: Some(canonical_id.clone()),
+                            subject_title: None,
+                            reason: ResolutionConflictReason::RequiredDependencyUnidentified,
+                        });
                     }
                 }
                 DependencyKind::Incompatible => {
@@ -1032,10 +734,7 @@ async fn resolve_pass(
                             && incompatibilities
                                 .insert((canonical_id.clone(), entry.canonical_id().clone()))
                         {
-                            push_conflict(
-                                &mut conflicts,
-                                incompatible_conflict(&canonical_id, entry),
-                            )?;
+                            conflicts.push(incompatible_conflict(&canonical_id, entry));
                         }
                     }
                 }
@@ -1047,25 +746,16 @@ async fn resolve_pass(
             installed_entries_incompatible_with(manifest, &canonical_id, &version.id, live_content)
         {
             if incompatibilities.insert((canonical_id.clone(), entry.canonical_id().clone())) {
-                push_conflict(&mut conflicts, incompatible_conflict(&canonical_id, entry))?;
+                conflicts.push(incompatible_conflict(&canonical_id, entry));
             }
         }
 
         let existing = manifest.find(&canonical_id);
-        let (already_installed, mut update) =
+        let (already_installed, update) =
             resolved_install_state(existing, live_content, &version.id);
-        if selected_pack && already_installed {
-            update |= existing.is_some_and(|entry| {
-                entry.kind() != kind
-                    || entry.managed_filename().map(|name| name.as_str())
-                        != Some(file.filename.as_str())
-                    || entry.sha512() != file.sha512.as_deref()
-                    || entry.size() != file.size
-            });
-        }
         let project_id = canonical_id.project_id().to_string();
 
-        let item = ResolvedContentItem {
+        items.push(ResolvedContentItem {
             canonical_id,
             provider: ProviderId::Modrinth,
             project_id,
@@ -1082,15 +772,12 @@ async fn resolve_pass(
             reason,
             already_installed,
             update,
-        };
-        let encoded_len = budget.admit_output(&item)?;
-        work_budget.admit_output_len(encoded_len)?;
-        items.push(item);
+        });
     }
 
-    append_selected_incompatibility_conflicts(&items, &mut conflicts)?;
+    append_selected_incompatibility_conflicts(&items, &mut conflicts);
 
-    apply_metadata_titles(&metadata, &mut conflicts, &mut budget, work_budget)?;
+    apply_metadata_titles(&metadata, &mut conflicts);
     let retry_with_exact = if retry_pin_conflict {
         Vec::new()
     } else {
@@ -1149,7 +836,7 @@ pub fn has_unresolved_version_only_incompatibility(dependencies: &[ContentDepend
     })
 }
 
-fn incompatible_dependency_matches(
+pub(super) fn incompatible_dependency_matches(
     dependency: &ContentDependency,
     project_id: &str,
     version_id: &str,
@@ -1190,7 +877,7 @@ fn resolved_install_state(
 fn append_selected_incompatibility_conflicts(
     items: &[ResolvedContentItem],
     conflicts: &mut Vec<ResolutionConflict>,
-) -> Result<(), ResolutionError> {
+) {
     let resolved_projects: HashMap<&str, &ResolvedContentItem> = items
         .iter()
         .map(|item| (item.project_id.as_str(), item))
@@ -1213,40 +900,31 @@ fn append_selected_incompatibility_conflicts(
             }
             let key = (item.project_id.clone(), project_id.to_string());
             if selected_incompatibilities.insert(key) {
-                push_conflict(
-                    conflicts,
-                    ResolutionConflict {
-                        canonical_id: Some(item.canonical_id.clone()),
-                        subject_title: None,
-                        reason: ResolutionConflictReason::SelectedIncompatibility {
-                            other_project_id: project_id.to_string(),
-                        },
+                conflicts.push(ResolutionConflict {
+                    canonical_id: Some(item.canonical_id.clone()),
+                    subject_title: None,
+                    reason: ResolutionConflictReason::SelectedIncompatibility {
+                        other_project_id: project_id.to_string(),
                     },
-                )?;
+                });
             }
         }
     }
-    Ok(())
 }
 
 fn apply_metadata_titles(
     metadata: &HashMap<CanonicalId, ProjectMetadata>,
     conflicts: &mut [ResolutionConflict],
-    budget: &mut ResolutionBudget,
-    work_budget: &mut ResolutionBudget,
-) -> Result<(), ResolutionError> {
+) {
     for conflict in conflicts {
         if let Some(project) = conflict
             .canonical_id
             .as_ref()
             .and_then(|id| metadata.get(id))
         {
-            let encoded_len = budget.admit_provider_text(&project.title)?;
-            work_budget.admit_output_len(encoded_len)?;
             conflict.subject_title = Some(project.title.clone());
         }
     }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -1289,7 +967,6 @@ pub async fn available_updates(
         .cloned()
         .collect();
     let mut candidates = Vec::new();
-    let mut budget = ResolutionBudget::default();
     for entry in &installed {
         if entry.kind() == ContentKind::Modpack {
             continue;
@@ -1299,25 +976,10 @@ pub async fn available_updates(
             .await
         {
             Ok(versions) => versions,
-            Err(error @ ContentError::Provider(crate::network::DownloadError::Cancelled)) => {
-                return Err(error);
-            }
             Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => continue,
             Err(error) => return Err(error),
         };
         if let Some(version) = newer_version(&versions, entry.version_id()) {
-            budget
-                .admit_dependencies(version.dependencies.len())
-                .map_err(|_| {
-                    ContentError::Invalid(
-                        "content update candidates exceed their aggregate dependency bound".into(),
-                    )
-                })?;
-            budget.admit_output(version).map_err(|_| {
-                ContentError::Invalid(
-                    "content update candidates exceed their aggregate metadata bound".into(),
-                )
-            })?;
             candidates.push((entry, version.clone()));
         }
     }
@@ -1332,9 +994,6 @@ pub async fn available_updates(
     dependency_ids.sort_unstable();
     let dependency_versions = match service.version_identities(&dependency_ids).await {
         Ok(identities) => identities,
-        Err(error @ ContentError::Provider(crate::network::DownloadError::Cancelled)) => {
-            return Err(error);
-        }
         Err(ContentError::Provider(_) | ContentError::ProviderMetadataInvalid(_)) => HashMap::new(),
         Err(error) => return Err(error),
     };
@@ -1618,23 +1277,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    #[test]
-    fn resolver_future_keeps_provider_state_off_the_callers_stack() {
-        let service = ContentService::new(
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default()).unwrap(),
-        )
-        .unwrap();
-        let target = target(true);
-        let manifest = ContentManifest::default();
-        let live = LiveManagedContent::default();
-        let future = resolve_content(&service, &target, &[], &manifest, &live);
-        let size = std::mem::size_of_val(&future);
-        assert!(
-            size <= 64 * 1024,
-            "resolver future uses {size} bytes before nesting in API/setup"
-        );
-    }
-
     #[derive(Clone)]
     enum ProviderResponse {
         Json(Value),
@@ -1757,15 +1399,7 @@ mod tests {
                     });
                 }
             });
-            let client =
-                crate::network::ProviderClient::new(crate::network::ClientConfig::default())
-                    .expect("content provider fixture client");
-            let origins =
-                crate::network::OriginPolicy::loopback_for_tests([format!("http://{address}")], 3)
-                    .expect("content provider fixture origin");
-            let service =
-                ContentService::with_base_url(client, format!("http://{address}/v2"), origins)
-                    .expect("content provider fixture service");
+            let service = ContentService::at(&format!("http://{address}/v2/"));
             Self {
                 service,
                 requests,
@@ -2133,9 +1767,7 @@ mod tests {
                 &live,
             )
             .await,
-            Err(ContentError::Provider(
-                crate::network::DownloadError::Cancelled
-            ))
+            Err(ContentError::Cancelled)
         ));
         assert!(fixture.requests.lock().unwrap().is_empty());
     }
@@ -2316,59 +1948,10 @@ mod tests {
                 &LiveManagedContent::from_entries(manifest.entries()),
             )
             .await,
-            Err(ContentError::Provider(
-                crate::network::DownloadError::Cancelled
-            ))
+            Err(ContentError::Cancelled)
         ));
         assert_eq!(fixture.request_count("/v2/project/dependent/version"), 1);
         assert_eq!(fixture.request_count("/v2/versions"), 1);
-    }
-
-    #[tokio::test]
-    async fn available_updates_bound_aggregate_candidates_before_identity_lookup() {
-        for oversized_metadata in [false, true] {
-            let count = if oversized_metadata { 2 } else { 17 };
-            let mut responses = HashMap::new();
-            let mut manifest = ContentManifest::default();
-            for index in 0..count {
-                let project = format!("project-{index}");
-                let dependency_count = if oversized_metadata { 1 } else { 256 };
-                let dependencies = (0..dependency_count)
-                    .map(|dependency| {
-                        json!({
-                            "project_id":null, "version_id":format!("pin-{index}-{dependency}"),
-                            "dependency_type":"incompatible"
-                        })
-                    })
-                    .collect();
-                let mut version = provider_version("v2", &project, dependencies);
-                if oversized_metadata {
-                    version["name"] = json!("x".repeat(MAX_RESOLUTION_OUTPUT_BYTES / 2));
-                }
-                responses.insert(project.clone(), provider_versions(vec![version]));
-                manifest
-                    .try_upsert(update_entry(&project, ContentKind::Mod, None))
-                    .unwrap();
-            }
-            let fixture = ProviderFixture::new(Vec::new(), responses).await;
-            let error = available_updates(
-                &fixture.service,
-                &resolver_target(),
-                &manifest,
-                &LiveManagedContent::from_entries(manifest.entries()),
-            )
-            .await
-            .unwrap_err();
-            let ContentError::Invalid(message) = error else {
-                panic!("unexpected bound error: {error:?}");
-            };
-            assert!(message.contains(if oversized_metadata {
-                "metadata bound"
-            } else {
-                "dependency bound"
-            }));
-            assert_eq!(fixture.request_count("/v2/versions"), 0);
-        }
     }
 
     #[tokio::test]
@@ -2470,11 +2053,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_selections_fail_before_provider_work() {
-        let service = ContentService::new(
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default())
-                .expect("provider client"),
-        )
-        .expect("content service");
+        let service = ContentService::default();
         let duplicate = selection("modrinth:duplicate", ContentKind::Mod);
         let error = resolve_content(
             &service,
@@ -2487,30 +2066,6 @@ mod tests {
         .expect_err("duplicate selections must fail locally");
 
         assert!(matches!(error, ResolutionError::DuplicateSelection));
-    }
-
-    #[test]
-    fn installed_dependency_inputs_obey_the_manifest_bound() {
-        let dependencies = (0..=MAX_DEPENDENCIES_PER_NODE)
-            .map(|index| ContentDependency {
-                project_id: Some(format!("dependency-{index}")),
-                version_id: Some(format!("version-{index}")),
-                kind: DependencyKind::Required,
-            })
-            .collect();
-        let error = ManifestEntry::managed(
-            CanonicalId::for_project(ProviderId::Modrinth, "installed"),
-            ProviderId::Modrinth,
-            "installed".to_string(),
-            "installed-v1".to_string(),
-            ContentKind::Mod,
-            &file("installed.jar", Some(1)),
-            dependencies,
-            None,
-        )
-        .expect_err("oversized installed dependency row must fail locally");
-
-        assert!(matches!(error, ContentError::ProviderMetadataInvalid(_)));
     }
 
     #[tokio::test]
@@ -2769,9 +2324,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            ResolutionError::Provider(ContentError::Provider(
-                crate::network::DownloadError::HttpStatus { status: 503 }
-            ))
+            ResolutionError::Provider(ContentError::Provider(error)) if error.status() == Some(503)
         ));
     }
 
@@ -2900,8 +2453,7 @@ mod tests {
 
     fn selected_conflicts(items: &[ResolvedContentItem]) -> Vec<ResolutionConflict> {
         let mut conflicts = Vec::new();
-        append_selected_incompatibility_conflicts(items, &mut conflicts)
-            .expect("bounded selected conflicts");
+        append_selected_incompatibility_conflicts(items, &mut conflicts);
         conflicts
     }
 
@@ -2933,7 +2485,6 @@ mod tests {
                 conflicts: Vec::new(),
             },
             expires_at: now + std::time::Duration::from_secs(60),
-            selected_pack: false,
             existing_files: Vec::new(),
         };
         assert!(plan.validate_at(&state, now).is_ok());
@@ -2971,7 +2522,6 @@ mod tests {
                 }],
             },
             expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
-            selected_pack: false,
             existing_files: Vec::new(),
         };
         assert!(matches!(
@@ -3001,80 +2551,6 @@ mod tests {
         assert!(validated_target("unknown-loader", "1.21.6").is_err());
         assert!(validated_target("fabric", "").is_err());
         assert!(validated_target("fabric", "1.21.6\nother").is_err());
-    }
-
-    #[test]
-    fn resolution_limits_admit_exact_and_reject_one_over() {
-        for (kind, limit) in [
-            (
-                ResolutionLimitKind::Selections,
-                MAX_RESOLUTION_SELECTIONS as u64,
-            ),
-            (ResolutionLimitKind::Queue, MAX_RESOLUTION_QUEUE as u64),
-        ] {
-            ensure_within_limit(kind, limit, limit).unwrap();
-            assert!(ensure_within_limit(kind, limit + 1, limit).is_err());
-        }
-
-        let mut nodes = ResolutionBudget::default();
-        for _ in 0..MAX_RESOLUTION_NODES {
-            nodes.admit_node(0).expect("exact node budget");
-        }
-        assert!(nodes.admit_node(0).is_err());
-        ResolutionBudget::default()
-            .admit_node(MAX_RESOLUTION_DEPTH)
-            .expect("exact depth limit");
-        assert!(
-            ResolutionBudget::default()
-                .admit_node(MAX_RESOLUTION_DEPTH + 1)
-                .is_err()
-        );
-
-        let mut edges = ResolutionBudget::default();
-        for _ in 0..(MAX_RESOLUTION_EDGES / MAX_DEPENDENCIES_PER_NODE) {
-            edges
-                .admit_dependencies(MAX_DEPENDENCIES_PER_NODE)
-                .expect("exact edge budget");
-        }
-        assert!(edges.admit_dependencies(1).is_err());
-        assert!(
-            ResolutionBudget::default()
-                .admit_dependencies(MAX_DEPENDENCIES_PER_NODE + 1)
-                .is_err()
-        );
-
-        let mut conflicts = Vec::new();
-        for index in 0..MAX_RESOLUTION_CONFLICTS {
-            push_conflict(
-                &mut conflicts,
-                unavailable_conflict(&CanonicalId::for_project(
-                    ProviderId::Modrinth,
-                    &format!("project-{index}"),
-                )),
-            )
-            .expect("exact conflict budget");
-        }
-        assert!(
-            push_conflict(
-                &mut conflicts,
-                unavailable_conflict(&CanonicalId::for_project(ProviderId::Modrinth, "overflow",)),
-            )
-            .is_err()
-        );
-
-        let mut bytes = ResolutionBudget::default();
-        bytes
-            .admit_artifact(MAX_CONTENT_GRAPH_BYTES)
-            .expect("exact graph byte budget");
-        assert!(bytes.admit_artifact(1).is_err());
-        validate_structured_output_length(MAX_RESOLUTION_OUTPUT_BYTES)
-            .expect("exact structured output limit");
-        assert!(validate_structured_output_length(MAX_RESOLUTION_OUTPUT_BYTES + 1).is_err());
-        assert_eq!(
-            bounded_serialized_len(&"abc", 5).expect("exact counting writer limit"),
-            5
-        );
-        assert!(bounded_serialized_len(&"abc", 4).is_err());
     }
 
     fn versions(specs: &[(&str, ReleaseChannel, bool)]) -> Vec<ContentVersion> {

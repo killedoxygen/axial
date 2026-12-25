@@ -10,11 +10,9 @@ use axum::{
     Router,
     extract::{Path, State},
     http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
-    routing::{delete, get, post},
+    routing::{delete, post},
 };
-use futures_util::{Stream, stream};
-use std::{convert::Infallible, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone)]
 struct Faults {
@@ -24,7 +22,6 @@ struct Faults {
 
 pub fn router(finder: Finder, resources: Arc<ResourceService>) -> Router {
     Router::new()
-        .route("/api/v1/activity/events", get(events))
         .route("/api/v1/instances/{id}/fault", delete(dismiss))
         .route(
             "/api/v1/instances/{id}/fault/search",
@@ -47,7 +44,6 @@ impl PublicError for FaultError {
     }
 }
 
-/// What changed is told by the stream, which would otherwise race with the reply.
 type Reply = Result<StatusCode, ApiError>;
 
 fn id(raw: &str) -> Result<InstanceId, FaultError> {
@@ -84,18 +80,4 @@ async fn fresh_settings(State(state): State<Faults>, Path(raw): Path<String>) ->
     moved.map_err(|_| ResourceError::Busy)??;
     state.finder.dismiss(&id);
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn events(State(state): State<Faults>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let changes = state.finder.changes();
-    let first = (state.finder, changes, true);
-    let events = stream::unfold(first, |(finder, mut changes, is_first)| async move {
-        if !is_first {
-            changes.changed().await.ok()?;
-        }
-        changes.borrow_and_update();
-        let event = Event::default().json_data(finder.activity()).ok()?;
-        Some((Ok(event), (finder, changes, false)))
-    });
-    Sse::new(events).keep_alive(KeepAlive::default())
 }

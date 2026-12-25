@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Chip, Toggle } from '../ui/Atoms';
 import { Slider } from '../ui/Slider';
 import { SettingRow, SettingsSection } from '../ui/SettingsSheet';
-import { local, saveLocalState, canEditPreferences } from '../app/local-state';
+import { local, saveLocalState } from '../app/local-state';
 import { Sound } from '../app/sound';
 import { Music, musicStateVersion } from '../music/music';
 
@@ -19,7 +19,6 @@ export function AudioSection(): JSX.Element {
   }, [musicStateVersion.value]);
 
   const toggleSounds = (): void => {
-    if (!canEditPreferences()) return;
     const next = !soundsOn;
     setSoundsOn(next);
     local.sounds = next;

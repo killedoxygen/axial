@@ -1,20 +1,21 @@
 //! A duplicate becomes visible only after its independent payload is published.
 //!
 //! Display names are metadata, never directory authority. The source remains
-//! unchanged, and missing optional source files stay missing in the copy.
+//! unchanged.
 
 use std::collections::HashSet;
 
 use super::{
-    copy::{Copier, CopyBudget, check_cancel},
+    copy::{Copier, LeaveOut, flush, made_again, unfinished},
     create::{Contents, InstanceService},
     directory::{InstanceDirectories, RegisteredInstance},
     model::{Instance, InstanceError, InstanceId, InstanceResult},
 };
 use crate::{
-    files::{PortableName, ScopedDirectory},
+    files::ScopedDirectory,
     tasks::{CancellationToken, TaskHandle},
 };
+use axial_fs::EntryKind;
 use serde::{Deserialize, Serialize};
 
 impl InstanceService {
@@ -84,48 +85,38 @@ impl InstanceService {
     }
 }
 
-/// The retained duplicate contract copies user content, with independent bytes.
-/// Symbolic links, device entries, portable aliases and oversized trees fail.
+/// Everything comes along that the game does not make again. What an instance
+/// cannot hold is named and stops the copy, so nothing is missing unnoticed.
 pub(crate) fn copy_payload(
     service: &InstanceService,
     source: &RegisteredInstance,
     destination: &ScopedDirectory,
     cancel: &CancellationToken,
 ) -> InstanceResult<()> {
-    let mut copier = Copier {
-        service,
-        cancel,
-        budget: CopyBudget {
-            entries: 100_000,
-            bytes: 128 * 1024 * 1024 * 1024,
-            file_bytes: 4 * 1024 * 1024 * 1024,
-        },
-        sync: axial_fs::SyncMode::Full,
-        leave_out: None,
-        copied: None,
-        room: None,
-    };
-    for name in COPIED_DIRECTORIES {
-        check_cancel(cancel)?;
-        let name = PortableName::new_exact(name).expect("fixed portable name");
-        let target = service.fresh_directory(destination, &name)?;
-        match source.directory().open_directory(&name) {
-            Ok(directory) => copier.tree(directory.capability(), &target)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(InstanceError::DirectoryUnavailable),
-        }
+    Copier::new(service, cancel, &mut Everything)
+        .game_folder(source.directory().capability(), destination)?;
+    flush(destination)
+}
+
+struct Everything;
+
+impl LeaveOut for Everything {
+    fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
+        let interrupted_backup = path
+            .strip_prefix("backups/worlds/stage-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+        made_again(path, kind)
+            || interrupted_backup
+            || unfinished(path.rsplit('/').next().unwrap_or(path))
     }
-    for name in COPIED_FILES {
-        let name = PortableName::new_exact(name).expect("fixed portable name");
-        copier.file(source.directory().capability(), destination, &name, true)?;
+
+    fn link(&mut self, path: &str) -> InstanceResult<()> {
+        Err(InstanceError::NotCopyable(path.to_owned()))
     }
-    for name in EMPTY_DIRECTORIES {
-        service.fresh_directory(
-            destination,
-            &PortableName::new_exact(name).expect("fixed portable name"),
-        )?;
+
+    fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
+        Err(InstanceError::NotCopyable(path.to_owned()))
     }
-    Ok(())
 }
 
 /// Retained API input: omitting the body or a blank name chooses a suffix.
@@ -134,11 +125,6 @@ pub(crate) fn copy_payload(
 pub struct DuplicateRequest {
     pub name: Option<String>,
 }
-
-pub(crate) const COPIED_DIRECTORIES: [&str; 5] =
-    ["mods", "saves", "resourcepacks", "shaderpacks", "config"];
-pub(crate) const COPIED_FILES: [&str; 2] = ["options.txt", "servers.dat"];
-pub(crate) const EMPTY_DIRECTORIES: [&str; 2] = ["screenshots", "logs"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DuplicateNameError {
@@ -182,6 +168,7 @@ fn numbered(base: &str, occupied: &HashSet<&str>) -> String {
 mod tests {
     use super::*;
     use crate::{
+        files::PortableName,
         instances::create::tests::{create, fixture, payload_path},
         storage::rusqlite::params,
         testing::Fixture,
@@ -297,6 +284,9 @@ mod tests {
             let source = create(&service, "Source").await;
             let source_path = payload_path(&service, &source.id);
             std::fs::write(source_path.join("mods/mod.jar"), b"mod").unwrap();
+            std::fs::create_dir_all(source_path.join("journeymap/data")).unwrap();
+            std::fs::write(source_path.join("journeymap/data/waypoint"), b"home").unwrap();
+            std::fs::write(source_path.join("axial.content.json"), b"origins").unwrap();
             let before = tree_bytes(&source_path);
             let id = interrupted(&service, &source.id, phase);
             assert_eq!(service.registry().list().unwrap().len(), 1);

@@ -1,5 +1,5 @@
 import { installContent, planContent } from '../content/api';
-import { applyInstallQueueResponse } from '../install/queue';
+import { showInstallNotice } from '../install/queue';
 import { plural } from '../ui/format';
 import { toast, errMessage } from '../app/toast';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
@@ -47,8 +47,7 @@ export async function commitInstall(
         )
       : [];
   try {
-    const queue = await installContent(instanceId, selections, allowIncompatible, replaceFiles, label);
-    await applyInstallQueueResponse(queue, { showNotice: true, connectActive: true });
+    showInstallNotice(await installContent(instanceId, selections, allowIncompatible, replaceFiles, label));
   } catch (error) {
     const message = errMessage(error);
     toast(message, 'err');

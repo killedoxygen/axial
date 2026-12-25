@@ -2,27 +2,17 @@
 //!
 //! A test arms a fault for its own thread or for a root it owns. The first engine probe for
 //! that fault fires it once: a thread-scoped fault on the arming thread, a root-scoped fault
-//! wherever the probed path lies under the root, even on a blocking worker. Without `test` or
-//! `test-support`, every probe is a constant `false`.
+//! wherever the probed path lies under the root, even on a blocking worker. Outside of tests
+//! every probe is a constant `false`.
 
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Fault {
-    /// A guarded file move applies, then reports itself unsettled.
-    GuardedMoveUnsettled,
-    /// A guarded file removal applies, then reports itself unsettled.
-    GuardedRemovalUnsettled,
     /// The native file at `index` is promoted without acknowledgement.
     NativeFileUnacknowledged {
         index: usize,
     },
-    /// A content transaction reaches its final manifest revalidation.
-    BeforeManifestRevalidation,
-    /// Staging checkpoint cleanup removed a recorded parent directory.
-    AfterStagingParentRemoval,
-    /// Staging checkpoint cleanup removed a guarded public file.
-    AfterPublishedFileRemoval,
     /// An exact component projection reaches its final guarded validation.
     ExactBeforeFinalValidation,
     /// The component intent marker fails before promotion.
@@ -68,16 +58,16 @@ pub(crate) fn hit(path: &Path, fault: Fault) -> bool {
     take(fault, |root| path.starts_with(root))
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(test))]
 #[inline(always)]
 pub(crate) fn take(_fault: Fault, _under_root: impl Fn(&Path) -> bool) -> bool {
     false
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use armed::*;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod armed {
     use super::Fault;
     use std::path::{Path, PathBuf};
@@ -156,22 +146,6 @@ mod armed {
             })),
         );
         (reached_rx, release_tx)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn is_armed(root: &Path, fault: Fault) -> bool {
-        armed().iter().any(|armed| {
-            armed.fault == fault && matches!(&armed.scope, Scope::Root(armed) if armed == root)
-        })
-    }
-
-    /// Whether `fault` armed for the current thread has not fired yet.
-    #[cfg(test)]
-    pub(crate) fn armed_here(fault: Fault) -> bool {
-        let thread = std::thread::current().id();
-        armed().iter().any(|armed| {
-            armed.fault == fault && matches!(armed.scope, Scope::Thread(id) if id == thread)
-        })
     }
 
     /// Whether any fault armed for `root` has not fired yet.

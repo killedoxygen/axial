@@ -31,15 +31,12 @@ pub struct FlagViewModel {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 pub struct FlagsResponse {
-    /// Flags and ordinary preferences share one persisted revision.
-    pub revision: u64,
     pub flags: Vec<FlagViewModel>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlagOverridePatch {
-    pub expected_revision: u64,
     /// Explicit null removes an override; omission is rejected.
     #[serde(deserialize_with = "required_nullable")]
     pub enabled: Option<bool>,
@@ -60,7 +57,6 @@ pub(super) fn flag_visible(key: &str, development_build: bool) -> bool {
 }
 
 pub(super) fn project(
-    revision: u64,
     overrides: &BTreeMap<String, bool>,
     development_build: bool,
 ) -> FlagsResponse {
@@ -83,5 +79,5 @@ pub(super) fn project(
     } else {
         Vec::new()
     };
-    FlagsResponse { revision, flags }
+    FlagsResponse { flags }
 }

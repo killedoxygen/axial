@@ -93,7 +93,7 @@ impl CollectorConfig {
             return Err(CollectorConfigurationError);
         }
         endpoint.set_path(&format!("{}/batch/", endpoint.path().trim_end_matches('/')));
-        let client = axial_minecraft::http::builder()
+        let client = axial_minecraft::fetch::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()

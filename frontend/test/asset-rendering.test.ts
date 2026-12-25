@@ -4,20 +4,11 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { toChildArray, type VNode } from 'preact';
 
 import { loadSource } from './source';
-import brandMark from '../../assets/brand-mark.json';
 import { Sound } from '../src/app/sound';
 import { playAccent, playCue, playKey } from '../src/onboarding/feedback';
-import { InstanceTile, type VisualInstance } from '../src/ui/InstanceVisual';
-import { Logo } from '../src/ui/Logo';
-import { MicrosoftMark } from '../src/ui/MicrosoftMark';
 import * as skinThree from '../src/accounts/three';
-import { LOADER_LABELS, type LoaderKey } from '../src/create/defaults';
-import { LoaderLogo, loaderLogoSrc } from '../src/create/loader-logos';
-
-type LooseProps = Record<string, any>;
 
 test('concurrent skin renderer loads share one promise and a failed load permits retry', async () => {
   const filename = resolve('src/accounts/skin-three-loader.ts');
@@ -52,64 +43,6 @@ test('concurrent skin renderer loads share one promise and a failed load permits
   assert.equal(await retry, skinThree);
   assert.equal(exports.loadThree(), retry);
   assert.equal(attempts, 2);
-});
-
-test('Logo projects every path and viewBox directly from the sole brand manifest', () => {
-  const logo = Logo({ size: 40 });
-  assert.equal(logo.type, 'svg');
-  assert.equal(logo.props.viewBox, brandMark.view_box.join(' '));
-  assert.equal(logo.props.width, 40);
-  assert.equal(logo.props.height, 40);
-
-  const paths = toChildArray(logo.props.children).map((group) => {
-    assert.equal(typeof group, 'object');
-    return toChildArray((group as VNode).props.children)[0] as VNode;
-  });
-  assert.deepEqual(
-    paths.map((path) => (path.props as LooseProps).d),
-    [brandMark.paths.left_gills, brandMark.paths.right_gills, brandMark.paths.face],
-  );
-  assert.ok(paths.every((path) => (path.props as LooseProps).fill === brandMark.colors.interface));
-  assert.equal((paths[2].props as LooseProps).fillRule, 'evenodd');
-});
-
-test('all LoaderKey values retain their assets in create and instance glyphs', () => {
-  const expected: Record<LoaderKey, string> = {
-    vanilla: 'vanilla_icon.svg',
-    fabric: 'fabric_icon.svg',
-    forge: 'forge_icon.svg',
-    neoforge: 'neoforge_icon.svg',
-    quilt: 'quilt_icon.svg',
-  };
-  const loaderKeys = Object.keys(LOADER_LABELS) as LoaderKey[];
-  assert.deepEqual(Object.fromEntries(loaderKeys.map((loader) => [loader, loaderLogoSrc(loader)])), expected);
-  assert.equal(new Set(Object.values(expected)).size, loaderKeys.length);
-
-  for (const loader of loaderKeys) {
-    const createMark = LoaderLogo({ loader, size: 18 });
-    assert.equal(createMark.type, 'span');
-    assert.equal(createMark.props.style['--cp-loader-src'], `url("${expected[loader]}")`);
-    assert.equal(createMark.props.style.width, '18px');
-
-    const instance: VisualInstance = {
-      id: `instance-${loader}`,
-      name: loader,
-      version_id: 'missing-version',
-      art_seed: 1,
-      version_display: { loader_key: loader },
-    };
-    const mark = InstanceTile({ inst: instance }).props.children as VNode<LooseProps>;
-    assert.equal(mark.props.style['--cp-loader-src'], `url("${expected[loader]}")`);
-  }
-});
-
-test('Microsoft authentication renders the local symbol at the requested size', () => {
-  const mark = MicrosoftMark({ size: 21, class: 'auth-mark' });
-  assert.equal(mark.type, 'img');
-  assert.equal(mark.props.src, 'microsoft-auth-symbol.svg');
-  assert.equal(mark.props.width, 21);
-  assert.equal(mark.props.height, 21);
-  assert.equal(mark.props.alt, '');
 });
 
 test('launch success prefers the retained celebration sprite and falls back to its oscillator sequence', () => {

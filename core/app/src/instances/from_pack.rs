@@ -8,7 +8,7 @@ use super::{
     setup::{CreateInstanceResponse, CreateResultView, SetupService, StoredSetupIntent},
 };
 use crate::content::catalog::ContentService;
-use crate::content::install::{ContentMutations, MutationError};
+use crate::content::install::ContentMutations;
 use crate::content::model::{CanonicalId, ProviderId};
 use crate::content::packs::{
     MAX_PACK_ARCHIVE_BYTES, PackArchive, PackError, PackIndex, PackPlan, PackResult, PackVersion,
@@ -328,8 +328,7 @@ impl SetupService {
                 &CanonicalId(request.canonical_id),
                 PackVersion::Exact(&request.version_id),
             )
-            .await
-            .map_err(pack_mutation_error)?;
+            .await?;
         let archive = (pack.canonical_id.provider() == Some(ProviderId::Local))
             .then(|| pack.archive.bytes().clone());
         let prepared = PreparedPackCreation::new(
@@ -337,9 +336,8 @@ impl SetupService {
             pack.version_id,
             pack.archive,
             &request.create.selection_id,
-        )
-        .map_err(pack_error)?;
-        let (target, install, admission) = self.resolve(&prepared.target().selection_id).await?;
+        )?;
+        let (target, install, pin) = self.resolve(&prepared.target().selection_id).await?;
         let stored = StoredPackSetup::new(&prepared, &target, install)?;
         let setup = SetupIntent {
             plan_id: uuid::Uuid::new_v4().to_string(),
@@ -351,10 +349,10 @@ impl SetupService {
         let work = self
             .instances
             .tasks
-            .try_spawn(admission.clone(), move |_cancel| async move {
+            .try_spawn(pin.clone(), move |_cancel| async move {
                 let admitted = service
                     .instances
-                    .create_admitted(request.create, target, admission, setup)?
+                    .create_admitted(request.create, target, pin, setup)?
                     .join()
                     .await
                     .map_err(|_| InstanceError::SettlementRequired)??;
@@ -389,15 +387,12 @@ impl StoredPackSetup {
         }
         // A content commit can precede the setup handoff commit. Verify its
         // retained destination witnesses to resume without redownloading.
-        if !mutations
-            .installed_pack_admitted(
-                admitted,
-                &self.canonical_id,
-                &self.version_id,
-                &self.archive_fingerprint,
-            )
-            .map_err(pack_mutation_error)?
-        {
+        if !mutations.installed_pack_admitted(
+            admitted,
+            &self.canonical_id,
+            &self.version_id,
+            &self.archive_fingerprint,
+        )? {
             let prepared = match prepared {
                 Some(prepared) => prepared,
                 None => {
@@ -410,16 +405,14 @@ impl StoredPackSetup {
                                 &self.canonical_id,
                                 PackVersion::Exact(&self.version_id),
                             )
-                            .await
-                            .map_err(pack_mutation_error)?
+                            .await?
                     };
                     PreparedPackCreation::new(
                         pack.canonical_id,
                         pack.version_id,
                         pack.archive,
                         &self.selection_id,
-                    )
-                    .map_err(pack_error)?
+                    )?
                 }
             };
             self.check_prepared(&prepared)?;
@@ -432,8 +425,7 @@ impl StoredPackSetup {
                     prepared.into_plan(),
                     cancel,
                 )
-                .await
-                .map_err(pack_mutation_error)?;
+                .await?;
         }
         if self.local() {
             remove_stored_archive(instances, admitted)?;
@@ -446,17 +438,12 @@ impl StoredPackSetup {
 fn read_stored_archive(admitted: &RegisteredInstance) -> InstanceResult<ResolvedPack> {
     let file = admitted
         .game_directory()
-        .open_file(&stored_archive_name())
-        .map_err(|_| InstanceError::SetupUnavailable)?;
-    let revision = file
-        .revision()
-        .map_err(|_| InstanceError::DirectoryUnavailable)?;
-    let bytes = file
-        .read_bounded(MAX_PACK_ARCHIVE_BYTES)
-        .map_err(|_| InstanceError::SetupUnavailable)?;
+        .open_file(&stored_archive_name())?;
+    let revision = file.revision()?;
+    let bytes = file.read_bounded(MAX_PACK_ARCHIVE_BYTES)?;
     file.validate_revision(&revision)
         .map_err(|_| InstanceError::Conflict)?;
-    read_local_pack(bytes).map_err(pack_error)
+    Ok(read_local_pack(bytes)?)
 }
 
 /// Settling the setup retires its stored copy. Only the exact bytes observed
@@ -469,7 +456,7 @@ fn remove_stored_archive(
     let file = match root.open_file(&stored_archive_name()) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(InstanceError::DirectoryUnavailable),
+        Err(error) => return Err(error.into()),
     };
     let digest = (|| {
         let revision = file.revision()?;
@@ -489,8 +476,7 @@ fn remove_stored_archive(
             revision,
             digest.finalize().into(),
         ))
-    })()
-    .map_err(|_| InstanceError::DirectoryUnavailable)?;
+    })()?;
     let owner = instances.for_operation(admitted.record().instance.id.clone());
     let (outcome, pin) = file.park(digest, root).into_parts();
     let effect = match outcome {
@@ -528,28 +514,10 @@ pub(super) fn pack_setup_result(success: bool) -> CreateResultView {
     }
 }
 
-fn pack_error(error: PackError) -> InstanceError {
-    match error {
-        PackError::SelectionChanged | PackError::Conflict(_) => InstanceError::Conflict,
-        PackError::Cancelled => InstanceError::Cancelled,
-        PackError::Invalid(_)
-        | PackError::Unsupported
-        | PackError::TooLarge
-        | PackError::DisallowedHost => InstanceError::InvalidInput,
-        _ => InstanceError::SetupUnavailable,
-    }
-}
-
-fn pack_mutation_error(error: MutationError) -> InstanceError {
-    match error {
-        MutationError::Pack(error) => pack_error(error),
-        _ => InstanceError::SetupUnavailable,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::install::MutationError;
     use crate::content::model::ProviderId;
     use crate::content::packs::{PackLoader, parse_pack_index};
     use axial_minecraft::loaders::{LoaderComponentId, parse_build_id};
@@ -593,7 +561,7 @@ mod tests {
             r##"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
             "name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
-            "accent":"#112233","max_memory_mb":6144,"art_seed":42,
+            "max_memory_mb":6144,"art_seed":42,
             "window_width":1280,"window_height":720,"jvm_preset_id":"balanced",
             "auto_optimize":false
         }"##,
@@ -698,7 +666,7 @@ mod tests {
                     ..Default::default()
                 },
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: "03b50763-6b11-4b43-9a17-4a2bd61a006b".into(),
                     request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
@@ -746,23 +714,6 @@ mod tests {
         assert_eq!(service.registry().list().unwrap().len(), 1);
     }
 
-    /// A transfer client admitting only the scripted loopback `member.zip`.
-    fn member_client(
-        server: &crate::testing::Server,
-    ) -> (reqwest::Url, axial_minecraft::download::TransferClient) {
-        use axial_minecraft::download::{TransferClient, TransferClientConfig, TransferOrigin};
-        use std::time::Duration;
-        let url = reqwest::Url::parse(&server.url("/member.zip")).unwrap();
-        let origin = TransferOrigin::from_loopback_http_for_test_support(&url).unwrap();
-        let config = TransferClientConfig::bounded(
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-            vec![origin],
-        );
-        (url, TransferClient::build(config.unwrap()).unwrap())
-    }
-
     #[tokio::test]
     async fn local_pack_setup_resumes_from_its_stored_copy_and_retires_it() {
         use sha1::Sha1;
@@ -808,7 +759,7 @@ mod tests {
                     ..Default::default()
                 },
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: serde_json::to_string(&StoredSetupIntent::Modpack(
@@ -837,13 +788,11 @@ mod tests {
             crate::testing::Reply::ok(b"member BYTES".as_slice()),
             crate::testing::Reply::ok(MEMBER),
         ]);
-        let (url, client) = member_client(&cdn);
         let mutations = ContentMutations::new(
             service.directories().clone(),
-            crate::network::ProviderClient::new(crate::network::ClientConfig::default()).unwrap(),
             crate::tasks::TaskOwner::new(16).unwrap(),
         )
-        .with_transfer_fixture(CDN, url, client);
+        .with_transfer_fixture(CDN, cdn.url("/member.zip"));
         let (content, provider) =
             crate::content::install::tests::metadata_provider(vec!["{}".into(), "{}".into()]).await;
         let install = || async {
@@ -862,7 +811,10 @@ mod tests {
                 )
                 .await
         };
-        assert!(install().await.is_err());
+        let Err(InstanceError::Content(error)) = install().await else {
+            panic!("a damaged file was accepted")
+        };
+        assert!(matches!(error, MutationError::Integrity), "{error}");
         assert!(!game.join("resourcepacks/member.zip").exists());
         assert!(!game.join("config/fixture.txt").exists());
         assert!(!crate::content::install::has_pending(service.registry().storage(), &id).unwrap());
@@ -907,7 +859,7 @@ mod tests {
                     ..Default::default()
                 },
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),

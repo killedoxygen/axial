@@ -10,7 +10,6 @@ mod exclusion;
 mod owner;
 
 pub use cancellation::CancellationToken;
-pub(crate) use exclusion::TargetObservation;
 pub use exclusion::{ArtifactKey, ExclusionError, ExclusionLease, Exclusions};
 pub use owner::{
     OwnerBusy, OwnerSnapshot, ShutdownError, ShutdownReceipt, SpawnError, TaskHandle, TaskId,

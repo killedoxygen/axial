@@ -18,22 +18,15 @@ use crate::managed::component::table::{
 };
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{
-    ManagedCreateOnlyWriteFailure, ManagedDeferredDirectorySyncs, ManagedDirectoryMoveFailure,
-    ManagedFileGuard, ManagedGuardedFileMoveFailure,
+    MAX_MANAGED_DIRECTORY_ENTRIES, ManagedCreateOnlyWriteFailure, ManagedDeferredDirectorySyncs,
+    ManagedDirectoryMoveFailure, ManagedFileGuard, ManagedGuardedFileMoveFailure,
 };
 use crate::managed::publication::run_publication_blocking;
+use axial_fs::EntryKind;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-
-mod retained;
-
-pub(crate) use retained::{
-    ComponentSettlementClassification, ComponentSettlementEvidence,
-    acknowledge_retained_settlement, classify_retained_settlement, has_retained_settlement,
-    read_committed_version_metadata, settlement_root_binding,
-};
 
 const ANCESTOR_SLOT_PARK_A: &str = "slot-park-a";
 const ANCESTOR_SLOT_PARK_B: &str = "slot-park-b";
@@ -474,6 +467,7 @@ fn normalize_recovery_authority(
             return Ok(RecoveryNormalization::RetryIntent);
         }
         ComponentRecoveryAuthority::Restart { lease, component } => {
+            remove_unfinished_files(lease, *component)?;
             if let Some(outcome) = recover_restart_component_settlement(lease, *component)? {
                 return Ok(RecoveryNormalization::Settled(outcome));
             }
@@ -597,6 +591,38 @@ fn same_lane_identity(
             == right.ancestor_staging.identity().map_err(tx)?)
 }
 
+/// An exit in the middle of a write leaves the file under its temporary name. Only the holder
+/// of the lease writes to the lane, so nobody still needs these.
+fn remove_unfinished_files(
+    lease: &ManagedRootPublicationLease,
+    component: ManagedComponentKind,
+) -> Result<(), ComponentTransactionError> {
+    fn remove_below(directory: &ManagedDir) -> Result<(), LoaderError> {
+        for entry in directory.guarded_entries_bounded(MAX_MANAGED_DIRECTORY_ENTRIES)? {
+            let Some(name) = entry.utf8_name() else {
+                continue;
+            };
+            if entry.kind() == EntryKind::Directory {
+                remove_below(&directory.open_child(name)?)?;
+            } else if axial_fs::is_stage_name(name)
+                && let Some(guard) = directory.inspect_regular_file(name)?
+            {
+                directory.remove_guarded_file(name, &guard)?;
+            }
+        }
+        Ok(())
+    }
+    let publication = lease.publication_directory();
+    let lane = component_lane_name(component);
+    if publication
+        .has_portably_exact_child_name(lane)
+        .map_err(tx)?
+    {
+        remove_below(&publication.open_child(lane).map_err(tx)?).map_err(tx)?;
+    }
+    Ok(())
+}
+
 fn admit_restart_context(
     lease: &ManagedRootPublicationLease,
     component: ManagedComponentKind,
@@ -643,7 +669,8 @@ fn admit_restart_context(
         }
         drop(marker_lane);
         if clean_marker_free_lane {
-            admit_empty_marker_free_lane(lease, component)?;
+            // An exit before the marker leaves copied files, but nothing was published yet.
+            ComponentLane::prepare_fresh(lease, component).map_err(tx)?;
         } else {
             validate_recovery_marker_lane(lease, component)?;
         }
@@ -737,88 +764,6 @@ fn admit_restart_context(
         intent_guard,
         outcome_guard,
     }))
-}
-
-fn admit_empty_marker_free_lane(
-    lease: &ManagedRootPublicationLease,
-    component: ManagedComponentKind,
-) -> Result<(), ComponentTransactionError> {
-    lease.revalidate().map_err(tx)?;
-    let publication = lease.publication_directory();
-    let lane_name = component_lane_name(component);
-    let lane = publication.open_child(lane_name).map_err(tx)?;
-    let names = exact_entry_names(&lane, MAX_COMPONENT_LANE_ENTRIES + 1).map_err(tx)?;
-    let allowed = BTreeSet::from([
-        COMPONENT_TABLE_DIRECTORY.to_string(),
-        COMPONENT_STAGING_DIRECTORY.to_string(),
-        COMPONENT_QUARANTINE_DIRECTORY.to_string(),
-        COMPONENT_ANCESTORS_DIRECTORY.to_string(),
-    ]);
-    if !names.is_subset(&allowed) {
-        return Err(ComponentTransactionError);
-    }
-    for name in [
-        COMPONENT_TABLE_DIRECTORY,
-        COMPONENT_STAGING_DIRECTORY,
-        COMPONENT_QUARANTINE_DIRECTORY,
-    ] {
-        if names.contains(name) {
-            let child = lane.open_child(name).map_err(tx)?;
-            if !exact_entry_names(&child, 1).map_err(tx)?.is_empty() {
-                return Err(ComponentTransactionError);
-            }
-        }
-    }
-    if names.contains(COMPONENT_ANCESTORS_DIRECTORY) {
-        let ancestors = lane.open_child(COMPONENT_ANCESTORS_DIRECTORY).map_err(tx)?;
-        let ancestor_names = exact_entry_names(&ancestors, 3).map_err(tx)?;
-        let allowed_ancestors = BTreeSet::from([
-            COMPONENT_ANCESTOR_RECORDS_DIRECTORY.to_string(),
-            COMPONENT_ANCESTOR_STAGING_DIRECTORY.to_string(),
-        ]);
-        if !ancestor_names.is_subset(&allowed_ancestors) {
-            return Err(ComponentTransactionError);
-        }
-        for name in [
-            COMPONENT_ANCESTOR_RECORDS_DIRECTORY,
-            COMPONENT_ANCESTOR_STAGING_DIRECTORY,
-        ] {
-            if ancestor_names.contains(name) {
-                let child = ancestors.open_child(name).map_err(tx)?;
-                if !exact_entry_names(&child, 1).map_err(tx)?.is_empty() {
-                    return Err(ComponentTransactionError);
-                }
-            }
-        }
-    }
-
-    lease.revalidate().map_err(tx)?;
-    let table = open_or_create_exact_child(&lane, COMPONENT_TABLE_DIRECTORY).map_err(tx)?;
-    let staging = open_or_create_exact_child(&lane, COMPONENT_STAGING_DIRECTORY).map_err(tx)?;
-    let quarantine =
-        open_or_create_exact_child(&lane, COMPONENT_QUARANTINE_DIRECTORY).map_err(tx)?;
-    let ancestors = open_or_create_exact_child(&lane, COMPONENT_ANCESTORS_DIRECTORY).map_err(tx)?;
-    let records =
-        open_or_create_exact_child(&ancestors, COMPONENT_ANCESTOR_RECORDS_DIRECTORY).map_err(tx)?;
-    let ancestor_staging =
-        open_or_create_exact_child(&ancestors, COMPONENT_ANCESTOR_STAGING_DIRECTORY).map_err(tx)?;
-    if !exact_entry_names(&table, 1).map_err(tx)?.is_empty()
-        || !exact_entry_names(&staging, 1).map_err(tx)?.is_empty()
-        || !exact_entry_names(&quarantine, 1).map_err(tx)?.is_empty()
-        || !exact_entry_names(&records, 1).map_err(tx)?.is_empty()
-        || !exact_entry_names(&ancestor_staging, 1)
-            .map_err(tx)?
-            .is_empty()
-        || exact_entry_names(&ancestors, 3).map_err(tx)?
-            != BTreeSet::from([
-                COMPONENT_ANCESTOR_RECORDS_DIRECTORY.to_string(),
-                COMPONENT_ANCESTOR_STAGING_DIRECTORY.to_string(),
-            ])
-        || exact_entry_names(&lane, MAX_COMPONENT_LANE_ENTRIES + 1).map_err(tx)? != allowed
-    {
-        return Err(ComponentTransactionError);
-    }
-    lease.revalidate().map_err(tx)
 }
 
 fn validate_recovery_marker_lane(
@@ -2893,24 +2838,14 @@ fn settle_component_transaction_rows(
     }
     prove_terminal_for_settlement(&authority.context, &outcome)?;
     authority.outcome = Some(outcome.clone());
-    let retained_table = if component_retains_settlement(authority.context.lane.component) {
-        read_table_shard_bytes(&authority.context, 0)?
-    } else {
-        Vec::new()
-    };
     if fault::hit(
         authority.context.lane.lane.path(),
         Fault::BeforeSettlementPromotion,
     ) {
         return Err(ComponentTransactionError);
     }
-    let encoded = encode_component_settlement(
-        &outcome,
-        &authority.context.encoded_intent,
-        *uuid::Uuid::new_v4().as_bytes(),
-        &retained_table,
-    )
-    .map_err(tx)?;
+    let encoded =
+        encode_component_settlement(&outcome, &authority.context.encoded_intent).map_err(tx)?;
     let write = authority
         .context
         .lane
@@ -3188,9 +3123,6 @@ fn cleanup_component_settlement(
             return Err(ComponentTransactionError);
         }
     }
-    if component_retains_settlement(lane.component) {
-        return validate_retained_settlement_shape(lane, lease, settlement, settlement_guard);
-    }
     validate_settlement_marker_shape(lane, lease, settlement, settlement_guard)?;
     if !lane
         .lane
@@ -3273,29 +3205,6 @@ fn validate_settlement_marker_shape(
         return Err(ComponentTransactionError);
     }
     require_exact_ancestor_scaffold(lane)?;
-    lease.revalidate().map_err(tx)
-}
-
-/// A cleaned lane that still holds its retained settlement and nothing else.
-fn validate_retained_settlement_shape(
-    lane: &ComponentLane,
-    lease: &ManagedRootPublicationLease,
-    settlement: &ComponentSettlementRecord,
-    settlement_guard: &ManagedFileGuard,
-) -> Result<(), ComponentTransactionError> {
-    validate_settlement_marker_shape(lane, lease, settlement, settlement_guard)?;
-    let names = exact_entry_names(&lane.lane, MAX_COMPONENT_LANE_ENTRIES + 1).map_err(tx)?;
-    if names.contains(COMPONENT_INTENT_FILE) || names.contains(COMPONENT_OUTCOME_FILE) {
-        return Err(ComponentTransactionError);
-    }
-    validate_settled_data_scaffold(lane, lease)?;
-    if !lane
-        .lane
-        .file_guard_matches(COMPONENT_SETTLEMENT_FILE, settlement_guard)
-        .map_err(tx)?
-    {
-        return Err(ComponentTransactionError);
-    }
     lease.revalidate().map_err(tx)
 }
 

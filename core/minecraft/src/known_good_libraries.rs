@@ -88,8 +88,6 @@ pub(crate) struct InstallerDeclarations<Stage> {
 pub(crate) mod installer_stage {
     pub(crate) struct Bound;
     pub(crate) struct NetworkPending;
-    pub(crate) struct ReconstructionPending;
-    pub(crate) struct ReconstructionTerminal;
     pub(crate) struct TerminalPending {
         pub(super) network_sources: Vec<super::RetainedLibraryComponentSource>,
     }
@@ -98,10 +96,6 @@ pub(crate) mod installer_stage {
 pub(crate) type BoundInstallerLibraryDeclarations = InstallerDeclarations<installer_stage::Bound>;
 pub(crate) type PendingInstallerNetworkDeclarations =
     InstallerDeclarations<installer_stage::NetworkPending>;
-pub(crate) type PendingInstallerReconstructionDeclarations =
-    InstallerDeclarations<installer_stage::ReconstructionPending>;
-pub(crate) type PendingInstallerReconstructionTerminalDeclarations =
-    InstallerDeclarations<installer_stage::ReconstructionTerminal>;
 pub(crate) type PendingInstallerTerminalDeclarations =
     InstallerDeclarations<installer_stage::TerminalPending>;
 
@@ -178,11 +172,6 @@ pub(crate) struct ClassifiedLibraryDownload {
     acquisition: LibraryAcquisition,
 }
 
-pub(crate) struct ClassifiedLibraryReconstruction {
-    plan: LibraryArtifactPlan,
-    acquisition: LibraryAcquisition,
-}
-
 impl ClassifiedLibraryDownload {
     pub(crate) fn job(&self) -> &DownloadJob {
         &self.job
@@ -200,12 +189,6 @@ impl ClassifiedLibraryDownload {
     #[cfg(test)]
     pub(crate) fn from_test(job: DownloadJob, acquisition: LibraryAcquisition) -> Self {
         Self { job, acquisition }
-    }
-}
-
-impl ClassifiedLibraryReconstruction {
-    pub(crate) fn into_parts(self) -> (LibraryArtifactPlan, LibraryAcquisition) {
-        (self.plan, self.acquisition)
     }
 }
 
@@ -447,32 +430,6 @@ impl BoundInstallerLibraryDeclarations {
         }
         Ok((self.advance(installer_stage::NetworkPending), jobs))
     }
-
-    pub(crate) fn into_reconstruction_jobs(
-        self,
-    ) -> (
-        PendingInstallerReconstructionDeclarations,
-        Vec<ClassifiedLibraryReconstruction>,
-    ) {
-        let jobs = self
-            .selected
-            .values()
-            .filter_map(|selected| {
-                let acquisition = match selected.producer {
-                    InstallerLibraryProducer::ExactNetwork => LibraryAcquisition::ExactDeclaration,
-                    InstallerLibraryProducer::FreshNetwork => LibraryAcquisition::FreshStream,
-                    InstallerLibraryProducer::Embedded | InstallerLibraryProducer::Terminal(_) => {
-                        return None;
-                    }
-                };
-                Some(ClassifiedLibraryReconstruction {
-                    plan: selected.plan.clone(),
-                    acquisition,
-                })
-            })
-            .collect();
-        (self.advance(installer_stage::ReconstructionPending), jobs)
-    }
 }
 
 impl PendingInstallerNetworkDeclarations {
@@ -542,126 +499,6 @@ impl PendingInstallerNetworkDeclarations {
         }
         self.entries = entries;
         Ok(self.advance(installer_stage::TerminalPending { network_sources }))
-    }
-}
-
-impl PendingInstallerReconstructionDeclarations {
-    pub(crate) fn complete_network(
-        mut self,
-        streamed: Vec<ExactLibraryDownloadProof>,
-    ) -> Result<PendingInstallerReconstructionTerminalDeclarations, SealedLibraryDeclarationError>
-    {
-        let mut streamed =
-            streamed
-                .into_iter()
-                .try_fold(BTreeMap::new(), |mut streamed, proof| {
-                    let (path, is_native, provider_url, expected, size, sha1) = proof.into_parts();
-                    let proof = StreamedExactLibraryProof::from_authenticated_stream(
-                        path.clone(),
-                        if is_native {
-                            SealedLibraryKind::Native
-                        } else {
-                            SealedLibraryKind::Library
-                        },
-                        provider_url,
-                        expected,
-                        sha1,
-                        size,
-                    )?;
-                    if streamed.insert(path, proof).is_some() {
-                        return Err(SealedLibraryDeclarationError::DuplicateDeclaration);
-                    }
-                    Ok(streamed)
-                })?;
-        let mut entries = std::mem::take(&mut self.entries);
-        for (path, selected) in &self.selected {
-            if !matches!(selected.producer, InstallerLibraryProducer::FreshNetwork) {
-                continue;
-            }
-            let proof = streamed
-                .remove(path)
-                .ok_or(SealedLibraryDeclarationError::MissingDeclaration)?;
-            if proof.path != *path
-                || proof.kind != kind_for_plan(&selected.plan)
-                || proof.provider_url != selected.plan.source_url.as_deref().unwrap_or_default()
-                || proof.expected != selected.plan.expected
-            {
-                return Err(SealedLibraryDeclarationError::ContractDrift);
-            }
-            validate_plan_contract(&selected.plan, proof.sha1, proof.size)?;
-            insert_exact_declaration(&mut entries, &selected.plan, proof.sha1, proof.size)?;
-        }
-        if !streamed.is_empty() {
-            return Err(SealedLibraryDeclarationError::ExtraDeclaration);
-        }
-        self.entries = entries;
-        Ok(self.advance(installer_stage::ReconstructionTerminal))
-    }
-}
-
-impl PendingInstallerReconstructionTerminalDeclarations {
-    pub(crate) fn seal_declared_terminal_outputs(
-        self,
-    ) -> Result<SealedExactLibraryDeclarations, SealedLibraryDeclarationError> {
-        let mut entries = self.entries;
-        for selected in self.selected.values() {
-            let InstallerLibraryProducer::Terminal(contract) = &selected.producer else {
-                continue;
-            };
-            let BoundProcessorOutputExpectation::ProviderSha1(sha1) = &contract.expectation else {
-                return Err(SealedLibraryDeclarationError::MissingDeclaration);
-            };
-            let size = contract
-                .size
-                .ok_or(SealedLibraryDeclarationError::MissingDeclaration)?;
-            validate_plan_contract(&selected.plan, *sha1, size)?;
-            insert_exact_declaration(&mut entries, &selected.plan, *sha1, size)?;
-        }
-        if entries.len() != self.selected.len() {
-            return Err(SealedLibraryDeclarationError::MissingDeclaration);
-        }
-        Ok(SealedExactLibraryDeclarations {
-            entries,
-            structure: LibraryStructure::Installer(Box::new(self.structure)),
-        })
-    }
-
-    pub(crate) fn seal_observed_terminal_outputs(
-        self,
-        outputs: VerifiedProcessorOutputs,
-    ) -> Result<SealedExactLibraryDeclarations, SealedLibraryDeclarationError> {
-        let mut outputs = outputs.into_entries();
-        let mut entries = self.entries;
-        for (path, selected) in &self.selected {
-            let InstallerLibraryProducer::Terminal(contract) = &selected.producer else {
-                continue;
-            };
-            let (bytes, size, sha1) = outputs
-                .remove(path)
-                .ok_or(SealedLibraryDeclarationError::MissingDeclaration)?
-                .into_parts_for_expectation(&contract.expectation)
-                .map_err(|_| SealedLibraryDeclarationError::ContractDrift)?;
-            let observed_sha1: [u8; 20] = Sha1::digest(&bytes).into();
-            if size == 0
-                || size != bytes.len() as u64
-                || sha1 != observed_sha1
-                || contract.size.is_some_and(|expected| expected != size)
-            {
-                return Err(SealedLibraryDeclarationError::ContractDrift);
-            }
-            validate_plan_contract(&selected.plan, sha1, size)?;
-            insert_exact_declaration(&mut entries, &selected.plan, sha1, size)?;
-        }
-        if !outputs.is_empty() {
-            return Err(SealedLibraryDeclarationError::ExtraDeclaration);
-        }
-        if entries.len() != self.selected.len() {
-            return Err(SealedLibraryDeclarationError::MissingDeclaration);
-        }
-        Ok(SealedExactLibraryDeclarations {
-            entries,
-            structure: LibraryStructure::Installer(Box::new(self.structure)),
-        })
     }
 }
 
@@ -2407,95 +2244,6 @@ mod tests {
     }
 
     #[test]
-    fn installer_reconstruction_seals_only_exact_declared_terminals_without_publications() {
-        let terminal_path = PortableRelativePath::new("example/terminal/1/terminal-1.jar").unwrap();
-        let terminal_sha1 = [3; 20];
-        let fresh_path = PortableRelativePath::new("example/fresh/1/fresh-1.jar").unwrap();
-        let libraries = vec![
-            profile_library(
-                "example:exact:1",
-                "example/exact/1/exact-1.jar",
-                &hex::encode([1; 20]),
-                7,
-            ),
-            profile_library("example:fresh:1", fresh_path.as_str(), "", 0),
-            without_download_source(profile_library(
-                "example:terminal:1",
-                terminal_path.as_str(),
-                &hex::encode(terminal_sha1),
-                9,
-            )),
-        ];
-        let bound = bind_installer_library_declarations(
-            AuthenticatedInstallerLibraryInputs::from_test(
-                libraries,
-                Vec::new(),
-                vec![(terminal_path.clone(), terminal_sha1, Some(9))],
-            ),
-            crate::rules::default_environment(),
-        )
-        .expect("reconstruction declarations");
-        let (pending, jobs) = bound.into_reconstruction_jobs();
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(
-            jobs.iter()
-                .filter(|job| job.acquisition == LibraryAcquisition::FreshStream)
-                .count(),
-            1
-        );
-        let fresh = jobs
-            .iter()
-            .find(|job| job.plan.relative_path == fresh_path)
-            .expect("fresh source job");
-        let streamed = ExactLibraryDownloadProof::new_bound_for_test(
-            fresh_path,
-            false,
-            fresh.plan.source_url.clone().expect("fresh source URL"),
-            fresh.plan.expected.clone(),
-            8,
-            [2; 20],
-        );
-        let sealed = pending
-            .complete_network(vec![streamed])
-            .expect("fresh reconstruction source")
-            .seal_declared_terminal_outputs()
-            .expect("declared terminal seal");
-
-        assert_eq!(sealed.len(), 3);
-        assert_eq!(
-            sealed.get(&terminal_path),
-            Some((SealedLibraryKind::Library, terminal_sha1, 9))
-        );
-    }
-
-    #[test]
-    fn installer_reconstruction_requires_execution_when_terminal_size_is_missing() {
-        let terminal_path = PortableRelativePath::new("example/terminal/1/terminal-1.jar").unwrap();
-        let bound = bind_installer_library_declarations(
-            AuthenticatedInstallerLibraryInputs::from_test(
-                vec![without_download_source(profile_library(
-                    "example:terminal:1",
-                    terminal_path.as_str(),
-                    &hex::encode([4; 20]),
-                    0,
-                ))],
-                Vec::new(),
-                vec![(terminal_path, [4; 20], None)],
-            ),
-            crate::rules::default_environment(),
-        )
-        .expect("incomplete terminal declaration");
-        let (pending, jobs) = bound.into_reconstruction_jobs();
-        assert!(jobs.is_empty());
-        let pending = pending.complete_network(Vec::new()).expect("no sources");
-
-        assert!(matches!(
-            pending.seal_declared_terminal_outputs(),
-            Err(SealedLibraryDeclarationError::MissingDeclaration)
-        ));
-    }
-
-    #[test]
     fn installer_classifier_rejects_aliases_collisions_missing_and_extra_producers() {
         let environment = crate::rules::default_environment();
         let first = profile_library(
@@ -3000,74 +2748,22 @@ mod tests {
 
     #[test]
     fn generated_runtime_observation_cannot_supply_derived_execution_authority() {
-        for reconstruction in [false, true] {
-            let (declarations, outputs) =
-                generated_runtime_declarations(ProcessorDerivation::from_test());
-            let observed = VerifiedProcessorOutputs::from_test_terminal(
-                outputs
-                    .into_iter()
-                    .map(|(path, bytes, _)| (path, bytes))
-                    .collect(),
-            );
-            if reconstruction {
-                let (pending, _) = declarations.into_reconstruction_jobs();
-                assert!(matches!(
-                    pending
-                        .complete_network(Vec::new())
-                        .unwrap()
-                        .seal_observed_terminal_outputs(observed),
-                    Err(SealedLibraryDeclarationError::ContractDrift)
-                ));
-            } else {
-                let (pending, _) = declarations.into_network_jobs().unwrap();
-                assert!(matches!(
-                    pending
-                        .complete_network(Vec::new())
-                        .unwrap()
-                        .seal_terminal_outputs(observed),
-                    Err(SealedLibraryDeclarationError::ContractDrift)
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn generated_runtime_reconstruction_requires_fresh_matching_execution() {
-        let (declarations, _) = generated_runtime_declarations(ProcessorDerivation::from_test());
-        let (pending, _) = declarations.into_reconstruction_jobs();
+        let (declarations, outputs) =
+            generated_runtime_declarations(ProcessorDerivation::from_test());
+        let observed = VerifiedProcessorOutputs::from_test_terminal(
+            outputs
+                .into_iter()
+                .map(|(path, bytes, _)| (path, bytes))
+                .collect(),
+        );
+        let (pending, _) = declarations.into_network_jobs().unwrap();
         assert!(matches!(
             pending
                 .complete_network(Vec::new())
                 .unwrap()
-                .seal_declared_terminal_outputs(),
-            Err(SealedLibraryDeclarationError::MissingDeclaration)
+                .seal_terminal_outputs(observed),
+            Err(SealedLibraryDeclarationError::ContractDrift)
         ));
-
-        for same_execution in [false, true] {
-            let (declarations, mut outputs) =
-                generated_runtime_declarations(ProcessorDerivation::from_test());
-            if !same_execution {
-                outputs[0].2 =
-                    BoundProcessorOutputExpectation::Derived(ProcessorDerivation::from_test());
-            }
-            let (pending, jobs) = declarations.into_reconstruction_jobs();
-            assert!(jobs.is_empty());
-            let result = pending
-                .complete_network(Vec::new())
-                .unwrap()
-                .seal_observed_terminal_outputs(
-                    VerifiedProcessorOutputs::from_test_terminal_with_expectations(outputs),
-                );
-            if same_execution {
-                let sealed = result.expect("current execution proof");
-                assert_eq!(sealed.len(), 3);
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(SealedLibraryDeclarationError::ContractDrift)
-                ));
-            }
-        }
     }
 
     #[test]

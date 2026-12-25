@@ -22,9 +22,6 @@
   flex-direction: column;
   gap: 6px;
 }
-.cp-notice-copy > .cp-removal-error {
-  color: var(--err-text);
-}
 
 /* Covers: the tile fills a square, the name and facts sit under it. */
 .cp-covers {

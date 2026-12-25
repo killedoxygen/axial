@@ -1,7 +1,7 @@
 //! Revisioned keyring publication. The application owns one isolated profile.
 //!
-//! Begin the change before an OAuth refresh request. This records a durable
-//! pending marker so a restart cannot reuse a potentially consumed refresh token.
+//! A save replaces credentials with its last write. Whatever stops it earlier
+//! leaves the previous ones in use.
 //! Publish account metadata only after `save` or `delete` returns its receipt.
 
 use std::collections::HashMap;
@@ -35,8 +35,6 @@ pub enum CredentialError {
     Ambiguous,
     #[error("The account credentials changed before this operation completed.")]
     Stale,
-    #[error("An interrupted credential change requires sign-in again.")]
-    Unresolved,
     #[error("Secure credential cleanup remains pending.")]
     CleanupPending,
     #[error("The credential revision limit was reached.")]
@@ -48,7 +46,6 @@ pub enum CredentialError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialState {
     Absent,
-    Pending,
     Ready,
     Deleted,
 }
@@ -65,13 +62,14 @@ pub struct CredentialStatus {
 pub struct CredentialFence {
     profile: Uuid,
     account: Uuid,
+    replaces: u64,
     revision: u64,
-    operation: Uuid,
 }
 
 impl CredentialFence {
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// The stored revision this change was made for.
+    pub fn replaces(&self) -> u64 {
+        self.replaces
     }
 }
 
@@ -212,7 +210,6 @@ impl CredentialStore {
                     revision: head.revision,
                     state: match head.state {
                         HeadState::Live { .. } => CredentialState::Ready,
-                        HeadState::Pending { .. } => CredentialState::Pending,
                         HeadState::Deleted => CredentialState::Deleted,
                     },
                     cleanup_pending: !head.retired.is_empty(),
@@ -236,151 +233,88 @@ impl CredentialStore {
                     revision: head.revision,
                     credentials: store.read_blob(account, &blob)?,
                 })),
-                HeadState::Pending { .. } => Err(CredentialError::Unresolved),
                 HeadState::Deleted => Ok(None),
             }
         })
         .await
     }
 
-    /// This durable marker must precede any provider call that can rotate tokens.
+    /// Names the stored credentials that a later `save` replaces, and writes
+    /// nothing. The next revision also passes the one the directory recorded:
+    /// a user can clear the OS keyring independently of the profile database.
     pub async fn begin_change(
         &self,
         account_id: &str,
-        expected_revision: u64,
-    ) -> Result<CredentialFence, CredentialError> {
-        self.begin_change_after(account_id, expected_revision, expected_revision)
-            .await
-    }
-
-    // A user can clear the OS keyring independently of the profile database.
-    pub(super) async fn begin_change_after(
-        &self,
-        account_id: &str,
-        expected_revision: u64,
         recorded_revision: u64,
     ) -> Result<CredentialFence, CredentialError> {
         let account = parse_account(account_id)?;
         self.run(move |store| {
-            let mut current = store.head(account)?;
-            if current.as_ref().map_or(0, |head| head.revision) != expected_revision {
-                return Err(CredentialError::Stale);
-            }
-            if current
-                .as_ref()
-                .is_some_and(|head| matches!(head.state, HeadState::Pending { .. }))
-            {
-                return Err(CredentialError::Unresolved);
-            }
-            if let Some(head) = &mut current {
-                store.clean_retired(account, head)?;
-            }
-            let previous = current.and_then(|head| match head.state {
-                HeadState::Live { blob } => Some(blob),
-                _ => None,
-            });
-            let revision = expected_revision
+            let replaces = store.head(account)?.map_or(0, |head| head.revision);
+            let revision = replaces
                 .max(recorded_revision)
                 .checked_add(1)
                 .filter(|value| *value <= super::directory::MAX_SAFE_REVISION)
                 .ok_or(CredentialError::RevisionExhausted)?;
-            let operation = Uuid::new_v4();
-            let pending = Head {
-                schema: 1,
-                revision,
-                operation,
-                state: HeadState::Pending {
-                    previous,
-                    candidate: None,
-                },
-                retired: Vec::new(),
-            };
-            store.write_head(account, &pending)?;
             Ok(CredentialFence {
                 profile: store.profile,
                 account,
+                replaces,
                 revision,
-                operation,
             })
         })
         .await
     }
 
     /// Saving uses fresh keyring entries. No committed record is overwritten.
-    /// Retrying this fence is allowed only with the identical credential bundle.
     pub async fn save(
         &self,
         fence: &CredentialFence,
         credentials: Credentials,
     ) -> Result<CredentialReceipt, CredentialError> {
-        self.check_profile(fence)?;
-        let fence = fence.clone();
+        if fence.profile != self.profile {
+            return Err(CredentialError::Stale);
+        }
+        let CredentialFence {
+            account,
+            replaces,
+            revision,
+            ..
+        } = *fence;
         self.run(move |store| {
             let bytes = credentials.encode_for_keyring()?;
-            let mut head = store.fenced_head(&fence)?;
+            let mut head = store.head(account)?.unwrap_or(Head {
+                schema: 1,
+                revision: 0,
+                state: HeadState::Deleted,
+                retired: Vec::new(),
+            });
+            if head.revision != replaces {
+                return Err(CredentialError::Stale);
+            }
+            store.clean_retired(account, &mut head)?;
             let blob = Blob {
-                id: fence.operation,
+                id: Uuid::new_v4(),
                 chunks: bytes.len().div_ceil(CHUNK_BYTES),
                 digest: hex::encode(Sha256::digest(&bytes)),
             };
-            let previous = match &head.state {
-                HeadState::Live { blob: committed } if committed == &blob => {
-                    // Idempotent recovery also validates the actual secret bytes.
-                    if store.read_blob(fence.account, committed)? != credentials {
-                        return Err(CredentialError::Malformed);
-                    }
-                    let pending = store.clean_retired(fence.account, &mut head).is_err();
-                    return Ok(receipt(fence.account, head.revision, pending));
-                }
-                HeadState::Pending {
-                    previous,
-                    candidate,
-                } => {
-                    if candidate.as_ref().is_some_and(|existing| existing != &blob) {
-                        return Err(CredentialError::Stale);
-                    }
-                    previous.clone()
-                }
-                _ => return Err(CredentialError::Stale),
-            };
-            // Record every candidate entry before writing it so interrupted
-            // publication and logout can delete exactly the owned secrets.
-            head.state = HeadState::Pending {
-                previous: previous.clone(),
-                candidate: Some(blob.clone()),
-            };
-            store.write_head(fence.account, &head)?;
+            // List every new entry for deletion before writing it. If the save
+            // stops here, the next change or logout removes exactly those.
+            head.retired.push(blob.clone());
+            store.write_head(account, &head)?;
             for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
-                store.write_entry(&store.chunk_key(fence.account, blob.id, index), chunk)?;
+                store.write_entry(&store.chunk_key(account, blob.id, index), chunk)?;
             }
-            if store.read_blob(fence.account, &blob)? != credentials {
+            if store.read_blob(account, &blob)? != credentials {
                 return Err(CredentialError::Malformed);
             }
-            head.state = HeadState::Live { blob };
-            head.retired = previous.into_iter().collect();
-            store.write_head(fence.account, &head)?;
-            let cleanup_pending = store.clean_retired(fence.account, &mut head).is_err();
-            Ok(receipt(fence.account, head.revision, cleanup_pending))
-        })
-        .await
-    }
-
-    /// Read the result of an uncertain save; never repeat provider refresh to
-    /// discover whether local persistence completed.
-    pub async fn reconcile(
-        &self,
-        fence: &CredentialFence,
-    ) -> Result<CredentialReceipt, CredentialError> {
-        self.check_profile(fence)?;
-        let fence = fence.clone();
-        self.run(move |store| {
-            let mut head = store.fenced_head(&fence)?;
-            let HeadState::Live { blob } = &head.state else {
-                return Err(CredentialError::Unresolved);
+            head.revision = revision;
+            head.retired = match std::mem::replace(&mut head.state, HeadState::Live { blob }) {
+                HeadState::Live { blob } => vec![blob],
+                HeadState::Deleted => Vec::new(),
             };
-            store.read_blob(fence.account, blob)?;
-            let pending = store.clean_retired(fence.account, &mut head).is_err();
-            Ok(receipt(fence.account, head.revision, pending))
+            store.write_head(account, &head)?;
+            let cleanup_pending = store.clean_retired(account, &mut head).is_err();
+            Ok(receipt(account, revision, cleanup_pending))
         })
         .await
     }
@@ -408,16 +342,8 @@ impl CredentialStore {
             let mut retired = Vec::new();
             if let Some(head) = current {
                 retired.extend(head.retired);
-                match head.state {
-                    HeadState::Live { blob } => retired.push(blob),
-                    HeadState::Pending {
-                        previous,
-                        candidate,
-                    } => {
-                        retired.extend(previous);
-                        retired.extend(candidate);
-                    }
-                    HeadState::Deleted => {}
+                if let HeadState::Live { blob } = head.state {
+                    retired.push(blob);
                 }
             }
             let mut deleted = Head {
@@ -425,7 +351,6 @@ impl CredentialStore {
                 revision: revision
                     .checked_add(1)
                     .ok_or(CredentialError::RevisionExhausted)?,
-                operation: Uuid::new_v4(),
                 state: HeadState::Deleted,
                 retired,
             };
@@ -470,22 +395,6 @@ impl CredentialStore {
             .map_err(|_| CredentialError::Unavailable)?
     }
 
-    fn check_profile(&self, fence: &CredentialFence) -> Result<(), CredentialError> {
-        if fence.profile != self.profile {
-            Err(CredentialError::Stale)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn fenced_head(&self, fence: &CredentialFence) -> Result<Head, CredentialError> {
-        let head = self.head(fence.account)?.ok_or(CredentialError::Stale)?;
-        if head.revision != fence.revision || head.operation != fence.operation {
-            return Err(CredentialError::Stale);
-        }
-        Ok(head)
-    }
-
     fn head_key(&self, account: Uuid) -> String {
         format!("{}:{account}:head-v1", self.profile)
     }
@@ -519,7 +428,7 @@ impl CredentialStore {
         // Some OS APIs may commit and still report failure. Exact readback is
         // the only acknowledgment; an error is never treated as "not written".
         let _write_result = self.keyring.set(key, bytes);
-        match self.keyring.get(key) {
+        match self.keyring.get(key).or_else(|_| self.keyring.get(key)) {
             Ok(Some(actual)) if actual == bytes => Ok(()),
             _ => Err(CredentialError::Ambiguous),
         }
@@ -570,25 +479,18 @@ impl CredentialStore {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Head {
     schema: u8,
     revision: u64,
-    operation: Uuid,
     state: HeadState,
+    /// Entries to delete: replaced ones, and those of a save that is not done.
     retired: Vec<Blob>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum HeadState {
-    Live {
-        blob: Blob,
-    },
-    Pending {
-        previous: Option<Blob>,
-        candidate: Option<Blob>,
-    },
+    Live { blob: Blob },
     Deleted,
 }
 
@@ -602,42 +504,16 @@ struct Blob {
 
 impl Head {
     fn validate(&self) -> Result<(), CredentialError> {
-        if self.schema != 1
-            || self.revision == 0
-            || self.operation.is_nil()
-            || self.retired.len() > 2
-        {
+        if self.schema != 1 || self.retired.len() > 2 {
             return Err(CredentialError::Malformed);
         }
         let live = match &self.state {
             HeadState::Live { blob } => {
-                if blob.id != self.operation || self.retired.len() > 1 {
+                if self.retired.len() > 1 {
                     return Err(CredentialError::Malformed);
                 }
                 blob.validate()?;
                 Some(blob.id)
-            }
-            HeadState::Pending {
-                previous,
-                candidate,
-            } => {
-                if !self.retired.is_empty()
-                    || previous
-                        .as_ref()
-                        .is_some_and(|blob| blob.id == self.operation)
-                {
-                    return Err(CredentialError::Malformed);
-                }
-                if let Some(blob) = previous {
-                    blob.validate()?;
-                }
-                if let Some(blob) = candidate {
-                    blob.validate()?;
-                    if blob.id != self.operation {
-                        return Err(CredentialError::Malformed);
-                    }
-                }
-                None
             }
             HeadState::Deleted => None,
         };
@@ -1178,45 +1054,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_pending_after_restart_never_reuses_old_refresh_token() {
-        let (store, _) = fixture();
-        save_first(&store, "old").await;
-        let refresh = store.begin_change(ACCOUNT, 1).await.unwrap();
-        assert_eq!(refresh.revision(), 2);
-        let restarted = restart(&store);
-        assert_eq!(
-            restarted.load(ACCOUNT).await.unwrap_err(),
-            CredentialError::Unresolved
-        );
-        assert_eq!(
-            restarted.begin_change(ACCOUNT, 2).await.unwrap_err(),
-            CredentialError::Unresolved
-        );
-        assert_eq!(
-            restarted.reconcile(&refresh).await.unwrap_err(),
-            CredentialError::Unresolved
-        );
-        restarted.delete(ACCOUNT, Some(2)).await.unwrap();
-        assert_eq!(
-            store.save(&refresh, credentials("late")).await.unwrap_err(),
-            CredentialError::Stale
-        );
-        assert!(store.load(ACCOUNT).await.unwrap().is_none());
-    }
-
-    #[tokio::test]
     async fn logout_and_relogin_fence_old_provider_completions_and_cleanup() {
         let (store, _) = fixture();
         save_first(&store, "first").await;
         let refresh = store.begin_change(ACCOUNT, 1).await.unwrap();
         let deleted = store.delete(ACCOUNT, None).await.unwrap();
-        assert_eq!(deleted.revision(), 3);
+        assert_eq!(deleted.revision(), 2);
         let login = store
             .begin_change(ACCOUNT, deleted.revision())
             .await
             .unwrap();
         let saved = store.save(&login, credentials("new-login")).await.unwrap();
-        assert_eq!(saved.revision(), 4);
+        assert_eq!(saved.revision(), 3);
         assert_eq!(
             store
                 .save(&refresh, credentials("stale-refresh"))
@@ -1226,7 +1075,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .delete(ACCOUNT, Some(refresh.revision()))
+                .delete(ACCOUNT, Some(refresh.replaces()))
                 .await
                 .unwrap_err(),
             CredentialError::Stale
@@ -1269,57 +1118,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ambiguous_publication_can_be_reconciled_without_repeating_provider_call() {
+    async fn lost_acknowledgement_of_a_save_is_read_back() {
         let (store, keyring) = fixture();
         let fence = store.begin_change(ACCOUNT, 0).await.unwrap();
         keyring.faults.lock().unwrap().lose_live_ack = true;
-        assert_eq!(
-            store
-                .save(&fence, credentials("rotated"))
-                .await
-                .unwrap_err(),
-            CredentialError::Ambiguous
-        );
-        let receipt = restart(&store).reconcile(&fence).await.unwrap();
+        let receipt = store.save(&fence, credentials("rotated")).await.unwrap();
         assert_eq!(receipt.revision(), 1);
         assert_eq!(
-            store.load(ACCOUNT).await.unwrap().unwrap().credentials(),
-            &credentials("rotated")
-        );
-        assert_eq!(
             store
-                .save(&fence, credentials("different-response"))
+                .save(&fence, credentials("concurrent"))
                 .await
                 .unwrap_err(),
             CredentialError::Stale
         );
         assert_eq!(
-            store
-                .save(&fence, credentials("rotated"))
+            restart(&store)
+                .load(ACCOUNT)
                 .await
                 .unwrap()
-                .revision(),
-            1
+                .unwrap()
+                .credentials(),
+            &credentials("rotated")
         );
     }
 
     #[tokio::test]
-    async fn interrupted_chunk_write_preserves_pending_and_exact_cleanup_obligations() {
+    async fn interrupted_save_keeps_the_previous_credentials_and_leaves_no_secrets() {
         let (store, keyring) = fixture();
-        save_first(&store, "old").await;
-        let fence = store.begin_change(ACCOUNT, 1).await.unwrap();
-        keyring.faults.lock().unwrap().reject_chunks = true;
-        assert_eq!(
-            store.save(&fence, credentials("new")).await.unwrap_err(),
-            CredentialError::Ambiguous
-        );
-        assert_eq!(
-            restart(&store).load(ACCOUNT).await.unwrap_err(),
-            CredentialError::Unresolved
-        );
-        keyring.faults.lock().unwrap().reject_chunks = false;
-        store.delete(ACCOUNT, Some(2)).await.unwrap();
-        assert_eq!(keyring.values.lock().unwrap().len(), 1);
+        for previous in [None, Some(credentials("old"))] {
+            keyring.faults.lock().unwrap().reject_chunks = true;
+            let fence = store.begin_change(ACCOUNT, 0).await.unwrap();
+            assert_eq!(
+                store
+                    .save(&fence, credentials("interrupted"))
+                    .await
+                    .unwrap_err(),
+                CredentialError::Ambiguous
+            );
+            let restarted = restart(&store);
+            let loaded = restarted.load(ACCOUNT).await.unwrap();
+            assert_eq!(loaded.map(|stored| stored.credentials), previous);
+            keyring.faults.lock().unwrap().reject_chunks = false;
+            let retry = restarted.begin_change(ACCOUNT, 0).await.unwrap();
+            restarted.save(&retry, credentials("old")).await.unwrap();
+            assert_eq!(keyring.values.lock().unwrap().len(), 2);
+        }
     }
 
     #[tokio::test]
@@ -1338,8 +1181,9 @@ mod tests {
                 .unwrap()
                 .cleanup_pending
         );
+        let login = store.begin_change(ACCOUNT, 2).await.unwrap();
         assert_eq!(
-            store.begin_change(ACCOUNT, 2).await.unwrap_err(),
+            store.save(&login, credentials("new")).await.unwrap_err(),
             CredentialError::CleanupPending
         );
         keyring.faults.lock().unwrap().reject_deletes = false;
@@ -1673,11 +1517,12 @@ mod tests {
     #[tokio::test]
     async fn dropped_waiter_cannot_cancel_accepted_keyring_change() {
         let (store, keyring) = fixture();
+        let fence = store.begin_change(ACCOUNT, 0).await.unwrap();
         let block = Arc::new(WriteBlock::default());
         *keyring.block_next_write.lock().unwrap() = Some(block.clone());
         let requester = {
             let store = store.clone();
-            tokio::spawn(async move { store.begin_change(ACCOUNT, 0).await })
+            tokio::spawn(async move { store.save(&fence, credentials("accepted")).await })
         };
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while !block.entered.load(Ordering::SeqCst) {
@@ -1691,10 +1536,6 @@ mod tests {
         block.released.notify_all();
         let status = store.status(ACCOUNT).await.unwrap();
         assert_eq!(status.revision, 1);
-        assert_eq!(status.state, CredentialState::Pending);
-        assert_eq!(
-            store.load(ACCOUNT).await.unwrap_err(),
-            CredentialError::Unresolved
-        );
+        assert_eq!(status.state, CredentialState::Ready);
     }
 }

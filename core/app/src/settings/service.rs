@@ -2,9 +2,8 @@
 //! same transaction, and telemetry consent changes only after a durable commit.
 
 use super::{
-    ConfigLaunchAuthMode, ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse,
-    InterfacePreferencesReceipt, InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
-    SettingsError, SettingsStore,
+    ConfigLaunchAuthMode, ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsError,
+    SettingsStore,
 };
 use crate::{
     accounts::{
@@ -15,6 +14,7 @@ use crate::{
     tasks::{CancellationToken, TaskOwner},
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
+use serde_json::Value;
 use std::{future::Future, sync::Arc};
 
 #[derive(Clone)]
@@ -90,18 +90,6 @@ impl SettingsService {
         .await
     }
 
-    pub async fn complete_onboarding(
-        &self,
-        expected_revision: u64,
-    ) -> Result<ConfigView, SettingsError> {
-        self.commit(ConfigPatch {
-            expected_revision,
-            onboarding_done: Some(true),
-            ..ConfigPatch::default()
-        })
-        .await
-    }
-
     pub async fn flags(&self) -> Result<FlagsResponse, SettingsError> {
         self.clone()
             .blocking(|owner| owner.store.list_flags())
@@ -122,19 +110,14 @@ impl SettingsService {
         .await
     }
 
-    pub async fn interface_preferences(
-        &self,
-    ) -> Result<InterfacePreferencesSnapshot, SettingsError> {
+    pub async fn interface_preferences(&self) -> Result<Option<Value>, SettingsError> {
         self.clone()
             .blocking(|owner| owner.store.interface_preferences())
             .await
     }
 
-    pub async fn update_interface_preferences(
-        &self,
-        update: InterfacePreferencesUpdate,
-    ) -> Result<InterfacePreferencesReceipt, SettingsError> {
-        self.owned_blocking(move |owner| owner.store.update_interface_preferences(update))
+    pub async fn save_interface_preferences(&self, value: Value) -> Result<(), SettingsError> {
+        self.owned_blocking(move |owner| owner.store.save_interface_preferences(&value))
             .await
     }
 
@@ -237,17 +220,14 @@ mod tests {
     use super::*;
     use crate::{
         accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity},
-        settings::{ConfigTheme, STATE_INSPECTOR_FLAG},
         storage::{MetadataStore, StorageError},
     };
     use serde_json::json;
-    use std::time::Duration;
 
     struct Fixture {
         metadata: Arc<MetadataStore>,
         accounts: Arc<AccountDirectory>,
         telemetry: Arc<Telemetry>,
-        tasks: TaskOwner,
         settings: SettingsService,
     }
 
@@ -261,15 +241,17 @@ mod tests {
             )
             .unwrap(),
         );
-        let tasks = TaskOwner::new(8).unwrap();
-        let settings =
-            SettingsService::new(store, accounts.clone(), telemetry.clone(), tasks.clone())
-                .unwrap();
+        let settings = SettingsService::new(
+            store,
+            accounts.clone(),
+            telemetry.clone(),
+            TaskOwner::new(8).unwrap(),
+        )
+        .unwrap();
         Fixture {
             metadata,
             accounts,
             telemetry,
-            tasks,
             settings,
         }
     }
@@ -348,7 +330,7 @@ mod tests {
         );
         let saved = f
             .settings
-            .commit(patch(json!({"expected_revision":0,"theme":"birch"})))
+            .commit(patch(json!({"music_track":2})))
             .await
             .unwrap();
         assert_eq!((saved.username.as_str(), saved.revision), ("Alex", 1));
@@ -379,7 +361,7 @@ mod tests {
             assert_eq!(current.launch_auth_mode, ConfigLaunchAuthMode::Online);
             let saved = f
                 .settings
-                .commit(patch(json!({"expected_revision":0,"theme":"birch"})))
+                .commit(patch(json!({"music_track":2})))
                 .await
                 .unwrap();
             assert_eq!(saved.username, name);
@@ -395,7 +377,7 @@ mod tests {
         let f = unconfigured();
         select_microsoft(&f.accounts, "A");
         f.settings
-            .commit(patch(json!({"expected_revision":0,"theme":"birch"})))
+            .commit(patch(json!({"music_track":2})))
             .await
             .unwrap();
         let capture = f.accounts.capture_selected().unwrap();
@@ -404,7 +386,7 @@ mod tests {
         for config in [
             f.settings.config().await.unwrap(),
             f.settings
-                .commit(patch(json!({"expected_revision":1,"theme":"nether"})))
+                .commit(patch(json!({"music_track":1})))
                 .await
                 .unwrap(),
         ] {
@@ -414,7 +396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_commit_preserves_accounts_and_onboarding() {
+    async fn failed_commit_preserves_accounts_and_settings() {
         let f = unconfigured();
         f.accounts
             .create_offline_with_preconditions(
@@ -426,114 +408,13 @@ mod tests {
         reject_settings_writes(&f.metadata);
         let error = f
             .settings
-            .commit(patch(json!({"expected_revision":0,"theme":"birch"})))
+            .commit(patch(json!({"music_track":2})))
             .await
             .unwrap_err();
         assert!(matches!(error, SettingsError::Storage(_)));
         assert!(!error.to_string().contains("private-path"));
-        assert!(f.settings.complete_onboarding(0).await.is_err());
         assert_eq!(f.accounts.snapshot().unwrap(), accounts);
-        let current = f.settings.store.current().unwrap();
-        assert_eq!((current.revision, current.onboarding_done), (0, false));
-    }
-
-    #[tokio::test]
-    async fn onboarding_and_flags_share_the_settings_revision() {
-        let f = unconfigured();
-        f.settings
-            .commit(patch(
-                json!({"expected_revision":0,"custom_hue":12,"music_enabled":false}),
-            ))
-            .await
-            .unwrap();
-        let override_flag = |revision, enabled| {
-            serde_json::from_value::<FlagOverridePatch>(
-                json!({"expected_revision":revision,"enabled":enabled}),
-            )
-            .unwrap()
-        };
-        let flags = f
-            .settings
-            .update_flag(STATE_INSPECTOR_FLAG.into(), override_flag(1, json!(true)))
-            .await
-            .unwrap();
-        assert_eq!(flags.revision, 2);
-        assert!(matches!(
-            f.settings.complete_onboarding(1).await,
-            Err(SettingsError::Conflict)
-        ));
-        f.settings.complete_onboarding(2).await.unwrap();
-        let config = f
-            .settings
-            .commit(patch(json!({"expected_revision":3,"custom_hue":null})))
-            .await
-            .unwrap();
-        assert_eq!(
-            (
-                config.custom_hue,
-                config.music_enabled,
-                config.onboarding_done
-            ),
-            (None, Some(false), true)
-        );
-        f.settings
-            .update_flag(STATE_INSPECTOR_FLAG.into(), override_flag(4, json!(null)))
-            .await
-            .unwrap();
-        assert!(matches!(
-            f.settings
-                .update_flag("unknown".into(), override_flag(5, json!(true)))
-                .await,
-            Err(SettingsError::UnknownFlag)
-        ));
-        assert_eq!(f.settings.store.current().unwrap().revision, 5);
-    }
-
-    #[tokio::test]
-    async fn accepted_writes_survive_a_dropped_waiter_and_refuse_after_shutdown() {
-        let f = unconfigured();
-        let mut changes = f.settings.store.subscribe().unwrap();
-        let fence = f.telemetry.consent_change_owned().await;
-        let settings = f.settings.clone();
-        let waiter = tokio::spawn(async move {
-            settings
-                .commit(patch(json!({"expected_revision":0,"theme":"nether"})))
-                .await
-        });
-        let mut running = f.tasks.subscribe();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while f.tasks.status().running.is_empty() {
-                running.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        waiter.abort();
-        drop(fence);
-        tokio::time::timeout(Duration::from_secs(2), changes.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            f.settings.store.current().unwrap().theme,
-            ConfigTheme::Nether
-        );
-        f.tasks.shutdown(Duration::from_secs(2)).await.unwrap();
-        assert!(matches!(
-            f.settings
-                .commit(patch(json!({"expected_revision":1,"theme":"birch"})))
-                .await,
-            Err(SettingsError::Unavailable)
-        ));
-        let update = serde_json::from_value(
-            json!({"expected_revision":0,"change":{"kind":"replace","value":null}}),
-        )
-        .unwrap();
-        assert!(matches!(
-            f.settings.update_interface_preferences(update).await,
-            Err(SettingsError::Unavailable)
-        ));
-        assert_eq!(f.settings.store.current().unwrap().revision, 1);
+        assert_eq!(f.settings.store.current().unwrap().revision, 0);
     }
 
     #[tokio::test]
@@ -544,25 +425,19 @@ mod tests {
         };
         assert!(!f.telemetry.emit(event));
         f.settings
-            .commit(patch(
-                json!({"expected_revision":0,"telemetry_enabled":true}),
-            ))
+            .commit(patch(json!({"telemetry_enabled":true})))
             .await
             .unwrap();
         let first = f.settings.store.telemetry_identity().unwrap().unwrap();
         assert!(f.telemetry.emit(event));
         f.settings
-            .commit(patch(
-                json!({"expected_revision":1,"telemetry_enabled":false}),
-            ))
+            .commit(patch(json!({"telemetry_enabled":false})))
             .await
             .unwrap();
         assert!(!f.telemetry.emit(event));
         assert_eq!(f.settings.store.telemetry_identity().unwrap(), None);
         f.settings
-            .commit(patch(
-                json!({"expected_revision":2,"telemetry_enabled":true}),
-            ))
+            .commit(patch(json!({"telemetry_enabled":true})))
             .await
             .unwrap();
         assert_ne!(
@@ -587,9 +462,7 @@ mod tests {
         let before = save_failures(&f.telemetry);
         assert!(
             f.settings
-                .commit(patch(
-                    json!({"expected_revision":3,"telemetry_enabled":false})
-                ))
+                .commit(patch(json!({"telemetry_enabled":false})))
                 .await
                 .is_err()
         );
@@ -597,7 +470,7 @@ mod tests {
         assert_eq!(save_failures(&f.telemetry), before);
         assert!(
             f.settings
-                .commit(patch(json!({"expected_revision":3,"theme":"nether"})))
+                .commit(patch(json!({"music_track":1})))
                 .await
                 .is_err()
         );

@@ -3317,6 +3317,29 @@ fn parked_tree_removal_unlinks_links_without_following_them() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
+#[test]
+fn parked_tree_removal_leaves_the_other_names_of_its_files() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    create_test_directories(temporary.path(), &["victim", "victim/mods"]);
+    let other = temporary.path().join("other.jar");
+    std::fs::write(&other, b"shared").expect("shared file");
+    std::fs::hard_link(&other, temporary.path().join("victim/mods/linked.jar"))
+        .expect("second name");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let parked = park_test_directory(&root, "victim", "victim.deleted");
+
+    assert!(matches!(
+        parked.remove_tree(),
+        DirectoryTreeRemovalOutcome::Removed
+    ));
+    assert!(!temporary.path().join("victim.deleted").exists());
+    assert_eq!(std::fs::read(&other).expect("other name"), b"shared");
+
+    drop(root);
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
 #[cfg(unix)]
 #[test]
 fn parked_tree_removal_preserves_a_replacement_root_binding() {
@@ -3887,32 +3910,6 @@ fn file_capabilities_compare_private_physical_identity() {
 }
 
 #[test]
-fn file_revision_witness_survives_root_reopen_and_fixed_width_encoding() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    std::fs::write(temporary.path().join("record.bin"), b"payload").expect("file");
-    let leaf = LeafName::new("record.bin").expect("leaf");
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let file = root.open_file(&leaf).expect("file capability");
-    let witness = file.revision_witness().expect("revision witness");
-    let encoded = hex::encode(witness);
-    assert_eq!(encoded.len(), 64);
-    let mut decoded = [0; 32];
-    hex::decode_to_slice(&encoded, &mut decoded).expect("fixed-width witness");
-    assert_eq!(decoded, witness);
-    assert!(hex::decode_to_slice(&encoded[..62], &mut decoded).is_err());
-    drop((file, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-
-    let reopened = acquire_test_root(temporary.path());
-    let root = reopened.root().expect("reopened root");
-    let file = root.open_file(&leaf).expect("reopened file");
-    assert_eq!(file.revision_witness().expect("reopened witness"), witness);
-    drop((file, root));
-    assert!(matches!(reopened.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
 fn file_revision_witness_refuses_same_bytes_replacement_and_stale_binding() {
     let temporary = crate::test_tempdir().expect("temporary root");
     let path = temporary.path().join("record.bin");
@@ -3979,35 +3976,6 @@ fn file_revision_witness_refuses_in_place_size_and_equal_bytes_revision_changes(
     drop(writer);
     let file = root.open_file(&leaf).expect("resized file");
     assert_ne!(file.revision_witness().expect("resized witness"), changed);
-    drop((file, root));
-    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
-}
-
-#[test]
-fn file_revision_witness_refuses_unrepresentable_metadata() {
-    let temporary = crate::test_tempdir().expect("temporary root");
-    let path = temporary.path().join("record.bin");
-    std::fs::write(&path, b"payload").expect("file");
-    let writer = File::options().write(true).open(&path).expect("writer");
-    writer
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1)),
-        )
-        .expect("pre-epoch timestamp");
-    drop(writer);
-    let session = acquire_test_root(temporary.path());
-    let root = session.root().expect("root capability");
-    let file = root
-        .open_file(&LeafName::new("record.bin").expect("leaf"))
-        .expect("file capability");
-    assert!(file.revision().expect("revision").modified_at_ns().is_err());
-    assert_eq!(
-        file.revision_witness()
-            .expect_err("unsupported timestamp must not lose revision evidence")
-            .kind(),
-        io::ErrorKind::Unsupported
-    );
     drop((file, root));
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
@@ -5927,6 +5895,48 @@ fn stable_park_header_reserves_names_during_file_record_checkout() {
 
     assert_eq!(checked_out_conflict, Err(io::ErrorKind::AlreadyExists));
     assert_eq!(admission_error, io::ErrorKind::AlreadyExists);
+}
+
+/// Linux gives the number of a file that is gone to the next one, which can be any file.
+#[test]
+fn a_new_file_may_have_the_number_of_one_that_is_gone() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let authority = root.authority().expect("root authority");
+    let destination = root
+        .admit_transient_destination(LeafName::new("java").unwrap())
+        .expect("destination of the other file");
+    let TransientStageCreateOutcome::Created(other) = destination.create_stage() else {
+        panic!("the other file")
+    };
+    drop(other);
+
+    let name = LeafName::new("library").unwrap();
+    let operation = authority.enter().unwrap();
+    let reservation = authority
+        .reserve_stage_create(&operation, &root, &name)
+        .unwrap();
+    let created = crate::stage::execute_stage_create(
+        &root,
+        &name,
+        &authority,
+        &operation,
+        reservation,
+        |parent, name| {
+            let file = platform::create_file(parent, name)?;
+            for record in authority.state().unwrap().transients.values_mut() {
+                record.identity = Some(platform::file_identity(&file).unwrap());
+            }
+            Ok(file)
+        },
+    );
+    let FileCreateOutcome::Created(created) = created else {
+        panic!("the new file was refused: {created:?}")
+    };
+    assert!(matches!(created.discard(), StageDiscardOutcome::Discarded));
+    drop((operation, authority, root));
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
 #[test]

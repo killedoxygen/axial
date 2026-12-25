@@ -17,7 +17,6 @@ pub(super) struct PreparedSession {
     instance_id: InstanceId,
     version_id: String,
     command: ValidatedLaunchCommand,
-    installed_versions: crate::catalog::InstalledSnapshot,
     accounts: Arc<AccountDirectory>,
     account: CapturedSelection,
     settings: Arc<SettingsStore>,
@@ -41,7 +40,6 @@ impl PreparedSession {
         instance_id: InstanceId,
         version_id: String,
         command: ValidatedLaunchCommand,
-        installed_versions: crate::catalog::InstalledSnapshot,
         accounts: Arc<AccountDirectory>,
         account: CapturedSelection,
         settings: Arc<SettingsStore>,
@@ -58,7 +56,6 @@ impl PreparedSession {
             instance_id,
             version_id,
             command,
-            installed_versions,
             accounts,
             account,
             settings,
@@ -82,11 +79,6 @@ impl PreparedSession {
 
     pub(super) fn instance(&self) -> &RegisteredInstance {
         &self.instance
-    }
-
-    pub(super) fn intent_binding(&self) -> Result<super::coordinator::IntentBinding, PrepareError> {
-        self.validate_context()?;
-        super::coordinator::IntentBinding::capture(&self.instance)
     }
 
     pub(super) fn version_id(&self) -> &str {
@@ -149,12 +141,6 @@ impl PreparedSession {
     }
 
     fn validate_context(&self) -> Result<(), PrepareError> {
-        self.installed_versions
-            .revalidate_for(self.instance.generation())
-            .map_err(|_| LaunchError::PlanRejected)?;
-        if !self.installed_versions.admits_target(&self.version_id) {
-            return Err(LaunchError::InstalledVersionsDegraded);
-        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| LaunchError::OnlineAccountUnavailable)?
@@ -322,7 +308,7 @@ pub(super) mod tests {
                     minecraft_version: version_id.into(),
                     loader_key: "vanilla".into(),
                 },
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -359,13 +345,14 @@ pub(super) mod tests {
                 path,
                 sha1: hex::encode(Sha1::digest(bytes)),
                 size: bytes.len() as u64,
+                stamp: None,
             });
         }
         let activated = ActivatedVersion {
             object_index: None,
             version_id: version_id.into(),
-            contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
+            folders: Default::default(),
         };
         let pin = instance.generation().clone();
         let installed = axial_resource::process_physical_work()
@@ -432,14 +419,10 @@ pub(super) mod tests {
             Ok(command) => command,
             Err(error) => return (root, Err(error)),
         };
-        let installed_versions = crate::catalog::installed_snapshot(instance.generation())
-            .await
-            .unwrap();
         let prepared = PreparedSession {
             instance_id: instance.record().instance.id.clone(),
             version_id: version_id.into(),
             command,
-            installed_versions,
             account: CapturedSelection::capture(&accounts).unwrap(),
             accounts,
             settings_revision: settings.current().unwrap().revision,
@@ -465,7 +448,6 @@ pub(super) mod tests {
             prepared.instance_id,
             prepared.version_id,
             prepared.command,
-            prepared.installed_versions,
             prepared.accounts,
             prepared.account,
             prepared.settings,
@@ -603,7 +585,7 @@ pub(super) mod tests {
                     .settings
                     .update(
                         serde_json::from_value(serde_json::json!({
-                            "expected_revision": prepared.settings_revision, "max_memory_mb": 8192,
+                            "max_memory_mb": 8192,
                         }))
                         .unwrap(),
                     )
@@ -627,32 +609,20 @@ pub(super) mod tests {
             validate_before_spawn(&prepared).await.unwrap();
 
             let expected = if change_account {
-                let changed = prepared
+                prepared
                     .accounts
                     .create_offline_with_preconditions(
                         "Elsewhere",
                         crate::accounts::model::AccountPreconditions::default(),
                     )
                     .unwrap();
-                prepared
-                    .accounts
-                    .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                    .unwrap();
-                assert!(
-                    prepared
-                        .accounts
-                        .snapshot()
-                        .unwrap()
-                        .active_account_id
-                        .is_none()
-                );
                 LaunchError::AccountChanged
             } else {
                 prepared
                     .settings
                     .update(
                         serde_json::from_value(serde_json::json!({
-                            "expected_revision": prepared.settings_revision, "theme": "nether",
+                            "music_track": 1,
                         }))
                         .unwrap(),
                     )
@@ -664,26 +634,5 @@ pub(super) mod tests {
                 expected
             );
         }
-    }
-
-    #[tokio::test]
-    async fn acceptance_binding_uses_prepared_capabilities_and_rejects_replacement() {
-        let (root, prepared) = fixture().await;
-        let binding = prepared.intent_binding().unwrap();
-        let saved = serde_json::to_value(binding).unwrap();
-        assert_eq!(
-            saved["directory_name"],
-            prepared.instance.record().directory_name
-        );
-        let instance = root
-            .path()
-            .join("instances")
-            .join(&prepared.instance.record().directory_name);
-        std::fs::rename(&instance, root.path().join("displaced")).unwrap();
-        std::fs::create_dir(&instance).unwrap();
-        assert!(matches!(
-            prepared.intent_binding(),
-            Err(LaunchError::InstanceChanged)
-        ));
     }
 }

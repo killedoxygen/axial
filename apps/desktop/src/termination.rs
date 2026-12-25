@@ -5,13 +5,14 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io,
     rc::{Rc, Weak},
 };
 
 thread_local! {
     static APPLICATION: RefCell<Weak<tauri::AppHandle>> = const { RefCell::new(Weak::new()) };
+    static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 // Retain routing only while the event loop can receive ExitRequested. Tauri's
@@ -59,10 +60,21 @@ extern "C" fn should_terminate(
     _: &NSApplication,
 ) -> NSApplicationTerminateReply {
     let application = APPLICATION.with(|current| current.borrow().upgrade());
-    if let Some(application) = application {
-        application.exit(0);
+    let Some(application) = application.filter(|_| !ASKED.replace(true)) else {
+        return NSApplicationTerminateReply::TerminateCancel;
+    };
+    // The event loop closes Axial as it always does. AppKit runs it on until the
+    // answer; "cancel" would also cancel the logout or restart that asks.
+    application.exit(0);
+    NSApplicationTerminateReply::TerminateLater
+}
+
+/// Tells the system whether Axial quits, if it has asked. AppKit then ends the
+/// process itself, so `true` needs a finished cleanup.
+pub fn answer(quits: bool) {
+    if ASKED.replace(false)
+        && let Some(main_thread) = MainThreadMarker::new()
+    {
+        NSApplication::sharedApplication(main_thread).replyToApplicationShouldTerminate(quits);
     }
-    // Let the existing event-loop owner decide and finish cleanup. Even an
-    // allowed close cannot authorize AppKit to skip post-loop joins.
-    NSApplicationTerminateReply::TerminateCancel
 }

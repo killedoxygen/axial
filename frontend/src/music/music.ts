@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
 import { trackUrl } from './api';
 import { piece, type Player } from './score';
-import { canAutoSave, registerAutoSaveDraft, saveConfigPatch } from '../settings/autosave';
+import { registerDraft, saveConfigPatch } from '../settings/autosave';
 import { config } from '../settings/state';
 import { toast } from '../app/toast';
 
@@ -21,14 +21,11 @@ type Fade = {
   timer: ReturnType<typeof setTimeout>;
 };
 let fade: Fade | null = null;
-let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let persistPending = false;
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let suppressed = false;
 let pendingPlay: Promise<void> | null = null;
 let pendingPlayVersion = 0;
 let playbackVersion = 0;
-let saveVersion = 0;
-let acceptedMusic = { enabled: false, volume: 5, track: 0 };
 
 const FADE_MS = 800;
 export const musicStateVersion = signal(0);
@@ -123,7 +120,6 @@ export const Music = {
     if (cfg.music_volume != null && Number.isFinite(cfg.music_volume))
       this.volume = Math.max(0, Math.min(100, cfg.music_volume));
     if (cfg.music_track != null) this.track = clampTrack(cfg.music_track);
-    acceptedMusic = { enabled: this.enabled, volume: this.volume, track: this.track };
     this.syncUI();
   },
 
@@ -134,63 +130,32 @@ export const Music = {
   },
 
   persist(): void {
-    if (persistTimer) clearTimeout(persistTimer);
-    persistTimer = null;
-    if (!canAutoSave()) {
-      persistPending = true;
-      return;
-    }
-    persistPending = false;
-    const version = ++saveVersion;
-    const preference = { enabled: this.enabled, volume: this.volume, track: this.track };
-    void (async () => {
-      try {
-        await saveConfigPatch(
-          {
-            music_enabled: preference.enabled,
-            music_volume: preference.volume,
-            music_track: preference.track,
-          },
-          () => version === saveVersion,
-        );
-        if (version === saveVersion) acceptedMusic = preference;
-      } catch {
-        if (version !== saveVersion) return;
-        const saved = config.value;
-        if (saved)
-          acceptedMusic = {
-            enabled: saved.music_enabled ?? false,
-            volume: saved.music_volume ?? 5,
-            track: clampTrack(saved.music_track),
-          };
-        const trackChanged = this.track !== acceptedMusic.track;
-        Object.assign(this, acceptedMusic);
-        if (trackChanged && audio) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+    void saveConfigPatch({ music_enabled: this.enabled, music_volume: this.volume, music_track: this.track }).catch(
+      () => {
+        toast('Failed to save music preferences', 'err');
+        // A newer edit is still to be saved.
+        if (persistTimer !== undefined || !config.value) return;
+        const track = this.track;
+        this.applyConfig(config.value);
+        if (this.track !== track && audio) {
           cancelFade();
           audio.pause();
           this.ready = false;
         }
         if (this.enabled && !suppressed) void this.play();
         else this.stop();
-        this.syncUI();
-        toast('Failed to save music preferences', 'err');
-      }
-    })();
+      },
+    );
   },
 
   debouncedPersist(): void {
-    // Pending slider edits must not be rolled back by an older failed request.
-    saveVersion += 1;
-    persistPending = true;
-    if (persistTimer) clearTimeout(persistTimer);
-    persistTimer = setTimeout(() => {
-      this.persist();
-      persistTimer = null;
-    }, 400);
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => this.persist(), 400);
   },
 
   toggle(): void {
-    if (!canAutoSave()) return;
     this.enabled = !this.enabled;
     this.persist();
     if (this.enabled && !suppressed) void this.play();
@@ -199,10 +164,6 @@ export const Music = {
   },
 
   setVolume(v: number): void {
-    if (!canAutoSave()) {
-      this.syncUI();
-      return;
-    }
     if (!Number.isFinite(v)) return;
     this.volume = Math.max(0, Math.min(100, v));
     if (audio && !suppressed) {
@@ -272,7 +233,6 @@ export const Music = {
   },
 
   nextTrack(): void {
-    if (!canAutoSave()) return;
     playbackVersion += 1;
     this.track = (this.track + 1) % trackCount;
     this.ready = false;
@@ -312,6 +272,6 @@ export const Music = {
   },
 };
 
-registerAutoSaveDraft(() => {
-  if (persistPending) Music.persist();
+registerDraft(() => {
+  if (persistTimer !== undefined) Music.persist();
 });

@@ -354,13 +354,6 @@ impl Seek for RetainedLibrarySourceReader {
 }
 
 impl RetainedLibraryComponentStorage {
-    fn retained_replay(&self) -> Self {
-        match self {
-            Self::Aggregate(allocation) => Self::Aggregate(allocation.retained_replay()),
-            Self::Owned(bytes) => Self::Owned(bytes.clone()),
-        }
-    }
-
     fn replay_reader(&self) -> Result<RetainedLibrarySourceReader, LoaderError> {
         match self {
             Self::Aggregate(allocation) => allocation
@@ -388,18 +381,6 @@ impl RetainedLibraryComponentSource {
     pub(crate) fn require_exact_prior(mut self) -> Self {
         self.requires_exact_prior = true;
         self
-    }
-
-    pub(crate) fn retained_replay(&self) -> Self {
-        Self {
-            storage: self.storage.retained_replay(),
-            relative_path: self.relative_path.clone(),
-            observed_size: self.observed_size,
-            observed_sha1: self.observed_sha1,
-            origin: self.origin.clone(),
-            kind: self.kind,
-            requires_exact_prior: self.requires_exact_prior,
-        }
     }
 
     pub(super) fn from_authenticated_allocation(

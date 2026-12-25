@@ -5,7 +5,6 @@ import {
   endLookupPreview,
   isWardrobeContextCurrent,
   previewLookupSkin,
-  refreshWardrobe,
   runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
@@ -98,10 +97,7 @@ export function useSavedSkinLookupWorkflow() {
       try {
         const { username } = lookupProfile;
         const saved = await saveLookupSkin(username, lookupVariant);
-        if (!isWardrobeContextCurrent(capture)) {
-          void refreshWardrobe();
-          return;
-        }
+        if (!isWardrobeContextCurrent(capture)) return;
         resetLookupForm();
         endLookupPreview();
         selectSavedSkin(saved.texture_key);
@@ -109,11 +105,9 @@ export function useSavedSkinLookupWorkflow() {
           try {
             await applySavedSkin(saved.texture_key, { capture });
           } catch (err) {
-            void refreshWardrobe();
             if (isWardrobeContextCurrent(capture)) setWardrobeNotice(savedSkinApplyErrorMessage(err));
           }
         } else {
-          void refreshWardrobe();
           toast(`${username}'s skin added to your library`);
         }
       } catch (err) {

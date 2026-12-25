@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { getModpackFiles, installModpack } from '../content/api';
 import { contentRevision } from '../content/activity';
 import { formatBytes, plural } from '../ui/format';
-import { applyInstallQueueResponse } from '../install/queue';
+import { showInstallNotice } from '../install/queue';
 import { Button, Chip, Empty, Notice, Status } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { Modal, ModalContent, ModalHeader, ModalTitle } from '../ui/Modal';
@@ -134,11 +134,11 @@ export function ModpackPicker({
     setBusy(true);
     setError('');
     try {
-      const queue = await installModpack(instanceId, canonicalId, plan.version_id, {
+      const accepted = await installModpack(instanceId, canonicalId, plan.version_id, {
         selectedFileIds: [...selected],
         includeOverrides: false,
       });
-      await applyInstallQueueResponse(queue, { showNotice: true, connectActive: true });
+      showInstallNotice(accepted);
       if (current()) onClose();
     } catch (reason) {
       if (current()) {
@@ -167,7 +167,8 @@ export function ModpackPicker({
         <ModalHeader>
           <ModalTitle>{plan?.name ?? 'Choose pack files'}</ModalTitle>
           <p class="cp-dialog-body">
-            Only files compatible with this instance are shown. Pack configuration is never copied.
+            Only files for this instance are shown. Files that a chosen one needs are added with it. The settings of the
+            pack are not copied.
           </p>
         </ModalHeader>
 
@@ -191,7 +192,6 @@ export function ModpackPicker({
                 <strong>{file.title}</strong>
                 <small>{file.filename}</small>
               </span>
-              {!file.identified && <Chip title="Not recognized by the provider">Unrecognized</Chip>}
               {file.installed_version_id && <Chip>Other version installed</Chip>}
               {file.size != null && <Chip tone="bare">{formatBytes(file.size)}</Chip>}
             </div>

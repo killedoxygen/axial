@@ -70,6 +70,18 @@ pub fn desktop_chrome(
 }
 
 #[tauri::command]
+pub async fn open_link(
+    window: WebviewWindow,
+    bootstrap: State<'_, DesktopBootstrap>,
+    url: String,
+) -> Result<(), String> {
+    require_main_window(&window, &bootstrap)?;
+    axial_api::open_link(url)
+        .await
+        .map_err(|_| "Could not open the page in your browser.".into())
+}
+
+#[tauri::command]
 pub fn window_minimize(
     window: WebviewWindow,
     bootstrap: State<'_, DesktopBootstrap>,

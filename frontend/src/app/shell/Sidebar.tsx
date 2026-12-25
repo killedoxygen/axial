@@ -8,7 +8,7 @@ import { PlayerHeadPreview } from '../../ui/PlayerHeadPreview';
 import { Popover } from '../../ui/Popover';
 import { hideTip, tipProps } from '../../ui/Tip';
 import { route, navigate, openCreate, openAccountSwitcher } from '../route';
-import { type InterfaceRoute } from '../../generated/InterfaceRoute';
+import type { InterfaceRoute } from '../local-state';
 import { launchSessions } from '../../launch/state';
 import { config } from '../../settings/state';
 import { instances } from '../../instances/state';
@@ -17,7 +17,7 @@ import { activeAccount } from '../../accounts/snapshot';
 import { accountDisplayName, accountSkinSrc } from '../../accounts/player-skin';
 import { AccountHead, AccountKindChip, accountName } from '../../accounts/account-face';
 import { Music, musicStateVersion } from '../../music/music';
-import { local, saveLocalState, canEditPreferences } from '../local-state';
+import { local, saveLocalState } from '../local-state';
 import { Sound } from '../sound';
 import { openInstanceContextMenu } from '../../instances/detail/instance-menu';
 import type { EnrichedInstance } from '../../generated/EnrichedInstance';
@@ -179,7 +179,6 @@ function UserMenu({ onClose }: { onClose: () => void }): JSX.Element {
   const account = activeAccount();
 
   const toggleSounds = (): void => {
-    if (!canEditPreferences()) return;
     const next = !soundsOn;
     local.sounds = next;
     Sound.enabled = next;

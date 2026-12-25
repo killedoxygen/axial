@@ -1,33 +1,29 @@
-//! Settings, onboarding, interface preferences and feature flags.
+//! Settings, interface preferences and feature flags.
 
 use super::error::{ApiResult, json_rejection};
-use axial_app::public::StatusResponse;
 use axial_app::settings::{
-    ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, InterfacePreferencesReceipt,
-    InterfacePreferencesSnapshot, InterfacePreferencesUpdate, MAX_INTERFACE_PREFERENCES_BYTES,
-    SettingsService,
+    ConfigPatch, ConfigView, FlagOverridePatch, FlagsResponse, SettingsService,
 };
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
-    routing::{get, post, put},
+    routing::{get, put},
 };
-use serde::Deserialize;
+use serde_json::Value;
+
+const MAX_INTERFACE_PREFERENCES_BYTES: usize = 512 * 1024;
 
 pub fn router(settings: SettingsService) -> Router {
     Router::new()
         .route("/api/v1/config", get(config).put(update_config))
-        .route("/api/v1/onboarding/complete", post(complete_onboarding))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(
             Router::new()
                 .route(
                     "/api/v1/config/interface-preferences",
-                    get(interface_preferences).put(update_interface_preferences),
+                    get(interface_preferences).put(save_interface_preferences),
                 )
-                .layer(DefaultBodyLimit::max(
-                    MAX_INTERFACE_PREFERENCES_BYTES + 1024,
-                )),
+                .layer(DefaultBodyLimit::max(MAX_INTERFACE_PREFERENCES_BYTES)),
         )
         .merge(
             Router::new()
@@ -50,35 +46,19 @@ async fn update_config(
     Ok(Json(settings.commit(patch).await?))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OnboardingCompletion {
-    expected_revision: u64,
-}
-
-async fn complete_onboarding(
-    State(settings): State<SettingsService>,
-    request: Result<Json<OnboardingCompletion>, JsonRejection>,
-) -> ApiResult<StatusResponse> {
-    let Json(request) = request.map_err(json_rejection)?;
-    settings
-        .complete_onboarding(request.expected_revision)
-        .await?;
-    Ok(Json(StatusResponse::OK))
-}
-
 async fn interface_preferences(
     State(settings): State<SettingsService>,
-) -> ApiResult<InterfacePreferencesSnapshot> {
+) -> ApiResult<Option<Value>> {
     Ok(Json(settings.interface_preferences().await?))
 }
 
-async fn update_interface_preferences(
+async fn save_interface_preferences(
     State(settings): State<SettingsService>,
-    request: Result<Json<InterfacePreferencesUpdate>, JsonRejection>,
-) -> ApiResult<InterfacePreferencesReceipt> {
-    let Json(update) = request.map_err(json_rejection)?;
-    Ok(Json(settings.update_interface_preferences(update).await?))
+    request: Result<Json<Value>, JsonRejection>,
+) -> ApiResult<()> {
+    let Json(preferences) = request.map_err(json_rejection)?;
+    settings.save_interface_preferences(preferences).await?;
+    Ok(Json(()))
 }
 
 async fn flags(State(settings): State<SettingsService>) -> ApiResult<FlagsResponse> {
@@ -97,7 +77,7 @@ async fn update_flag(
 #[cfg(test)]
 mod tests {
     use crate::fixture::{Api, Profile};
-    use axial_app::settings::{ConfigView, MAX_INTERFACE_PREFERENCES_BYTES, STATE_INSPECTOR_FLAG};
+    use axial_app::settings::ConfigView;
     use reqwest::{Method, StatusCode};
     use serde_json::{Value, json};
 
@@ -116,80 +96,52 @@ mod tests {
     async fn refusals_are_fixed_bounded_json_and_change_nothing() {
         let profile = Profile::start().await;
         let api = &profile.api;
-        let unknown = (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"error":"Invalid JSON request."}),
-        );
         for body in [
-            json!({"theme":"nether"}),
-            json!({"expected_revision":0,"username":"Steve"}),
-            json!({"expected_revision":0,"launch_auth_mode":"online"}),
-            json!({"expected_revision":0,"guardian_mode":"secret-value"}),
-            json!({"expected_revision":0,"library_dir":"/private/secret-value"}),
+            json!({"username":"Steve"}),
+            json!({"launch_auth_mode":"online"}),
+            json!({"library_dir":"/private/secret-value"}),
         ] {
             assert_eq!(
                 api.response(Method::PUT, "/api/v1/config", Some(body))
                     .await,
-                unknown
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"error":"Invalid JSON request."})
+                )
             );
         }
-        let invalid = [
+        for (path, body, status) in [
             (
                 "/api/v1/config",
-                json!({"expected_revision":0,"max_memory_mb":32769}),
+                json!({"max_memory_mb":32769}),
                 StatusCode::BAD_REQUEST,
-            ),
-            (
-                "/api/v1/onboarding/complete",
-                json!({}),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            ),
-            (
-                &format!("/api/v1/flags/{STATE_INSPECTOR_FLAG}"),
-                json!({"expected_revision":0}),
-                StatusCode::UNPROCESSABLE_ENTITY,
             ),
             (
                 "/api/v1/flags/unknown",
-                json!({"expected_revision":0,"enabled":true}),
+                json!({"enabled":true}),
                 StatusCode::NOT_FOUND,
             ),
-            (
-                INTERFACE,
-                json!({"expected_revision":0,"change":{"kind":"route"}}),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            ),
-            (
-                INTERFACE,
-                json!({"expected_revision":0,"change":{"kind":"local","preferences":{}}}),
-                StatusCode::BAD_REQUEST,
-            ),
-        ];
-        for (path, body, status) in invalid {
-            let method = if path.ends_with("complete") {
-                Method::POST
-            } else {
-                Method::PUT
-            };
+        ] {
             assert_eq!(
-                api.response(method, path, Some(body)).await.0,
+                api.response(Method::PUT, path, Some(body)).await.0,
                 status,
                 "{path}"
             );
         }
-        let syntax = (
-            StatusCode::BAD_REQUEST,
-            json!({"error":"Invalid JSON syntax."}),
-        );
         assert_eq!(
-            raw(api, "/api/v1/config", "{\"theme\":\"secret-value".into()).await,
-            syntax
+            raw(
+                api,
+                "/api/v1/config",
+                "{\"java_path_override\":\"secret-value".into()
+            )
+            .await,
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"error":"Invalid JSON syntax."})
+            )
         );
-        assert_eq!(raw(api, INTERFACE,
-            r#"{"expected_revision":0,"change":{"kind":"route","route":{"name":"instance","id":"\ud800"}}}"#.into()
-        ).await, syntax);
         for (path, limit) in [
-            (INTERFACE, MAX_INTERFACE_PREFERENCES_BYTES + 1024),
+            (INTERFACE, super::MAX_INTERFACE_PREFERENCES_BYTES),
             ("/api/v1/config", 64 * 1024),
         ] {
             assert_eq!(
@@ -200,10 +152,7 @@ mod tests {
                 )
             );
         }
-        assert_eq!(
-            api.read(INTERFACE).await.1,
-            json!({"revision":0,"value":null})
-        );
+        assert_eq!(api.read(INTERFACE).await.1, json!(null));
         assert_eq!(
             profile.services.settings.current().unwrap(),
             ConfigView::default()
@@ -212,49 +161,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commands_return_their_retained_acknowledgements() {
+    async fn interface_preferences_come_back_as_they_were_sent() {
         let profile = Profile::start().await;
         let api = &profile.api;
-        let status = api.get("/api/v1/status").await;
-        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            api.post(
-                "/api/v1/onboarding/complete",
-                json!({"expected_revision":0})
-            )
-            .await,
-            json!({"status":"ok"})
-        );
-        let config = api
-            .put(
-                "/api/v1/config",
-                json!({"expected_revision":1,"theme":"nether"}),
-            )
-            .await;
-        assert_eq!(
-            (config["revision"].clone(), config["theme"].clone()),
-            (json!(2), json!("nether"))
-        );
-        assert!(config.get("interface_preferences").is_none());
-        let value = json!({
-            "version":1,
-            "preferences":{
-                "theme":"nether","customHue":180.0,"customVibrancy":80.0,"lightness":20.0,
-                "sounds":false,"hideSkinNametag":true,"selectedSkin":"skin-one",
-                "selectedSkinsByAccount":{"account-one":"skin-two"},
-                "shortcuts":{"settings":{"key":",","ctrl":true}},
-                "overlayPositions":{"status":{"x":12.0,"y":34.0,"scaleX":0.5}},
-                "lastUpdateCheckAt":"2026-09-27T12:00:00Z","dismissedUpdateVersion":"1.2.3",
-                "habits":{},"quietCautions":[]
-            },
-            "route":{"name":"instance","id":"12345678-1234-4234-8234-123456789abc"}
-        });
-        let replace = json!({"expected_revision":0,"change":{"kind":"replace","value":value}});
-        assert_eq!(api.put(INTERFACE, replace).await, json!({"revision":1}));
-        assert_eq!(
-            api.get(INTERFACE).await,
-            json!({"revision":1,"value":value})
-        );
+        for value in [
+            json!({"theme":"nether","route":{"name":"settings"}}),
+            json!({"theme":"birch","customHue":180.5}),
+        ] {
+            api.put(INTERFACE, value.clone()).await;
+            assert_eq!(api.get(INTERFACE).await, value);
+        }
         profile.close().await;
     }
 }

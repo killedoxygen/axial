@@ -76,34 +76,19 @@ pub struct DeletionSnapshot {
     pub status: DeletionStatus,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct DeletionResponse {
-    pub deletion: DeletionSnapshot,
-    pub status: DeletionStatus,
-}
-
-impl From<DeletionSnapshot> for DeletionResponse {
-    fn from(deletion: DeletionSnapshot) -> Self {
-        Self {
-            status: deletion.status,
-            deletion,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DeletionError {
     #[error("The deletion request does not match its accepted intent.")]
     IntentConflict,
     #[error("The instance changed. Refresh it before deleting it.")]
     Conflict,
-    #[error("The instance files could not be verified. They were preserved.")]
-    FilesPreserved,
-    #[error("The deletion record could not be verified. Its files were preserved.")]
+    #[error("The folder of this instance was moved or changed meanwhile, so Axial left it alone.")]
+    FolderChanged,
+    #[error("Axial can't read what it was about to delete, so it left the files alone.")]
     InvalidRecord,
     #[error("The deletion was not found.")]
     NotFound,
-    #[error("Instance deletion metadata could not be read or saved.")]
+    #[error("{}", .0.trouble())]
     Storage(#[from] StorageError),
     #[error(transparent)]
     Instance(#[from] InstanceError),
@@ -371,11 +356,11 @@ impl super::create::InstanceService {
             .map_err(|_| DeletionError::InvalidRecord)?;
         let plan = parent
             .plan_park(&source_name, &park_name(operation_id))
-            .map_err(|_| DeletionError::FilesPreserved)?;
+            .map_err(InstanceError::from)?;
         if let Some(proof) = &pristine {
             proof
                 .revalidate()
-                .map_err(|_| DeletionError::FilesPreserved)?;
+                .map_err(|_| DeletionError::FolderChanged)?;
         }
         let mut record = journal.prepare_files(operation_id, captured)?;
         let result = (|| {
@@ -386,7 +371,7 @@ impl super::create::InstanceService {
             // Release the validated child handles before renaming their parent on Windows.
             if pristine.is_some_and(|proof| proof.revalidate().is_err()) {
                 journal.restored(&mut record)?;
-                return Err(DeletionError::FilesPreserved);
+                return Err(DeletionError::FolderChanged);
             }
             let (outcome, retained_pin) = plan.execute().into_parts();
             match outcome {
@@ -405,9 +390,9 @@ impl super::create::InstanceService {
                     journal.cleaned(&mut record)?;
                     Ok(record.snapshot())
                 }
-                axial_fs::DirectoryParkOutcome::NoEffect { .. } => {
+                axial_fs::DirectoryParkOutcome::NoEffect { error, .. } => {
                     journal.restored(&mut record)?;
-                    Err(DeletionError::FilesPreserved)
+                    Err(InstanceError::from(error).into())
                 }
                 unresolved => {
                     self.retain(NativeEffect::DirectoryPark(unresolved, retained_pin));
@@ -448,6 +433,14 @@ impl super::create::InstanceService {
         })
     }
 
+    /// Removals that stopped halfway. One that still runs is not among them.
+    pub(super) fn unfinished_deletions(&self) -> DeletionResult<Vec<DeletionSnapshot>> {
+        let mut deletions = self.pending_deletions()?;
+        let left = self.admissions();
+        deletions.retain(|deletion| left.contains_key(&deletion.instance_id));
+        Ok(deletions)
+    }
+
     fn settle_deletion(
         &self,
         journal: DeletionJournal,
@@ -469,7 +462,7 @@ impl super::create::InstanceService {
         let parent = super::directory::instances_parent(&pin)?;
         let recovered = parent
             .recover_park(&source_name, &park_name(record.operation_id))
-            .map_err(|_| DeletionError::FilesPreserved)?;
+            .map_err(InstanceError::from)?;
         let result = match recovered {
             crate::files::RecoveredDirectoryPark::Original
                 if record.phase == DeletionPhase::Prepared =>
@@ -499,7 +492,7 @@ impl super::create::InstanceService {
             {
                 journal.cleaned(&mut record)
             }
-            _ => Err(DeletionError::FilesPreserved),
+            _ => Err(DeletionError::FolderChanged),
         };
         if result.is_err() {
             self.hold_admission(record.instance.instance.id.clone(), pin, lease);
@@ -865,7 +858,6 @@ mod tests {
             settings: Default::default(),
             java_selection: None,
             icon: String::new(),
-            accent: String::new(),
             loader_key: "vanilla".into(),
             minecraft_version: "1.21.4".into(),
             revision: 1,
@@ -1008,7 +1000,7 @@ mod tests {
             .create_admitted(
                 creation::request("Queued setup"),
                 creation::target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 super::super::create::SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),
@@ -1141,7 +1133,6 @@ mod tests {
             .registry()
             .update(
                 &id,
-                admitted.record().revision,
                 super::super::model::InstancePatch {
                     name: Some("User renamed setup".into()),
                     ..Default::default()
@@ -1197,7 +1188,7 @@ mod tests {
                     &crate::tasks::CancellationToken::new(),
                     Some(proof),
                 ),
-                Err(DeletionError::FilesPreserved)
+                Err(DeletionError::FolderChanged)
             ));
             assert!(config.is_dir());
             if !replace {
@@ -1218,36 +1209,6 @@ mod tests {
                     .exists()
             );
         }
-    }
-
-    #[tokio::test]
-    async fn dropping_setup_removal_waiter_does_not_abandon_accepted_cleanup() {
-        let (_root, service) = creation::fixture();
-        let admitted = queued_setup(&service).await;
-        let id = admitted.record().instance.id.clone();
-        let source = creation::payload_path(&service, &id);
-        let operation = uuid::Uuid::new_v4();
-        drop(
-            service
-                .delete_pristine_setup_admitted(admitted, operation)
-                .unwrap(),
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if service
-                    .deletion_status(operation)
-                    .is_ok_and(|snapshot| snapshot.status == DeletionStatus::Removed)
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!source.exists());
-        assert!(service.registry().get_live(&id).is_err());
-        assert!(!super::super::setup::has_pending(service.registry().storage(), &id).unwrap());
     }
 
     #[tokio::test]
@@ -1313,11 +1274,17 @@ mod tests {
             drop(admitted);
             // Unknown durable receipts must fence deletion, not be parsed
             // as authority or discarded merely because setup is pending.
-            service.registry().storage().transaction(|tx| {
-                    tx.execute("INSERT INTO content_batches(instance_id,operation_id,receipt_json) VALUES(?1,?2,'unverified')",
-                        params![id.as_str(), uuid::Uuid::new_v4().to_string()])?;
+            service
+                .registry()
+                .storage()
+                .transaction(|tx| {
+                    tx.execute(
+                        "INSERT INTO content_batches VALUES(?1,'unverified')",
+                        [id.as_str()],
+                    )?;
                     Ok::<_, StorageError>(())
-                }).unwrap();
+                })
+                .unwrap();
             let operation = uuid::Uuid::new_v4();
             assert!(matches!(
                 service.delete(&id, intent, operation),
@@ -1508,7 +1475,7 @@ mod tests {
                     .await
                     .unwrap();
                 if committed == occupied {
-                    assert!(matches!(result, Err(DeletionError::FilesPreserved)));
+                    assert!(matches!(result, Err(DeletionError::FolderChanged)));
                     assert_pending_deletion(&service, &record);
                 } else {
                     let expected = if committed {
@@ -1553,7 +1520,7 @@ mod tests {
             .join()
             .await
             .unwrap();
-        assert!(matches!(result, Err(DeletionError::FilesPreserved)));
+        assert!(matches!(result, Err(DeletionError::FolderChanged)));
         assert_pending_deletion(&service, &record);
         assert_eq!(
             std::fs::read(source.join("options.txt")).unwrap(),

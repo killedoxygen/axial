@@ -73,6 +73,17 @@ pub(in crate::launch) struct Preparation {
     pub(in crate::launch) stop: Stop,
 }
 
+/// A game without one of its changes starts more slowly and says nothing about it.
+fn left_out(printed: &[u8]) {
+    for line in String::from_utf8_lossy(printed).lines() {
+        if line.contains("Refusal[") || line.starts_with("UNCHANGED") {
+            // What follows can name a folder of the player.
+            let part = line.split(':').next().unwrap_or(line);
+            tracing::debug!(part, "The game keeps its own code for one part");
+        }
+    }
+}
+
 /// Whether the VM finds this archive for an image. Up to Java 21 it looks for the
 /// file under the address that a module or a class came from: Java 17 as it is,
 /// with `%20` for a space, and Java 21 as UTF-8, which Windows does not expect.
@@ -551,8 +562,9 @@ impl Preparation {
             &path(folder.join("table"))?,
             &archives(&launch.args).join(PATH_SEPARATOR),
         ]);
-        if let Err(error) = tool::run(command, &own.stop).await {
-            return Err(own.refuse_java(error).await?);
+        match tool::run(command, &own.stop).await {
+            Ok(printed) => left_out(&printed),
+            Err(error) => return Err(own.refuse_java(error).await?),
         }
         let source = this.clone();
         blocking(move || {

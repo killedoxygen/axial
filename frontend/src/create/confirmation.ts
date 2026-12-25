@@ -1,5 +1,5 @@
 import { habit } from '../app/habits';
-import { canEditPreferences, local, saveLocalState } from '../app/local-state';
+import { local, saveLocalState } from '../app/local-state';
 import { dismissToast, toast } from '../app/toast';
 
 const caution = 'create.enter-creates';
@@ -31,7 +31,6 @@ export function enterCreates(name: string, create: () => void): boolean {
         label: "Don't warn again",
         title: 'Stops warnings like this in New instance',
         run: () => {
-          if (!canEditPreferences()) return;
           local.quietCautions = [...new Set([...local.quietCautions, caution])].sort();
           saveLocalState();
         },

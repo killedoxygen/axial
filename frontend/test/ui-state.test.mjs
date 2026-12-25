@@ -150,7 +150,7 @@ test('restoration retries after mounted async content becomes tall enough', () =
   const view = new FakeView();
   view.scrollHeight = 1_400;
   const dom = installDom(view);
-  /** @type {import('../src/generated/InterfaceRoute').InterfaceRoute} */
+  /** @type {import('../src/app/local-state').InterfaceRoute} */
   const savedRoute = { name: 'discover', target: 'restore-after-load' };
 
   try {
@@ -178,7 +178,7 @@ test('explicit reset cancels a pending restore and forgets its position', () => 
   const view = new FakeView();
   view.scrollHeight = 1_400;
   const dom = installDom(view);
-  /** @type {import('../src/generated/InterfaceRoute').InterfaceRoute} */
+  /** @type {import('../src/app/local-state').InterfaceRoute} */
   const savedRoute = { name: 'discover', target: 'reset-instance' };
 
   try {
@@ -211,7 +211,7 @@ test('manual scrolling and focus movement cancel a pending async restore', () =>
     const view = new FakeView();
     view.scrollHeight = 1_400;
     const dom = installDom(view);
-    /** @type {import('../src/generated/InterfaceRoute').InterfaceRoute} */
+    /** @type {import('../src/app/local-state').InterfaceRoute} */
     const savedRoute = { name: 'discover', target };
 
     try {
@@ -237,7 +237,7 @@ test('restoration deadline releases observers for permanently short content', as
   const view = new FakeView();
   view.scrollHeight = 1_400;
   const dom = installDom(view);
-  /** @type {import('../src/generated/InterfaceRoute').InterfaceRoute} */
+  /** @type {import('../src/app/local-state').InterfaceRoute} */
   const savedRoute = { name: 'discover', target: 'short-content' };
 
   try {
@@ -262,7 +262,7 @@ test('views with remount-local tabs and filters do not retain scroll', () => {
   const view = new FakeView();
   view.scrollHeight = 1_400;
   const dom = installDom(view);
-  /** @type {import('../src/generated/InterfaceRoute').InterfaceRoute} */
+  /** @type {import('../src/app/local-state').InterfaceRoute} */
   const settingsRoute = { name: 'settings' };
 
   try {

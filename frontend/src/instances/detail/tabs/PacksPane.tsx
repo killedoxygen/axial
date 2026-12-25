@@ -81,13 +81,6 @@ export function PacksPane({ inst, folder }: { inst: EnrichedInstance; folder: Pa
       noun={noun}
       rows={rows}
       state={listing}
-      expected={
-        inst.counts_available === false
-          ? undefined
-          : folder === 'resourcepacks'
-            ? inst.resource_count
-            : inst.shader_count
-      }
       onRefresh={refresh}
       onOpenFolder={openFolder}
       updates={{

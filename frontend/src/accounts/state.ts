@@ -1,12 +1,11 @@
 import { signal } from '@preact/signals';
-import { setConfig, config } from '../settings/state';
+import { setConfig } from '../settings/state';
 import { isApiError } from '../platform/transport';
 import { getConfig } from '../settings/api';
-import { refreshInstanceReadiness } from '../instances/readiness';
 import { signInWithMicrosoft, type NativeMicrosoftSignInResult } from '../platform/native';
 import { promptNewPlayerName, promptPlayerName } from './player-name';
 import { forgetAccountSkin, moveAccountSkin } from './player-skin';
-import { toast, showError } from '../app/toast';
+import { toast } from '../app/toast';
 import { showOnboardingOverlay } from '../app/route';
 import { showConfirm } from '../ui/Dialog';
 import * as accountsApi from './api';
@@ -79,50 +78,16 @@ async function readAccountsData(requestId: number): Promise<void> {
   accountsSnapshot.value = next;
 }
 
-/** What launch readiness depends on: the settings and selection revisions and the selected account's online state. */
-function readinessInputs(): string {
-  const snapshot = accountsSnapshot.value;
-  const active = activeAccount(snapshot);
-  return JSON.stringify([
-    config.value?.revision,
-    config.value?.account_selection_revision,
-    snapshot.state,
-    snapshot.revision,
-    snapshot.selection_revision,
-    active?.account_id,
-    active?.online_action.state_id,
-    active?.online_action.enabled,
-  ]);
-}
-
-/**
- * Re-reads what an account command can change: the projected config, the
- * accounts and launch readiness. A command the player backed out of only
- * rechecks readiness when something else changed meanwhile.
- */
-async function afterAccountsChange(outcome: 'acknowledged' | 'failed' | 'cancelled'): Promise<void> {
-  const before = readinessInputs();
+/** Re-reads what an account command can change: the projected config and the accounts. */
+async function afterAccountsChange(): Promise<void> {
   accountsRequestId += 1;
   accountsRefresh = null;
   try {
-    const next = await getConfig();
-    const current = config.value;
-    // Replacing an unchanged config would invalidate a readiness read already in flight.
-    if (current?.revision !== next.revision || current.account_selection_revision !== next.account_selection_revision) {
-      setConfig(next);
-    }
+    setConfig(await getConfig());
   } catch (err: unknown) {
     console.warn('Could not refresh config after account change.', err);
-    if (outcome === 'cancelled') outcome = 'failed';
   }
   await refreshAccountsData();
-  if (outcome === 'cancelled' && accountsSnapshot.value.state === 'ready' && readinessInputs() === before) return;
-  if (outcome !== 'acknowledged') return refreshInstanceReadiness();
-  try {
-    await refreshInstanceReadiness(undefined, { retry: false });
-  } catch {
-    showError('Could not refresh launch availability. Refresh the launcher to check again.');
-  }
 }
 
 function accountsErrorText(error: unknown, fallback: string): string {
@@ -171,7 +136,7 @@ async function runAccountsOp(
   let refreshed = false;
   try {
     const summary = await task();
-    await afterAccountsChange(summary === null ? 'cancelled' : 'acknowledged');
+    await afterAccountsChange();
     refreshed = true;
     if (summary === null) return false;
     if (accountsSnapshot.value.state !== 'ready' || (verify && !verify(accountsSnapshot.value))) {
@@ -182,7 +147,7 @@ async function runAccountsOp(
     return true;
   } catch (err: unknown) {
     accountsNotice.value = accountsErrorText(err, fallbackError);
-    if (!refreshed) await afterAccountsChange('failed');
+    if (!refreshed) await afterAccountsChange();
     return false;
   } finally {
     accountsOp.value = null;

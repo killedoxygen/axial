@@ -2,20 +2,17 @@
 //!
 //! A managed runtime's complete tree proof and its Java probe are established
 //! once per exact build: one owned, single-flight task per component verifies
-//! the tree (reusing this process's full digests of unchanged file revisions)
-//! and reprobes only when the verified manifest or executable fingerprint has
-//! changed. A projection shares each selection across its rows and rechecks
-//! it once before publication.
+//! the tree and asks Java only when its build is new. Both are remembered across
+//! restarts.
 
 use super::model::{JavaDiscoveryError, JavaRequirement, JavaRuntimesResponse};
 use crate::tasks::{CancellationToken, TaskOwner};
+use axial_minecraft::runtime::JavaAnswers;
 use axial_minecraft::{
     JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
     ManagedRuntimeLaunchReceipt, probe_java,
 };
-use axial_resource::{
-    PhysicalIoClass, PhysicalScratchPermit, PhysicalWorkRequest, process_physical_work,
-};
+use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -41,14 +38,14 @@ pub struct RuntimeDiscovery {
 struct ProvenProbe {
     manifest: [u8; 32],
     probe: JavaProbeReceipt,
+    /// For how many sets of options the answers are stored.
+    stored: Option<usize>,
 }
 
 #[derive(Clone)]
 pub(crate) struct SelectedRuntime {
     pub probe: JavaProbeReceipt,
     pub managed: Option<ManagedRuntimeLaunchReceipt>,
-    /// The verified manifest digest and the entries its walk covers.
-    manifest: Option<([u8; 32], u64)>,
 }
 
 impl SelectedRuntime {
@@ -56,152 +53,6 @@ impl SelectedRuntime {
         requirement
             .validate(self.probe.info(), self.probe.architecture())
             .map_err(JavaDiscoveryError::from)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum RuntimeObservation {
-    Ready(SelectedRuntime),
-    Missing(Arc<axial_minecraft::runtime::RuntimeAbsence>),
-    /// This exact app-managed runtime is too old or made for another
-    /// processor; launch replaces it. Its evidence is rechecked like a ready runtime's.
-    Outdated(SelectedRuntime),
-}
-
-/// Distinct runtime requirements one projection may observe and retain.
-const MAX_PROJECTION_RUNTIMES: usize = 8;
-
-/// Share successes and probe deadlines only within this projection. A timeout
-/// refuses the remaining matching rows without running the same stalled Java again.
-type ObservationResult = Result<RuntimeObservation, JavaDiscoveryError>;
-
-#[derive(Clone)]
-pub(crate) struct RuntimeProjection {
-    observed: Arc<Mutex<HashMap<(i32, String, String), ObservationResult>>>,
-    budget: Arc<Mutex<crate::install::artifacts::InventoryBudget>>,
-}
-
-impl Default for RuntimeProjection {
-    fn default() -> Self {
-        Self::new(Arc::new(Mutex::new(
-            crate::install::artifacts::InventoryBudget::projection(),
-        )))
-    }
-}
-
-impl SelectedRuntime {
-    fn checks(&self) -> u64 {
-        if self.managed.is_some() {
-            ManagedRuntimeComponent::VERIFICATION_CHECKS
-        } else {
-            1
-        }
-    }
-
-    /// Rechecks the complete managed tree against the same manifest, the
-    /// retained executable binding and the probed executable fingerprint.
-    /// This never starts a process.
-    pub(crate) async fn revalidate(&self) -> Result<(), JavaDiscoveryError> {
-        let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
-        let selected = self.clone();
-        let work = process_physical_work();
-        let scratch = work
-            .try_reserve_scratch(if self.managed.is_some() {
-                ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES
-            } else {
-                JavaProbeReceipt::REVALIDATION_SCRATCH_BYTES
-            })
-            .map_err(inspection_work_error)?;
-        let admission = work
-            .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
-            .await
-            .map_err(|_| JavaDiscoveryError::Failed)?;
-        admission
-            .run(move |_| {
-                let _scratch = scratch;
-                if let Some(receipt) = &selected.managed {
-                    if receipt.component().verified_manifest() != selected.manifest {
-                        return Err(JavaDiscoveryError::Replaced);
-                    }
-                    receipt
-                        .validate_program(selected.probe.executable())
-                        .map_err(|_| JavaDiscoveryError::Replaced)?;
-                }
-                selected
-                    .probe
-                    .revalidate()
-                    .map_err(|_| JavaDiscoveryError::Replaced)
-            })
-            .await
-            .map_err(|_| JavaDiscoveryError::Failed)??;
-        if let Some(started) = started {
-            tracing::debug!(
-                stage = "runtime_revalidation", checks = self.checks(), managed = self.managed.is_some(),
-                elapsed_us = %started.elapsed().as_micros(),
-                "Selected runtime revalidated."
-            );
-        }
-        Ok(())
-    }
-}
-
-impl RuntimeObservation {
-    fn checks(&self) -> u64 {
-        match self {
-            Self::Ready(selected) | Self::Outdated(selected) => selected.checks(),
-            Self::Missing(_) => 1,
-        }
-    }
-
-    async fn revalidate(&self) -> Result<(), JavaDiscoveryError> {
-        match self {
-            Self::Ready(selected) | Self::Outdated(selected) => selected.revalidate().await,
-            Self::Missing(absence) => absence
-                .revalidate()
-                .map_err(|_| JavaDiscoveryError::Replaced),
-        }
-    }
-}
-
-impl RuntimeProjection {
-    pub(crate) fn new(budget: Arc<Mutex<crate::install::artifacts::InventoryBudget>>) -> Self {
-        Self {
-            observed: Arc::default(),
-            budget,
-        }
-    }
-
-    fn charge(&self, checks: u64) -> Result<(), JavaDiscoveryError> {
-        self.budget
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .reserve_checks(checks)
-            .map_err(|_| JavaDiscoveryError::AtCapacity)
-    }
-
-    pub(crate) async fn revalidate(&self) -> Result<(), JavaDiscoveryError> {
-        let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
-        let observed = self
-            .observed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .filter_map(|result| result.as_ref().ok())
-            .cloned()
-            .collect::<Vec<_>>();
-        let runtime_count = observed.len();
-        for observation in observed {
-            self.charge(observation.checks())?;
-            observation.revalidate().await?;
-        }
-        if let Some(started) = started {
-            tracing::debug!(
-                stage = "readiness_runtimes", runtimes = runtime_count,
-                elapsed_us = %started.elapsed().as_micros(),
-                "Retained readiness runtimes revalidated."
-            );
-        }
-        Ok(())
     }
 }
 
@@ -317,15 +168,14 @@ impl RuntimeDiscovery {
             .map_err(|_| JavaDiscoveryError::Replaced)?
         {
             let requirement = JavaRequirement::for_game(java)?;
-            let selected = self.select_managed(admitted, cancellation, None).await?;
-            return match selected.check(&requirement) {
-                // The rebuild owner replaces it from the current source.
-                Err(error) if outdated(&error) => {
+            let selected = self.select_managed(admitted, cancellation).await;
+            return match selected.and_then(|it| it.check(&requirement).map(|()| it)) {
+                // The rebuild owner replaces a damaged or old one from the current source.
+                Err(error) if error == JavaDiscoveryError::Replaced || outdated(&error) => {
                     self.rebuild(java, cancellation).await?;
                     self.select(java, override_value, cancellation).await
                 }
-                Ok(()) => Ok(selected),
-                Err(error) => Err(error),
+                result => result,
             };
         }
         let source = self.runtime_source(java, cancellation).await?;
@@ -426,97 +276,6 @@ impl RuntimeDiscovery {
         }
     }
 
-    /// Observes readiness once per projection key. Later rows reuse the same
-    /// observation; the projection rechecks it once before publication.
-    pub(crate) async fn observe_for_preflight(
-        &self,
-        projection: &RuntimeProjection,
-        java: &JavaVersion,
-        override_value: &str,
-        cancellation: &CancellationToken,
-    ) -> Result<RuntimeObservation, JavaDiscoveryError> {
-        if cancellation.is_cancelled() {
-            return Err(JavaDiscoveryError::Cancelled);
-        }
-        let key = (
-            java.major_version,
-            java.component.clone(),
-            override_value.trim().to_owned(),
-        );
-        {
-            let observed = projection
-                .observed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(observation) = observed.get(&key) {
-                return observation.clone();
-            }
-            if observed.len() >= MAX_PROJECTION_RUNTIMES {
-                return Err(JavaDiscoveryError::AtCapacity);
-            }
-        }
-        let (checks, bytes) = if managed_component(java, override_value).is_some() {
-            (
-                ManagedRuntimeComponent::VERIFICATION_CHECKS,
-                ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES,
-            )
-        } else {
-            (1, 0)
-        };
-        projection.charge(checks)?;
-        let scratch = process_physical_work()
-            .try_reserve_scratch(bytes)
-            .map_err(inspection_work_error)?;
-        let result = self
-            .observe(java, override_value, cancellation, scratch)
-            .await;
-        if matches!(result, Ok(_) | Err(JavaDiscoveryError::TimedOut)) {
-            projection
-                .observed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key, result.clone());
-        }
-        result
-    }
-
-    async fn observe(
-        &self,
-        java: &JavaVersion,
-        override_value: &str,
-        cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
-    ) -> Result<RuntimeObservation, JavaDiscoveryError> {
-        if override_value.trim().is_empty() {
-            let component = axial_minecraft::runtime::preferred_runtime_component(java);
-            if !axial_minecraft::runtime::is_known_runtime_component(&component) {
-                return Err(JavaDiscoveryError::ManagedNotReady);
-            }
-            if let Some(absence) = self
-                .cache
-                .observe_missing_component(&component)
-                .map_err(|_| JavaDiscoveryError::Replaced)?
-            {
-                return Ok(RuntimeObservation::Missing(Arc::new(absence)));
-            }
-        }
-        let (selected, admitted) = self
-            .select_with_admission(java, override_value, cancellation, scratch)
-            .await?;
-        match admitted {
-            Ok(()) => Ok(RuntimeObservation::Ready(selected)),
-            // Launch replaces an outdated app-managed runtime before spawning.
-            Err(error)
-                if outdated(&error)
-                    && override_value.trim().is_empty()
-                    && selected.managed.is_some() =>
-            {
-                Ok(RuntimeObservation::Outdated(selected))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     /// The installed managed runtime for a requirement that is only expected so far. Never
     /// provisions, rebuilds or probes a custom path, and yields while verification would wait.
     pub(crate) async fn find_installed(
@@ -524,24 +283,16 @@ impl RuntimeDiscovery {
         java: &JavaVersion,
         cancellation: &CancellationToken,
     ) -> Option<SelectedRuntime> {
-        let work = process_physical_work();
         // Keep the workers that a launch admits without waiting.
         if cancellation.is_cancelled()
-            || work
+            || process_physical_work()
                 .snapshot(axial_resource::PhysicalWorkClass::Foreground)
                 .available_workers
                 < 3
         {
             return None;
         }
-        let scratch = work
-            .try_reserve_scratch(ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES)
-            .ok()?;
-        let (selected, admitted) = self
-            .select_with_admission(java, "", cancellation, scratch)
-            .await
-            .ok()?;
-        admitted.ok().map(|()| selected)
+        self.select(java, "", cancellation).await.ok()
     }
 
     /// Optional tools may borrow an installed VM. Never provision one or probe a custom path.
@@ -573,21 +324,6 @@ impl RuntimeDiscovery {
         override_value: &str,
         cancellation: &CancellationToken,
     ) -> Result<SelectedRuntime, JavaDiscoveryError> {
-        let (selected, admitted) = self
-            .select_with_admission(java, override_value, cancellation, None)
-            .await?;
-        admitted.map(|()| selected)
-    }
-
-    /// The verified, probed runtime and, separately, whether it meets the
-    /// requirement, so a refused runtime's exact evidence can be retained.
-    async fn select_with_admission(
-        &self,
-        java: &JavaVersion,
-        override_value: &str,
-        cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
-    ) -> Result<(SelectedRuntime, Result<(), JavaDiscoveryError>), JavaDiscoveryError> {
         let requirement = JavaRequirement::for_game(java)?;
         let requested = override_value.trim();
         let selected = if let Some(component) = managed_component(java, requested) {
@@ -596,25 +332,23 @@ impl RuntimeDiscovery {
                 .admit_component(&component)
                 .map_err(|_| JavaDiscoveryError::Replaced)?
                 .ok_or(JavaDiscoveryError::Missing)?;
-            self.select_managed(admitted, cancellation, scratch).await?
+            self.select_managed(admitted, cancellation).await?
         } else {
             let path = Path::new(requested);
             if !path.is_absolute() {
                 return Err(JavaDiscoveryError::InvalidPath);
             }
             // A custom executable's libraries are outside any verified tree, so
-            // its probe is shared only within the projection that observed it.
+            // it is probed each time.
             #[cfg(test)]
             self.probes
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             SelectedRuntime {
                 probe: self.run_probe(path, None, cancellation.cancelled()).await?,
                 managed: None,
-                manifest: None,
             }
         };
-        let admitted = selected.check(&requirement);
-        Ok((selected, admitted))
+        selected.check(&requirement).map(|()| selected)
     }
 
     /// Verifies the component's complete tree and reuses the probe of the same
@@ -624,7 +358,6 @@ impl RuntimeDiscovery {
         &self,
         admitted: ManagedRuntimeComponent,
         cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
     ) -> Result<SelectedRuntime, JavaDiscoveryError> {
         let component = admitted.component().to_owned();
         let slot = self
@@ -646,16 +379,11 @@ impl RuntimeDiscovery {
                 let (verified, receipt) = process_physical_work()
                     .admit(PhysicalWorkRequest::foreground(
                         PhysicalIoClass::Read,
-                        if scratch.is_some() {
-                            0
-                        } else {
-                            ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES
-                        },
+                        ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES,
                     ))
                     .await
                     .map_err(|_| JavaDiscoveryError::Failed)?
                     .run(move |_| {
-                        let _scratch = scratch;
                         let verified = checked.verified_manifest()?;
                         Some((verified, checked.launch_receipt().ok()?))
                     })
@@ -677,29 +405,41 @@ impl RuntimeDiscovery {
                         && proven.probe.executable() == path
                         && proven.probe.revalidate().is_ok()
                 });
-                let probe = match reusable {
-                    Some(proven) => proven.probe.clone(),
-                    None => {
-                        *proven = None;
-                        #[cfg(test)]
-                        probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let probe = discovery
-                            .run_probe(&path, Some(&component), cancel.cancelled())
-                            .await?;
-                        *proven = Some(ProvenProbe {
-                            manifest,
-                            probe: probe.clone(),
-                        });
-                        probe
-                    }
-                };
+                if reusable.is_none() {
+                    *proven = None;
+                    let answers = admitted.answers(&manifest);
+                    let stored = answers.as_ref().map(JavaAnswers::option_sets);
+                    let probe = match answers {
+                        Some(answers) => JavaProbeReceipt::remembered(&path, answers)?,
+                        None => {
+                            #[cfg(test)]
+                            probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let cancelled = cancel.cancelled();
+                            discovery
+                                .run_probe(&path, Some(&component), cancelled)
+                                .await?
+                        }
+                    };
+                    *proven = Some(ProvenProbe {
+                        manifest,
+                        probe,
+                        stored,
+                    });
+                }
+                let proven = proven.as_mut().ok_or(JavaDiscoveryError::Failed)?;
+                // A launch may have asked about more options since.
+                let answers = proven.probe.answers();
+                if proven.stored != Some(answers.option_sets()) {
+                    proven.stored = Some(answers.option_sets());
+                    admitted.remember(&manifest, answers);
+                }
+                let probe = proven.probe.clone();
                 receipt
                     .validate_program(probe.executable())
                     .map_err(|_| JavaDiscoveryError::Replaced)?;
                 Ok(SelectedRuntime {
                     probe,
                     managed: Some(receipt),
-                    manifest: Some(verified),
                 })
             })
             .map_err(|_| JavaDiscoveryError::Failed)?;
@@ -727,15 +467,6 @@ fn managed_component(java: &JavaVersion, value: &str) -> Option<String> {
         Some(value.to_owned())
     } else {
         None
-    }
-}
-
-fn inspection_work_error(error: axial_resource::PhysicalWorkError) -> JavaDiscoveryError {
-    match error {
-        axial_resource::PhysicalWorkError::Unavailable
-        | axial_resource::PhysicalWorkError::ScratchLimit => JavaDiscoveryError::AtCapacity,
-        axial_resource::PhysicalWorkError::Cancelled => JavaDiscoveryError::Cancelled,
-        _ => JavaDiscoveryError::Failed,
     }
 }
 
@@ -829,22 +560,10 @@ mod tests {
                 };
                 let windowed = root.join("bin/javaw.exe");
                 let console = root.join("bin/java.exe");
-                let observe = async || {
-                    discovery
-                        .observe_for_preflight(
-                            &RuntimeProjection::default(),
-                            &required,
-                            "",
-                            &cancel,
-                        )
-                        .await
-                };
-                let RuntimeObservation::Ready(observed) = observe()
+                let observe = async || discovery.select(&required, "", &cancel).await;
+                let observed = observe()
                     .await
-                    .map_err(|e| format!("initial observation: {e}"))?
-                else {
-                    return Err("installed Java 17 was not ready".into());
-                };
+                    .map_err(|e| format!("initial selection: {e}"))?;
                 let prepare = async || discovery.prepare_for_launch(&required, "", &cancel).await;
                 let prepared = prepare().await.map_err(|e| format!("launch: {e}"))?;
                 let paths_match = [&observed, &prepared].into_iter().all(|selected| {
@@ -1048,80 +767,6 @@ mod proof_tests {
     }
 
     #[tokio::test]
-    async fn budgeted_runtime_proofs_refuse_pressure_and_custom_checks_stay_small() {
-        if !crate::install::artifacts::tests::preparation_child(
-            "runtime::discovery::proof_tests::budgeted_runtime_proofs_refuse_pressure_and_custom_checks_stay_small",
-        ).await { return; }
-        use std::os::unix::fs::PermissionsExt;
-        let (scratch, cache, tasks, discovery) = fixture();
-        cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, false))
-            .unwrap();
-        let path = scratch.path().join("custom-java");
-        std::fs::write(&path, java(scratch.path(), 3, false)).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cancel = CancellationToken::new();
-        let projection = RuntimeProjection::default();
-        let ready = discovery
-            .observe_for_preflight(&projection, &required(), "", &cancel)
-            .await;
-        let custom = discovery
-            .select(&required(), path.to_str().unwrap(), &cancel)
-            .await
-            .unwrap();
-        let work = process_physical_work();
-        let held = work
-            .try_reserve_scratch(work.scratch_limit_bytes() - (1 << 20))
-            .unwrap();
-        let custom_check =
-            tokio::time::timeout(Duration::from_millis(100), custom.revalidate()).await;
-        let refused = tokio::time::timeout(
-            Duration::from_millis(100),
-            discovery.observe_for_preflight(
-                &RuntimeProjection::default(),
-                &required(),
-                "",
-                &cancel,
-            ),
-        )
-        .await;
-        let publication =
-            tokio::time::timeout(Duration::from_millis(100), projection.revalidate()).await;
-        drop(held);
-        let recovered = projection.revalidate().await;
-        drop(custom);
-        let shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        if shutdown.is_err() || !tasks.status().is_idle() {
-            std::mem::forget((scratch, cache, tasks, discovery));
-            panic!("runtime capacity fixture has an unsettled owner; fixture retained");
-        }
-        assert!(matches!(ready, Ok(RuntimeObservation::Ready(_))));
-        assert_eq!(
-            custom_check.expect("custom executable revalidation fits its fingerprint reservation"),
-            Ok(())
-        );
-        let refused = refused
-            .expect("budgeted observation must not wait for scratch")
-            .err()
-            .unwrap();
-        assert_eq!(refused, JavaDiscoveryError::AtCapacity);
-        assert_eq!(
-            serde_json::to_value(refused).unwrap(),
-            serde_json::json!("at_capacity")
-        );
-        assert_eq!(
-            publication.expect("publication must not wait for scratch"),
-            Err(JavaDiscoveryError::AtCapacity)
-        );
-        assert_eq!(recovered, Ok(()));
-        assert_eq!(
-            work.snapshot(axial_resource::PhysicalWorkClass::Foreground)
-                .available_scratch_bytes,
-            work.scratch_limit_bytes()
-        );
-    }
-
-    #[tokio::test]
     async fn optional_compiler_uses_only_an_existing_verified_host() {
         let (scratch, cache, tasks, discovery) = fixture();
         let cancel = CancellationToken::new();
@@ -1171,6 +816,8 @@ esac
             .applies_options(&options, cancel.cancelled())
             .await;
         let reused = discovery.probes.load(Ordering::Relaxed);
+        let restarted = RuntimeDiscovery::new(cache.clone(), tasks.clone());
+        let after_restart = restarted.select(&required(), "", &cancel).await.unwrap();
 
         // Bytes changed under the same manifest are refused, never reprobed.
         let executable = first.probe.executable().to_owned();
@@ -1188,38 +835,14 @@ esac
 
         assert_eq!(reused, 1);
         assert_eq!(applied, Ok(true));
+        assert_eq!(restarted.probes.load(Ordering::Relaxed), 0);
+        assert_eq!(after_restart.probe.info(), first.probe.info());
+        assert_eq!(after_restart.probe.answers().option_sets(), 1);
         assert_eq!(first.probe.info().update, 3);
         assert_eq!(second.probe.executable(), first.probe.executable());
         assert_eq!(tampered, Some(JavaDiscoveryError::Replaced));
         assert_eq!(rebuilt.probe.info().update, 4);
         assert_eq!(discovery.probes.load(Ordering::Relaxed), 2);
-    }
-
-    #[tokio::test]
-    async fn projection_reserves_a_managed_walk_before_verification_and_probe() {
-        let (scratch, cache, tasks, discovery) = fixture();
-        cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, false))
-            .unwrap();
-        let projection = RuntimeProjection::default();
-        let limit = crate::install::artifacts::MAX_INVENTORY_ENTRIES as u64;
-        projection
-            .charge(limit - ManagedRuntimeComponent::VERIFICATION_CHECKS + 1)
-            .unwrap();
-        let result = discovery
-            .observe_for_preflight(&projection, &required(), "", &CancellationToken::new())
-            .await
-            .err();
-        let probes = discovery.probes.load(Ordering::Relaxed);
-        let retained = projection.observed.lock().unwrap().len();
-        let shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        if shutdown.is_err() || !tasks.status().is_idle() {
-            std::mem::forget((scratch, cache, tasks, discovery));
-            panic!("runtime task owner has not settled; fixture retained: {shutdown:?}");
-        }
-        assert_eq!(result, Some(JavaDiscoveryError::AtCapacity));
-        assert_eq!(probes, 0, "a refused budget must not start Java");
-        assert_eq!(retained, 0);
     }
 
     #[tokio::test]
@@ -1266,77 +889,7 @@ esac
             .unwrap();
         let cancel = CancellationToken::new();
         let selected = discovery.select(&legacy, "", &cancel).await.err();
-        let projection = RuntimeProjection::default();
-        let observed = discovery
-            .observe_for_preflight(&projection, &legacy, "", &cancel)
-            .await;
-        let unchanged = projection.revalidate().await;
-        let executable = match &observed {
-            Ok(RuntimeObservation::Outdated(selected)) => selected.probe.executable().to_owned(),
-            _ => panic!("outdated runtime was not retained with its evidence"),
-        };
-        let original = std::fs::read(&executable).unwrap();
-        std::fs::write(&executable, b"#!/bin/sh\nexit 1\n").unwrap();
-        let replaced = projection.revalidate().await;
-        std::fs::write(&executable, original).unwrap();
-
-        // Every observation and recheck is charged before its walk.
-        let exhausted = RuntimeProjection::default();
-        exhausted
-            .charge(crate::install::artifacts::MAX_INVENTORY_ENTRIES as u64)
-            .unwrap();
-        let refused = discovery
-            .observe_for_preflight(&exhausted, &legacy, "", &cancel)
-            .await
-            .err();
         tasks.shutdown(Duration::from_secs(5)).await.unwrap();
         assert_eq!(selected, Some(JavaDiscoveryError::OutdatedJava8));
-        assert_eq!(unchanged, Ok(()));
-        assert_eq!(replaced, Err(JavaDiscoveryError::Replaced));
-        assert_eq!(refused, Some(JavaDiscoveryError::AtCapacity));
-    }
-
-    #[tokio::test]
-    async fn a_projection_shares_one_observation_and_rechecks_it_before_publication() {
-        let (scratch, cache, tasks, discovery) = fixture();
-        let executable = cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, true))
-            .unwrap();
-        let cancel = CancellationToken::new();
-        let slow = discovery
-            .clone()
-            .with_probe_timeout_for_test(Duration::from_millis(100));
-        let stalled = RuntimeProjection::default();
-        let probe = async || {
-            slow.observe_for_preflight(&stalled, &required(), "", &cancel)
-                .await
-                .err()
-        };
-        let first = probe().await;
-        std::fs::write(scratch.path().join("probe-release"), b"release").unwrap();
-        let second = probe().await;
-        let attempts = discovery.probes.load(Ordering::Relaxed);
-        let projection = RuntimeProjection::default();
-        for _ in 0..20 {
-            assert!(matches!(
-                discovery
-                    .observe_for_preflight(&projection, &required(), "", &cancel)
-                    .await,
-                Ok(RuntimeObservation::Ready(_))
-            ));
-        }
-        let unchanged = projection.revalidate().await;
-        let original = std::fs::read(&executable).unwrap();
-        std::fs::write(&executable, java(scratch.path(), 9, false)).unwrap();
-        let changed = projection.revalidate().await;
-        std::fs::write(&executable, original).unwrap();
-        tasks.shutdown(Duration::from_secs(5)).await.unwrap();
-
-        assert_eq!(first, Some(JavaDiscoveryError::TimedOut));
-        assert_eq!(second, first);
-        assert_eq!(attempts, 1);
-        assert_eq!(discovery.probes.load(Ordering::Relaxed), 2);
-        assert_eq!(unchanged, Ok(()));
-        assert_eq!(changed, Err(JavaDiscoveryError::Replaced));
     }
 }

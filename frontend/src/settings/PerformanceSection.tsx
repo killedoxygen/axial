@@ -1,9 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { setConfig, config } from './state';
+import { config } from './state';
 import { OptionTiles, SettingRow, SettingsSection, type OptionTile } from '../ui/SettingsSheet';
 import { saveConfigPatch, useAutoSave } from './autosave';
-import type { ConfigView } from '../generated/ConfigView';
 import type { ConfigPerformanceMode } from '../generated/ConfigPerformanceMode';
 import { performanceModeNotes } from '../instances/detail/performance-mode';
 
@@ -27,9 +26,8 @@ export function PerformanceSection(): JSX.Element {
     setPerformanceMode(savedPerformance);
   }, [savedPerformance]);
 
-  const { commit, saving } = useAutoSave<ConfigView>({
+  const { commit, saving } = useAutoSave({
     send: saveConfigPatch,
-    apply: setConfig,
     errorLabel: 'performance settings',
   });
 

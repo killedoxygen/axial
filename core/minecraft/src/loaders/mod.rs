@@ -5,7 +5,6 @@ mod forge_installer;
 pub mod game_libraries;
 mod http;
 pub mod index;
-mod install_flight;
 pub(crate) mod providers;
 mod source;
 mod strategies;
@@ -23,9 +22,8 @@ pub use compose::{LoaderProfileFragment, compose_loader_version};
 pub(crate) use forge_installer::ProcessorDerivation;
 pub(crate) use forge_installer::{
     AuthenticatedEmbeddedMavenArtifact, AuthenticatedInstallerLibraryInputs,
-    AuthenticatedInstallerReceiptInput, BoundForgeInstallExecution,
-    BoundProcessorOutputExpectation, PendingForgeInstallExecution, PendingForgeNetworkInstall,
-    PendingForgeReconstructionSources, VerifiedInstallerClientBytes,
+    AuthenticatedInstallerReceiptInput, BoundProcessorOutputExpectation,
+    PendingForgeInstallExecution, PendingForgeNetworkInstall, VerifiedInstallerClientBytes,
     VerifiedInstallerReceiptSource,
 };
 pub use index::{
@@ -38,26 +36,17 @@ pub use index::{
     persist_loader_build_cache_fixture_for_test,
     persist_loader_supported_versions_cache_fixture_for_test, resolve_fabric_build_for_test,
 };
-pub(crate) use strategies::{
-    AuthenticatedInstallerReconstructionAuthority, AuthenticatedLegacyOverlayAuthority,
-};
 pub use types::{
-    LOADER_CATALOG_SCHEMA_VERSION, LoaderActiveInstallFailure, LoaderArtifactKind,
-    LoaderAvailability, LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord,
-    LoaderBuildSubjectKind, LoaderCatalogState, LoaderComponentId, LoaderComponentRecord,
-    LoaderError, LoaderGameVersion, LoaderInstallBaseActivationError,
-    LoaderInstallBaseCheckpointVerificationFailure, LoaderInstallBaseCommit,
-    LoaderInstallBaseCommitVerificationFailure, LoaderInstallBaseContinuation,
-    LoaderInstallContinuation, LoaderInstallError, LoaderInstallFailureKind, LoaderInstallPlan,
-    LoaderInstallPublicationOutcome, LoaderInstallPublicationRecovery, LoaderInstallSource,
-    LoaderInstallStrategy, LoaderInstallability, LoaderPreOperationFailureKind,
-    LoaderProviderFailureKind, LoaderSelectionMeta, LoaderSelectionReason, LoaderSelectionSource,
-    LoaderTerm, LoaderTermEvidence, LoaderTermSource, LoaderVersionIndex,
-    VerifiedLoaderInstallBaseCheckpoint, VerifiedLoaderInstallBaseCommit,
+    LOADER_CATALOG_SCHEMA_VERSION, LoaderArtifactKind, LoaderAvailability, LoaderBuildId,
+    LoaderBuildMetadata, LoaderBuildRecord, LoaderBuildSubjectKind, LoaderCatalogState,
+    LoaderComponentId, LoaderComponentRecord, LoaderError, LoaderGameVersion, LoaderInstall,
+    LoaderInstallPlan, LoaderInstallSource, LoaderInstallStrategy, LoaderInstallability,
+    LoaderPreOperationFailureKind, LoaderProviderFailureKind, LoaderSelectionMeta,
+    LoaderSelectionReason, LoaderSelectionSource, LoaderTerm, LoaderTermEvidence, LoaderTermSource,
+    LoaderVersionIndex,
 };
 
 use crate::download::DownloadProgress;
-use crate::known_good::{KnownGoodInstallReceipt, KnownGoodReconstructionReceipt};
 use crate::managed::fs::ManagedLibraryOperation;
 use crate::portable_path::{MAX_PORTABLE_FILE_NAME_BYTES, PortableFileName};
 use crate::runtime::ManagedRuntimeCache;
@@ -68,7 +57,7 @@ pub fn install_build<'a, F>(
     runtime_cache: ManagedRuntimeCache,
     record: LoaderBuildRecord,
     send: F,
-) -> impl std::future::Future<Output = Result<LoaderInstallPublicationOutcome, LoaderInstallError>> + 'a
+) -> impl std::future::Future<Output = Result<LoaderInstall, LoaderError>> + 'a
 where
     F: FnMut(DownloadProgress) + 'a,
 {
@@ -90,7 +79,7 @@ pub fn install_build_with_test_endpoints<'a, F>(
     record: LoaderBuildRecord,
     endpoints: crate::download::InstallTestEndpoints,
     send: F,
-) -> impl std::future::Future<Output = Result<LoaderInstallPublicationOutcome, LoaderInstallError>> + 'a
+) -> impl std::future::Future<Output = Result<LoaderInstall, LoaderError>> + 'a
 where
     F: FnMut(DownloadProgress) + 'a,
 {
@@ -103,21 +92,17 @@ fn install_build_owned<'a, F>(
     record: LoaderBuildRecord,
     send: F,
     #[cfg(feature = "test-support")] test_endpoints: Option<crate::download::InstallTestEndpoints>,
-) -> impl std::future::Future<Output = Result<LoaderInstallPublicationOutcome, LoaderInstallError>> + 'a
+) -> impl std::future::Future<Output = Result<LoaderInstall, LoaderError>> + 'a
 where
     F: FnMut(DownloadProgress) + 'a,
 {
     Box::pin(async move {
-        api::validate_loader_build_record_identity(&record).map_err(LoaderInstallError::from)?;
-        validate_version_id(&record.version_id, "loader build version id")
-            .map_err(LoaderInstallError::from)?;
-        let install_flight = install_flight::acquire(library_root, &record.version_id)
-            .await
-            .map_err(LoaderInstallError::from)?;
+        api::validate_loader_build_record_identity(&record)?;
+        validate_version_id(&record.version_id, "loader build version id")?;
         #[cfg(feature = "test-support")]
         let live_record = if let Some(endpoints) = &test_endpoints {
             if record.component_id != LoaderComponentId::Fabric {
-                return Err(LoaderInstallError::from(LoaderError::InvalidBuildId));
+                return Err(LoaderError::InvalidBuildId);
             }
             resolve_fabric_build_for_test(
                 &record.build_id,
@@ -131,13 +116,8 @@ where
         #[cfg(not(feature = "test-support"))]
         let live_record =
             resolve_build_record_for_install(record.component_id, &record.build_id).await;
-        let live_record = live_record.map_err(LoaderInstallError::from)?;
-        let record = require_exact_live_build_record(&record, live_record)
-            .map_err(LoaderInstallError::from)?;
+        let record = require_exact_live_build_record(&record, live_record?)?;
         let plan = LoaderInstallPlan { record };
-        install_flight
-            .revalidate()
-            .map_err(LoaderInstallError::from)?;
         Box::pin(strategies::install_build(
             library_root,
             &runtime_cache,
@@ -147,78 +127,7 @@ where
             test_endpoints,
         ))
         .await
-        .map(LoaderInstallPublicationOutcome::BaseCommitted)
-        .map_err(LoaderInstallError::from)
     })
-}
-
-pub fn resume_install_build_after_base(
-    installed_version_id: &str,
-    base_receipt: KnownGoodReconstructionReceipt,
-) -> Result<LoaderInstallBaseCommit, LoaderError> {
-    let plan = api::loader_reconstruction_plan(installed_version_id)?;
-    if base_receipt.version_id() != plan.record.minecraft_version {
-        return Err(LoaderError::Verify(
-            "reconstructed base receipt does not match the installed loader identity".to_string(),
-        ));
-    }
-    Ok(LoaderInstallBaseCommit::new(
-        base_receipt.into_loader_install_receipt(),
-        LoaderInstallContinuation::new(plan),
-    ))
-}
-
-pub async fn continue_install_build_after_base<F>(
-    library_root: &ManagedLibraryOperation,
-    continuation: LoaderInstallBaseContinuation,
-    send: F,
-) -> Result<KnownGoodInstallReceipt, LoaderInstallError>
-where
-    F: FnMut(DownloadProgress) + Send + 'static,
-{
-    continue_install_build_after_base_owned(library_root, continuation, send).await
-}
-
-async fn continue_install_build_after_base_owned<F>(
-    library_root: &ManagedLibraryOperation,
-    continuation: LoaderInstallBaseContinuation,
-    send: F,
-) -> Result<KnownGoodInstallReceipt, LoaderInstallError>
-where
-    F: FnMut(DownloadProgress),
-{
-    api::validate_loader_build_record_identity(&continuation.plan().record)
-        .map_err(LoaderInstallError::from)?;
-    validate_version_id(
-        &continuation.plan().record.version_id,
-        "loader build version id",
-    )
-    .map_err(LoaderInstallError::from)?;
-    if continuation.base_version_id() != continuation.plan().record.minecraft_version.as_str() {
-        return Err(LoaderInstallError::from(LoaderError::Verify(
-            "recovered base receipt does not match the retained loader plan".to_string(),
-        )));
-    }
-    let install_flight =
-        install_flight::acquire(library_root, &continuation.plan().record.version_id)
-            .await
-            .map_err(LoaderInstallError::from)?;
-    install_flight
-        .revalidate()
-        .map_err(LoaderInstallError::from)?;
-    let (base_derivation, continuation) = continuation.into_parts();
-    strategies::continue_install_build_after_base(library_root, base_derivation, continuation, send)
-        .await
-        .map_err(LoaderInstallError::from)
-}
-
-pub(crate) async fn reconstruct_build(
-    installed_version_id: &str,
-    expected: &crate::download::ManagedInstallActivationContractId,
-    recorded: Option<crate::download::RecordedVersionMetadata>,
-) -> Result<KnownGoodReconstructionReceipt, LoaderError> {
-    let plan = api::loader_reconstruction_plan(installed_version_id)?;
-    strategies::reconstruct_build(&plan, expected, recorded).await
 }
 
 fn require_exact_live_build_record(

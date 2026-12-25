@@ -1,15 +1,11 @@
-//! Bounded image normalization and scoped native selection authority.
+//! Bounded image normalization.
 
 mod image;
-mod native;
 
 pub use image::{
     CAPE_PNG_MAX_BYTES, NormalizedSkinPng, SKIN_PNG_MAX_BYTES, SkinPngValidationError,
     is_valid_normalized_skin_cache_png, normalize_cape_png, normalize_skin_png, texture_key,
     validate_skin_png,
-};
-pub use native::{
-    AdmittedSkinFile, NativeSelection, NativeSkinAdmission, NativeSkinHandle, NativeSkinScope,
 };
 
 use serde::{Deserialize, Serialize};
@@ -49,16 +45,6 @@ pub enum MediaError {
     InvalidDimensions,
     #[error("Could not encode the image.")]
     EncodingFailed,
-    #[error("Choose the skin file again.")]
-    InvalidSelection,
-    #[error("Skin file selection is no longer available.")]
-    Closed,
-    #[error("Another skin selection is still being checked.")]
-    Busy,
-    #[error("Could not read skin file.")]
-    ReadFailed,
-    #[error("Skin file changed while it was being read. Choose it again.")]
-    FileChanged,
 }
 
 #[cfg(test)]

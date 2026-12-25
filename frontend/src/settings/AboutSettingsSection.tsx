@@ -164,7 +164,7 @@ export function AboutSettingsSection(): JSX.Element {
               Checksum
             </Button>
           )}
-          <Button variant="secondary" disabled={checking} onClick={() => void checkForUpdates({ force: true })}>
+          <Button variant="secondary" disabled={checking} onClick={() => void checkForUpdates()}>
             {checking ? 'Checking...' : 'Check'}
           </Button>
           {hasNativeDesktopRuntime() && !flowStaged && (

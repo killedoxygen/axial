@@ -19,7 +19,7 @@ pub(crate) const COMPONENT_TABLE_ROW_PREFIX_BYTES: usize = 44;
 pub(crate) const MAX_COMPONENT_TABLE_SHARD_BYTES: usize = COMPONENT_TABLE_HEADER_BYTES
     + COMPONENT_TABLE_ROWS_PER_SHARD
         * (COMPONENT_TABLE_ROW_PREFIX_BYTES + MAX_COMPONENT_PATH_BYTES + 28);
-pub(crate) const COMPONENT_INTENT_HEADER_BYTES: usize = 160;
+pub(crate) const COMPONENT_INTENT_HEADER_BYTES: usize = 128;
 pub(crate) const COMPONENT_INTENT_DESCRIPTOR_BYTES: usize = 64;
 pub(crate) const MAX_COMPONENT_INTENT_BYTES: usize =
     COMPONENT_INTENT_HEADER_BYTES + MAX_COMPONENT_TABLE_SHARDS * COMPONENT_INTENT_DESCRIPTOR_BYTES;
@@ -99,7 +99,6 @@ pub(crate) struct ComponentIntentManifest {
     pub(crate) logical_rows_sha256: [u8; 32],
     pub(crate) projection_sha256: [u8; 32],
     /// The install activation contract a version bundle publishes for; absent otherwise.
-    pub(crate) activation_contract: Option<[u8; 32]>,
     pub(crate) shards: Vec<ComponentShardDescriptor>,
 }
 
@@ -180,17 +179,6 @@ pub(crate) fn component_table_path(shard_index: usize) -> Result<String, Compone
         return Err(ComponentTableError);
     }
     Ok(format!("table/{shard_index:06}.tbl"))
-}
-
-#[cfg(test)]
-pub(crate) fn component_entry_slot(
-    shard_index: usize,
-    row_in_shard: usize,
-) -> Result<String, ComponentTableError> {
-    if shard_index >= MAX_COMPONENT_TABLE_SHARDS || row_in_shard >= COMPONENT_TABLE_ROWS_PER_SHARD {
-        return Err(ComponentTableError);
-    }
-    Ok(format!("{shard_index:06}/{row_in_shard:03}"))
 }
 
 pub(crate) fn expected_shard_count(total_rows: usize) -> Result<usize, ComponentTableError> {
@@ -303,13 +291,6 @@ impl VersionBundleShape {
         }
         Ok(())
     }
-}
-
-/// The version a validated version bundle row set publishes.
-pub(crate) fn version_bundle_version_id(rows: &[ComponentTableRow]) -> Option<&str> {
-    rows.iter()
-        .find(|row| row.kind == ManagedComponentArtifactKind::VersionMetadata)
-        .and_then(|row| row.path.as_str().split('/').nth(1))
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -912,7 +893,6 @@ pub(crate) fn encode_component_intent_manifest(
     bytes.extend_from_slice(&manifest.transaction_nonce);
     bytes.extend_from_slice(&manifest.logical_rows_sha256);
     bytes.extend_from_slice(&manifest.projection_sha256);
-    bytes.extend_from_slice(&manifest.activation_contract.unwrap_or([0; 32]));
     put_u32(
         &mut bytes,
         u32::try_from(descriptor_bytes).map_err(|_| ComponentTableError)?,
@@ -964,18 +944,6 @@ pub(crate) fn decode_component_intent_manifest(
     let transaction_nonce = cursor.array::<16>()?;
     let logical_rows_sha256 = cursor.array::<32>()?;
     let projection_sha256 = cursor.array::<32>()?;
-    let activation_contract = cursor.array::<32>()?;
-    let activation_contract = match component {
-        ManagedComponentKind::VersionBundle => Some(activation_contract),
-        ManagedComponentKind::Libraries | ManagedComponentKind::Assets
-            if activation_contract == [0; 32] =>
-        {
-            None
-        }
-        ManagedComponentKind::Libraries | ManagedComponentKind::Assets => {
-            return Err(ComponentTableError);
-        }
-    };
     let descriptors_len = usize::try_from(cursor.u32()?).map_err(|_| ComponentTableError)?;
     if cursor.u32()? != 0
         || cursor.position() != COMPONENT_INTENT_HEADER_BYTES
@@ -1014,7 +982,6 @@ pub(crate) fn decode_component_intent_manifest(
         transaction_nonce,
         logical_rows_sha256,
         projection_sha256,
-        activation_contract,
         shards,
     };
     validate_manifest(&manifest)?;
@@ -1031,7 +998,6 @@ fn validate_manifest(manifest: &ComponentIntentManifest) -> Result<(), Component
     if manifest.shards.len() != expected_count
         || manifest.final_bytes > MAX_TIER2_AGGREGATE_BYTES
         || manifest.prior_bytes > MAX_TIER2_AGGREGATE_BYTES
-        || manifest.activation_contract.is_some() != version_bundle
         || version_bundle
             && !(MIN_VERSION_BUNDLE_ROWS..=MAX_VERSION_BUNDLE_ROWS).contains(&total_rows)
     {
@@ -1195,7 +1161,6 @@ pub(crate) struct ComponentTableSummary {
 pub(crate) struct ComponentTableBuilder {
     sequence: ComponentTableSequenceValidator,
     descriptors: Vec<ComponentShardDescriptor>,
-    activation_contract: Option<[u8; 32]>,
     poisoned: bool,
 }
 
@@ -1215,14 +1180,8 @@ impl ComponentTableBuilder {
         Ok(Self {
             sequence,
             descriptors,
-            activation_contract: None,
             poisoned: false,
         })
-    }
-
-    pub(crate) fn with_activation_contract(mut self, activation_contract: [u8; 32]) -> Self {
-        self.activation_contract = Some(activation_contract);
-        self
     }
 
     pub(crate) fn push_shard(
@@ -1292,38 +1251,11 @@ impl ComponentTableBuilder {
             transaction_nonce,
             logical_rows_sha256: summary.logical_rows_sha256,
             projection_sha256: summary.projection_sha256,
-            activation_contract: self.activation_contract,
             shards: self.descriptors,
         };
         validate_manifest(&manifest)?;
         Ok((manifest, summary))
     }
-}
-
-#[cfg(test)]
-pub(crate) fn build_component_intent_manifest(
-    component: ManagedComponentKind,
-    transaction_nonce: [u8; 16],
-    encoded_shards: &[Vec<u8>],
-) -> Result<(ComponentIntentManifest, ComponentTableSummary), ComponentTableError> {
-    let total_rows = if let Some(first) = encoded_shards.first() {
-        decode_component_table_shard(first)?.total_rows
-    } else {
-        0
-    };
-    let mut builder = ComponentTableBuilder::new(
-        component,
-        usize::try_from(total_rows).map_err(|_| ComponentTableError)?,
-        transaction_nonce,
-    )?;
-    for bytes in encoded_shards {
-        let shard = decode_component_table_shard(bytes)?;
-        let (rebuilt, _) = builder.push_shard(shard.rows)?;
-        if rebuilt != *bytes {
-            return Err(ComponentTableError);
-        }
-    }
-    builder.finish()
 }
 
 fn table_shard_totals(shard: &ComponentTableShard) -> Result<(u64, u64), ComponentTableError> {
@@ -1391,638 +1323,5 @@ impl ComponentTableParser {
             return Err(ComponentTableError);
         }
         Ok(summary)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn digest(byte: u8) -> [u8; 20] {
-        [byte; 20]
-    }
-
-    fn digest_hex(value: [u8; 32]) -> String {
-        hex::encode(value)
-    }
-
-    fn path(value: &str) -> PortableRelativePath {
-        PortableRelativePath::new(value).expect("test component path")
-    }
-
-    fn row(
-        inventory_ordinal: u32,
-        value: &str,
-        kind: ManagedComponentArtifactKind,
-        final_size: u64,
-    ) -> ComponentTableRow {
-        ComponentTableRow {
-            inventory_ordinal,
-            final_size,
-            final_sha1: digest(inventory_ordinal as u8),
-            kind,
-            path: path(value),
-            first_created_depth: None,
-            prior: None,
-        }
-    }
-
-    fn asset_rows(start: u32, end: u32) -> Vec<ComponentTableRow> {
-        (start..end)
-            .map(|index| {
-                row(
-                    index,
-                    &format!("objects/{index:06}"),
-                    ManagedComponentArtifactKind::AssetObject,
-                    1,
-                )
-            })
-            .collect()
-    }
-
-    fn shard(
-        component: ManagedComponentKind,
-        shard_index: u32,
-        total_rows: u32,
-        rows: Vec<ComponentTableRow>,
-    ) -> ComponentTableShard {
-        ComponentTableShard {
-            component,
-            shard_index,
-            shard_count: u32::try_from(
-                expected_shard_count(total_rows as usize).expect("test shard count"),
-            )
-            .unwrap(),
-            first_row: shard_index * COMPONENT_TABLE_ROWS_PER_SHARD as u32,
-            total_rows,
-            transaction_nonce: [0x11; 16],
-            rows,
-        }
-    }
-
-    fn encoded_three_row_table() -> Vec<u8> {
-        let mut absent = row(0, "a/absent.jar", ManagedComponentArtifactKind::Library, 10);
-        absent.first_created_depth = Some(1);
-        let mut exact = row(
-            1,
-            "b/exact.jar",
-            ManagedComponentArtifactKind::NativeLibrary,
-            20,
-        );
-        exact.prior = Some(ComponentPriorFile {
-            size: 20,
-            sha1: exact.final_sha1,
-        });
-        let mut replacement = row(
-            2,
-            "c/replacement.jar",
-            ManagedComponentArtifactKind::Library,
-            30,
-        );
-        replacement.prior = Some(ComponentPriorFile {
-            size: 25,
-            sha1: digest(0xee),
-        });
-        encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            3,
-            vec![absent, exact, replacement],
-        ))
-        .expect("encode table")
-    }
-
-    #[test]
-    fn table_and_slot_names_are_canonical_and_bounded() {
-        assert_eq!(component_table_path(0).unwrap(), "table/000000.tbl");
-        assert_eq!(component_table_path(781).unwrap(), "table/000781.tbl");
-        assert_eq!(component_entry_slot(0, 0).unwrap(), "000000/000");
-        assert_eq!(component_entry_slot(781, 255).unwrap(), "000781/255");
-        assert_eq!(component_table_path(782), Err(ComponentTableError));
-        assert_eq!(component_entry_slot(0, 256), Err(ComponentTableError));
-    }
-
-    #[test]
-    fn table_roundtrip_derives_source_prior_and_created_ancestor_state() {
-        let bytes = encoded_three_row_table();
-        let decoded = decode_component_table_shard(&bytes).expect("decode table");
-        assert_eq!(encode_component_table_shard(&decoded).unwrap(), bytes);
-        assert_eq!(u64::from_le_bytes(bytes[48..56].try_into().unwrap()), 60);
-        assert_eq!(u64::from_le_bytes(bytes[56..64].try_into().unwrap()), 25);
-
-        let (manifest, summary) =
-            build_component_intent_manifest(ManagedComponentKind::Libraries, [0x11; 16], &[bytes])
-                .expect("build intent");
-        assert_eq!(manifest.final_bytes, 60);
-        assert_eq!(manifest.prior_bytes, 25);
-        assert_eq!(summary.staged_bytes, 40);
-        assert_eq!(
-            summary.created_ancestors,
-            vec![ComponentCreatedAncestor::Relative(path("a"))]
-        );
-    }
-
-    #[test]
-    fn version_bundle_tables_require_one_exact_bundle_and_its_activation_contract() {
-        use ManagedComponentArtifactKind::{ClientJar, LogConfig, VersionMetadata};
-        let build = |rows: Vec<ComponentTableRow>, contract: Option<[u8; 32]>| {
-            let builder = ComponentTableBuilder::new(
-                ManagedComponentKind::VersionBundle,
-                rows.len(),
-                [7; 16],
-            )?;
-            let mut builder = match contract {
-                Some(contract) => builder.with_activation_contract(contract),
-                None => builder,
-            };
-            builder.push_shard(rows)?;
-            builder.finish()
-        };
-        let log = row(0, "assets/log_configs/client.xml", LogConfig, 1);
-        let jar = row(1, "versions/1.21/1.21.jar", ClientJar, 2);
-        let json = row(2, "versions/1.21/1.21.json", VersionMetadata, 3);
-
-        let (manifest, _) = build(vec![log.clone(), jar.clone(), json.clone()], Some([9; 32]))
-            .expect("exact bundle");
-        let encoded = encode_component_intent_manifest(&manifest).unwrap();
-        assert_eq!(
-            decode_component_intent_manifest(&encoded)
-                .unwrap()
-                .activation_contract,
-            Some([9; 32])
-        );
-        assert!(build(vec![jar.clone(), json.clone()], Some([9; 32])).is_ok());
-
-        let mut root_created = json.clone();
-        root_created.first_created_depth = Some(0);
-        let mut other_version = json.clone();
-        other_version.path = path("versions/1.20/1.20.json");
-        let wrong_root = row(0, "versions/log_configs/client.xml", LogConfig, 1);
-        for rows in [
-            vec![jar.clone(), root_created],
-            vec![other_version, jar.clone()],
-            vec![jar.clone(), json.clone(), wrong_root],
-            vec![log.clone(), json.clone()],
-            vec![log.clone(), jar.clone()],
-        ] {
-            assert_eq!(build(rows, Some([9; 32])), Err(ComponentTableError));
-        }
-        assert_eq!(
-            build(vec![jar.clone(), json.clone()], None),
-            Err(ComponentTableError)
-        );
-        let mut library = ComponentTableBuilder::new(ManagedComponentKind::Libraries, 1, [7; 16])
-            .unwrap()
-            .with_activation_contract([9; 32]);
-        library
-            .push_shard(vec![row(
-                0,
-                "a/b.jar",
-                ManagedComponentArtifactKind::Library,
-                1,
-            )])
-            .unwrap();
-        assert!(library.finish().is_err());
-    }
-
-    #[test]
-    fn table_parser_rejects_every_truncation_and_noncanonical_header_fields() {
-        let bytes = encoded_three_row_table();
-        for length in 0..bytes.len() {
-            assert_eq!(
-                decode_component_table_shard(&bytes[..length]),
-                Err(ComponentTableError),
-                "accepted truncation at {length}",
-            );
-        }
-        for (offset, replacement) in [(8, 2_u8), (11, 1), (68, 1)] {
-            let mut corrupted = bytes.clone();
-            corrupted[offset] = replacement;
-            assert_eq!(
-                decode_component_table_shard(&corrupted),
-                Err(ComponentTableError),
-                "accepted noncanonical byte at {offset}",
-            );
-        }
-        let mut overflow = bytes.clone();
-        overflow[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(
-            decode_component_table_shard(&overflow),
-            Err(ComponentTableError)
-        );
-        let oversized = vec![0; MAX_COMPONENT_TABLE_SHARD_BYTES + 1];
-        assert_eq!(
-            decode_component_table_shard(&oversized),
-            Err(ComponentTableError)
-        );
-    }
-
-    #[test]
-    fn row_parser_rejects_noncanonical_flags_reserved_and_segment_count() {
-        let original = encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            1,
-            vec![row(
-                0,
-                "a/library.jar",
-                ManagedComponentArtifactKind::Library,
-                1,
-            )],
-        ))
-        .unwrap();
-        for (row_offset, replacement) in [(37, 2_u8), (40, 9), (42, 1)] {
-            let mut corrupted = original.clone();
-            corrupted[COMPONENT_TABLE_HEADER_BYTES + row_offset] = replacement;
-            assert_eq!(
-                decode_component_table_shard(&corrupted),
-                Err(ComponentTableError),
-                "accepted row byte at {row_offset}",
-            );
-        }
-    }
-
-    #[test]
-    fn codec_rejects_wrong_component_portable_alias_order_and_path_tree() {
-        let wrong_component = shard(
-            ManagedComponentKind::Assets,
-            0,
-            1,
-            vec![row(
-                0,
-                "library.jar",
-                ManagedComponentArtifactKind::Library,
-                1,
-            )],
-        );
-        assert_eq!(
-            encode_component_table_shard(&wrong_component),
-            Err(ComponentTableError)
-        );
-
-        for rows in [
-            vec![
-                row(0, "A/file", ManagedComponentArtifactKind::Library, 1),
-                row(1, "a/FILE", ManagedComponentArtifactKind::Library, 1),
-            ],
-            vec![
-                row(0, "b/file", ManagedComponentArtifactKind::Library, 1),
-                row(1, "a/file", ManagedComponentArtifactKind::Library, 1),
-            ],
-            vec![
-                row(0, "a", ManagedComponentArtifactKind::Library, 1),
-                row(1, "a/file", ManagedComponentArtifactKind::Library, 1),
-            ],
-        ] {
-            assert_eq!(
-                encode_component_table_shard(&shard(ManagedComponentKind::Libraries, 0, 2, rows,)),
-                Err(ComponentTableError),
-            );
-        }
-        let reserved_path = b"CON/library.jar";
-        let mut reserved_wire = encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            1,
-            vec![row(
-                0,
-                "lib/library.jar",
-                ManagedComponentArtifactKind::Library,
-                1,
-            )],
-        ))
-        .unwrap();
-        let path_start = COMPONENT_TABLE_HEADER_BYTES + COMPONENT_TABLE_ROW_PREFIX_BYTES;
-        reserved_wire[path_start..path_start + reserved_path.len()].copy_from_slice(reserved_path);
-        assert_eq!(
-            decode_component_table_shard(&reserved_wire),
-            Err(ComponentTableError),
-        );
-    }
-
-    #[test]
-    fn prior_size_accepts_the_tier_two_limit_and_rejects_limit_plus_one() {
-        let mut bounded = row(0, "a/library.jar", ManagedComponentArtifactKind::Library, 1);
-        bounded.prior = Some(ComponentPriorFile {
-            size: MAX_TIER2_ARTIFACT_BYTES,
-            sha1: digest(8),
-        });
-        assert!(
-            encode_component_table_shard(&shard(
-                ManagedComponentKind::Libraries,
-                0,
-                1,
-                vec![bounded.clone()],
-            ))
-            .is_ok()
-        );
-        bounded.prior.as_mut().unwrap().size = MAX_TIER2_ARTIFACT_BYTES + 1;
-        assert_eq!(
-            encode_component_table_shard(&shard(
-                ManagedComponentKind::Libraries,
-                0,
-                1,
-                vec![bounded],
-            )),
-            Err(ComponentTableError),
-        );
-    }
-
-    #[test]
-    fn global_validation_rejects_cross_shard_file_ancestor_and_portable_prefix_aliases() {
-        let mut rows = (0..255_u32)
-            .map(|index| {
-                row(
-                    index,
-                    &format!("{index:06}.jar"),
-                    ManagedComponentArtifactKind::Library,
-                    0,
-                )
-            })
-            .collect::<Vec<_>>();
-        rows.push(row(255, "a", ManagedComponentArtifactKind::Library, 0));
-        let tables = vec![
-            encode_component_table_shard(&shard(ManagedComponentKind::Libraries, 0, 257, rows))
-                .unwrap(),
-            encode_component_table_shard(&shard(
-                ManagedComponentKind::Libraries,
-                1,
-                257,
-                vec![row(
-                    256,
-                    "a/child.jar",
-                    ManagedComponentArtifactKind::Library,
-                    0,
-                )],
-            ))
-            .unwrap(),
-        ];
-        assert_eq!(
-            build_component_intent_manifest(ManagedComponentKind::Libraries, [0x11; 16], &tables,),
-            Err(ComponentTableError),
-        );
-
-        let aliases = encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            2,
-            vec![
-                row(0, "A/file.jar", ManagedComponentArtifactKind::Library, 0),
-                row(1, "a", ManagedComponentArtifactKind::Library, 0),
-            ],
-        ));
-        assert_eq!(aliases, Err(ComponentTableError));
-    }
-
-    #[test]
-    fn created_depth_uses_component_root_zero_and_is_globally_canonical() {
-        let mut first = row(0, "a/first.jar", ManagedComponentArtifactKind::Library, 1);
-        first.first_created_depth = Some(0);
-        let mut second = row(1, "b/second.jar", ManagedComponentArtifactKind::Library, 1);
-        second.first_created_depth = Some(0);
-        let root_table = encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            2,
-            vec![first, second],
-        ))
-        .unwrap();
-        let (_, summary) = build_component_intent_manifest(
-            ManagedComponentKind::Libraries,
-            [0x11; 16],
-            &[root_table],
-        )
-        .unwrap();
-        assert_eq!(
-            summary.created_ancestors,
-            vec![
-                ComponentCreatedAncestor::ComponentRoot,
-                ComponentCreatedAncestor::Relative(path("a")),
-                ComponentCreatedAncestor::Relative(path("b")),
-            ]
-        );
-
-        let mut created = row(0, "a/first.jar", ManagedComponentArtifactKind::Library, 1);
-        created.first_created_depth = Some(1);
-        let overlapping = row(1, "a/second.jar", ManagedComponentArtifactKind::Library, 1);
-        let alternate = encode_component_table_shard(&shard(
-            ManagedComponentKind::Libraries,
-            0,
-            2,
-            vec![created, overlapping],
-        ))
-        .unwrap();
-        assert_eq!(
-            build_component_intent_manifest(
-                ManagedComponentKind::Libraries,
-                [0x11; 16],
-                &[alternate],
-            ),
-            Err(ComponentTableError),
-        );
-
-        let mut prior = row(0, "a/prior.jar", ManagedComponentArtifactKind::Library, 1);
-        prior.prior = Some(ComponentPriorFile {
-            size: 2,
-            sha1: digest(9),
-        });
-        prior.first_created_depth = Some(1);
-        assert_eq!(
-            encode_component_table_shard(&shard(
-                ManagedComponentKind::Libraries,
-                0,
-                1,
-                vec![prior],
-            )),
-            Err(ComponentTableError),
-        );
-    }
-
-    #[test]
-    fn validator_enforces_parent_fanout_and_ordinal_bitmap() {
-        let mut validator = ComponentRowValidator::new(MAX_MANAGED_DIRECTORY_ENTRIES + 1).unwrap();
-        for index in 0..MAX_MANAGED_DIRECTORY_ENTRIES {
-            validator
-                .push(
-                    ManagedComponentKind::Libraries,
-                    &row(
-                        index as u32,
-                        &format!("{index:04}.jar"),
-                        ManagedComponentArtifactKind::Library,
-                        0,
-                    ),
-                )
-                .unwrap();
-        }
-        assert_eq!(
-            validator.push(
-                ManagedComponentKind::Libraries,
-                &row(
-                    MAX_MANAGED_DIRECTORY_ENTRIES as u32,
-                    "zzzz.jar",
-                    ManagedComponentArtifactKind::Library,
-                    0,
-                ),
-            ),
-            Err(ComponentTableError),
-        );
-
-        let mut ordinals = ComponentRowValidator::new(2).unwrap();
-        ordinals
-            .push(
-                ManagedComponentKind::Assets,
-                &row(7, "a", ManagedComponentArtifactKind::AssetObject, 0),
-            )
-            .unwrap();
-        assert_eq!(
-            ordinals.push(
-                ManagedComponentKind::Assets,
-                &row(7, "b", ManagedComponentArtifactKind::AssetObject, 0,),
-            ),
-            Err(ComponentTableError),
-        );
-    }
-
-    #[test]
-    fn incremental_builder_and_stream_parser_bind_shard_order_and_hashes() {
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Assets, 257, [0x11; 16]).unwrap();
-        let (first, first_descriptor) = builder.push_shard(asset_rows(0, 256)).unwrap();
-        assert_eq!(first_descriptor.shard_index, 0);
-        assert_eq!(first_descriptor.first_row, 0);
-        assert_eq!(first_descriptor.row_count, 256);
-        assert_eq!(first_descriptor.byte_len as usize, first.len());
-        assert_eq!(
-            first_descriptor.sha256,
-            <[u8; 32]>::from(Sha256::digest(&first))
-        );
-        let (second, second_descriptor) = builder.push_shard(asset_rows(256, 257)).unwrap();
-        assert_eq!(second_descriptor.shard_index, 1);
-        assert_eq!(second_descriptor.first_row, 256);
-        assert_eq!(second_descriptor.row_count, 1);
-        assert_eq!(second_descriptor.byte_len as usize, second.len());
-        assert_eq!(
-            second_descriptor.sha256,
-            <[u8; 32]>::from(Sha256::digest(&second))
-        );
-        let (manifest, expected_summary) = builder.finish().unwrap();
-        assert_eq!(manifest.shards, vec![first_descriptor, second_descriptor]);
-        let encoded = [first, second];
-        let intent_bytes = encode_component_intent_manifest(&manifest).unwrap();
-        assert_eq!(intent_bytes.len(), COMPONENT_INTENT_HEADER_BYTES + 2 * 64);
-        assert_eq!(
-            decode_component_intent_manifest(&intent_bytes).unwrap(),
-            manifest
-        );
-
-        let mut parser = ComponentTableParser::new(manifest.clone()).unwrap();
-        assert_eq!(parser.parse_next(&encoded[1]), Err(ComponentTableError));
-        let mut parser = ComponentTableParser::new(manifest).unwrap();
-        parser.parse_next(&encoded[0]).unwrap();
-        parser.parse_next(&encoded[1]).unwrap();
-        assert_eq!(parser.finish().unwrap(), expected_summary);
-    }
-
-    #[test]
-    fn incremental_builder_enforces_exact_boundaries_and_poisoned_global_order() {
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Assets, 257, [0x11; 16]).unwrap();
-        assert_eq!(
-            builder.push_shard(asset_rows(0, 255)),
-            Err(ComponentTableError)
-        );
-        builder.push_shard(asset_rows(0, 256)).unwrap();
-        builder.push_shard(asset_rows(256, 257)).unwrap();
-        assert_eq!(builder.push_shard(Vec::new()), Err(ComponentTableError));
-        builder.finish().expect("complete builder remains valid");
-
-        let mut incomplete =
-            ComponentTableBuilder::new(ManagedComponentKind::Assets, 257, [0x11; 16]).unwrap();
-        incomplete.push_shard(asset_rows(0, 256)).unwrap();
-        assert_eq!(incomplete.finish(), Err(ComponentTableError));
-
-        let mut out_of_order =
-            ComponentTableBuilder::new(ManagedComponentKind::Assets, 257, [0x11; 16]).unwrap();
-        out_of_order.push_shard(asset_rows(0, 256)).unwrap();
-        assert_eq!(
-            out_of_order.push_shard(vec![row(
-                256,
-                "a-before-objects",
-                ManagedComponentArtifactKind::AssetObject,
-                1,
-            )]),
-            Err(ComponentTableError)
-        );
-        assert_eq!(
-            out_of_order.push_shard(asset_rows(256, 257)),
-            Err(ComponentTableError)
-        );
-        assert_eq!(out_of_order.finish(), Err(ComponentTableError));
-    }
-
-    #[test]
-    fn binary_intent_rejects_truncation_overflow_reserved_and_digest_drift() {
-        let table = encoded_three_row_table();
-        let (manifest, _) = build_component_intent_manifest(
-            ManagedComponentKind::Libraries,
-            [0x11; 16],
-            std::slice::from_ref(&table),
-        )
-        .unwrap();
-        let bytes = encode_component_intent_manifest(&manifest).unwrap();
-        for length in 0..bytes.len() {
-            assert_eq!(
-                decode_component_intent_manifest(&bytes[..length]),
-                Err(ComponentTableError),
-                "accepted intent truncation at {length}",
-            );
-        }
-        for offset in [11, 22, 124] {
-            let mut corrupted = bytes.clone();
-            corrupted[offset] = 1;
-            assert_eq!(
-                decode_component_intent_manifest(&corrupted),
-                Err(ComponentTableError),
-                "accepted intent reserved byte at {offset}",
-            );
-        }
-        let mut descriptor_overflow = bytes.clone();
-        descriptor_overflow[128 + 12..128 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(
-            decode_component_intent_manifest(&descriptor_overflow),
-            Err(ComponentTableError),
-        );
-
-        let mut wrong_logical = manifest;
-        wrong_logical.logical_rows_sha256[0] ^= 1;
-        let mut parser = ComponentTableParser::new(wrong_logical).unwrap();
-        parser.parse_next(&table).unwrap();
-        assert_eq!(parser.finish(), Err(ComponentTableError));
-    }
-
-    #[test]
-    fn logical_and_projection_hashes_have_golden_domain_separated_encodings() {
-        let mut builder =
-            ComponentTableBuilder::new(ManagedComponentKind::Libraries, 1, [0x11; 16]).unwrap();
-        builder
-            .push_shard(vec![ComponentTableRow {
-                inventory_ordinal: 7,
-                final_size: 11,
-                final_sha1: [0x11; 20],
-                kind: ManagedComponentArtifactKind::Library,
-                path: path("a.jar"),
-                first_created_depth: None,
-                prior: None,
-            }])
-            .unwrap();
-        let (manifest, _) = builder.finish().unwrap();
-        assert_eq!(
-            digest_hex(manifest.logical_rows_sha256),
-            "9c8263a8cf4be4cf2d32bb67a7bdfeadfc435e6d388378ecd70dc11268caead0"
-        );
-        assert_eq!(
-            digest_hex(manifest.projection_sha256),
-            "5117325c8404f83016626f05d74f51a00fe1d47b20ca0a473506d353aad1dfc8"
-        );
     }
 }

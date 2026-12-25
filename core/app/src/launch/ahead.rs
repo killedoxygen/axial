@@ -117,12 +117,10 @@ impl LaunchCoordinator {
 
     /// The application can end before it has cleaned up after a deleted instance.
     fn anticipate_deleted(&self) {
-        let (Some(storage), Ok(records)) =
-            (&self.intents.storage, self.instances.registry().list())
-        else {
+        let Ok(records) = self.instances.registry().list() else {
             return;
         };
-        for id in linking::instances(storage) {
+        for id in linking::instances(&self.storage) {
             if records.iter().all(|record| record.instance.id != id) {
                 self.ahead.want(id, false);
             }
@@ -242,9 +240,7 @@ impl LaunchCoordinator {
 
     /// Removes the files of launches that nobody can start any more.
     async fn clean(&self, stop: Stop) {
-        let Some(storage) = self.intents.storage.clone() else {
-            return;
-        };
+        let storage = self.storage.clone();
         let library = self.instances.library().clone();
         let cleaned = blocking(move || {
             let pin = library.admit().map_err(std::io::Error::other)?;
@@ -263,7 +259,7 @@ impl LaunchCoordinator {
         cancel: &CancellationToken,
         stop: &Stop,
     ) -> Option<()> {
-        let storage = self.intents.storage.clone()?;
+        let storage = self.storage.clone();
         if matches!(self.instances.admit_read(id), Err(InstanceError::NotFound)) {
             let id = id.clone();
             return blocking(move || linking::forget(&storage, &id)).await.ok();
@@ -330,11 +326,11 @@ impl LaunchCoordinator {
         let library = pin.read_projection().ok()?;
         let installed = self
             .installs
-            .launch_version(pin, &instance.version_id)
+            .ready_version_ahead(pin, &instance.version_id)
             .await
             .ok()?;
         // Releases before 1.6 write their own files into the game folder first.
-        let (mut installed, old) = installed.prepare_game_libraries(None).await.ok()?;
+        let (installed, old) = installed.prepare_game_libraries().await.ok()?;
         if old.is_some() {
             return None;
         }
@@ -399,10 +395,9 @@ impl LaunchCoordinator {
         let environment = super::plan::environment(options.resolution.is_some());
         let mut offer = Offer::default();
         if is_helped {
-            let storage = self.intents.storage.clone()?;
             let lookup = async |installed: &InstalledVersionReceipt| {
                 Offer::lookup(
-                    &storage,
+                    &self.storage,
                     instance,
                     installed,
                     &library,
@@ -423,8 +418,7 @@ impl LaunchCoordinator {
                     missing.filter(|build| !self.ahead.failed().contains(&build.key()))
             {
                 let key = build.key();
-                let inventory = installed.retain_inventory().ok()?;
-                let made = build.run(inventory, host, cancel, stop).await;
+                let made = build.run(installed.clone(), host, cancel, stop).await;
                 if stop() {
                     return None;
                 }

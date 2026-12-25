@@ -27,13 +27,16 @@ mod moves;
 mod names;
 mod owner;
 mod park;
+mod plain;
 mod platform;
 mod reset;
 mod root;
 mod sample;
 mod source;
 mod stage;
+mod stamp;
 mod transient;
+mod trouble;
 
 use authority::*;
 pub use directory::*;
@@ -42,6 +45,7 @@ pub use moves::*;
 pub use names::*;
 pub use owner::*;
 pub use park::*;
+pub use plain::{create, flush, inside, move_new, remove_tree, replace, write};
 use platform::Flush;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::installation::InstalledImage;
@@ -50,6 +54,7 @@ pub use root::*;
 pub use sample::LiveDirectory;
 pub use source::SourceFile;
 pub use stage::*;
+pub use stamp::{Stamp, dates_folders};
 
 #[cfg(test)]
 fn test_tempdir() -> std::io::Result<tempfile::TempDir> {
@@ -67,6 +72,7 @@ pub use transient::{
     TransientPublicationBatchOutcome, TransientPublicationMember, TransientStage,
     TransientStageCreateOutcome, TransientStageSealFailure, TransientStageSealed,
 };
+pub use trouble::FileTrouble;
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
@@ -83,6 +89,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 pub const ROOT_LEASE_NAME: &str = ".axial-root.lease";
+/// Begins the name of a folder that has left its place and is being deleted.
+pub const PARKED_DIRECTORY_PREFIX: &str = ".axial-dir-park-";
 const MAX_LEAF_UNITS: usize = 255;
 const MAX_STAGE_ATTEMPTS: usize = 32;
 pub const MAX_DIRECTORY_LIST_ENTRIES: usize = 100_000;

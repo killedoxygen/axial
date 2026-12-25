@@ -1,8 +1,7 @@
-use super::error::{ApiError, ApiResult, Extracted};
-use axial_app::music::{MusicError, MusicService, MusicStatusResponse};
+use super::error::{ApiError, Extracted};
+use axial_app::music::{MusicService, MusicStatusResponse};
 use axum::{
     Json, Router,
-    body::{Body, Bytes},
     extract::{Query, State, rejection::QueryRejection},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -24,8 +23,8 @@ pub fn router(music: Arc<MusicService>) -> Router {
         .with_state(music)
 }
 
-async fn status(State(music): State<Arc<MusicService>>) -> ApiResult<MusicStatusResponse> {
-    Ok(Json(music.status().await?))
+async fn status(State(music): State<Arc<MusicService>>) -> Json<MusicStatusResponse> {
+    Json(music.status())
 }
 
 async fn track(
@@ -34,15 +33,8 @@ async fn track(
 ) -> Result<Response, ApiError> {
     let query = query
         .or_refuse(|| ApiError::new(StatusCode::BAD_REQUEST, "Invalid music track request."))?;
-    match music.track(query.t).await {
-        Ok(track) => Ok((
-            [(header::CONTENT_TYPE, track.content_type)],
-            Body::from(Bytes::from_owner(track.bytes)),
-        )
-            .into_response()),
-        Err(MusicError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),
-        Err(error) => Err(error.into()),
-    }
+    let track = music.track(query.t).await?;
+    Ok(([(header::CONTENT_TYPE, "audio/mpeg")], track).into_response())
 }
 
 #[cfg(test)]

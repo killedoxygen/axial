@@ -656,21 +656,6 @@ impl ArgumentTemplates {
         }
     }
 
-    pub fn retained_bytes(&self) -> usize {
-        let list = |args: &Vec<String>| {
-            args.capacity() * std::mem::size_of::<String>()
-                + args.iter().map(String::capacity).sum::<usize>()
-        };
-        let logging = self.logging.as_ref().map_or(0, |entry| {
-            entry.argument.capacity()
-                + entry.kind.capacity()
-                + entry.file.id.capacity()
-                + entry.file.sha1.capacity()
-                + entry.file.url.capacity()
-        });
-        list(&self.jvm) + list(&self.game) + logging
-    }
-
     pub fn resolve(&self, vars: &LaunchVars) -> (Vec<String>, Vec<String>) {
         let values = vars.build_var_map();
         let bind = |args: &[String]| {

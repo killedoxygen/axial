@@ -1427,11 +1427,8 @@ fn remove_tree_entry(
     set_delete(&deletion)?;
     drop(deletion);
     sync_directory(parent)?;
-    let standard = query_standard(retained)?;
-    if object_identity(retained)? != expected
-        || standard.NumberOfLinks != 0
-        || entry_observation(parent, name)?.is_some()
-    {
+    // The file itself lives on where it has other names.
+    if entry_observation(parent, name)?.is_some() {
         return Err(binding_changed(
             "directory tree entry deletion was not exact",
         ));
@@ -2940,6 +2937,10 @@ fn require_local_publication_handle(handle: &impl AsRawHandle) -> io::Result<()>
         ));
     }
     Ok(())
+}
+
+pub(crate) fn is_local_ntfs(handle: &impl AsRawHandle) -> bool {
+    require_local_publication_handle(handle).is_ok() && require_local_ntfs(handle).is_ok()
 }
 
 fn require_local_ntfs(handle: &impl AsRawHandle) -> io::Result<u32> {

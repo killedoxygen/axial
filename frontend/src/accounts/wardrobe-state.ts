@@ -1,4 +1,4 @@
-import { signal } from '@preact/signals';
+import { computed, signal } from '@preact/signals';
 import { DEFAULT_SKINS, type DefaultSkin } from './default-skins';
 import {
   FALLBACK_SKIN_ACCOUNT_KEY,
@@ -12,16 +12,13 @@ import { toast } from '../app/toast';
 import { showConfirm } from '../ui/Dialog';
 import {
   applySavedSkinCommand,
-  boundedMessage,
   cancelPendingSkin,
   DEFAULT_SKIN_SOURCE,
   defaultSkinFile,
   deleteSavedSkinRecord,
   downloadBlob,
-  exportNativeSavedSkinPng,
   fetchSavedSkinPng,
   flushPendingSkin,
-  listSavedSkins,
   resetProfileCapeCommand,
   resetProfileSkinCommand,
   saveProfileSkin,
@@ -34,7 +31,9 @@ import {
 import type { AccountView } from '../generated/AccountView';
 import type { PendingSkinStatus } from '../generated/PendingSkinStatus';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
+import type { SavedSkinsResponse } from '../generated/SavedSkinsResponse';
 import type { SkinVariant } from '../generated/SkinVariant';
+import { saveNativeSkinPng } from '../platform/native';
 import { refreshAccountsData } from './state';
 
 export type WardrobeSelection =
@@ -58,10 +57,9 @@ export interface WardrobeCapture {
 }
 
 export interface WardrobeData {
-  state: 'loading' | 'ready' | 'unavailable';
+  state: 'loading' | 'ready';
   skins: SavedSkinRecord[];
   pendingApply: PendingSkinStatus | null;
-  error: string | null;
 }
 
 export type WardrobeOpKind =
@@ -83,27 +81,36 @@ export interface WardrobeOp {
   key?: string;
 }
 
-/** Time the backend takes to apply a skin once its queue delay has passed. */
-const APPLY_SETTLE_MS = 1_500;
-const DEFERRED_APPLY_READ_RETRIES = 3;
-
 export const wardrobeContext = signal<WardrobeContext>({
   accountKey: 'account:fallback',
   selectionRevision: null,
   skinActionsEnabled: false,
   account: null,
 });
-export const wardrobeData = signal<WardrobeData>({ state: 'loading', skins: [], pendingApply: null, error: null });
+const savedSkins = signal<SavedSkinsResponse | null>(null);
+/** The saved skins as the account in the wardrobe wears them. */
+export const wardrobeData = computed<WardrobeData>(() => {
+  if (!savedSkins.value) return { state: 'loading', skins: [], pendingApply: null };
+  const { account_id, skins, pending } = savedSkins.value;
+  const key = account_id === null ? FALLBACK_SKIN_ACCOUNT_KEY : launcherSkinAccountKey(account_id);
+  if (key !== wardrobeContext.value.accountKey) return { state: 'loading', skins, pendingApply: null };
+  return { state: 'ready', skins, pendingApply: pending };
+});
 export const wardrobeSelection = signal<WardrobeSelection>({ kind: 'none' });
 export const wardrobeOp = signal<WardrobeOp | null>(null);
 export const wardrobeNotice = signal<string | null>(null);
 
-let wardrobeRequestId = 0;
 let wardrobeContextRevision = 0;
-let deferredApplyTimer: number | null = null;
 let profileSeedRequestId = 0;
 let profileSeedKey: string | null = null;
 const profileSavedKey = signal<string | null>(null);
+
+export function receiveSkins(next: SavedSkinsResponse): void {
+  const applying = isPendingActive(savedSkins.value?.pending ?? null);
+  savedSkins.value = next;
+  // Minecraft's profile is another one after that.
+  if (applying && !isPendingActive(next.pending)) void refreshAccountsData();
+}
 
 export function setWardrobeNotice(text: string | null): void {
   wardrobeNotice.value = text;
@@ -166,78 +173,24 @@ export function savedDefaultSkin(skin: DefaultSkin, skins = wardrobeData.value.s
   );
 }
 
+/** Called whenever the account or its saved skins are other ones. */
 export function setWardrobeContext(next: WardrobeContext): void {
   const current = wardrobeContext.value;
   const accountChanged = current.accountKey !== next.accountKey || current.selectionRevision !== next.selectionRevision;
-  const changed =
+  if (
     accountChanged ||
     current.skinActionsEnabled !== next.skinActionsEnabled ||
-    profileSkinKey(current.account) !== profileSkinKey(next.account);
+    profileSkinKey(current.account) !== profileSkinKey(next.account)
+  ) {
+    wardrobeContextRevision += 1;
+  }
   wardrobeContext.value = next;
-  if (changed) wardrobeContextRevision += 1;
   if (accountChanged) {
-    wardrobeRequestId += 1;
     wardrobeSelection.value = { kind: 'none' };
     wardrobeNotice.value = null;
-    wardrobeData.value = { ...wardrobeData.value, state: 'loading', pendingApply: null, error: null };
-    schedulePendingApplyRecheck(null);
-  }
-  if (changed) void refreshWardrobe();
-  if (changed) reconcileWardrobeSelection();
-  seedProfileSkin();
-}
-
-export function refreshWardrobe(): Promise<void> {
-  return readWardrobe(0);
-}
-
-async function readWardrobe(readFailures: number): Promise<void> {
-  const requestId = ++wardrobeRequestId;
-  const capture = captureWardrobeContext();
-  try {
-    const { skins, pending } = await listSavedSkins();
-    if (requestId !== wardrobeRequestId || !isWardrobeContextCurrent(capture)) return;
-    // The backend answers for the account selected there; a different one means ours is stale.
-    if (pending && launcherSkinAccountKey(pending.account_id) !== capture.context.accountKey) {
-      void refreshAccountsData();
-      return;
-    }
-    wardrobeData.value = { state: 'ready', skins, pendingApply: pending, error: null };
-    schedulePendingApplyRecheck(pending);
-  } catch (err: unknown) {
-    if (requestId !== wardrobeRequestId || !isWardrobeContextCurrent(capture)) return;
-    const previous = wardrobeData.value;
-    const error = skinActionErrorMessage(err, 'Saved skins are unavailable.');
-    wardrobeData.value =
-      previous.state === 'ready'
-        ? { ...previous, error }
-        : { state: 'unavailable', skins: [], pendingApply: null, error };
-    schedulePendingApplyRecheck(
-      readFailures < DEFERRED_APPLY_READ_RETRIES ? previous.pendingApply : null,
-      readFailures + 1,
-    );
   }
   reconcileWardrobeSelection();
   seedProfileSkin();
-}
-
-function schedulePendingApplyRecheck(pending: PendingSkinStatus | null, readFailures = 0): void {
-  if (deferredApplyTimer !== null) {
-    window.clearTimeout(deferredApplyTimer);
-    deferredApplyTimer = null;
-  }
-  if (!isPendingActive(pending)) return;
-  const capture = captureWardrobeContext();
-  deferredApplyTimer = window.setTimeout(
-    () => {
-      deferredApplyTimer = null;
-      if (!isWardrobeContextCurrent(capture)) return;
-      void readWardrobe(readFailures).then(() => {
-        if (isWardrobeContextCurrent(capture)) void refreshAccountsData();
-      });
-    },
-    (pending.due_in_ms ?? 0) + APPLY_SETTLE_MS,
-  );
 }
 
 function currentProfileSeedCandidate(): { key: string; accountKey: string } | null {
@@ -372,21 +325,8 @@ export async function applySavedSkin(
   query.set('defer', 'true');
   const response = await applySavedSkinCommand(textureKey, query);
   requireCurrentWardrobeContext(capture);
-  const accepted = response.pending;
-  if (
-    !accepted ||
-    !isPendingActive(accepted) ||
-    launcherSkinAccountKey(accepted.account_id) !== capture.context.accountKey ||
-    accepted.texture_key !== textureKey
-  ) {
-    throw new Error('Skin apply returned an invalid queued change. Refresh the skin library to check its status.');
-  }
-  wardrobeData.value = { ...wardrobeData.value, pendingApply: accepted, error: null };
   if (options.select !== false) selectSavedSkin(textureKey);
-  await refreshWardrobe();
-  const pending = wardrobeData.value.pendingApply;
-  if (isWardrobeContextCurrent(capture) && isPendingActive(pending) && pending.generation === accepted.generation)
-    toast(response.view_model.summary, 'info');
+  toast(response.view_model.summary, 'info');
 }
 
 export async function applySkin(textureKey: string): Promise<void> {
@@ -398,11 +338,7 @@ export async function applySkin(textureKey: string): Promise<void> {
 export async function flushPendingApply(): Promise<void> {
   const capture = captureWardrobeContext();
   await wardrobeAction({ kind: 'flush' }, 'Could not apply queued skin.', async () => {
-    const query = pendingSkinCommandQuery(capture);
-    const response = await flushPendingSkin(query);
-    if (!isWardrobeContextCurrent(capture)) return null;
-    await refreshWardrobe();
-    void refreshAccountsData();
+    const response = await flushPendingSkin(pendingSkinCommandQuery(capture));
     return response.view_model.summary;
   });
 }
@@ -410,12 +346,7 @@ export async function flushPendingApply(): Promise<void> {
 export async function cancelPendingApply(): Promise<void> {
   const capture = captureWardrobeContext();
   await wardrobeAction({ kind: 'cancel-pending' }, 'Could not cancel queued skin apply.', async () => {
-    const query = pendingSkinCommandQuery(capture);
-    const response = await cancelPendingSkin(query);
-    if (!isWardrobeContextCurrent(capture)) return null;
-    schedulePendingApplyRecheck(null);
-    wardrobeData.value = { ...wardrobeData.value, pendingApply: null, error: null };
-    await refreshWardrobe();
+    const response = await cancelPendingSkin(pendingSkinCommandQuery(capture));
     return response.view_model.summary;
   });
 }
@@ -432,25 +363,23 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
   if (!ok) return;
   await wardrobeAction({ kind: 'delete', key: skin.texture_key }, 'Could not delete skin.', async () => {
     await deleteSavedSkinRecord(skin.texture_key);
-    if (!isWardrobeContextCurrent(capture)) {
-      void refreshWardrobe();
-      return null;
-    }
+    if (!isWardrobeContextCurrent(capture)) return null;
     const accountKey = capture.context.accountKey;
     if (selectedSkinForAccount(accountKey) === `saved:${skin.texture_key}`) resetSelectedSkin(accountKey);
     if (wardrobeSelection.value.kind === 'saved' && wardrobeSelection.value.key === skin.texture_key) {
       wardrobeSelection.value = { kind: 'none' };
     }
-    void refreshWardrobe();
     return name ? `Deleted "${name}"` : 'Skin deleted';
   });
 }
 
 export async function downloadSavedSkin(skin: SavedSkinRecord): Promise<void> {
   await wardrobeAction({ kind: 'download', key: skin.texture_key }, 'Could not download skin PNG.', async () => {
-    const native = await exportNativeSavedSkinPng(skin);
-    if (native === 'cancelled') return null;
-    if (native === undefined) downloadBlob(await fetchSavedSkinPng(skin), savedSkinDownloadFilename(skin));
+    const png = await fetchSavedSkinPng(skin);
+    const name = savedSkinDownloadFilename(skin);
+    const saved = await saveNativeSkinPng(png, name);
+    if (saved === false) return null;
+    if (saved === undefined) downloadBlob(png, name);
     return 'Skin PNG downloaded';
   });
 }
@@ -474,21 +403,16 @@ export async function uploadSkinPng(
   if (options.capeId) params.set('cape_id', options.capeId);
   if (options.source) params.set('source', options.source);
   const saved = await uploadSavedSkin(file, params);
-  if (!isWardrobeContextCurrent(capture)) {
-    void refreshWardrobe();
-    return saved;
-  }
+  if (!isWardrobeContextCurrent(capture)) return saved;
   if (options.select !== false) selectSavedSkin(saved.texture_key);
   if (options.applyAfterSave) {
     try {
       await applySavedSkin(saved.texture_key, { select: options.select !== false, capture });
     } catch (err: unknown) {
-      void refreshWardrobe();
       if (isWardrobeContextCurrent(capture)) wardrobeNotice.value = savedSkinApplyErrorMessage(err);
     }
-  } else {
-    void refreshWardrobe();
-    if (options.source !== DEFAULT_SKIN_SOURCE) toast('Skin added to your library');
+  } else if (options.source !== DEFAULT_SKIN_SOURCE) {
+    toast('Skin added to your library');
   }
   return saved;
 }
@@ -502,7 +426,6 @@ export async function saveProfileSkinLocally(): Promise<void> {
     if (!isWardrobeContextCurrent(capture)) return null;
     profileSavedKey.value = saved.texture_key;
     selectSavedSkin(saved.texture_key);
-    void refreshWardrobe();
     return 'Profile skin added to your library';
   });
 }
@@ -519,7 +442,6 @@ export async function resetProfileSkin(): Promise<void> {
   await wardrobeAction({ kind: 'reset-profile-skin' }, 'Could not reset Minecraft profile skin.', async () => {
     const query = skinCommandQuery(capture);
     const response = await resetProfileSkinCommand(query);
-    void refreshWardrobe();
     void refreshAccountsData();
     return response.view_model.summary;
   });
@@ -536,7 +458,6 @@ export async function resetProfileCape(): Promise<void> {
   await wardrobeAction({ kind: 'reset-profile-cape' }, 'Could not reset Minecraft profile cape.', async () => {
     const query = skinCommandQuery(capture);
     const response = await resetProfileCapeCommand(query);
-    void refreshWardrobe();
     void refreshAccountsData();
     return response.view_model.summary;
   });
@@ -551,15 +472,11 @@ export async function changeSavedSkinCape(skin: SavedSkinRecord, capeId: string 
       variant: skin.variant,
       cape_id: capeId,
     });
-    if (!isWardrobeContextCurrent(capture)) {
-      void refreshWardrobe();
-      return null;
-    }
+    if (!isWardrobeContextCurrent(capture)) return null;
     if (wardrobeSelection.value.kind !== 'saved') wardrobeSelection.value = { kind: 'saved', key: updated.texture_key };
     if (skin.applied_at && wardrobeContext.value.skinActionsEnabled) {
       return await applySavedSkin(updated.texture_key, { capture });
     }
-    void refreshWardrobe();
     return 'Cape updated';
   });
 }
@@ -610,7 +527,6 @@ export function seedProfileSkin(): void {
         wardrobeSelection.value = { kind: 'saved', key: saved.texture_key };
         setSelectedSkin(`saved:${saved.texture_key}`, seed.accountKey);
       }
-      void refreshWardrobe();
     })
     .catch(() => {
       if (profileSeedRequestId === requestId && profileSeedKey === seed.key) profileSeedKey = null;
@@ -620,8 +536,4 @@ export function seedProfileSkin(): void {
 export function inferredProfileSavedSkin(): SavedSkinRecord | null {
   if (!currentProfileSeedCandidate() || !profileSavedKey.value) return null;
   return wardrobeData.value.skins.find((skin) => skin.texture_key === profileSavedKey.value) ?? null;
-}
-
-export function wardrobeErrorMessage(err: unknown, fallback: string): string {
-  return boundedMessage(err instanceof Error ? err.message : undefined, fallback);
 }

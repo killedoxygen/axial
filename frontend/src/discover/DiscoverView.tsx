@@ -8,7 +8,7 @@ import { SelectField } from '../ui/Select';
 import { searchContent, type ContentSearchInput } from '../content/api';
 import { contentRevision } from '../content/activity';
 import { cachedView, listViews } from '../create/catalog';
-import { versions } from '../instances/state';
+import { instances } from '../instances/state';
 import type { ContentKind } from '../generated/ContentKind';
 import { navigate } from '../app/route';
 import { errMessage } from '../app/toast';
@@ -114,8 +114,8 @@ export function DiscoverView(): JSX.Element {
   }, [browseVersions]);
   const catalog = cachedView('vanilla');
   const versionOptions = useMemo(
-    () => gameVersionOptions(versions.value, catalog?.versions ?? []),
-    [versions.value, catalog],
+    () => gameVersionOptions(instances.value, catalog?.versions ?? []),
+    [instances.value, catalog],
   );
 
   const searchInput: ContentSearchInput = {

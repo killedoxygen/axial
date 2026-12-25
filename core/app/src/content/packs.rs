@@ -4,28 +4,23 @@
 //! reopen different bytes. Publication belongs to the content mutation owner.
 
 use super::catalog::ContentService;
+use super::install::{MutationError, PlannedFile};
 use super::model::{
     CanonicalContent, CanonicalId, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProviderId, VersionIdentity,
 };
-use super::resolve::{
-    ContentResolution, ResolutionSelection, ResolutionTarget, pick_filtered_version, pick_version,
-};
-use crate::network::{
-    Checksum, DownloadError, DownloadRequest, HashAlgorithm, IntegrityPolicy, OriginPolicy,
-    ProviderClient, ResponseLimits,
-};
+use super::provenance::ManagedContentFileName;
+use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
 use crate::tasks::CancellationToken;
+use axial_minecraft::fetch::{self, FetchError, Hash, Want};
 use axial_minecraft::loaders::LoaderComponentId;
 use axial_minecraft::portable_path::{
     PortableFileName, PortableRelativePath, managed_content_name_is_reserved,
 };
 use serde::{Deserialize, Serialize};
-use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use ts_rs::TS;
 use url::{Host, Url};
@@ -35,7 +30,7 @@ const MAX_INDEX_BYTES: u64 = 8 << 20;
 pub const MAX_PACK_ARCHIVE_BYTES: u64 = 512 << 20;
 pub const MAX_PACK_FILE_BYTES: u64 = 512 << 20;
 pub(crate) const MAX_OVERRIDE_ENTRY_BYTES: u64 = 128 << 20;
-pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 512 << 20;
+pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 2 << 30;
 const MAX_ARCHIVE_ENTRIES: usize = 30_000;
 const MAX_INDEX_FILES: usize = 10_000;
 /// Declared payload bytes across every indexed file of one pack.
@@ -48,8 +43,6 @@ const LOCAL_DOWNLOAD_HOSTS: [&str; 4] = [
     "raw.githubusercontent.com",
     "gitlab.com",
 ];
-const MAX_OVERRIDE_FILES: usize = 10_000;
-const MAX_SELECTION_FILES: usize = 500;
 const MAX_RETAINED_LOCAL_PACKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -62,7 +55,7 @@ pub enum PackError {
     TooLarge,
     #[error("the selected modpack files changed; review the pack again")]
     SelectionChanged,
-    #[error("no version of this modpack matches the selected Minecraft version and loader")]
+    #[error("This modpack has no version for this Minecraft version and loader.")]
     NoMatchingVersion,
     #[error("modpack destinations conflict: {0}")]
     Conflict(String),
@@ -80,15 +73,21 @@ pub enum PackError {
 
 pub type PackResult<T> = Result<T, PackError>;
 
-fn download_error(error: DownloadError) -> PackError {
-    match error {
-        DownloadError::Cancelled => PackError::Cancelled,
-        DownloadError::ChecksumMismatch | DownloadError::SizeMismatch => PackError::Integrity,
-        DownloadError::EncodedLimitExceeded { .. } | DownloadError::DecodedLimitExceeded { .. } => {
-            PackError::TooLarge
-        }
-        _ => PackError::Download,
-    }
+async fn download(want: &Want, cancel: &CancellationToken) -> PackResult<Vec<u8>> {
+    let downloaded = cancel.run(fetch::fetch(want)).await;
+    downloaded
+        .ok_or(PackError::Cancelled)?
+        .map_err(|error| match error {
+            FetchError::WrongHash | FetchError::WrongSize { .. } => PackError::Integrity,
+            FetchError::TooLarge { .. } => PackError::TooLarge,
+            _ => PackError::Download,
+        })
+}
+
+/// The strongest hash that the metadata gives.
+fn published_hash(sha512: Option<&str>, sha1: Option<&str>) -> PackResult<Hash> {
+    let hash = sha512.or(sha1).and_then(Hash::from_hex);
+    hash.ok_or(PackError::Integrity)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -107,65 +106,35 @@ pub struct PackFile {
 }
 
 impl PackFile {
+    /// The name under which the game loads this file, also when the pack
+    /// brings it switched off.
     pub fn filename(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        name.strip_suffix(".disabled").unwrap_or(name)
     }
 
-    /// Nested files are pack payloads, never direct managed mod ownership.
+    pub(super) fn enabled(&self) -> bool {
+        !self.path.ends_with(".disabled")
+    }
+
     pub fn kind(&self) -> Option<ContentKind> {
-        validate_pack_path(&self.path).ok()?;
-        match self.path.rsplit_once('/')?.0 {
-            "mods" => Some(ContentKind::Mod),
-            "resourcepacks" => Some(ContentKind::ResourcePack),
-            "shaderpacks" => Some(ContentKind::ShaderPack),
-            _ => None,
-        }
+        content_kind(&self.path)
     }
 
-    pub fn verify(&self, bytes: &[u8]) -> PackResult<()> {
-        verify_payload(
-            bytes,
-            self.size,
-            self.sha1.as_deref(),
-            self.sha512.as_deref(),
-        )
-    }
-
-    /// Complete older pack metadata one bounded file at a time. The eventual
-    /// native stream verifies these exact bytes again before publication.
+    /// Old packs leave out a size or the hash that Axial goes by. Then the file is read once
+    /// to learn them.
     pub(crate) async fn authenticated_file(
         &self,
-        client: &ProviderClient,
-        cancellation: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> PackResult<FileRef> {
-        let (size, sha512) = match (self.size, self.sha512.as_ref()) {
+        let (size, sha512) = match (self.size, &self.sha512) {
             (Some(size), Some(sha512)) => (size, sha512.clone()),
             _ => {
-                let url = validate_download_url(&self.url)?;
-                let (algorithm, hash) = match (self.sha512.as_deref(), self.sha1.as_deref()) {
-                    (Some(hash), _) => (HashAlgorithm::Sha512, hash),
-                    (_, Some(hash)) => (HashAlgorithm::Sha1, hash),
-                    _ => return Err(PackError::Integrity),
-                };
-                let bytes = client
-                    .fetch_public(
-                        DownloadRequest::get(
-                            self.url.clone(),
-                            OriginPolicy::https([url.origin().ascii_serialization()], 3)
-                                .map_err(|_| PackError::Download)?,
-                            ResponseLimits::new(MAX_PACK_FILE_BYTES, MAX_PACK_FILE_BYTES),
-                            IntegrityPolicy::Checksum {
-                                checksum: Checksum::from_hex(algorithm, hash)
-                                    .map_err(|_| PackError::Integrity)?,
-                                expected_size: self.size,
-                            },
-                        ),
-                        cancellation,
-                    )
-                    .await
-                    .map_err(download_error)?
-                    .into_bytes();
-                self.verify(&bytes)?;
+                let hash = published_hash(self.sha512.as_deref(), self.sha1.as_deref())?;
+                let want = Want::new(&self.url, MAX_PACK_FILE_BYTES)
+                    .size(self.size)
+                    .hash(hash);
+                let bytes = download(&want, cancel).await?;
                 (bytes.len() as u64, hex::encode(Sha512::digest(&bytes)))
             }
         };
@@ -193,7 +162,6 @@ pub struct PackIndex {
 struct PackOverride {
     path: String,
     archive_index: usize,
-    archive_path: String,
     size: u64,
     sha512: String,
 }
@@ -299,24 +267,21 @@ impl PackArchive {
             overrides,
         })
     }
+}
 
-    fn override_bytes(&self, source: &PackOverride) -> PackResult<Vec<u8>> {
-        let mut zip = zip::ZipArchive::new(Cursor::new(self.bytes.as_ref()))
-            .map_err(|_| PackError::Invalid("retained archive became unreadable"))?;
-        {
-            let entry = zip
-                .by_index(source.archive_index)
-                .map_err(|_| PackError::Invalid("override entry is missing"))?;
-            let name = entry
-                .name()
-                .map_err(|_| PackError::Invalid("override entry is missing"))?;
-            if name != source.archive_path || entry.size() != source.size {
-                return Err(PackError::Integrity);
-            }
-        }
-        let bytes = read_entry(&mut zip, source.archive_index, MAX_OVERRIDE_ENTRY_BYTES)?;
-        verify_payload(&bytes, Some(source.size), None, Some(&source.sha512))?;
-        Ok(bytes)
+/// The files that a pack brings itself.
+pub(crate) struct Overrides {
+    zip: zip::ZipArchive<Cursor<Arc<[u8]>>>,
+    positions: HashMap<String, usize>,
+}
+
+impl Overrides {
+    pub(crate) fn read(&mut self, path: &str) -> PackResult<Vec<u8>> {
+        let position = self
+            .positions
+            .get(path)
+            .ok_or(PackError::SelectionChanged)?;
+        read_entry(&mut self.zip, *position, MAX_OVERRIDE_ENTRY_BYTES)
     }
 }
 
@@ -429,51 +394,26 @@ pub async fn resolve_pack_version(
 }
 
 /// Resolve and authenticate the archive before deriving loader requirements or
-/// selectable files. Provider-authored URLs use public DNS pinning as well as
-/// the ordinary bounded transport and checksum contract.
+/// selectable files.
 pub async fn resolve_pack(
     service: &ContentService,
-    client: &ProviderClient,
     canonical_id: &CanonicalId,
     version: PackVersion<'_>,
     cancellation: &CancellationToken,
 ) -> PackResult<ResolvedPack> {
     let (content, version) = resolve_pack_version(service, canonical_id, version).await?;
     let file = version.primary_file().ok_or(PackError::SelectionChanged)?;
-    let url = validate_download_url(&file.url)?;
-    let size = file.size;
-    if size.is_some_and(|size| size == 0 || size > MAX_PACK_ARCHIVE_BYTES) {
-        return Err(PackError::TooLarge);
-    }
-    let (algorithm, digest) = if let Some(digest) = file.sha512.as_deref() {
-        (HashAlgorithm::Sha512, digest)
-    } else if let Some(digest) = file.sha1.as_deref() {
-        (HashAlgorithm::Sha1, digest)
-    } else {
+    validate_download_url(&file.url)?;
+    if file.size == Some(0) {
         return Err(PackError::Integrity);
-    };
-    let checksum = Checksum::from_hex(algorithm, digest).map_err(|_| PackError::Integrity)?;
-    let origins = OriginPolicy::https([url.origin().ascii_serialization()], 3)
-        .map_err(|_| PackError::Download)?;
-    let bytes = Box::pin(client.fetch_public(
-        DownloadRequest::get(
-            file.url.clone(),
-            origins,
-            ResponseLimits::new(
-                MAX_PACK_ARCHIVE_BYTES,
-                size.unwrap_or(MAX_PACK_ARCHIVE_BYTES),
-            ),
-            IntegrityPolicy::Checksum {
-                checksum,
-                expected_size: size,
-            },
-        ),
-        cancellation,
-    ))
-    .await
-    .map_err(download_error)?
-    .into_bytes();
-    verify_payload(&bytes, size, file.sha1.as_deref(), file.sha512.as_deref())?;
+    }
+    let want = Want::new(&file.url, MAX_PACK_ARCHIVE_BYTES)
+        .size(file.size)
+        .hash(published_hash(
+            file.sha512.as_deref(),
+            file.sha1.as_deref(),
+        )?);
+    let bytes = download(&want, cancellation).await?;
     let archive = PackArchive::read(bytes)?;
     Ok(ResolvedPack {
         canonical_id: content.canonical_id,
@@ -492,7 +432,6 @@ pub struct ModpackFileOption {
     #[ts(optional)]
     pub size: Option<u64>,
     pub title: String,
-    pub identified: bool,
     pub compatible: bool,
     /// The destination is occupied, or this exact project version is managed.
     pub installed: bool,
@@ -515,11 +454,49 @@ pub struct ModpackFilesPlan {
     pub files: Vec<ModpackFileOption>,
 }
 
+/// One file of a pack that an instance can hold on its own.
 #[derive(Clone, Debug)]
-struct PreviewFile {
+pub(crate) struct PreviewFile {
     option: ModpackFileOption,
     file: PackFile,
     identity: Option<VersionIdentity>,
+}
+
+impl PreviewFile {
+    fn can_be_added(&self) -> bool {
+        self.option.compatible && !self.option.installed
+    }
+
+    fn needs(&self, other: &Self) -> bool {
+        let (Some(identity), Some(other)) = (&self.identity, &other.identity) else {
+            return false;
+        };
+        identity.dependencies.iter().any(|dependency| {
+            dependency.kind == DependencyKind::Required
+                && match &dependency.project_id {
+                    Some(project) => *project == other.project_id,
+                    None => dependency.version_id.as_ref() == Some(&other.version_id),
+                }
+        })
+    }
+
+    /// The file exactly as the pack names it.
+    pub(crate) async fn planned(
+        self,
+        cancel: &CancellationToken,
+    ) -> Result<PlannedFile, MutationError> {
+        let identity = self.identity.ok_or(PackError::SelectionChanged)?;
+        Ok(PlannedFile::new(
+            CanonicalId::for_project(identity.provider, &identity.project_id),
+            identity.provider,
+            identity.project_id,
+            identity.version_id,
+            self.option.kind,
+            self.file.authenticated_file(cancel).await?,
+            identity.dependencies,
+            Some(self.option.title),
+        )?)
+    }
 }
 
 /// Eligibility and file identity are retained privately; a wire request cannot
@@ -546,144 +523,40 @@ impl PackFilePreview {
         }
     }
 
-    pub fn select(&self, selection_ids: &[String]) -> PackResult<PackFileSelection> {
+    /// The chosen files, and the files of the pack that they need and the
+    /// instance does not have. As in a new instance, the pack decides what
+    /// belongs together: a need that it does not meet itself stops nothing.
+    pub(crate) fn select(&self, selection_ids: &[String]) -> PackResult<Vec<PreviewFile>> {
         validate_selection_ids(selection_ids)?;
         if selection_ids.is_empty() {
             return Err(PackError::SelectionChanged);
         }
-        let mut files = Vec::with_capacity(selection_ids.len());
-        let mut selections = Vec::with_capacity(selection_ids.len());
-        let mut identities = HashSet::new();
-        for selection in selection_ids {
-            let file = self
-                .files
-                .iter()
-                .find(|f| &f.option.selection_id == selection)
-                .ok_or(PackError::SelectionChanged)?;
-            if !file.option.identified || !file.option.compatible || file.option.installed {
-                return Err(PackError::SelectionChanged);
-            }
-            let identity = file.identity.as_ref().ok_or(PackError::SelectionChanged)?;
-            let canonical_id = CanonicalId::for_project(identity.provider, &identity.project_id);
-            if !identities.insert((canonical_id.clone(), identity.version_id.clone())) {
-                return Err(PackError::SelectionChanged);
-            }
-            selections.push(ResolutionSelection {
-                canonical_id: canonical_id.as_str().to_string(),
-                version_id: Some(identity.version_id.clone()),
-                kind: file.option.kind,
-            });
-            files.push(file.file.clone());
-        }
-        Ok(PackFileSelection {
-            plan: self.pack.archive.plan(files, false)?,
-            selections,
-        })
-    }
-}
-
-/// Requires the actual dependency resolver result before exposing an executable
-/// selected-files plan. Missing dependencies are a conflict, never skipped.
-pub struct PackFileSelection {
-    plan: PackPlan,
-    selections: Vec<ResolutionSelection>,
-}
-
-impl PackFileSelection {
-    pub fn selections(&self) -> &[ResolutionSelection] {
-        &self.selections
-    }
-
-    pub(crate) fn artifact_for(
-        &self,
-        canonical_id: &CanonicalId,
-        kind: ContentKind,
-        version: &ContentVersion,
-    ) -> PackResult<Option<FileRef>> {
-        let Some((selection, file)) = self
-            .selections
+        let mut chosen = selection_ids
             .iter()
-            .zip(&self.plan.files)
-            .find(|(selection, _)| selection.canonical_id == canonical_id.as_str())
-        else {
-            return Ok(None);
-        };
-        if selection.version_id.as_deref() != Some(version.id.as_str())
-            || selection.kind != kind
-            || file.kind() != Some(kind)
-        {
-            return Err(PackError::SelectionChanged);
-        }
-        let hash = file.sha512.as_ref().ok_or(PackError::SelectionChanged)?;
-        let published = version
-            .files
-            .iter()
-            .find(|published| published.sha512.as_ref() == Some(hash))
-            .ok_or(PackError::SelectionChanged)?;
-        if file
-            .size
-            .zip(published.size)
-            .is_some_and(|(declared, published)| declared != published)
-        {
-            return Err(PackError::SelectionChanged);
-        }
-        Ok(Some(FileRef {
-            filename: file.filename().into(),
-            url: file.url.clone(),
-            size: file.size.or(published.size),
-            sha512: file.sha512.clone(),
-            sha1: file.sha1.clone(),
-            primary: true,
-        }))
-    }
-
-    pub fn finish(self, resolution: &ContentResolution) -> PackResult<PackPlan> {
-        if !resolution.conflicts.is_empty() {
-            return Err(PackError::SelectionChanged);
-        }
-        let expected = self
-            .selections
-            .iter()
-            .map(|s| {
-                (
-                    s.canonical_id.as_str(),
-                    s.version_id.as_deref().expect("selected version is exact"),
-                )
-            })
-            .collect::<HashSet<_>>();
-        let mut matched = HashSet::new();
-        for item in &resolution.items {
-            let identity = (item.canonical_id.as_str(), item.version_id.as_str());
-            if expected.contains(&identity) {
-                // The hash lookup identifies this exact archive member, not an
-                // arbitrary primary file from the same provider version.
-                let selected = self
-                    .selections
+            .map(|id| {
+                self.files
                     .iter()
-                    .zip(&self.plan.files)
-                    .find(|(selection, _)| {
-                        selection.canonical_id == item.canonical_id.as_str()
-                            && selection.version_id.as_deref() == Some(item.version_id.as_str())
-                    })
-                    .map(|(_, file)| file);
-                if !selected.is_some_and(|file| {
-                    file.kind() == Some(item.kind)
-                        && file.filename() == item.file.filename
-                        && file.sha512.is_some()
-                        && file.sha512 == item.file.sha512
-                        && file.size.is_none_or(|size| item.file.size == Some(size))
-                }) {
-                    return Err(PackError::SelectionChanged);
+                    .position(|file| &file.option.selection_id == id && file.can_be_added())
+                    .ok_or(PackError::SelectionChanged)
+            })
+            .collect::<PackResult<Vec<_>>>()?;
+        let mut next = 0;
+        while let Some(&index) = chosen.get(next) {
+            next += 1;
+            for (other, file) in self.files.iter().enumerate() {
+                if file.can_be_added()
+                    && file.option.installed_version_id.is_none()
+                    && self.files[index].needs(file)
+                    && !chosen.contains(&other)
+                {
+                    chosen.push(other);
                 }
-                matched.insert(identity);
-            } else if !item.already_installed || item.update {
-                return Err(PackError::SelectionChanged);
             }
         }
-        if matched != expected {
-            return Err(PackError::SelectionChanged);
-        }
-        Ok(self.plan)
+        Ok(chosen
+            .into_iter()
+            .map(|index| self.files[index].clone())
+            .collect())
     }
 }
 
@@ -699,9 +572,6 @@ pub async fn preview_files(
     installed: &HashMap<CanonicalId, String>,
 ) -> PackResult<PackFilePreview> {
     let index = pack.archive.index();
-    if index.files.iter().filter(|f| f.kind().is_some()).count() > MAX_SELECTION_FILES {
-        return Err(PackError::TooLarge);
-    }
     let mut hashes = index
         .files
         .iter()
@@ -733,6 +603,12 @@ pub async fn preview_files(
             Ok(key.strip_suffix(".disabled").unwrap_or(&key).to_string())
         })
         .collect::<PackResult<HashSet<_>>>()?;
+    let made_for_target = index.minecraft == target.game_version
+        && target.loader
+            == index
+                .loader
+                .as_ref()
+                .map_or("", |loader| loader.component_id.short_key());
     let mut files = Vec::new();
     for file in &index.files {
         let Some(kind) = file.kind() else { continue };
@@ -740,12 +616,14 @@ pub async fn preview_files(
         let project = identity
             .map(|identity| CanonicalId::for_project(identity.provider, &identity.project_id));
         let metadata = project.as_ref().and_then(|project| metadata.get(project));
-        let compatible = identity.is_some_and(|identity| {
-            identity.game_versions.contains(&target.game_version)
-                && (kind != ContentKind::Mod
-                    || (target.supports_mods && identity.loaders.contains(&target.loader)))
-                && metadata.is_some_and(|metadata| metadata.kind == kind)
-        });
+        // A pack for this very game knows better than the labels of its files.
+        let compatible = (kind != ContentKind::Mod || target.supports_mods)
+            && identity.is_some_and(|identity| {
+                made_for_target
+                    || (identity.game_versions.contains(&target.game_version)
+                        && (kind != ContentKind::Mod || identity.loaders.contains(&target.loader))
+                        && metadata.is_some_and(|metadata| metadata.kind == kind))
+            });
         let filename = bounded_text(file.filename(), "Pack file");
         let title = metadata
             .map(|metadata| metadata.title.as_str())
@@ -767,9 +645,8 @@ pub async fn preview_files(
                 kind,
                 size: file.size,
                 title: bounded_text(title, "Pack file"),
-                identified: identity.is_some(),
                 compatible,
-                installed: same_version || occupied.contains(&path_key(&file.path)),
+                installed: same_version || occupied.contains(&destination_key(&file.path)),
                 installed_version_id: managed_version.filter(|_| !same_version).cloned(),
             },
             file: file.clone(),
@@ -802,8 +679,7 @@ pub fn file_selection_id(
 
 pub fn validate_selection_ids(ids: &[String]) -> PackResult<()> {
     let unique = ids.iter().collect::<HashSet<_>>();
-    if ids.len() > MAX_SELECTION_FILES
-        || unique.len() != ids.len()
+    if unique.len() != ids.len()
         || ids.iter().any(|id| {
             id.len() != 69
                 || !id.strip_prefix("mpf1-").is_some_and(|digest| {
@@ -842,13 +718,15 @@ impl PackPlan {
             .map(|source| (source.path.as_str(), source.size, source.sha512.as_str()))
     }
 
-    pub(crate) fn override_bytes(&self, path: &str) -> PackResult<Vec<u8>> {
-        let source = self
-            .overrides
-            .iter()
-            .find(|source| source.path == path)
-            .ok_or(PackError::SelectionChanged)?;
-        self.archive.override_bytes(source)
+    pub(crate) fn open_overrides(&self) -> PackResult<Overrides> {
+        let overrides = self.overrides.iter();
+        Ok(Overrides {
+            zip: zip::ZipArchive::new(Cursor::new(self.archive.bytes.clone()))
+                .map_err(|_| PackError::Invalid("retained archive became unreadable"))?,
+            positions: overrides
+                .map(|source| (source.path.clone(), source.archive_index))
+                .collect(),
+        })
     }
 }
 
@@ -931,13 +809,17 @@ pub fn parse_pack_index(raw: &str) -> PackResult<PackIndex> {
             .or(urls.first())
             .ok_or(PackError::Invalid("file has no public HTTPS download"))?
             .clone();
-        files.push(PackFile {
+        let file = PackFile {
             path: file.path,
             url,
             sha1,
             sha512,
             size: file.file_size,
-        });
+        };
+        // Some packs name a file twice.
+        if !files.contains(&file) {
+            files.push(file);
+        }
     }
     validate_destinations(files.iter().map(|file| file.path.as_str()))?;
     Ok(PackIndex {
@@ -955,7 +837,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
     let mut overrides = Vec::<PackOverride>::new();
     let mut positions = HashMap::<String, (usize, &str)>::new();
     let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
     for root in ["overrides", "client-overrides"] {
         let prefix = format!("{root}/");
         for archive_index in 0..zip.len() {
@@ -978,12 +859,9 @@ fn inspect_overrides<R: Read + std::io::Seek>(
                 return Err(PackError::Invalid("override is not a regular file"));
             }
             validate_pack_path(&path)?;
-            let archive_path = name.into_owned();
             let declared_size = entry.size();
             drop(entry);
-            total_files += 1;
-            if total_files > MAX_OVERRIDE_FILES
-                || declared_size > MAX_OVERRIDE_ENTRY_BYTES
+            if declared_size > MAX_OVERRIDE_ENTRY_BYTES
                 || total_bytes.saturating_add(declared_size) > MAX_OVERRIDE_TOTAL_BYTES
             {
                 return Err(PackError::TooLarge);
@@ -1010,7 +888,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
             let source = PackOverride {
                 path,
                 archive_index,
-                archive_path,
                 size: bytes.len() as u64,
                 sha512: hex::encode(Sha512::digest(&bytes)),
             };
@@ -1069,25 +946,6 @@ fn validate_hash(value: Option<String>, len: usize) -> PackResult<Option<String>
     Ok(Some(value.to_ascii_lowercase()))
 }
 
-fn verify_payload(
-    bytes: &[u8],
-    size: Option<u64>,
-    sha1: Option<&str>,
-    sha512: Option<&str>,
-) -> PackResult<()> {
-    if bytes.len() as u64 > MAX_PACK_FILE_BYTES {
-        return Err(PackError::TooLarge);
-    }
-    if size.is_some_and(|size| size != bytes.len() as u64)
-        || (sha1.is_none() && sha512.is_none())
-        || sha1.is_some_and(|hash| hex::encode(Sha1::digest(bytes)) != hash)
-        || sha512.is_some_and(|hash| hex::encode(Sha512::digest(bytes)) != hash)
-    {
-        return Err(PackError::Integrity);
-    }
-    Ok(())
-}
-
 fn validate_coordinate(value: &str) -> PackResult<()> {
     if value.is_empty()
         || value.len() > 512
@@ -1107,36 +965,46 @@ pub(crate) fn validate_pack_path(value: &str) -> PackResult<PortableRelativePath
     if value.split('/').count() > 64 {
         return Err(PackError::Invalid("file path is too deeply nested"));
     }
-    let mut components = value.split('/');
-    let first = components.next().expect("portable path is nonempty");
-    let first_key = PortableFileName::new_exact(first)
-        .expect("portable component")
-        .key();
-    let managed = matches!(first_key.as_str(), "mods" | "resourcepacks" | "shaderpacks");
-    if managed && first != first_key.as_str() {
+    let first = value.split('/').next().expect("portable path is nonempty");
+    let first = PortableFileName::new_exact(first).expect("portable component");
+    let key = first.key();
+    let managed = matches!(key.as_str(), "mods" | "resourcepacks" | "shaderpacks");
+    if managed && first.as_str() != key.as_str() {
         return Err(PackError::Invalid(
             "managed directory spelling is not canonical",
         ));
     }
-    let direct_managed = managed && value.matches('/').count() == 1;
-    if direct_managed
-        && (path.file_name().key().as_str().ends_with(".disabled")
-            || path.file_name().with_suffix(".disabled").is_err())
+    // A pack may bring a file switched off, as the player would leave it.
+    let name = path.file_name();
+    let enabled = name.as_str().strip_suffix(".disabled");
+    if content_kind(value).is_some()
+        && ManagedContentFileName::new_exact(enabled.unwrap_or(name.as_str())).is_err()
     {
         return Err(PackError::Invalid("managed file name is reserved"));
     }
-    // Every ancestor must remain a directory; internal publication names may
-    // never be supplied as an ancestor to a pack destination either.
-    for (position, component) in value.split('/').enumerate() {
-        if (position == 0 || direct_managed)
-            && managed_content_name_is_reserved(
-                &PortableFileName::new_exact(component).expect("portable component"),
-            )
-        {
-            return Err(PackError::Invalid("launcher metadata paths are reserved"));
-        }
+    if managed_content_name_is_reserved(&first) {
+        return Err(PackError::Invalid("launcher metadata paths are reserved"));
     }
     Ok(path)
+}
+
+/// Nested files are pack payloads, never direct managed mod ownership.
+fn content_kind(path: &str) -> Option<ContentKind> {
+    match path.rsplit_once('/')?.0 {
+        "mods" => Some(ContentKind::Mod),
+        "resourcepacks" => Some(ContentKind::ResourcePack),
+        "shaderpacks" => Some(ContentKind::ShaderPack),
+        _ => None,
+    }
+}
+
+/// The same for a mod or pack that is switched on and one that is switched off.
+fn destination_key(path: &str) -> String {
+    let key = path_key(path);
+    match key.strip_suffix(".disabled") {
+        Some(enabled) if content_kind(path).is_some() => enabled.into(),
+        _ => key,
+    }
 }
 
 fn path_key(value: &str) -> String {
@@ -1153,7 +1021,7 @@ pub(crate) fn validate_destinations<'a>(
     let mut keys = BTreeMap::new();
     for destination in destinations {
         validate_pack_path(destination)?;
-        let key = path_key(destination);
+        let key = destination_key(destination);
         if keys.insert(key, destination).is_some() {
             return Err(PackError::Conflict(destination.into()));
         }
@@ -1201,55 +1069,12 @@ pub fn validate_download_url(raw: &str) -> PackResult<Url> {
     {
         return Err(PackError::Invalid("downloads require a public HTTPS URL"));
     }
-    match url.host() {
-        Some(Host::Ipv4(ip)) if is_public_ip(IpAddr::V4(ip)) => (),
-        Some(Host::Ipv6(ip)) if is_public_ip(IpAddr::V6(ip)) => (),
-        Some(Host::Domain(domain))
-            if domain != "localhost"
-                && !domain.ends_with(".localhost")
-                && !domain.ends_with(".local")
-                && domain.contains('.') =>
-        {
-            ()
-        }
-        _ => return Err(PackError::Invalid("download destination is not public")),
+    if !matches!(url.host(), Some(Host::Domain(domain))
+        if domain.contains('.') && !domain.ends_with(".localhost") && !domain.ends_with(".local"))
+    {
+        return Err(PackError::Invalid("download destination is not public"));
     }
     Ok(url)
-}
-
-pub(crate) fn is_public_ip(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => public_ipv4(address),
-        IpAddr::V6(address) => public_ipv6(address),
-    }
-}
-
-fn public_ipv4(address: Ipv4Addr) -> bool {
-    let [first, second, third, _] = address.octets();
-    !(first == 0
-        || first == 10
-        || first == 127
-        || first >= 224
-        || (first == 100 && (64..=127).contains(&second))
-        || (first == 169 && second == 254)
-        || (first == 172 && (16..=31).contains(&second))
-        || (first == 192 && second == 168)
-        || (first == 192 && second == 0 && matches!(third, 0 | 2))
-        || (first == 198 && matches!(second, 18 | 19))
-        || (first == 198 && second == 51 && third == 100)
-        || (first == 203 && second == 0 && third == 113))
-}
-
-fn public_ipv6(address: Ipv6Addr) -> bool {
-    if let Some(mapped) = address.to_ipv4_mapped() {
-        return public_ipv4(mapped);
-    }
-    let s = address.segments();
-    // Only ordinary global unicast addresses; exclude local, translation,
-    // documentation and transition ranges that can address private networks.
-    (s[0] & 0xe000) == 0x2000
-        && s[0] != 0x2002
-        && !(s[0] == 0x2001 && (s[1] <= 0x01ff || s[1] == 0x0db8))
 }
 
 mod dto {
@@ -1293,10 +1118,7 @@ mod dto {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        model::{FileRef, ProviderId},
-        resolve::{ResolutionReason, ResolvedContentItem},
-    };
+    use super::super::model::ProviderId;
     use super::*;
     use std::io::Write;
 
@@ -1353,7 +1175,10 @@ mod tests {
         let plan = archive.plan_all(true).unwrap();
         assert_eq!(plan.destinations(), vec!["config/settings.txt"]);
         assert_eq!(
-            archive.override_bytes(&plan.overrides[0]).unwrap(),
+            plan.open_overrides()
+                .unwrap()
+                .read("config/settings.txt")
+                .unwrap(),
             b"client"
         );
         assert!(archive.plan_all(false).unwrap().destinations().is_empty());
@@ -1398,116 +1223,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complete_file_proofs_need_no_fetch_and_older_metadata_fetch_is_cancellable() {
-        let client = ProviderClient::new(crate::network::ClientConfig::default()).unwrap();
+    async fn an_old_pack_without_sizes_is_read_once_to_learn_them() {
         let bytes = b"pack payload";
+        let server = crate::testing::Server::start(vec![crate::testing::Reply::ok(*bytes)]);
         let mut file = PackFile {
             path: "config/nested/data.bin".into(),
             url: "https://offline-fixture.invalid/data.bin".into(),
             size: Some(bytes.len() as u64),
             sha512: Some(hex::encode(Sha512::digest(bytes))),
-            sha1: Some(hex::encode(Sha1::digest(bytes))),
+            sha1: Some(hex::encode(sha1::Sha1::digest(bytes))),
         };
-        let authenticated = file
-            .authenticated_file(&client, &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(authenticated.filename, "data.bin");
-        assert_eq!(authenticated.size, file.size);
-        assert_eq!(authenticated.sha512, file.sha512);
+        let cancel = CancellationToken::new();
+        let complete = file.authenticated_file(&cancel).await.unwrap();
+        file.url = server.url("/data.bin");
         file.sha512 = None;
         file.size = None;
-        file.verify(bytes).unwrap();
-        assert!(matches!(file.verify(b"changed"), Err(PackError::Integrity)));
-        let cancel = CancellationToken::new();
+        let learned = file.authenticated_file(&cancel).await.unwrap();
+        assert_eq!(learned.filename, "data.bin");
+        assert_eq!(learned.size, complete.size);
+        assert_eq!(learned.sha512, complete.sha512);
         cancel.cancel();
         assert!(matches!(
-            file.authenticated_file(&client, &cancel).await,
+            file.authenticated_file(&cancel).await,
             Err(PackError::Cancelled)
         ));
     }
 
     #[test]
-    fn selected_archive_member_cannot_be_replaced_by_another_primary_file() {
-        let hash = hex::encode(Sha512::digest(b"member"));
-        let archive = archive(
-            serde_json::json!({"dependencies":{"minecraft":"1.21.4"},"files":[{
-                "path":"resourcepacks/member.zip", "hashes":{"sha512":hash}, "fileSize":6,
-                "downloads":["https://cdn.example.com/member.zip"]
-            }]}),
-            &[],
-        )
-        .unwrap();
-        let selected = || PackFileSelection {
-            plan: archive.plan_all(false).unwrap(),
-            selections: vec![ResolutionSelection {
-                canonical_id: "modrinth:member".into(),
-                version_id: Some("exact".into()),
-                kind: ContentKind::ResourcePack,
-            }],
+    fn chosen_files_bring_what_they_need_from_the_pack_and_nothing_else() {
+        let file = |name: &str, needs: &[&str]| PreviewFile {
+            option: ModpackFileOption {
+                selection_id: format!("mpf1-{}", hex::encode(Sha256::digest(name))),
+                filename: format!("{name}.jar"),
+                kind: ContentKind::Mod,
+                size: Some(1),
+                title: name.into(),
+                compatible: true,
+                installed: false,
+                installed_version_id: None,
+            },
+            file: PackFile {
+                path: format!("mods/{name}.jar"),
+                url: format!("https://cdn.example.com/{name}.jar"),
+                sha1: None,
+                sha512: None,
+                size: Some(1),
+            },
+            identity: serde_json::from_value(serde_json::json!({
+                "provider":"modrinth", "project_id":name, "version_id":format!("{name}-1"),
+                "dependencies": needs.iter().map(|need| serde_json::json!({
+                    "project_id":need, "version_id":"another", "kind":"required",
+                })).collect::<Vec<_>>(),
+            }))
+            .unwrap(),
         };
-        let mut resolution = ContentResolution {
-            conflicts: vec![],
-            items: vec![ResolvedContentItem {
-                canonical_id: CanonicalId("modrinth:member".into()),
-                provider: ProviderId::Modrinth,
-                project_id: "member".into(),
-                kind: ContentKind::ResourcePack,
-                version_id: "exact".into(),
-                version_number: "exact".into(),
-                title: "Member".into(),
-                dependencies: vec![],
-                reason: ResolutionReason::Selected,
-                already_installed: false,
-                update: false,
-                file: FileRef {
-                    url: "https://cdn.example.com/member.zip".into(),
-                    filename: "member.zip".into(),
-                    sha512: Some(hash),
-                    sha1: None,
-                    size: Some(6),
-                    primary: true,
-                },
-            }],
-        };
-        assert!(selected().finish(&resolution).is_ok());
-        let mut version: ContentVersion = serde_json::from_value(serde_json::json!({
-            "id":"exact", "name":"Member", "version_number":"exact", "channel":"release",
-            "files":[resolution.items[0].file.clone()],
-        }))
-        .unwrap();
-        version.files[0].primary = false;
-        let mut primary = version.files[0].clone();
-        primary.filename = "primary.zip".into();
-        primary.sha512 = Some("a".repeat(128));
-        primary.primary = true;
-        version.files.insert(0, primary);
-        assert_eq!(
-            selected()
-                .artifact_for(
-                    &CanonicalId("modrinth:member".into()),
-                    ContentKind::ResourcePack,
-                    &version
+        let mut present = file("present", &[]);
+        present.option.installed_version_id = Some("present-0".into());
+        let preview = PackFilePreview {
+            pack: ResolvedPack {
+                canonical_id: CanonicalId("modrinth:pack".into()),
+                version_id: "1".into(),
+                name: "Pack".into(),
+                archive: archive(
+                    serde_json::json!({"dependencies":{"minecraft":"1.21.4"},"files":[]}),
+                    &[],
                 )
-                .unwrap()
-                .unwrap()
-                .sha512,
-            resolution.items[0].file.sha512
-        );
-        version.files.pop();
-        assert!(matches!(
-            selected().artifact_for(
-                &CanonicalId("modrinth:member".into()),
-                ContentKind::ResourcePack,
-                &version
-            ),
-            Err(PackError::SelectionChanged)
-        ));
-        resolution.items[0].file.sha512 = Some("a".repeat(128));
-        assert!(matches!(
-            selected().finish(&resolution),
-            Err(PackError::SelectionChanged)
-        ));
+                .unwrap(),
+            },
+            files: vec![
+                file("library", &["core"]),
+                file("core", &["library", "not-in-the-pack"]),
+                file("mod", &["library", "present"]),
+                file("other", &[]),
+                present,
+            ],
+        };
+        let chosen = preview
+            .select(&[preview.files[2].option.selection_id.clone()])
+            .unwrap();
+        let titles = chosen.iter().map(|file| file.option.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["mod", "library", "core"]);
     }
 
     fn local(files: serde_json::Value) -> PackResult<ResolvedPack> {
@@ -1638,13 +1433,17 @@ mod tests {
             "mods\\a.jar",
             "axial.content.json",
             ".axial-pack-setup.mrpack",
-            "mods/a.jar.disabled",
+            "mods/a.jar.disabled.disabled",
         ] {
             assert!(
                 local(serde_json::json!([member(path, &allowed)])).is_err(),
                 "{path}"
             );
         }
+        // Some packs name the same file twice.
+        let twice = member("mods/a.jar", &allowed);
+        let pack = local(serde_json::json!([twice.clone(), twice])).unwrap();
+        assert_eq!(pack.archive.index().files.len(), 1);
         // Client-unsupported members are not installed.
         let mut server = member("mods/server.jar", &["https://cdn.example.com/s.jar"]);
         server["env"]["client"] = "unsupported".into();

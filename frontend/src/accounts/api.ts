@@ -7,7 +7,6 @@ import type { MinecraftCape } from '../generated/MinecraftCape';
 import type { ProfileRefreshResponse } from '../generated/ProfileRefreshResponse';
 import type { ProfileResetResponse } from '../generated/ProfileResetResponse';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
-import type { SavedSkinsResponse } from '../generated/SavedSkinsResponse';
 import type { SkinApplyResponse } from '../generated/SkinApplyResponse';
 import type { SkinCancelResponse } from '../generated/SkinCancelResponse';
 import type { SkinFlushResponse } from '../generated/SkinFlushResponse';
@@ -67,10 +66,6 @@ export function updateMicrosoftAccount(
     expected_account_id: id,
     expected_selection_revision: revision,
   });
-}
-
-export function listSavedSkins(): Promise<SavedSkinsResponse> {
-  return request('GET', '/skins');
 }
 
 export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<SkinApplyResponse> {
@@ -151,24 +146,6 @@ export async function fetchSavedSkinPng(skin: SavedSkinRecord): Promise<Blob> {
     throw new Error('Saved skin PNG was empty.');
   }
   return blob;
-}
-
-export async function exportNativeSavedSkinPng(skin: SavedSkinRecord): Promise<'published' | 'cancelled' | undefined> {
-  const tauri = typeof window === 'undefined' ? undefined : window.__TAURI__;
-  if (!tauri) return undefined;
-  const unknown = 'Skin PNG export outcome is unknown. Check the chosen destination before trying again.';
-  if (!tauri.core) throw new Error(unknown);
-  const payload = await tauri.core
-    .invoke('export_saved_skin_png', { expected: { ...skin } })
-    .catch((reason: unknown) => {
-      const refusal = reason as { status?: unknown; message?: unknown } | null;
-      if (refusal?.status === 'refused' && typeof refusal.message === 'string') {
-        throw new Error(refusal.message);
-      }
-      throw new Error(unknown);
-    });
-  if (payload !== 'published' && payload !== 'cancelled') throw new Error(unknown);
-  return payload;
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

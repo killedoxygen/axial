@@ -5,4 +5,8 @@ import type { SavedSkinRecord } from "./SavedSkinRecord";
 /**
  * The wardrobe of the selected account: the saved skins and its queued change, if any.
  */
-export type SavedSkinsResponse = { skins: Array<SavedSkinRecord>, pending: PendingSkinStatus | null, };
+export type SavedSkinsResponse = { 
+/**
+ * The selected account.
+ */
+account_id: string | null, skins: Array<SavedSkinRecord>, pending: PendingSkinStatus | null, };

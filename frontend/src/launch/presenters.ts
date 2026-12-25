@@ -1,30 +1,30 @@
-import type { InstanceLaunchAction } from '../generated/InstanceLaunchAction';
-import type { LaunchSession } from './state';
+import type { SessionSnapshot } from '../generated/SessionSnapshot';
+import type { LaunchAction } from './action';
 import type { LaunchState } from './state';
 import type { IconName } from '../ui/Icons';
 
-type LaunchSessionPresentationInput = Pick<LaunchSession, 'viewModel'>;
+type LaunchSessionPresentationInput = Pick<SessionSnapshot, 'view_model'>;
 
 export function launchSessionIsPlaying(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.playing === true;
+  return session?.view_model.playing === true;
 }
 
 export function launchSessionCanStop(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.can_stop === true;
+  return session?.view_model.can_stop === true;
 }
 
 export function launchSessionHasLiveProcess(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.process_live === true;
+  return session?.view_model.process_live === true;
 }
 
 export function launchSessionActivityLabel(session: LaunchSessionPresentationInput | undefined): string {
-  const backendLabel = session?.viewModel?.label.trim();
+  const backendLabel = session?.view_model.label.trim();
   if (backendLabel) return backendLabel;
   return 'Preparing launch';
 }
 
 interface LaunchActionPresentationInput {
-  launchAction: InstanceLaunchAction;
+  launchAction: LaunchAction;
   installQueued: boolean;
   installQueuedView?: { title: string; summary: string };
   installProgress: { pct: number; label: string } | null;
@@ -34,7 +34,6 @@ interface LaunchActionPresentationInput {
 interface LaunchActionPresentation {
   progress: { pct: number; label: string; determinate: boolean } | null;
   usesInstallAction: boolean;
-  blocked: boolean;
   label: string;
   icon: IconName;
   pct: number;
@@ -49,17 +48,16 @@ export function launchActionPresentation({
   preparing,
 }: LaunchActionPresentationInput): LaunchActionPresentation {
   const progress = preparing
-    ? { pct: preparing.pct, label: preparing.label, determinate: preparing.determinate !== false }
+    ? { pct: 0, label: preparing.label, determinate: false }
     : installProgress
       ? // Until a first measured step there is no figure to show: the ring travels instead of sitting at 0.
         { ...installProgress, determinate: installProgress.pct > 0 }
       : null;
   const usesInstallAction = launchAction.primary_action === 'install';
-  const blocked = launchAction.primary_action === 'blocked';
   const label = progress?.label || (installQueued ? installQueuedView?.title || 'Queued' : launchAction.label);
-  const icon: IconName =
-    progress || installQueued ? 'clock' : blocked ? 'alert' : usesInstallAction ? 'download' : 'play';
+  const waits = launchAction.primary_action === 'wait';
+  const icon: IconName = progress || installQueued || waits ? 'clock' : usesInstallAction ? 'download' : 'play';
   const pct = progress?.determinate ? progress.pct : 0;
-  const disabled = Boolean(progress) || installQueued || blocked;
-  return { progress, usesInstallAction, blocked, label, icon, pct, disabled };
+  const disabled = Boolean(progress) || installQueued || waits;
+  return { progress, usesInstallAction, label, icon, pct, disabled };
 }

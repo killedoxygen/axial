@@ -7,7 +7,7 @@ import {
   uninstallContents,
 } from '../../content/api';
 import { deleteMod, setModEnabled as setModEnabledCommand } from '../api';
-import { applyInstallQueueResponse } from '../../install/queue';
+import { showInstallNotice } from '../../install/queue';
 import { toast, errMessage } from '../../app/toast';
 import { showChoice, showConfirm } from '../../ui/Dialog';
 import { navigate } from '../../app/route';
@@ -145,13 +145,9 @@ export async function installModVersions(
     try {
       for (let offset = 0; offset < versions.length; offset += CONTENT_INSTALL_BATCH_LIMIT) {
         const batch = versions.slice(offset, offset + CONTENT_INSTALL_BATCH_LIMIT);
-        const queue = await installContent(inst.id, batch);
+        const accepted = await installContent(inst.id, batch);
         queuedCount += batch.length;
-        const finalBatch = queuedCount === versions.length;
-        await applyInstallQueueResponse(queue, {
-          showNotice: finalBatch,
-          connectActive: finalBatch,
-        });
+        if (queuedCount === versions.length) showInstallNotice(accepted);
       }
       toast(done, 'info');
     } catch (err) {
@@ -226,11 +222,11 @@ async function queueManagedModRemovals(
   entries: InstalledEntry[],
   showNotice: boolean,
 ): Promise<void> {
-  const queue = await uninstallContents(
+  const accepted = await uninstallContents(
     inst.id,
     entries.map((entry) => entry.canonical_id),
   );
-  await applyInstallQueueResponse(queue, { showNotice, connectActive: true });
+  if (showNotice) showInstallNotice(accepted);
 }
 
 async function updateModEnabled(

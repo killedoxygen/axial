@@ -3,6 +3,7 @@
 
 use axial_app::{
     accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
+    catalog::CatalogError,
     content::install::MutationError,
     content::packs::PackError,
     import::ImportError,
@@ -11,12 +12,13 @@ use axial_app::{
     launch::coordinator::{LaunchError, LaunchErrorResponse},
     media::MediaError,
     music::MusicError,
-    public::{ErrorResponse, Retry},
+    public::ErrorResponse,
     resources::{ResourceError, folders::FolderError, mods::ModImportError},
     settings::SettingsError,
     skins::{SkinError, library::SkinLibraryError, lookup::ProfileMediaError},
     update::UpdateError,
 };
+use axial_fs::FileTrouble;
 use axum::{
     Json,
     extract::{
@@ -54,21 +56,9 @@ impl IntoResponse for ApiError {
 pub(crate) trait PublicError: Sized + Display {
     fn status(&self) -> StatusCode;
 
-    /// Only refusals the owner makes before any effect, because other work
-    /// holds the state, may be repeated unchanged.
-    fn retry(&self) -> Option<Retry> {
-        None
-    }
-
     /// Owners whose failures carry more than a message override the body.
     fn into_api(self) -> ApiError {
-        ApiError::body(
-            self.status(),
-            ErrorResponse {
-                error: self.to_string(),
-                retry: self.retry(),
-            },
-        )
+        ApiError::body(self.status(), ErrorResponse::new(self.to_string()))
     }
 }
 
@@ -105,6 +95,20 @@ pub(crate) fn json_rejection(error: JsonRejection) -> ApiError {
         _ => "Invalid JSON request.",
     };
     ApiError::new(status, message)
+}
+
+fn files_status(trouble: FileTrouble) -> StatusCode {
+    match trouble {
+        FileTrouble::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
+        FileTrouble::InUse => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+impl PublicError for CatalogError {
+    fn status(&self) -> StatusCode {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 impl PublicError for SettingsError {
@@ -207,14 +211,15 @@ impl PublicError for MutationError {
             ) => StatusCode::CONFLICT,
             Self::NotFound | Self::Pack(PackError::NoMatchingVersion) => StatusCode::NOT_FOUND,
             Self::Capacity | Self::Pack(PackError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Unavailable | Self::Pack(PackError::Download | PackError::Provider) => {
+            Self::Unavailable
+            | Self::Download
+            | Self::Pack(PackError::Download | PackError::Provider) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Integrity | Self::Pack(PackError::Integrity) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
-            Self::StreamingUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Pack(_) | Self::Content(_) => StatusCode::BAD_REQUEST,
-            Self::Files | Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::Storage(error) => files_status(error.trouble()),
         }
     }
 }
@@ -231,7 +236,7 @@ impl PublicError for ResourceError {
             | Self::Unsupported
             | Self::Required(_) => StatusCode::CONFLICT,
             Self::Limit => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Files => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
         }
     }
 
@@ -251,7 +256,7 @@ impl PublicError for ModImportError {
             Self::Repeated(_) | Self::Duplicate(_) | Self::Busy | Self::Pending | Self::Changed => {
                 StatusCode::CONFLICT
             }
-            Self::Files => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Files(trouble) => files_status(*trouble),
         }
     }
 }
@@ -262,8 +267,8 @@ impl PublicError for FolderError {
             Self::InvalidFolder => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Busy | Self::Pending => StatusCode::CONFLICT,
-            Self::Capacity | Self::Closed => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Prepare | Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Prepare(trouble) => files_status(*trouble),
+            Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -275,23 +280,20 @@ impl PublicError for InstanceError {
                 StatusCode::BAD_REQUEST
             }
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::InstalledVersionsDegraded => StatusCode::PRECONDITION_FAILED,
             Self::Conflict
             | Self::NameConflict
             | Self::Busy
             | Self::Cancelled
-            | Self::DirectoryUnavailable
-            | Self::SettlementRequired
-            | Self::Storage(_) => StatusCode::CONFLICT,
+            | Self::NotCopyable(_)
+            | Self::SettlementRequired => StatusCode::CONFLICT,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::Storage(error) => files_status(error.trouble()),
             Self::Closed
             | Self::SetupUnavailable
             | Self::LibraryUnavailable
             | Self::VersionUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Content(error) => error.status(),
         }
-    }
-
-    fn retry(&self) -> Option<Retry> {
-        matches!(self, Self::Busy).then_some(Retry::Busy)
     }
 }
 
@@ -301,13 +303,6 @@ impl PublicError for DeletionError {
             Self::Instance(error) => error.status(),
             Self::NotFound => StatusCode::NOT_FOUND,
             _ => StatusCode::CONFLICT,
-        }
-    }
-
-    fn retry(&self) -> Option<Retry> {
-        match self {
-            Self::Instance(error) => error.retry(),
-            _ => None,
         }
     }
 }
@@ -338,17 +333,13 @@ impl PublicError for InstallError {
             | Self::LibrariesCorrupt
             | Self::AssetIndexMissing
             | Self::AssetIndexCorrupt => StatusCode::CONFLICT,
-            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Files(trouble) => files_status(*trouble),
             Self::AtCapacity => StatusCode::TOO_MANY_REQUESTS,
             Self::ContentUnavailable | Self::LoaderUnavailable | Self::Cancelled | Self::Closed => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
-    }
-
-    fn retry(&self) -> Option<Retry> {
-        matches!(self, Self::Busy | Self::AtCapacity).then_some(Retry::Busy)
     }
 }
 
@@ -360,10 +351,7 @@ impl PublicError for LaunchError {
             | Self::InvalidMemory
             | Self::InvalidUsername => StatusCode::BAD_REQUEST,
             Self::InstanceNotFound => StatusCode::NOT_FOUND,
-            Self::Closed
-            | Self::AtCapacity
-            | Self::IntentUnavailable
-            | Self::RecoveryIncomplete => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Closed | Self::AtCapacity => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::CONFLICT,
         }
     }
@@ -387,10 +375,9 @@ impl PublicError for SkinLibraryError {
         match self {
             Self::Conflict => StatusCode::CONFLICT,
             Self::Image(MediaError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Capacity | Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
-            Self::Storage | Self::PermissionDenied | Self::InvalidData => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::Capacity => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Files(trouble) => files_status(*trouble),
+            Self::InvalidData => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -423,7 +410,6 @@ impl PublicError for MusicError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::NotFound => StatusCode::NOT_FOUND,
             Self::DownloadFailed => StatusCode::BAD_GATEWAY,
         }
     }
@@ -463,83 +449,5 @@ impl PublicError for UpdateError {
             self.to_string().chars().take(500).collect()
         };
         update_failure(self.status(), code, message)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn body(error: impl PublicError) -> (StatusCode, serde_json::Value) {
-        let response = error.into_api().into_response();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 64 << 10)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
-    }
-
-    #[tokio::test]
-    async fn only_owner_busy_refusals_are_marked_repeatable() {
-        for (error, status) in [
-            (body(InstanceError::Busy).await, StatusCode::CONFLICT),
-            (body(InstallError::Busy).await, StatusCode::CONFLICT),
-            (
-                body(InstallError::AtCapacity).await,
-                StatusCode::TOO_MANY_REQUESTS,
-            ),
-        ] {
-            assert_eq!(error.0, status);
-            assert_eq!(error.1["retry"], "busy", "{}", error.1);
-        }
-        // Genuine conflicts and unavailability with the same status classes
-        // keep their own copy and carry no retry.
-        for (error, status) in [
-            (
-                body(InstanceError::SettlementRequired).await,
-                StatusCode::CONFLICT,
-            ),
-            (body(InstallError::NotReady).await, StatusCode::CONFLICT),
-            (
-                body(InstallError::StorageFull).await,
-                StatusCode::INSUFFICIENT_STORAGE,
-            ),
-            (
-                body(MutationError::StorageFull).await,
-                StatusCode::INSUFFICIENT_STORAGE,
-            ),
-            (
-                body(InstanceError::SetupUnavailable).await,
-                StatusCode::SERVICE_UNAVAILABLE,
-            ),
-            (
-                body(SettingsError::Unavailable).await,
-                StatusCode::SERVICE_UNAVAILABLE,
-            ),
-        ] {
-            assert_eq!(error.0, status);
-            let object = error.1.as_object().unwrap();
-            assert_eq!(object.keys().collect::<Vec<_>>(), ["error"], "{}", error.1);
-        }
-        // The exact bodies the frontend startup test replays through its transport.
-        for (error, serialized) in [
-            (
-                body(InstanceError::Busy).await.1,
-                r#"{"error":"The instance is busy. Wait for the current operation to finish.","retry":"busy"}"#,
-            ),
-            (
-                body(InstanceError::SettlementRequired).await.1,
-                r#"{"error":"The operation requires settlement before this instance can be used."}"#,
-            ),
-            (
-                body(SettingsError::Unavailable).await.1,
-                r#"{"error":"Settings are temporarily unavailable."}"#,
-            ),
-        ] {
-            assert_eq!(
-                error,
-                serde_json::from_str::<serde_json::Value>(serialized).unwrap()
-            );
-        }
     }
 }

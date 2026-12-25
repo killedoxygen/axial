@@ -1,13 +1,12 @@
 import { signal } from '@preact/signals';
 import { navigate, route } from '../app/route';
 import { errMessage, toast } from '../app/toast';
-import { refreshInstallQueue } from '../install/queue';
 import { plural } from '../ui/format';
-import { chooseImportFolder, importState, lookForInstances, startImport, stopImport } from './api';
+import { chooseImportFolder, lookForInstances, startImport, stopImport } from './api';
 import type { ImportInstance } from '../generated/ImportInstance';
 import type { ImportState } from '../generated/ImportState';
 
-/** What other launchers have here, and how far bringing it over is. Absent until the page asks. */
+/** What other launchers have here, and how far bringing it over is. Null before the first look. */
 export const importing = signal<ImportState | null>(null);
 
 const is =
@@ -24,28 +23,10 @@ export const stayedBehind = is('failed', 'stopped');
 export const current = (all: ImportInstance[]): number =>
   Math.min(all.filter((one) => cameOver(one) || stayedBehind(one)).length + 1, all.length);
 
-let following = false;
-
-/** Keeps up with a search or an import until it ends, wherever the player goes meanwhile. */
-async function follow(): Promise<void> {
-  if (following) return;
-  following = true;
-  while (importing.value?.looking || importing.value?.copying) {
-    await new Promise((resolve) => window.setTimeout(resolve, 300));
-    await importState().then(take, () => undefined);
-  }
-  following = false;
-}
-
-function take(next: ImportState): void {
+export function receiveImport(next: ImportState | null): void {
   const last = importing.value;
   importing.value = next;
-  const count = (state: ImportState | null): number => state?.instances.filter(cameOver).length ?? 0;
-  if (count(next) > count(last)) {
-    void refreshInstallQueue({ connectActive: true, requireInstalledState: true }).catch(() => undefined);
-  }
-  if (last?.copying && !next.copying && route.value.name !== 'import') announce(next);
-  void follow();
+  if (last?.copying && next && !next.copying && route.value.name !== 'import') announce(next);
 }
 
 function announce(state: ImportState): void {
@@ -61,33 +42,23 @@ export function outcome(came: number, failed: number): string {
   return came ? `${came} came over, ${failed} didn't` : `${plural(failed, 'instance', 'instances')} didn't come over`;
 }
 
-async function ask(request: Promise<ImportState>): Promise<void> {
+async function ask(request: Promise<unknown>): Promise<void> {
   try {
-    take(await request);
+    await request;
   } catch (error) {
     toast(errMessage(error), 'err');
-    // The answer may be lost or the list outdated: what counts is how it stands now.
-    await importState().then(take, () => undefined);
   }
 }
 
-/** Picks up what is running or was brought over, or looks what there is. */
+/** Shows what is running or was brought over, or looks what there is. */
 export async function openImport(): Promise<void> {
-  await importState().then(take, () => undefined);
   const state = importing.value;
   if (!state?.looking && !state?.copying && !(state && brought(state).length)) await look();
 }
 
 export const look = (): Promise<void> => ask(lookForInstances());
 export const stop = (): Promise<void> => ask(stopImport());
-
-export async function lookInFolder(): Promise<void> {
-  try {
-    if (await chooseImportFolder()) take(await importState());
-  } catch (error) {
-    toast(errMessage(error), 'err');
-  }
-}
+export const lookInFolder = (): Promise<void> => ask(chooseImportFolder());
 
 let keepArguments = false;
 

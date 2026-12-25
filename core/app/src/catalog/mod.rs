@@ -1,24 +1,17 @@
 //! Minecraft catalog projections and exact provider descriptors.
 //!
-//! Structural metadata, installed scans, and loader identities remain the proven Minecraft leaf.
+//! Structural metadata and loader identities remain the proven Minecraft leaf.
 //! This boundary owns freshness and safe transport errors, without a second version parser.
 
-mod installed;
 mod model;
-mod service;
 
-pub(crate) use installed::{InstalledSnapshot, installed_snapshot};
-pub use installed::{VersionScanViewModel, VersionsResponse, installed_versions};
 pub use model::{
-    CatalogError, CatalogFailure, CatalogSnapshot, CatalogState, CatalogStateId, VersionDescriptor,
+    CatalogError, CatalogFailure, CatalogSnapshot, CatalogState, CatalogStateId, CatalogVersion,
+    VersionDescriptor,
 };
-pub use service::{CatalogService, Unavailable};
 
-use crate::network::{
-    DownloadError, DownloadRequest, DownloadedBytes, IntegrityPolicy, OriginPolicy, ProviderClient,
-    ResponseLimits, UnhashedReason,
-};
 use crate::tasks::CancellationToken;
+use axial_minecraft::fetch::{self, FetchError, Want};
 use axial_minecraft::managed_path::ManagedLibraryOperation;
 use axial_minecraft::{
     LoaderGameVersion, VersionManifest, enrich_loader_game_versions, manifest_release_references,
@@ -27,16 +20,17 @@ use model::{MAX_MANIFEST_BYTES, decode_manifest, snapshot_from};
 use std::collections::HashMap;
 
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const METADATA_ORIGINS: [&str; 3] = [
-    "https://piston-meta.mojang.com",
-    "https://launchermeta.mojang.com",
-    "https://launcher.mojang.com",
-];
 
 pub struct Catalog {
-    client: ProviderClient,
-    #[cfg(test)]
-    source_fixture: Option<(String, OriginPolicy)>,
+    manifest_url: String,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self {
+            manifest_url: MANIFEST_URL.into(),
+        }
+    }
 }
 
 struct ManifestLookup {
@@ -47,14 +41,6 @@ struct ManifestLookup {
 }
 
 impl Catalog {
-    pub fn new(client: ProviderClient) -> Self {
-        Self {
-            client,
-            #[cfg(test)]
-            source_fixture: None,
-        }
-    }
-
     pub async fn snapshot(
         &self,
         operation: &ManagedLibraryOperation,
@@ -67,14 +53,6 @@ impl Catalog {
                 lookup.cache_hit,
                 lookup.failure,
             ),
-            Err(error) => snapshot_from(None, false, false, Some(error.failure())),
-        }
-    }
-
-    /// Offline enrichment never waits on a network request or modifies the cache.
-    pub async fn cached_snapshot(&self, operation: &ManagedLibraryOperation) -> CatalogSnapshot {
-        match read_cache(operation).await {
-            Ok((manifest, fresh)) => snapshot_from(Some(&manifest), fresh, true, None),
             Err(error) => snapshot_from(None, false, false, Some(error.failure())),
         }
     }
@@ -204,63 +182,17 @@ impl Catalog {
         &self,
         cancel: &CancellationToken,
     ) -> Result<(VersionManifest, Vec<u8>), CatalogError> {
-        let source = (MANIFEST_URL.to_owned(), metadata_origins()?);
-        #[cfg(test)]
-        let source = self.source_fixture.clone().unwrap_or(source);
-        let request = DownloadRequest::get(
-            source.0,
-            source.1,
-            ResponseLimits::new(MAX_MANIFEST_BYTES as u64, MAX_MANIFEST_BYTES as u64),
-            IntegrityPolicy::Unhashed {
-                reason: UnhashedReason::ProviderMetadata,
-                expected_size: None,
-            },
-        );
-        let bytes = self.fetch_with_retries(request, cancel).await?.into_bytes();
-        let manifest = decode_manifest(&bytes)?;
-        Ok((manifest, bytes))
+        let want = Want::new(&self.manifest_url, MAX_MANIFEST_BYTES as u64);
+        let bytes = cancel
+            .run(fetch::fetch(&want))
+            .await
+            .ok_or(CatalogError::Cancelled)?
+            .map_err(|error| match error {
+                FetchError::TooLarge { .. } => CatalogError::Malformed,
+                _ => CatalogError::Unavailable,
+            })?;
+        Ok((decode_manifest(&bytes)?, bytes))
     }
-
-    async fn fetch_with_retries(
-        &self,
-        request: DownloadRequest,
-        cancel: &CancellationToken,
-    ) -> Result<DownloadedBytes, CatalogError> {
-        const RETRY_DELAYS_MILLIS: [u64; 3] = [500, 1_500, 4_000];
-        for attempt in 0..=RETRY_DELAYS_MILLIS.len() {
-            // HTTP decoding retains bounded scratch buffers across yields.
-            // Keep that provider future off every catalog/API caller's stack,
-            // which also needs room for capability-backed cache publication.
-            match Box::pin(self.client.fetch(request.clone(), cancel)).await {
-                Ok(bytes) => return Ok(bytes),
-                Err(error) if error.is_retryable() && attempt < RETRY_DELAYS_MILLIS.len() => {
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err(CatalogError::Cancelled),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MILLIS[attempt])) => {}
-                    }
-                }
-                Err(error) => return Err(download_error(error)),
-            }
-        }
-        Err(CatalogError::Unavailable)
-    }
-}
-
-fn download_error(error: DownloadError) -> CatalogError {
-    match error {
-        DownloadError::Cancelled => CatalogError::Cancelled,
-        DownloadError::EncodedLimitExceeded { .. }
-        | DownloadError::DecodedLimitExceeded { .. }
-        | DownloadError::InvalidEncoding
-        | DownloadError::UnsupportedEncoding
-        | DownloadError::SizeMismatch
-        | DownloadError::ChecksumMismatch => CatalogError::Malformed,
-        _ => CatalogError::Unavailable,
-    }
-}
-
-fn metadata_origins() -> Result<OriginPolicy, CatalogError> {
-    OriginPolicy::https(METADATA_ORIGINS, 3).map_err(|_| CatalogError::Unavailable)
 }
 
 async fn read_cache(

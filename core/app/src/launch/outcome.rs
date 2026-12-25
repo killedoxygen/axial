@@ -107,15 +107,15 @@ impl LaunchEvidence {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The end of a whole process tree whose output is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionExitFacts {
-    pub process_exited: bool,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
     pub stop_requested: bool,
     pub was_running: bool,
-    pub tree_settled: bool,
-    pub outputs_drained: bool,
+    /// The system does not tell how a game ended that another Axial started.
+    pub left_crash_report: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -180,22 +180,15 @@ impl SessionOutcome {
             },
             SessionExitReason::CrashedBeforeBoot => "The game exited unexpectedly during startup.",
             SessionExitReason::CrashedAfterBoot => "The game exited unexpectedly after startup.",
-            SessionExitReason::UnknownExit => {
-                "The game exited without enough evidence to classify the result."
-            }
+            SessionExitReason::UnknownExit => "The game ended.",
         }
     }
 }
 
-/// Child exit, descendant settlement and output drainage are separate facts.
-/// Incomplete settlement must remain visibly nonterminal in the session owner.
 pub fn classify_session_outcome(
     facts: SessionExitFacts,
     evidence: &LaunchEvidence,
-) -> Option<SessionOutcome> {
-    if !facts.process_exited || !facts.tree_settled || !facts.outputs_drained {
-        return None;
-    }
+) -> SessionOutcome {
     let stalled = evidence
         .failure_classes
         .contains(&FailureClass::StartupStalled);
@@ -206,7 +199,10 @@ pub fn classify_session_outcome(
     };
     use SessionExitReason::*;
     use SessionOutcomeKind::{Clean, Failed, Stopped, Unknown};
-    let abnormal = facts.signal.is_some() || facts.exit_code.is_some_and(|code| code != 0);
+    let abnormal = facts.signal.is_some()
+        || facts.exit_code.is_some_and(|code| code != 0)
+        || facts.left_crash_report;
+    let is_known = abnormal || facts.exit_code.is_some();
     let (kind, reason) = if stalled {
         (Failed, StartupStalled)
     } else if failure_class == Some(FailureClass::GraphicsUnavailable)
@@ -225,7 +221,8 @@ pub fn classify_session_outcome(
         (Clean, reason)
     } else if evidence.boot_observed && abnormal {
         (Failed, CrashedAfterBoot)
-    } else if !evidence.boot_observed
+    } else if is_known
+        && !evidence.boot_observed
         && failure_class.is_some_and(|class| class != FailureClass::Unknown)
     {
         (Failed, StartupFailed)
@@ -241,7 +238,7 @@ pub fn classify_session_outcome(
         summary: String::new(),
     };
     outcome.summary = outcome.summary().to_owned();
-    Some(outcome)
+    outcome
 }
 
 pub fn boot_marker_detected(text: &str) -> bool {
@@ -371,40 +368,15 @@ mod tests {
 
     fn exit_facts() -> SessionExitFacts {
         SessionExitFacts {
-            process_exited: true,
             exit_code: Some(0),
-            signal: None,
-            stop_requested: false,
-            was_running: false,
-            tree_settled: true,
-            outputs_drained: true,
-        }
-    }
-
-    #[test]
-    fn terminal_outcome_waits_for_process_tree_and_both_output_streams() {
-        let evidence = LaunchEvidence {
-            boot_observed: true,
             ..Default::default()
-        };
-        let complete = exit_facts();
-        let classify = |facts| classify_session_outcome(facts, &evidence);
-        let mut no_exit = complete;
-        no_exit.process_exited = false;
-        let mut live_tree = complete;
-        live_tree.tree_settled = false;
-        let mut pending_output = complete;
-        pending_output.outputs_drained = false;
-        for facts in [no_exit, live_tree, pending_output] {
-            assert!(classify(facts).is_none());
         }
-        assert_eq!(classify(complete).unwrap().kind, SessionOutcomeKind::Clean);
     }
 
     #[test]
     fn zero_exit_before_boot_is_unknown_and_stop_is_not_a_crash() {
         let evidence = LaunchEvidence::default();
-        let reason = |facts| classify_session_outcome(facts, &evidence).unwrap().reason;
+        let reason = |facts| classify_session_outcome(facts, &evidence).reason;
         assert_eq!(reason(exit_facts()), SessionExitReason::UnknownExit);
         let mut signalled = SessionExitFacts {
             exit_code: None,
@@ -414,6 +386,22 @@ mod tests {
         assert_eq!(reason(signalled), SessionExitReason::CrashedBeforeBoot);
         signalled.stop_requested = true;
         assert_eq!(reason(signalled), SessionExitReason::LauncherStopped);
+    }
+
+    #[test]
+    fn an_end_that_nobody_saw_is_a_crash_only_with_a_crash_report() {
+        let mut evidence = LaunchEvidence::default();
+        evidence.observe_line("java.lang.NoClassDefFoundError: some/optional/Mod");
+        let mut facts = SessionExitFacts::default();
+        let reason = |facts, evidence: &_| classify_session_outcome(facts, evidence).reason;
+        assert_eq!(reason(facts, &evidence), SessionExitReason::UnknownExit);
+        evidence.boot_observed = true;
+        assert_eq!(reason(facts, &evidence), SessionExitReason::UnknownExit);
+        facts.left_crash_report = true;
+        assert_eq!(
+            reason(facts, &evidence),
+            SessionExitReason::CrashedAfterBoot
+        );
     }
 
     #[test]
@@ -433,7 +421,7 @@ mod tests {
             was_running: true,
             ..exit_facts()
         };
-        let outcome = classify_session_outcome(facts, &evidence).unwrap();
+        let outcome = classify_session_outcome(facts, &evidence);
         assert_eq!(
             (outcome.kind, outcome.reason, outcome.failure_class),
             (
@@ -449,7 +437,7 @@ mod tests {
         );
         evidence.boot_observed = true;
         assert_eq!(
-            classify_session_outcome(facts, &evidence).unwrap().reason,
+            classify_session_outcome(facts, &evidence).reason,
             SessionExitReason::LauncherStopped
         );
     }
@@ -467,7 +455,7 @@ mod tests {
             ..exit_facts()
         };
         assert_eq!(
-            classify_session_outcome(facts, &evidence).unwrap().reason,
+            classify_session_outcome(facts, &evidence).reason,
             SessionExitReason::StartupStalled
         );
     }
@@ -530,8 +518,7 @@ mod tests {
                     ..exit_facts()
                 },
                 &evidence,
-            )
-            .unwrap();
+            );
             assert_eq!(outcome.reason, SessionExitReason::StartupFailed);
             assert_eq!(outcome.failure_class, Some(graphics));
             assert_eq!(

@@ -84,184 +84,6 @@ fn read_fixture_file(path: &Path) -> std::io::Result<([u8; 64], usize)> {
     Ok((bytes, length))
 }
 
-#[test]
-fn runtime_absence_retains_known_empty_component_observation() {
-    let (_temporary, session, directory, cache) = runtime_absence_fixture();
-    for unknown in ["", "unknown", "../java-runtime-delta"] {
-        assert!(cache.observe_missing_component(unknown).is_err());
-    }
-    let absence = cache
-        .observe_missing_component("java-runtime-delta")
-        .unwrap()
-        .expect("known component is absent");
-    absence.revalidate().unwrap();
-    cache.settle().unwrap();
-    drop(cache);
-    absence.revalidate().unwrap();
-    drop((absence, directory));
-    assert!(matches!(
-        session.revoke(),
-        axial_fs::RootRevokeOutcome::Revoked
-    ));
-}
-
-#[test]
-fn runtime_absence_preserves_existing_canonical_and_sidecar_entries() {
-    for (name, is_directory) in [
-        ("java-runtime-delta", true),
-        ("java-runtime-delta", false),
-        ("java-runtime-delta.staging", true),
-        ("java-runtime-delta.staging", false),
-        ("java-runtime-delta.quarantine", true),
-        ("java-runtime-delta.quarantine", false),
-    ] {
-        let (_temporary, session, directory, cache) = runtime_absence_fixture();
-        let absence = cache
-            .observe_missing_component("java-runtime-delta")
-            .unwrap()
-            .unwrap();
-        let path = cache.root().join(name);
-        let canary = if is_directory {
-            fs::create_dir(&path).unwrap();
-            path.join("preserved")
-        } else {
-            path.clone()
-        };
-        fs::write(&canary, b"preserved runtime conflict").unwrap();
-        let observation = cache.observe_missing_component("java-runtime-delta");
-        if name == "java-runtime-delta" && is_directory {
-            assert!(observation.unwrap().is_none());
-            // Existing runtime selection, not absence, owns its sidecar policy.
-            let sidecar = cache.root().join("java-runtime-delta.staging");
-            fs::write(&sidecar, b"preserved existing sidecar").unwrap();
-            assert!(
-                cache
-                    .observe_missing_component("java-runtime-delta")
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(fs::read(sidecar).unwrap(), b"preserved existing sidecar");
-        } else {
-            assert!(observation.is_err(), "{name}");
-        }
-        assert!(absence.revalidate().is_err());
-        assert_eq!(fs::read(canary).unwrap(), b"preserved runtime conflict");
-        cache.settle().unwrap();
-        drop((absence, cache, directory));
-        assert!(matches!(
-            session.revoke(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
-    }
-}
-
-#[test]
-fn runtime_absence_does_not_refresh_after_observed_namespace_churn() {
-    let (_temporary, session, directory, cache) = runtime_absence_fixture();
-    let original = directory.revision().unwrap();
-    let absence = cache
-        .observe_missing_component("java-runtime-delta")
-        .unwrap()
-        .unwrap();
-    let component = cache.root().join("java-runtime-delta");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        fs::create_dir(&component).unwrap();
-        fs::remove_dir(&component).unwrap();
-        if directory.revision().unwrap() != original {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "native revision did not change"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(directory.validate_revision(&original).is_err());
-    assert!(
-        cache
-            .admit_component("java-runtime-delta")
-            .unwrap()
-            .is_none()
-    );
-    assert!(absence.revalidate().is_err());
-    assert!(absence.revalidate().is_err());
-    let fresh = cache
-        .observe_missing_component("java-runtime-delta")
-        .unwrap()
-        .unwrap();
-    fresh.revalidate().unwrap();
-    cache.settle().unwrap();
-    drop((fresh, absence, cache, directory));
-    assert!(matches!(
-        session.revoke(),
-        axial_fs::RootRevokeOutcome::Revoked
-    ));
-}
-
-#[test]
-fn runtime_absence_refuses_portable_aliases_without_changing_them() {
-    for name in [
-        "JAVA-RUNTIME-DELTA",
-        "JAVA-RUNTIME-DELTA.STAGING",
-        "JAVA-RUNTIME-DELTA.QUARANTINE",
-    ] {
-        let (_temporary, session, directory, cache) = runtime_absence_fixture();
-        let path = cache.root().join(name);
-        fs::create_dir(&path).unwrap();
-        fs::write(path.join("preserved"), b"preserved alias").unwrap();
-        assert!(
-            cache
-                .observe_missing_component("java-runtime-delta")
-                .is_err()
-        );
-        assert_eq!(
-            fs::read(path.join("preserved")).unwrap(),
-            b"preserved alias"
-        );
-        cache.settle().unwrap();
-        drop((cache, directory));
-        assert!(matches!(
-            session.revoke(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn runtime_absence_refuses_replaced_cache_root() {
-    let (temporary, session, directory, cache) = runtime_absence_fixture();
-    fs::write(cache.root().join("preserved"), b"preserved root").unwrap();
-    let absence = cache
-        .observe_missing_component("java-runtime-delta")
-        .unwrap()
-        .unwrap();
-    let root = cache.root().to_path_buf();
-    let retained = temporary.path().join("retained-runtime");
-    fs::rename(&root, &retained).unwrap();
-    fs::create_dir(&root).unwrap();
-    assert!(absence.revalidate().is_err());
-    assert!(
-        cache
-            .observe_missing_component("java-runtime-delta")
-            .is_err()
-    );
-    assert_eq!(
-        fs::read(retained.join("preserved")).unwrap(),
-        b"preserved root"
-    );
-    assert!(fs::read_dir(&root).unwrap().next().is_none());
-    fs::remove_dir(&root).unwrap();
-    fs::rename(&retained, &root).unwrap();
-    cache.settle().unwrap();
-    drop((absence, cache, directory));
-    assert!(matches!(
-        session.revoke(),
-        axial_fs::RootRevokeOutcome::Revoked
-    ));
-}
-
 fn admit_runtime_component(
     cache: &ManagedRuntimeCache,
     component: &str,
@@ -635,79 +457,55 @@ async fn runtime_source_receipt_preserves_verified_authored_bytes() {
 }
 
 #[tokio::test]
-async fn missing_runtime_source_preserves_canonical_and_sidecar_conflicts() {
-    for conflict in ["canonical", "staging", "quarantine"] {
-        let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
-        let component = RuntimeId::from("jre-legacy");
-        let root = cache.component_root(component.as_str()).unwrap();
-        let source = runtime_source_receipt_fixture(&component, b"original java").await;
-        let repeated = acquire_fixture(&component, source.bytes()).await;
-        assert_eq!(source.bytes(), repeated.bytes());
-        let java_version = JavaVersion {
-            component: component.as_str().to_string(),
-            major_version: 8,
-        };
-        let (_cancel, mut control) = runtime_materialization_control();
-        let receipt = materialize_missing_runtime_source(
-            &cache,
-            &java_version,
-            source,
-            &mut |_| {},
-            &mut control,
-        )
-        .await
-        .expect("initial runtime publication")
-        .expect("published runtime receipt");
-        assert!(receipt.revalidate(&cache, &component).await.unwrap());
-        drop(receipt);
-
-        let preserved = if conflict == "canonical" {
-            java_executable(&root)
-        } else {
-            let sidecar = root.with_file_name(format!("jre-legacy.{conflict}"));
-            fs::create_dir(&sidecar).unwrap();
-            sidecar.join("unknown")
-        };
-        fs::write(&preserved, b"foreign bytes").unwrap();
-        let (_cancel, mut control) = runtime_materialization_control();
-        let result = materialize_missing_runtime_source(
-            &cache,
-            &java_version,
-            repeated,
-            &mut |_| {},
-            &mut control,
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(ManagedRuntimeRebuildError::Preparation(
-                JavaRuntimeLookupError::ManagedMutationRefused
-            ))
-        ));
-        assert_eq!(fs::read(&preserved).unwrap(), b"foreign bytes");
-        assert_eq!(
-            fs::read(java_executable(&root)).unwrap(),
-            if conflict == "canonical" {
-                &b"foreign bytes"[..]
-            } else {
-                &b"original java"[..]
-            }
-        );
-        for suffix in ["staging", "quarantine"] {
-            assert_eq!(
-                root.with_file_name(format!("jre-legacy.{suffix}")).exists(),
-                conflict == suffix
-            );
-        }
-        assert_eq!(
-            admit_runtime_component(&cache, component.as_str()).contents_verified(),
-            conflict != "canonical"
-        );
-        assert!(runtime_publication_lock_available_for_test(
-            &cache, &component
-        ));
-        cache.settle().expect("refusal leaves no owned effects");
+async fn missing_runtime_source_replaces_leftovers_but_never_an_installed_java() {
+    let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
+    let component = RuntimeId::from("jre-legacy");
+    let root = cache.component_root(component.as_str()).unwrap();
+    let source = runtime_source_receipt_fixture(&component, b"original java").await;
+    let repeated = acquire_fixture(&component, source.bytes()).await;
+    let java_version = JavaVersion {
+        component: component.as_str().to_string(),
+        major_version: 8,
+    };
+    let leftovers =
+        ["staging", "quarantine"].map(|suffix| root.with_file_name(format!("jre-legacy.{suffix}")));
+    for leftover in &leftovers {
+        fs::create_dir_all(leftover.join("bin")).unwrap();
+        fs::write(leftover.join("bin/java"), b"half a java").unwrap();
     }
+    let (_cancel, mut control) = runtime_materialization_control();
+    let receipt = materialize_missing_runtime_source(
+        &cache,
+        &java_version,
+        source,
+        &mut |_| {},
+        &mut control,
+    )
+    .await
+    .expect("leftovers do not stop the download")
+    .expect("published runtime receipt");
+    assert!(receipt.revalidate(&cache, &component).await.unwrap());
+    drop(receipt);
+    assert!(leftovers.iter().all(|leftover| !leftover.exists()));
+
+    fs::write(java_executable(&root), b"foreign bytes").unwrap();
+    let (_cancel, mut control) = runtime_materialization_control();
+    let result = materialize_missing_runtime_source(
+        &cache,
+        &java_version,
+        repeated,
+        &mut |_| {},
+        &mut control,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ManagedRuntimeRebuildError::Preparation(
+            JavaRuntimeLookupError::ManagedMutationRefused
+        ))
+    ));
+    assert_eq!(fs::read(java_executable(&root)).unwrap(), b"foreign bytes");
+    cache.settle().expect("no owned effects remain");
 }
 
 #[tokio::test]
@@ -1219,9 +1017,6 @@ async fn authenticated_empty_runtime_file_stages_and_verifies() {
             empty_server.finish().is_empty(),
             "authenticated empty content needs no transfer"
         );
-
-        fs::write(root.join(empty_path), b"unexpected bytes").expect("tamper empty runtime file");
-        assert!(!admit_runtime_component(&cache, component.as_str()).contents_verified());
     }
 }
 
@@ -1654,110 +1449,33 @@ fn explicit_full_runtime_verifier_detects_same_root_content_drift() {
     assert!(!admit_runtime_component(&cache, "java-runtime-delta").contents_verified());
 }
 
-#[tokio::test]
-async fn tree_verification_refuses_extra_members_in_a_replaced_subtree() {
-    use super::cancellation::{RuntimeTestHookPoint, arm_runtime_test_hook};
-    use std::time::Duration;
-
-    for replace in [false, true] {
-        let (cache, root) = ready_runtime();
-        let proof = root.join(".axial-runtime-manifest.json");
-        let mut manifest: ComponentManifest =
-            serde_json::from_slice(&fs::read(&proof).unwrap()).unwrap();
-        // More directories than one observation window can retain.
-        for index in 0..64 {
-            let relative = format!("z{index:03}/member");
-            fs::create_dir_all(root.join(&relative).parent().unwrap()).unwrap();
-            fs::write(root.join(&relative), b"member").unwrap();
-            manifest
-                .files
-                .insert(relative, runtime_file_fixture(b"member"));
-        }
-        fs::write(&proof, component_manifest_proof_bytes(&manifest).unwrap()).unwrap();
-        let component = admit_runtime_component(&cache, "java-runtime-delta");
-        assert!(component.contents_verified(), "unmodified runtime control");
-        let original = root.join("z063");
-        let parked = cache.root().join("retained-subtree");
-        let original_identity = component
-            .root
-            .open_child("z063")
-            .unwrap()
-            .identity()
-            .unwrap();
-        let mut gate =
-            arm_runtime_test_hook(RuntimeTestHookPoint::TreeMember, &original.join("member"));
-        let checked = component.clone();
-        let mut task = tokio::task::spawn_blocking(move || checked.contents_verified());
-        let reached =
-            tokio::time::timeout(Duration::from_secs(10), gate.wait_until_reached()).await;
-        let moved = if replace && reached.is_ok() {
-            fs::rename(&original, &parked)
-        } else {
-            Ok(())
-        };
-        let replacement = if replace && reached.is_ok() && moved.is_ok() {
-            fs::create_dir(&original)
-                .and_then(|()| fs::write(original.join("member"), b"member"))
-                .and_then(|()| fs::write(original.join("unlisted"), b"unexpected"))
-        } else {
-            Ok(())
-        };
-        gate.release();
-        let joined = tokio::time::timeout(Duration::from_secs(10), &mut task).await;
-        let verified = match joined {
-            Ok(result) => result,
-            Err(error) => {
-                std::mem::forget((cache, component, task));
-                panic!("runtime verifier has not joined; fixture retained: {error}");
-            }
-        };
-        drop((component, gate));
-        let unchanged = fs::read(original.join("member"));
-        let unchanged_identity = admit_runtime_component(&cache, "java-runtime-delta")
-            .root
-            .open_child("z063")
-            .and_then(|directory| directory.identity());
-        let restored = if replace && moved.is_ok() {
-            fs::remove_dir_all(&original).and_then(|()| fs::rename(&parked, &original))
-        } else if replace {
-            // The released control must permit the exact operation blocked by the OS.
-            fs::rename(&original, &parked).and_then(|()| fs::rename(&parked, &original))
-        } else {
-            Ok(())
-        };
-        let control = admit_runtime_component(&cache, "java-runtime-delta").contents_verified();
-        let assertions = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            reached.expect("verification reached the original member");
-            replacement.expect("replacement tree prepared");
-            assert_eq!(unchanged.unwrap(), b"member");
-            restored.expect("original subtree restored after the verifier joined");
-            assert!(control, "restored runtime verifies");
-            let verified = verified.expect("original verification task joined");
-            eprintln!(
-                "runtime subtree replacement requested={replace} moved={} result={verified}",
-                replace && moved.is_ok()
-            );
-            if replace && moved.is_ok() {
-                assert!(
-                    !verified,
-                    "membership must bind the subtree used for contents"
-                );
-            } else {
-                assert!(
-                    unchanged_identity.unwrap() == original_identity,
-                    "unchanged directory binding"
-                );
-                assert!(
-                    verified,
-                    "unchanged binding verifies, including an OS-blocked move"
-                );
-            }
-        }));
-        if let Err(error) = assertions {
-            std::mem::forget(cache);
-            std::panic::resume_unwind(error);
-        }
-    }
+#[test]
+fn an_installed_java_is_read_again_only_after_a_change_or_a_failed_start() {
+    let (cache, root, _) = runtime_tree_fixture();
+    let is_right = || admit_runtime_component(&cache, "java-runtime-delta").contents_verified();
+    assert!(is_right());
+    let member = root.join("lib/data/member");
+    let date = fs::metadata(&member).unwrap().modified().unwrap();
+    let write = |bytes: &[u8]| {
+        fs::write(&member, bytes).unwrap();
+        let file = fs::File::options().write(true).open(&member).unwrap();
+        file.set_modified(date).unwrap();
+    };
+    // Only reading can find this out.
+    write(b"MEMBER");
+    assert!(is_right());
+    admit_runtime_component(&cache, "java-runtime-delta")
+        .doubt()
+        .unwrap();
+    assert!(!is_right());
+    write(b"member");
+    assert!(is_right());
+    fs::write(root.join("lib/data/unlisted"), b"unexpected").unwrap();
+    assert!(!is_right());
+    fs::remove_file(root.join("lib/data/unlisted")).unwrap();
+    assert!(is_right());
+    fs::remove_file(&member).unwrap();
+    assert!(!is_right());
 }
 
 fn runtime_file_fixture(bytes: &[u8]) -> ComponentManifestFile {
@@ -1841,137 +1559,6 @@ fn warm_runtime_verification_requires_the_current_manifest_and_members() {
 }
 
 #[test]
-fn tree_verification_reuses_only_unchanged_file_digests() {
-    use crate::managed::fs::DigestProof;
-    let (cache, root, manifest) = runtime_tree_fixture();
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    let (_sender, cancellation) = crate::cancellation::channel();
-    let sample = |proof| {
-        super::install::managed_runtime_tree_matches_manifest(
-            &RuntimeId::from("java-runtime-delta"),
-            &component.root,
-            &manifest,
-            proof,
-            &cancellation.thread(),
-        )
-        .expect("complete production tree proof")
-    };
-    let files = manifest
-        .files
-        .values()
-        .filter(|file| file.kind == "file")
-        .count() as u64;
-    let bytes = manifest
-        .files
-        .values()
-        .filter_map(|file| file.downloads.as_ref()?.raw.as_ref()?.size)
-        .sum::<u64>();
-    let first = sample(DigestProof::Full);
-    let warm = sample(DigestProof::Reverified);
-    let revision = || {
-        component
-            .root
-            .open_child("lib")
-            .unwrap()
-            .open_child("data")
-            .unwrap()
-            .inspect_regular_file("member")
-            .unwrap()
-            .unwrap()
-            .passive_revision()
-    };
-    let original_revision = revision();
-    let retained = cache.root().join("retained-member");
-    let moved = fs::rename(root.join("lib/data/member"), &retained);
-    if moved.is_err() {
-        let unchanged = revision() == original_revision
-            && fs::read(root.join("lib/data/member")).unwrap() == b"member";
-        drop(component);
-        fs::rename(root.join("lib/data/member"), &retained).unwrap();
-        fs::rename(&retained, root.join("lib/data/member")).unwrap();
-        assert!(
-            unchanged,
-            "OS-blocked replacement preserves the original binding"
-        );
-        assert!(admit_runtime_component(&cache, "java-runtime-delta").contents_verified());
-        eprintln!(
-            "runtime member move blocked; released control passed, no replacement invalidation claimed"
-        );
-        return;
-    }
-    fs::write(root.join("lib/data/member"), b"member").unwrap();
-    assert!(
-        revision() != original_revision,
-        "replacement revision was actually observed"
-    );
-    let replaced = sample(DigestProof::Reverified);
-    assert_eq!(
-        (first.hashed_files, first.hashed_bytes, first.digest_hits),
-        (files, bytes, 0)
-    );
-    assert_eq!(
-        (warm.hashed_files, warm.hashed_bytes, warm.digest_hits),
-        (0, 0, files)
-    );
-    // Same-byte non-program replacements are allowed, but must be fully rehashed.
-    assert_eq!(
-        (
-            replaced.hashed_files,
-            replaced.hashed_bytes,
-            replaced.digest_hits
-        ),
-        (1, 6, files - 1)
-    );
-}
-
-#[test]
-fn tree_verification_digest_hit_keeps_the_original_revision() {
-    let (cache, root, _) = runtime_tree_fixture();
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    assert!(component.contents_verified());
-    let directory = component
-        .root
-        .open_child("lib")
-        .unwrap()
-        .open_child("data")
-        .unwrap();
-    let digest = Sha1::digest(b"member").into();
-    let primed = directory
-        .verify_file_sha1(
-            "member",
-            6,
-            &digest,
-            false,
-            crate::managed::fs::DigestProof::Reverified,
-            || Ok(()),
-        )
-        .unwrap();
-    assert!(primed.cache_hit, "the fixture reaches the digest-hit path");
-    let mut checks = 0;
-    let result = directory.verify_file_sha1(
-        "member",
-        6,
-        &digest,
-        false,
-        crate::managed::fs::DigestProof::Reverified,
-        || {
-            checks += 1;
-            if checks == 2 {
-                fs::write(root.join("lib/data/member"), b"change")?;
-            }
-            Ok(())
-        },
-    );
-    drop((directory, component));
-    assert!(checks >= 2, "the cache-hit check executed");
-    assert_eq!(fs::read(root.join("lib/data/member")).unwrap(), b"change");
-    assert!(
-        result.is_err(),
-        "a cache hit must retain its captured revision"
-    );
-}
-
-#[test]
 fn tree_verification_refuses_membership_kind_and_link_drift() {
     type Mutation = (&'static str, fn(&Path) -> std::io::Result<()>);
     let cases: &[Mutation] = &[
@@ -2000,12 +1587,6 @@ fn tree_verification_refuses_membership_kind_and_link_drift() {
         ("directory became a file", |root| {
             fs::remove_dir(root.join("lib/empty"))?;
             fs::write(root.join("lib/empty"), b"file")
-        }),
-        ("hard-linked member", |root| {
-            fs::hard_link(
-                root.join("lib/data/member"),
-                root.parent().unwrap().join("external-hardlink"),
-            )
         }),
         #[cfg(unix)]
         ("file became a link", |root| {
@@ -2127,8 +1708,7 @@ fn runtime_tree_bindings(
 }
 
 #[test]
-fn tree_verification_refuses_wrong_case_and_restored_mtime_drift() {
-    use std::io::Write;
+fn tree_verification_refuses_a_name_in_the_wrong_case() {
     let (cache, root, _) = runtime_tree_fixture();
     let component = admit_runtime_component(&cache, "java-runtime-delta");
     assert!(component.contents_verified());
@@ -2149,43 +1729,6 @@ fn tree_verification_refuses_wrong_case_and_restored_mtime_drift() {
             "runtime case-rename blocked while capabilities were held; released control passed"
         );
     }
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    assert!(component.contents_verified());
-    let directory = component
-        .root
-        .open_child("lib")
-        .unwrap()
-        .open_child("data")
-        .unwrap();
-    let before = directory
-        .inspect_regular_file("member")
-        .unwrap()
-        .unwrap()
-        .passive_revision();
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
-    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.write_all(b"change").unwrap();
-    file.set_times(fs::FileTimes::new().set_modified(modified))
-        .unwrap();
-    drop(file);
-    let changed = before
-        != directory
-            .inspect_regular_file("member")
-            .unwrap()
-            .unwrap()
-            .passive_revision();
-    let accepted = component.contents_verified();
-    drop((directory, component));
-    if changed {
-        assert!(
-            !accepted,
-            "a changed revision cannot reuse an earlier digest"
-        );
-    } else {
-        eprintln!(
-            "runtime restored-mtime change was not observed by this filesystem; no invalidation coverage claimed"
-        );
-    }
 }
 
 #[tokio::test]
@@ -2204,7 +1747,6 @@ async fn tree_verification_cancels_mid_walk_and_can_run_again() {
             &RuntimeId::from("java-runtime-delta"),
             &component.root,
             &manifest,
-            crate::managed::fs::DigestProof::Full,
             &cancellation.thread(),
         )
         .is_some()

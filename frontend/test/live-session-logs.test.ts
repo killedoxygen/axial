@@ -3,42 +3,17 @@ import test from 'node:test';
 import { apiModule, loadSource as source, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
-import type { LaunchSession } from '../src/launch/state';
 
 type PaneProps = Parameters<typeof import('../src/instances/detail/tabs/LogsPane').LogsPane>[0];
 type Node = { type: unknown; props: Record<string, unknown> & { children?: unknown } };
 
-function session(id = 'session-1'): LaunchSession {
-  return {
-    sessionId: id,
-    launchedAt: '2026-09-27T09:00:00Z',
-    statusRevision: 1,
-    viewModel: {
-      state_id: 'running',
-      label: 'Playing',
-      progress_pct: 100,
-      terminal: false,
-      playing: true,
-      process_live: true,
-      can_stop: true,
-    },
-  };
-}
+const session = (id = 'session-1') => ({ session_id: id });
 
 function instance(): EnrichedInstance {
   return enrichedInstance({
     id: 'instance-1',
     name: 'Example',
     version_id: '1.20.1',
-    launchable: false,
-    launch_action: {
-      quick_play: false,
-      state_id: 'blocked',
-      label: 'Unavailable',
-      tone: 'warn',
-      launchable: false,
-      primary_action: 'blocked',
-    },
   });
 }
 
@@ -136,7 +111,9 @@ function harness() {
   const folders: string[][] = [];
   let refreshes = 0;
   let read: (path: string) => Promise<unknown> = async () => history('Game started');
-  const store = { launchSessions: { value: { 'instance-1': session() } as Record<string, LaunchSession> } };
+  const store = {
+    launchSessions: { value: { 'instance-1': session() } as Record<string, ReturnType<typeof session>> },
+  };
   const call = async (method: string, path: string) => {
     assert.equal(method, 'GET');
     calls.push(path);

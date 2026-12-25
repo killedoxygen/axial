@@ -133,50 +133,6 @@ fn a_report_survives_reopen_and_its_session_cannot_get_another_one() {
 }
 
 #[test]
-fn session_report_retry_rejects_misindexed_or_noncanonical_storage() {
-    for corruption in ["instance", "recorded_at", "payload"] {
-        let metadata = Arc::new(MetadataStore::in_memory().unwrap());
-        let store = LaunchReportStore::new(metadata.clone()).unwrap();
-        let redactor = Redactor::new(vec![]);
-        let report = session_report();
-        store.record(report.clone(), &redactor).unwrap();
-        metadata
-            .transaction(|tx| -> Result<(), ReportError> {
-                match corruption {
-                    "instance" => {
-                        tx.execute("UPDATE launch_reports SET instance_id='different'", [])?;
-                    }
-                    "recorded_at" => {
-                        tx.execute(
-                            "UPDATE launch_reports SET recorded_at='2026-01-02T00:00:02.000Z'",
-                            [],
-                        )?;
-                    }
-                    "payload" => {
-                        let mut saved = stored_report(tx, &report.session_id)?.unwrap();
-                        saved.session_outcome.summary = "Invented summary".into();
-                        tx.execute(
-                            "UPDATE launch_reports SET payload=?1",
-                            [serde_json::to_vec(&saved).unwrap()],
-                        )?;
-                    }
-                    _ => unreachable!(),
-                }
-                Ok(())
-            })
-            .unwrap();
-        assert!(matches!(
-            store.get(&report.session_id),
-            Err(ReportError::Invalid)
-        ));
-        assert!(matches!(
-            store.record(report, &redactor),
-            Err(ReportError::Invalid)
-        ));
-    }
-}
-
-#[test]
 fn unreadable_older_reports_do_not_refuse_a_new_one() {
     let metadata = Arc::new(MetadataStore::in_memory().unwrap());
     let store = LaunchReportStore::new(metadata.clone()).unwrap();

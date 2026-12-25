@@ -94,28 +94,8 @@ const conflictPlan = {
   total_download_bytes: 0,
 };
 
-/** @returns {import('../src/generated/InstallQueueStateResponse').InstallQueueStateResponse} */
-function queueResponse() {
-  return {
-    queue_epoch: 'queue-1',
-    revision: 1,
-    registry_revision: 0,
-    failures: [],
-    items: [],
-    view_model: {
-      state_id: 'idle',
-      status_label: 'Idle',
-      title: 'Downloads',
-      summary: '',
-      queued_count: 0,
-      queued_count_label: '0 queued',
-      queued_item_label: 'items',
-      section_title: 'Queue',
-      empty_title: 'No downloads',
-      empty_summary: 'No pending downloads.',
-    },
-  };
-}
+/** @type {import('../src/generated/InstallAccepted').InstallAccepted} */
+const accepted = { started_install: null, notice: null };
 
 /** @param {(...args: ApiCall) => unknown} respond */
 async function clientHarness(respond) {
@@ -129,7 +109,6 @@ async function clientHarness(respond) {
         return respond(...args);
       },
     },
-    'install/queue.ts': { reconcileUncertainMutation: async () => {} },
   });
   return { client, calls };
 }
@@ -190,7 +169,7 @@ test('setup planning preserves backend plan identity, expiry, conflicts and exac
 });
 
 test('modpack picker sends only selected file IDs and explicit override intent', async () => {
-  const { client, calls } = await clientHarness(() => queueResponse());
+  const { client, calls } = await clientHarness(() => accepted);
   await client.installModpack('instance-a', 'modrinth:pack', 'pack-version', {
     selectedFileIds: ['mpf1-file-a', 'mpf1-file-b'],
     includeOverrides: false,
@@ -218,7 +197,7 @@ test('modpack picker sends only selected file IDs and explicit override intent',
 
 test('update and uninstall clients retain instance identity and pinned version selection', async () => {
   const { client, calls } = await clientHarness((_method, path) =>
-    path.endsWith('/updates') ? { updates: [] } : queueResponse(),
+    path.endsWith('/updates') ? { updates: [] } : accepted,
   );
   await client.checkContentUpdates('instance/a');
   await client.installContent('instance/a', [selection], true);
@@ -230,12 +209,12 @@ test('update and uninstall clients retain instance identity and pinned version s
   ]);
 });
 
-/** @param {import('../src/generated/ResolutionPlan').ResolutionPlan} [planResponse] @param {import('../src/generated/InstallQueueStateResponse').InstallQueueStateResponse | Error} [installResponse] */
-async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, installResponse = queueResponse()) {
+/** @param {import('../src/generated/ResolutionPlan').ResolutionPlan} [planResponse] @param {import('../src/generated/InstallAccepted').InstallAccepted | Error} [installResponse] */
+async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, installResponse = accepted) {
   /** @type {{ method: string, path: string, body?: unknown }[]} */
   const requests = [];
-  /** @type {Parameters<typeof import('../src/install/queue').applyInstallQueueResponse>[]} */
-  const applied = [];
+  /** @type {unknown[]} */
+  const shown = [];
   /** @type {Parameters<typeof import('../src/app/toast').toast>[]} */
   const notices = [];
   const actions = await loadSource('discover/actions.ts', {
@@ -252,10 +231,7 @@ async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, 
       },
     },
     'install/queue.ts': {
-      applyInstallQueueResponse: async (
-        /** @type {Parameters<typeof import('../src/install/queue').applyInstallQueueResponse>} */ ...args
-      ) => applied.push(args),
-      reconcileUncertainMutation: async () => {},
+      showInstallNotice: (/** @type {unknown} */ answer) => shown.push(answer),
     },
     'app/toast.ts': {
       toast: (/** @type {Parameters<typeof import('../src/app/toast').toast>} */ ...args) => notices.push(args),
@@ -263,7 +239,7 @@ async function actionHarness(planResponse = { ...conflictPlan, conflicts: [] }, 
       showError() {},
     },
   });
-  return { actions, requests, applied, notices };
+  return { actions, requests, shown, notices };
 }
 
 /** The real staging owner over real signals; only the provider, notices and the tray's own module are stood in. */
@@ -296,7 +272,6 @@ async function picksHarness() {
         return response.promise;
       },
     },
-    'install/queue.ts': { reconcileUncertainMutation: async () => {} },
     'app/toast.ts': {
       toast: (/** @type {Parameters<typeof import('../src/app/toast').toast>} */ ...args) => notices.push(args),
       errMessage: (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)),
@@ -543,16 +518,16 @@ async function makeHarness({ unmade = [], refusing = [], whileQueueing } = {}) {
         installs.push({ instance, picks: selections.map((entry) => entry.canonical_id) });
         whileQueueing?.(state);
         if (refusing.includes(instance)) throw new Error('Queue is full.');
-        return queueResponse();
+        return accepted;
       },
     },
     'create/create-instance.ts': {
       createInstance: async (/** @type {import('../src/create/create-instance').CreateInstanceArgs} */ { modpack }) =>
         modpack && !unmade.includes(modpack.canonicalId)
-          ? { ok: true, instance: { id: `instance of ${modpack.canonicalId}` } }
+          ? { ok: true, id: `instance of ${modpack.canonicalId}` }
           : { ok: false, error: 'Not created.' },
     },
-    'install/queue.ts': { applyInstallQueueResponse: async () => {}, reconcileUncertainMutation: async () => {} },
+    'install/queue.ts': { showInstallNotice() {} },
     'app/toast.ts': {
       toast: () => {},
       errMessage: (/** @type {unknown} */ error) => (error instanceof Error ? error.message : String(error)),
@@ -641,33 +616,32 @@ test('several packs each take the picks that fit, and only what every instance t
 });
 
 test('an incompatible plan requests confirmation without submitting an installation', async () => {
-  const { actions, requests, applied } = await actionHarness(conflictPlan);
+  const { actions, requests, shown } = await actionHarness(conflictPlan);
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'needs-confirmation');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].path, '/content/plan');
-  assert.equal(applied.length, 0);
+  assert.equal(shown.length, 0);
 });
 
 test('queue admission is reported as queued and delegated to the shared downloads owner', async () => {
-  const { actions, requests, applied, notices } = await actionHarness();
+  const { actions, requests, shown, notices } = await actionHarness();
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'queued');
   assert.deepEqual(
     requests.map((request) => request.path),
     ['/content/plan', '/content/install'],
   );
-  assert.equal(applied.length, 1);
-  assert.deepEqual(plain(applied[0][1]), { showNotice: true, connectActive: true });
+  assert.equal(shown.length, 1);
   assert.deepEqual(notices, [['Queued Example', 'info']]);
 });
 
 test('failed admission does not project installation success', async () => {
-  const { actions, applied, notices } = await actionHarness(undefined, new Error('Target is busy.'));
+  const { actions, shown, notices } = await actionHarness(undefined, new Error('Target is busy.'));
   const outcome = await actions.addToInstance('instance-a', [selection], 'Example');
   assert.equal(outcome.status, 'failed');
   assert.equal(outcome.error, 'Target is busy.');
-  assert.equal(applied.length, 0);
+  assert.equal(shown.length, 0);
   assert.deepEqual(notices, [['Target is busy.', 'err']]);
 });
 

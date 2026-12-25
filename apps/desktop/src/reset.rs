@@ -5,7 +5,7 @@ use crate::{
     lifecycle::{DesktopLifecycle, TerminalIntent},
 };
 use axial_app::{
-    library::{ApplicationRootPin, LibraryLifecycle},
+    library::{GenerationPin, LibraryLifecycle},
     profile,
     tasks::retry_until_settled,
 };
@@ -18,7 +18,7 @@ use tauri::{AppHandle, State, WebviewWindow};
 #[derive(Clone)]
 pub struct NativeReset {
     library: LibraryLifecycle,
-    accepted: Arc<Mutex<Option<ApplicationRootPin>>>,
+    accepted: Arc<Mutex<Option<GenerationPin>>>,
 }
 
 impl NativeReset {
@@ -63,10 +63,7 @@ pub async fn app_reset(
     let reset = reset.inner().clone();
     // Accepted shutdown survives a disconnected IPC waiter.
     tokio::spawn(async move {
-        let pin = reset
-            .library
-            .admit_application_root()
-            .map_err(|error| error.to_string())?;
+        let pin = reset.library.admit().map_err(|error| error.to_string())?;
         lifecycle.prepare_exit(TerminalIntent::Reset).await?;
         *crate::lock(&reset.accepted) = Some(pin);
         lifecycle.allow_exit();

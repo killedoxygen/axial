@@ -1,36 +1,29 @@
-//! OS file selection shared by native drop zones and pickers. Each selected
-//! file is captured synchronously through exact filesystem authority, before
-//! an accepted read can race a rename, and the read outlives its waiter.
-use axial_app::tasks::{CancellationToken, TaskOwner};
+//! Files the player drops on the window or picks in a system dialog.
 use serde::Serialize;
 use std::{
-    future::Future,
-    path::PathBuf,
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, MutexGuard},
 };
 use tauri::{DragDropEvent, Emitter, PhysicalPosition, Window};
-use tokio::sync::Mutex;
+use tauri_plugin_dialog::FilePath;
+use tokio::sync::{Mutex, oneshot};
 
-/// What one frontend surface accepts from native selections.
+/// What one frontend surface accepts.
 pub trait FileTarget: Clone + Send + Sync + 'static {
     const EVENT: &'static str;
-    const CLOSED: &'static str;
     const PICKER_BUSY: &'static str;
-    const PICKER_STOPPED: &'static str;
     /// What a set of paths would be accepted as.
     type Kind: Copy + Send + 'static;
-    type Captured: Send + 'static;
     type Selection: Send + 'static;
     type Fields: Serialize + Clone;
 
     fn files(&self) -> &Files<Self::Kind>;
     /// `Err(None)` ignores the paths; `Err(Some(_))` refuses a drop with a message.
     fn classify(&self, paths: &[PathBuf]) -> Result<Self::Kind, Option<String>>;
-    fn capture(&self, kind: Self::Kind, paths: &[PathBuf]) -> Result<Self::Captured, String>;
-    fn read(
-        &self,
-        captured: Self::Captured,
-    ) -> impl Future<Output = Result<Self::Selection, String>> + Send;
+    /// Blocking.
+    fn read(&self, kind: Self::Kind, paths: &[PathBuf]) -> Result<Self::Selection, String>;
     /// The payload fields besides `type`, `position` and `error`.
     fn fields(
         phase: Phase,
@@ -39,10 +32,8 @@ pub trait FileTarget: Clone + Send + Sync + 'static {
     ) -> Self::Fields;
 }
 
-/// The shared state of one target: its task owner, the single native dialog
-/// lease and the kind accepted by the drag in progress.
+/// The one dialog a target may show, and what the drag in progress would add.
 pub struct Files<K> {
-    pub tasks: TaskOwner,
     pub picker: Arc<Mutex<()>>,
     hovered: Arc<StdMutex<Option<K>>>,
 }
@@ -50,28 +41,24 @@ pub struct Files<K> {
 impl<K> Clone for Files<K> {
     fn clone(&self) -> Self {
         Self {
-            tasks: self.tasks.clone(),
             picker: self.picker.clone(),
             hovered: self.hovered.clone(),
         }
     }
 }
 
-impl<K> Files<K> {
-    pub fn new(tasks: TaskOwner) -> Self {
+impl<K> Default for Files<K> {
+    fn default() -> Self {
         Self {
-            tasks,
-            picker: Arc::new(Mutex::new(())),
-            hovered: Arc::new(StdMutex::new(None)),
+            picker: Arc::default(),
+            hovered: Arc::default(),
         }
     }
+}
 
+impl<K> Files<K> {
     fn hovered(&self) -> MutexGuard<'_, Option<K>> {
         crate::lock(&self.hovered)
-    }
-
-    fn closing(&self) -> bool {
-        self.tasks.status().closing
     }
 }
 
@@ -135,16 +122,15 @@ pub fn handle_drag<T: FileTarget>(target: &T, window: &Window, event: &DragDropE
     let files = target.files();
     match event {
         DragDropEvent::Enter { paths, position } => {
-            let kind = target.classify(paths).ok().filter(|_| !files.closing());
+            let kind = target.classify(paths).ok();
             *files.hovered() = kind;
             emit::<T>(window, Phase::Enter, kind, None, Some(*position), None);
         }
         DragDropEvent::Over { position } => {
-            let kind = files.hovered().filter(|_| !files.closing());
+            let kind = *files.hovered();
             emit::<T>(window, Phase::Over, kind, None, Some(*position), None);
         }
         DragDropEvent::Leave => {
-            // Leaving the drop zone does not revoke an already issued selection.
             files.hovered().take();
             emit::<T>(window, Phase::Leave, None, None, None, None);
         }
@@ -155,58 +141,64 @@ pub fn handle_drag<T: FileTarget>(target: &T, window: &Window, event: &DragDropE
                 Ok(kind) => kind,
                 Err(error) => return emit::<T>(window, Phase::Drop, None, None, position, error),
             };
-            let refuse =
-                |error| emit::<T>(window, Phase::Drop, Some(kind), None, position, Some(error));
-            let captured = match target.capture(kind, paths) {
-                Ok(captured) => captured,
-                Err(error) => return refuse(error),
-            };
-            let owner = target.clone();
-            let reader = window.clone();
-            let accepted = files.tasks.try_spawn((), move |cancel| async move {
-                let result = if cancel.is_cancelled() {
-                    Err(T::CLOSED.to_string())
-                } else {
-                    owner.read(captured).await
-                };
-                let (selection, error) = match result {
+            let (target, window, paths) = (target.clone(), window.clone(), paths.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let (selection, error) = match target.read(kind, &paths) {
                     Ok(selection) => (Some(selection), None),
                     Err(error) => (None, Some(error)),
                 };
-                emit::<T>(&reader, Phase::Drop, Some(kind), selection, position, error);
+                emit::<T>(&window, Phase::Drop, Some(kind), selection, position, error);
             });
-            if accepted.is_err() {
-                refuse(T::CLOSED.into());
-            }
         }
         _ => {}
     }
 }
 
-/// One native dialog at a time. The accepted task holds the lease through the
-/// dialog and its read, so a dropped command waiter cancels neither.
-pub async fn pick<T, R, F>(
+/// `show` opens the dialog. Returns `None` when the player closed it.
+pub async fn pick<T: FileTarget>(
     target: &T,
-    work: impl FnOnce(CancellationToken) -> F + Send + 'static,
-) -> Result<R, String>
-where
-    T: FileTarget,
-    R: Send + 'static,
-    F: Future<Output = Result<R, String>> + Send + 'static,
-{
-    let files = target.files();
-    let lease = files
+    kind: T::Kind,
+    show: impl FnOnce(Box<dyn FnOnce(Option<Vec<FilePath>>) + Send>),
+) -> Result<Option<T::Selection>, String> {
+    let _open = target
+        .files()
         .picker
-        .clone()
-        .try_lock_owned()
+        .try_lock()
         .map_err(|_| T::PICKER_BUSY)?;
-    files
-        .tasks
-        .try_spawn(lease, work)
-        .map_err(|_| T::CLOSED.to_string())?
-        .join()
+    let (sender, receiver) = oneshot::channel();
+    show(Box::new(move |files| {
+        let _ = sender.send(files);
+    }));
+    let stopped = "File selection stopped before it could finish.";
+    let Some(files) = receiver.await.map_err(|_| stopped)? else {
+        return Ok(None);
+    };
+    let paths = files
+        .into_iter()
+        .map(FilePath::into_path)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "The file picker returned an invalid file path.")?;
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || target.read(kind, &paths).map(Some))
         .await
-        .map_err(|_| T::PICKER_STOPPED.to_string())?
+        .map_err(|_| stopped)?
+}
+
+pub fn read_file(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+pub fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
 
 #[cfg(test)]
@@ -214,17 +206,20 @@ mod tests {
     use super::*;
     use crate::{
         native_content::{ContentFileKind, NativeContentFiles},
-        native_skin::NativeSkinFiles,
+        native_skin::{NativeSkinFiles, SkinFile},
     };
 
     #[test]
     fn drag_payloads_match_the_frontend_contracts() {
         let position = Some(PhysicalPosition::new(20.0, 40.0));
-        let skin =
-            payload::<NativeSkinFiles>(Phase::Drop, Some(()), Some("token".into()), position, None);
+        let file = SkinFile {
+            name: "a.png".into(),
+            bytes: vec![1, 2],
+        };
+        let skin = payload::<NativeSkinFiles>(Phase::Drop, Some(()), Some(file), position, None);
         assert_eq!(
             serde_json::to_string(&skin).unwrap(),
-            r#"{"type":"drop","eligible":true,"token":"token","position":{"x":20.0,"y":40.0},"error":null}"#
+            r#"{"type":"drop","eligible":true,"file":{"name":"a.png","bytes":[1,2]},"position":{"x":20.0,"y":40.0},"error":null}"#
         );
         let refused =
             payload::<NativeSkinFiles>(Phase::Drop, Some(()), None, position, Some("No".into()));

@@ -257,10 +257,7 @@ test('Performance settings retain three modes, autosave and failure rollback', a
   assert.equal(control(h.render(PerformanceSection), 'OptionTiles').disabled, true);
   await h.settle();
   assert.equal(h.store.config.value?.performance_mode, 'vanilla');
-  assert.equal(
-    JSON.stringify(h.calls[0]),
-    JSON.stringify(['PUT', '/config', { performance_mode: 'vanilla', expected_revision: 1 }]),
-  );
+  assert.equal(JSON.stringify(h.calls[0]), JSON.stringify(['PUT', '/config', { performance_mode: 'vanilla' }]));
   view = h.render(PerformanceSection);
   await h.settle();
   fail = true;

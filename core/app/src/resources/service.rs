@@ -10,6 +10,7 @@ use crate::{
     instances::{directory::InstanceDirectories, model::InstanceId},
     tasks::{RetainedEffects, TaskHandle, TaskOwner},
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::managed_content_name_key;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -18,67 +19,26 @@ use ts_rs::TS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceError {
-    #[error("invalid resource name or file type")]
+    #[error("This name can't be used for a file.")]
     InvalidName,
-    #[error("resource not found")]
+    #[error("This isn't in the instance anymore.")]
     NotFound,
-    #[error("resource already exists or changed; refresh and try again")]
+    #[error("The files of this instance changed meanwhile. Refresh and try again.")]
     Conflict,
-    #[error("this instance is in use or unavailable")]
+    #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,
-    #[error("resource exceeds safe filesystem limits")]
+    #[error("This is larger than Axial can handle.")]
     Limit,
-    #[error("instance resources contain unsupported filesystem entries")]
+    #[error("This folder holds something that isn't a normal file, such as a link.")]
     Unsupported,
-    #[error("managed content must be removed through content operations")]
+    #[error("Axial installed this. Remove it from the instance's content instead.")]
     Managed,
-    #[error("resource files could not be read or updated")]
-    Files,
-    #[error("resource operation requires settlement before the instance can be used")]
+    #[error(transparent)]
+    Files(FileTrouble),
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
     #[error("{}", .0.error)]
     Required(RequiredRefusal),
-}
-
-impl From<worlds::WorldError> for ResourceError {
-    fn from(error: worlds::WorldError) -> Self {
-        use worlds::WorldError;
-        match error {
-            WorldError::InvalidName => Self::InvalidName,
-            WorldError::IconNotFound => Self::NotFound,
-            WorldError::Changed => Self::Conflict,
-            WorldError::Capacity => Self::Limit,
-            WorldError::UnsupportedEntry => Self::Unsupported,
-            WorldError::Io => Self::Files,
-        }
-    }
-}
-
-impl From<mods::ModFilesError> for ResourceError {
-    fn from(error: mods::ModFilesError) -> Self {
-        use mods::ModFilesError;
-        match error {
-            ModFilesError::InvalidName => Self::InvalidName,
-            ModFilesError::Changed => Self::Conflict,
-            ModFilesError::ScanLimit => Self::Limit,
-            ModFilesError::UnsupportedEntry => Self::Unsupported,
-            ModFilesError::Read => Self::Files,
-        }
-    }
-}
-
-impl From<screenshots::ScreenshotError> for ResourceError {
-    fn from(error: screenshots::ScreenshotError) -> Self {
-        use screenshots::ScreenshotError;
-        match error {
-            ScreenshotError::InvalidName | ScreenshotError::FileTypeChange => Self::InvalidName,
-            ScreenshotError::NotFound => Self::NotFound,
-            ScreenshotError::Changed => Self::Conflict,
-            ScreenshotError::TooLarge | ScreenshotError::ScanLimit => Self::Limit,
-            ScreenshotError::UnsupportedEntry => Self::Unsupported,
-            ScreenshotError::Read => Self::Files,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -100,6 +60,10 @@ pub struct InstanceLogTailResponse {
 pub struct InstanceResourcesResponse {
     pub worlds: Vec<worlds::InstanceWorldInfo>,
     pub mods: Vec<mods::InstanceModInfo>,
+    /// Why the mods could not be listed. The other lists don't depend on them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mods_error: Option<String>,
     pub screenshots: Vec<screenshots::InstanceScreenshotInfo>,
     pub logs: Vec<InstanceLogInfo>,
     pub worlds_count: usize,
@@ -171,7 +135,10 @@ impl ResourceService {
     pub fn resources(&self, id: &InstanceId) -> Result<InstanceResourcesResponse, ResourceError> {
         self.read_list(id, |game| {
             let worlds = worlds::list_worlds(game)?;
-            let mods = mods::list_mods(game)?;
+            let (mods, mods_error) = match mods::list_mods(game) {
+                Ok(mods) => (mods, None),
+                Err(error) => (Vec::new(), Some(ResourceError::from(error).to_string())),
+            };
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
             Ok(InstanceResourcesResponse {
@@ -181,6 +148,7 @@ impl ResourceService {
                 logs_count: logs.len(),
                 worlds,
                 mods,
+                mods_error,
                 screenshots,
                 logs,
             })
@@ -442,7 +410,8 @@ impl ResourceService {
                             | MutationError::Required => ResourceError::Conflict,
                             MutationError::Unavailable => ResourceError::Busy,
                             MutationError::Pending => ResourceError::Pending,
-                            _ => ResourceError::Files,
+                            MutationError::Files(trouble) => ResourceError::Files(trouble),
+                            _ => ResourceError::Files(FileTrouble::Unknown),
                         })?;
                     let mut result = ResourceCommand::ok(Some(name));
                     result.enabled = Some(enabled);
@@ -506,7 +475,8 @@ impl ResourceService {
                         Err(ModImportError::Changed)
                     }
                     Err(MutationError::Unavailable) => Err(ModImportError::Busy),
-                    Err(_) => Err(ModImportError::Files),
+                    Err(MutationError::Files(trouble)) => Err(ModImportError::Files(trouble)),
+                    Err(_) => Err(ModImportError::Files(FileTrouble::Unknown)),
                 }
             })
             .map_err(|_| ModImportError::Busy)
@@ -818,7 +788,7 @@ impl ResourceService {
         #[cfg(test)] after_copy: Option<Box<dyn FnOnce() -> io::Result<()> + Send + 'static>>,
     ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
         use axial_minecraft::managed_path::{
-            ManagedTreeCopyLimits, ManagedTreeCopyOutcome, ManagedTreeRoot,
+            ManagedTreeCopyFailure, ManagedTreeCopyLimits, ManagedTreeCopyOutcome, ManagedTreeRoot,
         };
         let name = worlds::world_name(name).map_err(|_| ResourceError::InvalidName)?;
         let instance = self
@@ -904,9 +874,17 @@ impl ResourceService {
                                 result.location = Some(format!("backups/worlds/{}", name.as_str()));
                                 Ok(result)
                             }
-                            ManagedTreeCopyOutcome::RefusedBeforeMove(_) => {
-                                Err(ResourceError::Files)
-                            }
+                            ManagedTreeCopyOutcome::RefusedBeforeMove(cause) => Err(match cause {
+                                ManagedTreeCopyFailure::Io(error) => {
+                                    ResourceError::Files(error.into())
+                                }
+                                ManagedTreeCopyFailure::UnsupportedEntry => {
+                                    ResourceError::Unsupported
+                                }
+                                ManagedTreeCopyFailure::DepthLimit
+                                | ManagedTreeCopyFailure::EntryLimit
+                                | ManagedTreeCopyFailure::ByteLimit => ResourceError::Limit,
+                            }),
                             _ => Err(ResourceError::Pending),
                         }
                     })();
@@ -947,7 +925,8 @@ fn mod_mutation_error(error: MutationError) -> ResourceError {
         MutationError::NotFound => ResourceError::NotFound,
         MutationError::Capacity => ResourceError::Limit,
         MutationError::Changed | MutationError::Conflict => ResourceError::Conflict,
-        _ => ResourceError::Files,
+        MutationError::Files(trouble) => ResourceError::Files(trouble),
+        _ => ResourceError::Files(FileTrouble::Unknown),
     }
 }
 fn child(game: &ScopedDirectory, name: &str) -> Result<ScopedDirectory, ResourceError> {
@@ -957,7 +936,7 @@ fn read_error(error: io::Error) -> ResourceError {
     match error.kind() {
         io::ErrorKind::NotFound => ResourceError::NotFound,
         io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidData => ResourceError::Conflict,
-        _ => ResourceError::Files,
+        _ => ResourceError::Files(error.into()),
     }
 }
 fn log_name(name: &str) -> Result<PortableName, ResourceError> {
@@ -979,12 +958,6 @@ fn list_logs(game: &ScopedDirectory) -> Result<Vec<InstanceLogInfo>, ResourceErr
     }
     let mut result = Vec::new();
     for entry in listing.entries() {
-        if matches!(
-            entry.kind(),
-            axial_fs::EntryKind::Link | axial_fs::EntryKind::Other
-        ) {
-            return Err(ResourceError::Unsupported);
-        }
         if entry.kind() != axial_fs::EntryKind::File {
             continue;
         }
@@ -1024,7 +997,6 @@ mod tests {
             directory::Registry,
         },
         library::{LibraryLifecycle, LibraryOpenOutcome},
-        network::{ClientConfig, ProviderClient},
         storage::MetadataStore,
         tasks::Exclusions,
     };
@@ -1053,8 +1025,7 @@ mod tests {
         let directories =
             InstanceDirectories::new(Registry::new(storage), library, Exclusions::new());
         let tasks = TaskOwner::new(16).unwrap();
-        let client = ProviderClient::new(ClientConfig::default()).unwrap();
-        let content = ContentMutations::new(directories.clone(), client, tasks.clone());
+        let content = ContentMutations::new(directories.clone(), tasks.clone());
         ResourceService::new(directories, content, tasks)
     }
 
@@ -1073,7 +1044,7 @@ mod tests {
                     minecraft_version: "1.21.4".into(),
                     loader_key: "vanilla".into(),
                 },
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -1132,9 +1103,12 @@ mod tests {
         std::os::unix::fs::symlink(&outside, game.join("screenshots")).unwrap();
         assert!(matches!(
             service.screenshots(&id),
-            Err(ResourceError::Files)
+            Err(ResourceError::Files(_))
         ));
-        assert!(matches!(service.resources(&id), Err(ResourceError::Files)));
+        assert!(matches!(
+            service.resources(&id),
+            Err(ResourceError::Files(_))
+        ));
         assert_eq!(service.mods(&id).unwrap()[0].name, "local.jar");
         assert_eq!(service.logs(&id).unwrap()[0].size, 12);
         assert_eq!(
@@ -1625,6 +1599,38 @@ mod tests {
         assert!(!service.has_unsettled_effects());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn odd_items_do_not_hide_the_worlds() {
+        use std::os::unix::fs::symlink;
+        let (root, service, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(game.join("saves/Home/datapacks")).unwrap();
+        std::fs::write(game.join("saves/Home/level.dat"), b"world").unwrap();
+        symlink(elsewhere.path(), game.join("saves/Home/datapacks/mine")).unwrap();
+        std::fs::create_dir(game.join("saves/Odd ")).unwrap();
+        symlink(elsewhere.path(), game.join("saves/Shared")).unwrap();
+        symlink(elsewhere.path(), game.join("screenshots/linked.png")).unwrap();
+        symlink(elsewhere.path(), game.join("logs/linked.log")).unwrap();
+        symlink(elsewhere.path(), game.join("mods/linked.jar")).unwrap();
+        let resources = service.resources(&id).unwrap();
+        let worlds = resources
+            .worlds
+            .iter()
+            .map(|world| (world.name.as_str(), world.size, world.note.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            worlds,
+            [
+                ("Home", Some(5), false),
+                ("Odd ", None, true),
+                ("Shared", None, true)
+            ]
+        );
+        assert!(resources.mods_error.is_some());
+    }
+
     #[tokio::test]
     async fn read_admission_refuses_a_deleted_binding_after_observation() {
         let (root, service, id) = fixture().await;
@@ -1682,7 +1688,7 @@ mod tests {
         let (_root, service, id) = fixture().await;
         for (insert, remove) in [
             (
-                "INSERT INTO content_batches VALUES(?1,'pending','{}')",
+                "INSERT INTO content_batches VALUES(?1,'{}')",
                 "DELETE FROM content_batches WHERE instance_id=?1",
             ),
             (
@@ -1713,36 +1719,6 @@ mod tests {
                 .unwrap();
             read.validate_current().unwrap();
         }
-    }
-
-    #[tokio::test]
-    async fn read_pin_survives_library_switch_and_blocks_root_retirement() {
-        let (_root, service, id) = fixture().await;
-        let read = service.directories.admit_read(&id).unwrap();
-        let library = service.directories.library();
-        let mut change = library.begin_switch().unwrap();
-        change
-            .prepare_managed(crate::library::LibraryId::new())
-            .unwrap();
-        change.commit_after_persistence().unwrap();
-        read.validate_current().unwrap();
-        assert!(matches!(service.resources(&id), Err(ResourceError::Busy)));
-        assert!(!library.collect_retired());
-        library.close_admission();
-        assert!(matches!(
-            library.take_reset_session(),
-            Err(crate::library::LibraryError::RetirementPending)
-        ));
-        read.validate_current().unwrap();
-        drop(read);
-        library
-            .wait_for_pins(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert!(matches!(
-            library.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
     }
 
     const BACKUP_CRASH_ROOT: &str = "AXIAL_WORLD_BACKUP_CRASH_ROOT";
@@ -1777,10 +1753,6 @@ mod tests {
             .unwrap();
         assert!(!service.has_unsettled_effects());
         assert!(!service.content.has_unsettled_effects());
-        service
-            .content
-            .release_shutdown_admissions(&service.tasks.shutdown_receipt().unwrap())
-            .unwrap();
         library.try_preserve().unwrap();
     }
 
@@ -1965,104 +1937,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn world_backup_keeps_current_thread_responsive_and_retains_dropped_waiter_until_joined()
-    {
-        use std::{future::Future, task::Poll, time::Duration};
-
-        let (root, service, id) = fixture().await;
-        let game = root.path().join("instances").join(id.as_str());
-        std::fs::create_dir_all(game.join("saves/Original/region")).unwrap();
-        std::fs::write(game.join("saves/Original/region/r.0.0.mca"), b"world bytes").unwrap();
-        std::fs::create_dir(game.join("saves/Other")).unwrap();
-        std::fs::write(game.join("saves/Other/level.dat"), b"keep").unwrap();
-        let tasks = service.tasks.clone();
-        let library = service.directories.library().clone();
-        let runtime_thread = std::thread::current().id();
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let task = service
-            .backup_world_inner(
-                &id,
-                "Original",
-                Some(Box::new(move || {
-                    let _ = entered_tx.send(std::thread::current().id());
-                    // Only a deadlock escape for the synchronous regression: let
-                    // the real copy settle before reporting any failed assertion.
-                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
-                })),
-                None,
-            )
-            .unwrap();
-        let task_id = task.id();
-        let entered = entered_rx.await;
-        drop(task);
-        let pulse = tokio::spawn(async { std::thread::current().id() }).await;
-        let paused = tasks.status();
-        let exclusion_held = matches!(
-            service.directories.admit(&id),
-            Err(crate::instances::model::InstanceError::Busy)
-        );
-        let pins_while_paused = library.snapshot().current.unwrap().pins;
-        let idle_close_refused = tasks.try_close_idle().is_err();
-        let mut shutdown = Box::pin(tasks.shutdown(Duration::from_secs(5)));
-        let first_shutdown_poll =
-            std::future::poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context))).await;
-        let shutdown_waited = first_shutdown_poll.is_pending();
-
-        // Release and join accepted work before asserting, including on RED.
-        let explicitly_released = release_tx.send(()).is_ok();
-        let shutdown_result = match first_shutdown_poll {
-            Poll::Pending => shutdown.as_mut().await,
-            Poll::Ready(result) => result,
-        };
-        drop(shutdown);
-        let settled = tasks.status();
-        let pins_after = library.snapshot().current.unwrap().pins;
-        let unsettled_effects = service.has_unsettled_effects();
-        drop(service);
-        drop(tasks);
-        drop(library);
-
-        assert!(shutdown_result.is_ok(), "{shutdown_result:?}");
-        assert!(settled.is_idle(), "{settled:?}");
-        assert_eq!(pins_after, 0);
-        assert!(!unsettled_effects);
-        assert_ne!(
-            entered.unwrap(),
-            runtime_thread,
-            "backup blocked the async worker"
-        );
-        assert_eq!(pulse.unwrap(), runtime_thread);
-        assert!(
-            explicitly_released,
-            "scheduler did not progress before gate escape"
-        );
-        assert_eq!(paused.running, vec![task_id]);
-        assert!(paused.unsettled.is_empty());
-        assert!(exclusion_held);
-        assert!(pins_while_paused > 0);
-        assert!(idle_close_refused);
-        assert!(shutdown_waited);
-        let backups = std::fs::read_dir(game.join("backups/worlds"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read(backups[0].join("region/r.0.0.mca")).unwrap(),
-            b"world bytes"
-        );
-        assert_eq!(
-            std::fs::read(game.join("saves/Original/region/r.0.0.mca")).unwrap(),
-            b"world bytes"
-        );
-        assert_eq!(
-            std::fs::read(game.join("saves/Other/level.dat")).unwrap(),
-            b"keep"
-        );
-    }
-
     #[tokio::test]
     async fn world_backup_worker_panic_retains_unsettled_task_admission() {
         let (root, service, id) = fixture().await;
@@ -2084,14 +1958,7 @@ mod tests {
             service.directories.admit(&id),
             Err(crate::instances::model::InstanceError::Busy)
         );
-        let pins = service
-            .directories
-            .library()
-            .snapshot()
-            .current
-            .unwrap()
-            .pins;
-        let idle_close_refused = service.tasks.try_close_idle().is_err();
+        let pins = service.directories.library().pins();
         drop(service);
 
         assert!(matches!(
@@ -2102,7 +1969,6 @@ mod tests {
         assert_eq!(status.unsettled, vec![task_id]);
         assert!(exclusion_held);
         assert!(pins > 0);
-        assert!(idle_close_refused);
         assert_eq!(
             std::fs::read(game.join("saves/Original/level.dat")).unwrap(),
             b"world bytes"

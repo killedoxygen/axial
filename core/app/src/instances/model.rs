@@ -1,6 +1,10 @@
 //! Instance metadata. Names and serialized location hints never authorize files.
 
-use crate::{public::Tone, settings::InstanceSettings};
+use crate::{
+    content::{install::MutationError, packs::PackError},
+    settings::InstanceSettings,
+};
+use axial_fs::FileTrouble;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use ts_rs::TS;
@@ -73,7 +77,6 @@ pub struct Instance {
     #[ts(optional)]
     pub java_selection: Option<JavaSelection>,
     pub icon: String,
-    pub accent: String,
     pub loader_key: String,
     pub minecraft_version: String,
     pub revision: u64,
@@ -87,25 +90,16 @@ pub enum JavaSelection {
     Custom,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct EnrichedInstance {
     #[serde(flatten)]
     pub instance: Instance,
     pub version_display: InstanceVersionDisplay,
-    pub launchable: bool,
     pub launch_action: InstanceLaunchAction,
-    pub status_detail: String,
-    pub needs_install: String,
     pub install_target: Option<crate::install::model::InstallItem>,
-    pub java_major: i32,
-    pub saves_count: usize,
-    pub mods_count: usize,
-    pub resource_count: usize,
-    pub shader_count: usize,
-    pub counts_available: bool,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstanceVersionDisplay {
     pub loader_key: String,
     pub loader_label: String,
@@ -116,17 +110,12 @@ pub struct InstanceVersionDisplay {
     pub supports_mods: bool,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstanceLaunchAction {
     pub quick_play: bool,
-    pub state_id: String,
-    pub label: String,
-    pub tone: Tone,
-    pub launchable: bool,
+    pub state_id: &'static str,
+    pub label: &'static str,
     pub primary_action: LaunchPrimaryAction,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub disabled_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -134,7 +123,6 @@ pub struct InstanceLaunchAction {
 pub enum LaunchPrimaryAction {
     Launch,
     Install,
-    Blocked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,10 +159,7 @@ pub struct InstanceRecord {
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct InstancePatch {
-    pub expected_revision: Option<u64>,
     pub name: Option<String>,
-    /// The expected existing version, never a retarget.
-    pub version_id: Option<String>,
     pub art_seed: Option<u32>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
@@ -186,21 +171,10 @@ pub struct InstancePatch {
     pub extra_jvm_args: Option<String>,
     pub auto_optimize: Option<bool>,
     pub icon: Option<String>,
-    pub accent: Option<String>,
 }
 
 impl InstancePatch {
     pub(crate) fn apply(self, instance: &mut Instance) -> InstanceResult<()> {
-        if self
-            .expected_revision
-            .is_some_and(|v| v != instance.revision)
-            || self
-                .version_id
-                .as_ref()
-                .is_some_and(|v| v != &instance.version_id)
-        {
-            return Err(InstanceError::Conflict);
-        }
         if let Some(name) = self.name {
             instance.name = validate_name(&name)?;
         }
@@ -210,10 +184,6 @@ impl InstancePatch {
         if let Some(value) = self.icon {
             validate_label(&value, 1024)?;
             instance.icon = value;
-        }
-        if let Some(value) = self.accent {
-            validate_label(&value, 64)?;
-            instance.accent = value;
         }
         macro_rules! assign { ($($field:ident),+ $(,)?) => { $(if let Some(value) = self.$field { instance.settings.$field = value; })+ }; }
         assign!(
@@ -268,11 +238,17 @@ pub enum InstanceError {
     NameConflict,
     #[error("The instance is busy. Wait for the current operation to finish.")]
     Busy,
-    #[error("The instance library is unavailable. Reconnect the selected library.")]
+    #[error(
+        "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
+    )]
     LibraryUnavailable,
-    #[error("The instance directory could not be verified. Its files were preserved.")]
-    DirectoryUnavailable,
-    #[error("The operation requires settlement before this instance can be used.")]
+    #[error(transparent)]
+    Files(#[from] FileTrouble),
+    #[error(
+        "\"{0}\" only points to another place or has a name that doesn't work on every system. Move or rename it, then try again."
+    )]
+    NotCopyable(String),
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     SettlementRequired,
     #[error("The application is shutting down.")]
     Closed,
@@ -280,12 +256,24 @@ pub enum InstanceError {
     Cancelled,
     #[error("The selected version is unavailable. Refresh the version list and try again.")]
     VersionUnavailable,
-    #[error("Could not verify installed versions. Check the library folder and try again.")]
-    InstalledVersionsDegraded,
     #[error("Instance content setup is unavailable. Refresh the plan and try again.")]
     SetupUnavailable,
-    #[error("Instance metadata could not be read or saved.")]
+    #[error("{}", .0.trouble())]
     Storage(#[source] crate::storage::StorageError),
+    #[error(transparent)]
+    Content(#[from] MutationError),
+}
+
+impl From<PackError> for InstanceError {
+    fn from(error: PackError) -> Self {
+        Self::Content(error.into())
+    }
+}
+
+impl From<std::io::Error> for InstanceError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Files(error.into())
+    }
 }
 
 impl From<crate::storage::StorageError> for InstanceError {

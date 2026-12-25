@@ -283,6 +283,7 @@ mod tests {
                     path,
                     sha1: hex::encode(Sha1::digest(&bytes)),
                     size: bytes.len() as u64,
+                    stamp: None,
                 }
             })
             .collect();
@@ -293,8 +294,8 @@ mod tests {
         let activated = ActivatedVersion {
             object_index: None,
             version_id: "1.6.4".into(),
-            contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
+            folders: Default::default(),
         };
         let installed = crate::install::artifacts::tests::admitted(|workers| {
             activated.verify(pin.clone(), workers)
@@ -398,27 +399,6 @@ mod tests {
         assert_eq!(source_bytes, b"step");
         assert_eq!(preserved_bytes, b"step");
         assert_eq!(target_bytes, b"step");
-        std::fs::remove_dir_all(diagnostic).unwrap();
-    }
-
-    #[tokio::test]
-    async fn virtual_tree_keeps_the_full_original_source_inventory_proof() {
-        let fixture = fixture("virtual");
-        let tree = fixture.prepare().await.unwrap().unwrap();
-        let hash = hex::encode(Sha1::digest(b"step"));
-        let source = fixture.path(&format!("assets/objects/{}/{hash}", &hash[..2]));
-        let preserved = fixture.path("preserved-source");
-        std::fs::rename(&source, &preserved).unwrap();
-        std::fs::write(&source, b"step").unwrap();
-        let refused = fixture.prepare().await;
-        let bytes = [
-            std::fs::read(source).unwrap(),
-            std::fs::read(preserved).unwrap(),
-            std::fs::read(tree.join("sound/step.ogg")).unwrap(),
-        ];
-        let diagnostic = fixture.release().await;
-        assert_eq!(refused, Err(LaunchError::InstallUnavailable));
-        assert!(bytes.iter().all(|bytes| bytes == b"step"));
         std::fs::remove_dir_all(diagnostic).unwrap();
     }
 

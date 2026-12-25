@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { accountsSnapshot, activeAccount, refreshAccountsData } from './state';
-import { refreshWardrobe, setWardrobeContext } from './wardrobe-state';
+import { setWardrobeContext, wardrobeData } from './wardrobe-state';
 import { FALLBACK_SKIN_ACCOUNT_KEY, launcherSkinAccountKey } from './player-skin';
 import { AccountRow } from './AccountRow';
 import { Wardrobe } from './Wardrobe';
@@ -17,12 +17,11 @@ export function AccountsView(): JSX.Element {
 
   useEffect(() => {
     void refreshAccountsData();
-    void refreshWardrobe();
   }, []);
 
   useEffect(() => {
     setWardrobeContext({ accountKey, selectionRevision: snapshot.selection_revision, skinActionsEnabled, account });
-  }, [accountKey, snapshot.selection_revision, skinActionsEnabled, account]);
+  }, [accountKey, snapshot.selection_revision, skinActionsEnabled, account, wardrobeData.value]);
 
   return (
     <div class="cp-view-page cp-accounts-page">
