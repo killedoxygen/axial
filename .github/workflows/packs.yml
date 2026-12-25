@@ -1,0 +1,113 @@
+name: Gameplay check, packs
+on:
+  push:
+    branches: [check/gameplay]
+    paths: ['.github/packs/**', '.github/workflows/packs.yml']
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        kind: [new]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: 8db3e8a0ddf8ee1013c5e352906de01e8d006797
+      - run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          python3 -B runtime/build.py bundle || python3 -B runtime/build.py bundle
+          cp .run-logs/m2-compiler/compiler.jar .
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-${{ matrix.kind }}
+          path: compiler.jar
+          retention-days: 5
+
+  build:
+    needs: compiler
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        kind: [new]
+        os: [windows-2025]
+    env:
+      AXIAL_RUNTIME_COMPILER: ${{ github.workspace }}/compiler.jar
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: compiler-${{ matrix.kind }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.28.10
+          run_install: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libdbus-1-dev pkg-config
+      - run: |
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend run build
+          rustup toolchain install --no-self-update
+          mkdir -p bin
+          node scripts/cargo-target.mjs run -- cargo build --locked --release -p axial-api
+          cp target/release/axial-api${{ runner.os == 'Windows' && '.exe' || '' }} bin/
+      - uses: *upload
+        with:
+          name: launcher-${{ matrix.kind }}-${{ matrix.os }}
+          path: bin/
+          retention-days: 5
+
+  pack:
+    needs: build
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        pack: ["fabulously-optimized", "skyblock-enhanced", "cobblemon-fabric", "cobbleverse", "better-mc-fabric-bmc2", "prominence-2-fabric", "remarkably", "sodiumplus", "additive", "adrenaline", "better-adventures-plus-plus", "better-mc-neoforge-bmc5", "cobblemon-neoforge", "create_plus", "zombie-invade-100-days", "better-mc-forge-bmc4", "cave-horror-project-modpack", "one-block-horror-dweller", "new-berks-dawn", "the-pixelmon-modpack", "parasites-reloaded", "ahznb-modpack", "heropack-verse-fiskheroes-server", "the-lost-era", "optimized-fps-1.7.10", "optimized-fps-1.12.2"]
+    name: ${{ matrix.pack }}
+    runs-on: windows-2025
+    env:
+      PYTHONUTF8: '1'
+      ALSOFT_DRIVERS: 'null'
+      GALLIUM_DRIVER: llvmpipe
+      KIND: new
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: *download
+        with:
+          name: launcher-new-windows-2025
+          path: bin-new
+      - run: |
+          python -B .github/cross/mesa.py
+          python -B .github/packs/pack.py ${{ matrix.pack }}
+      - if: always()
+        uses: *upload
+        with:
+          name: pack-${{ matrix.pack }}
+          path: results/
+          retention-days: 5
+          if-no-files-found: warn
