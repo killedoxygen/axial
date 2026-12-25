@@ -2029,7 +2029,7 @@ impl InstallQueue {
                                 &service,
                                 &instance_id,
                                 &canonical_id,
-                                Some(&version_id),
+                                &version_id,
                                 &selected_file_ids,
                             )
                             .await?
