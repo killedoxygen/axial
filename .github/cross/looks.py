@@ -85,6 +85,11 @@ STILL=['gamerule doDaylightCycle false','gamerule doWeatherCycle false','gamerul
 
 def main(p,java,plan):
     order=os.environ['ORDER'].split(); steps=lambda *all_:dict(steps=';'.join(all_)); mode=os.environ['MODE']; call=[f'command {c}' for c in STILL]; H=p.HEIGHT
+    watched=['-Xlog:class+load:file=OUT.load'] if min(v['java'] for v in p.kinds.values())>8 else []
+    def sources(t):
+        """Where the classes came from with the observer, to compare with a start without it."""
+        file=p.out/f'{t}.load'
+        if file.exists():lines=file.read_text(encoding='utf8',errors='replace').splitlines(); file.unlink(); p.emit('classes',tag=t,classes=len(lines),image=sum('shared objects' in l for l in lines))
     tag=lambda kind,n:f'{n}-{kind.replace(":","-")}'; base=lambda kind:kind.split(':')[0]
     def finish(kind,d,name,t):
         try:rows,full=land(d/'saves'/name,p.out/f'{t}.land.gz'); p.emit('land',tag=t,rows=rows,full=full)
@@ -96,8 +101,8 @@ def main(p,java,plan):
         for kind in p.kinds:p.bare(kind)
         studied=p.primed(plain,['gamemode creative @a',*STILL],java)
         for kind in order:
-            t=tag(kind,'look'); ok,d,_=p.play(base(kind),t,'look',dict(studied=studied),steps('title','join studied','sleep 3',*call,'server','command kill @e[type=!player]',f'at 3000 {H} 3000 0 30','sleep 8','stop'),900)
-            finish(kind,d,'studied',t)
+            t=tag(kind,'look'); ok,d,_=p.play(base(kind),t,'look',dict(studied=studied),steps('title','join studied','sleep 3',*call,'server','command kill @e[type=!player]',f'at 3000 {H} 3000 0 30','sleep 8','stop'),900,extra=watched)
+            sources(t); finish(kind,d,'studied',t)
         # A save of an older version, which the game converts chunk by chunk.
         before,version='1.15.2' if p.version=='1.16.5' else '1.16.5',p.version
         p.version=before

@@ -3,5 +3,6 @@
 set -eu
 python=$(command -v python || command -v python3)
 if [ "$MODE" = seeds ]; then exec "$python" -B .github/cross/seeds.py; fi
-for kind in $KINDS; do KIND=$kind "$python" -B .github/cross/run.py "$GAME"; done
+# An installation can stop on a hosted machine. It gets a second chance in an empty folder.
+for kind in $KINDS; do KIND=$kind "$python" -B .github/cross/run.py "$GAME" || { rm -rf "$RUNNER_TEMP/Lab/$kind"; KIND=$kind "$python" -B .github/cross/run.py "$GAME"; }; done
 "$python" -B .github/cross/play.py

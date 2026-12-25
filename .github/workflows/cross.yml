@@ -18,6 +18,7 @@ jobs:
       new: ${{ steps.read.outputs.new }}
       jobs: ${{ steps.read.outputs.jobs }}
       systems: ${{ steps.read.outputs.systems }}
+      parallel: ${{ steps.read.outputs.parallel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,7 +31,7 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'END'
           import json
           plan=json.load(open('.github/cross/plan.json'))
-          for name in('from','new'):print(f'{name}={plan[name]}')
+          for name in('from','new','parallel'):print(f'{name}={plan[name]}')
           print('jobs='+json.dumps(plan['jobs']))
           print('systems='+json.dumps(sorted({j['os'] for j in plan['jobs']})))
           END
@@ -109,7 +110,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     name: ${{ matrix.job.mode }} ${{ matrix.job.game }} ${{ matrix.job.os }} ${{ matrix.job.tag }}

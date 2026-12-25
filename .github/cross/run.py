@@ -16,7 +16,7 @@ exe=Path('bin-'+kind).resolve()/('axial-api'+('.exe' if host.win else ''))
 start=monotonic()
 def emit(kind,**details):
     row=json.dumps(dict(t=round(monotonic()-start,3),event=kind,**details),ensure_ascii=False)
-    print(row[:550],flush=True)
+    print(row[:2400 if kind=='stuck' else 550],flush=True)
     with (out/'run.jsonl').open('a',encoding='utf8') as f:f.write(row+'\n')
 
 emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk_usage(root).free>>20)
@@ -134,12 +134,14 @@ def create():
         data={'1.20.1':3465,'1.21.1':3955,'26.4.1':3955}[version]
         (game/'options.txt').write_text(f'version:{data}\nonboardAccessibility:false\nrenderDistance:5\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\n')
     for attempt in range(3):
-        for n in range(720):
+        for n in range(240):
             q=call('install/queue')
             if not q.get('active') and not q.get('items'):break
             if n%30==0:emit('queue',label=(q.get('active') or {}).get('label'))
             sleep(1)
-        else:raise TimeoutError('installation')
+        else:
+            emit('stuck',queue=json.dumps(q)[:900],log=[re.sub(r'https?://\S+','(address)',l)[:220] for l in app.lines if not re.search('token|password|secret|capability|bearer|command.line',l,re.I)][-12:])
+            raise TimeoutError('installation')
         i=current()
         for _ in range(60):
             if i['launch_action']['state_id']!='blocked':break
