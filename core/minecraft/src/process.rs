@@ -71,6 +71,14 @@ impl OwnedProcess {
         Ok((process, output))
     }
 
+    /// Lets the process go on when its owner is gone without having ended it,
+    /// for a game that still has to save. Unix children always go on. If the
+    /// system refuses, the process runs all the same and ends with its owner.
+    pub fn outlive_owner(&self) {
+        #[cfg(windows)]
+        let _ = self.tree.limit(0);
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
     }
@@ -331,8 +339,6 @@ impl Tree {
         use std::os::windows::io::FromRawHandle as _;
         use windows_sys::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
         };
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
@@ -340,12 +346,27 @@ impl Tree {
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let job = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw.cast()) };
+        let tree = Self {
+            job: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw.cast()) },
+            attached: false,
+            settled: false,
+        };
+        tree.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        Ok(tree)
+    }
+
+    fn limit(&self, flags: u32) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         let configured = unsafe {
             SetInformationJobObject(
-                raw,
+                self.job.as_raw_handle().cast(),
                 JobObjectExtendedLimitInformation,
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -354,12 +375,7 @@ impl Tree {
         if configured == 0 {
             return Err(io::Error::last_os_error());
         }
-        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-        Ok(Self {
-            job,
-            attached: false,
-            settled: false,
-        })
+        Ok(())
     }
 
     fn attach(&mut self, child: &Child) -> io::Result<()> {

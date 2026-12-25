@@ -144,6 +144,7 @@ pub(super) async fn run(
             return refuse_input(&entry, &mut sentinel, &prepared, error).await;
         }
         Start::Spawned(Ok((process, output))) => {
+            process.outlive_owner();
             entry.milestone(super::reports::since("spawn", "Start Java", began));
             (process, output, false)
         }
