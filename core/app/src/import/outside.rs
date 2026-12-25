@@ -2,7 +2,7 @@
 //! type has no way to write, and it refuses files that hold sign-ins.
 
 use super::notes::Notes;
-use crate::library::GenerationPin;
+use crate::{files::ScopedDirectory, library::GenerationPin};
 use axial_fs::{Directory, DirectoryListingState, EntryKind, LeafName, SourceFile};
 use std::{
     io,
@@ -35,6 +35,15 @@ impl Outside {
         Ok(Self {
             directory: root.admit_foreign_directory(path)?,
             path: path.to_owned(),
+            root: root.clone(),
+        })
+    }
+
+    /// One of Axial's own folders, read with the same care.
+    pub(super) fn own(folder: &ScopedDirectory, root: &GenerationPin) -> io::Result<Self> {
+        Ok(Self {
+            directory: folder.capability().clone(),
+            path: folder.read_projection()?,
             root: root.clone(),
         })
     }

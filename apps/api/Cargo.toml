@@ -26,6 +26,7 @@ url.workspace = true
 dirs.workspace = true
 include_dir = { workspace = true, optional = true }
 mime_guess = { workspace = true, optional = true }
+open.workspace = true
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 
 [build-dependencies]

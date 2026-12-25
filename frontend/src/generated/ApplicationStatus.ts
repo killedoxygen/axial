@@ -3,4 +3,4 @@
 /**
  * What the shell needs before its first view.
  */
-export type ApplicationStatus = { version: string, dev_mode: boolean, };
+export type ApplicationStatus = { version: string, dev_mode: boolean, warnings: Array<string>, };

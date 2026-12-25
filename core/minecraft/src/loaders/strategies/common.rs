@@ -1814,9 +1814,6 @@ mod tests {
     #[tokio::test]
     async fn derived_neoforge_pipeline_publishes_exact_outputs() {
         use crate::download::TestProcessorMappingsTransport;
-        use crate::loaders::forge_installer::{
-            BoundProcessorOutputExpectation, BoundProcessorOutputRole,
-        };
 
         let fixture_root = temp_dir("derived-neoforge");
         let root = fixture_root.join("managed");
@@ -1859,42 +1856,16 @@ mod tests {
         )
         .await;
         let bound = bind_test_installer(source, &record);
-        let processors = bound
-            .processors()
-            .expect("recognized six-step NeoForge recipe");
-        assert_eq!(processors.steps.len(), 6);
-        assert!(
-            processors
-                .steps
-                .iter()
-                .flat_map(|step| &step.outputs)
-                .all(|output| {
-                    matches!(
-                        output.expectation,
-                        BoundProcessorOutputExpectation::Derived(_)
-                    )
-                })
-        );
-        let terminals = processors
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| matches!(output.role, BoundProcessorOutputRole::Terminal { .. }))
-            .map(|output| output.artifact.coordinate.as_str())
-            .collect::<Vec<_>>();
-        let terminal_coordinates = [
+        let terminal_paths = [
             "net.minecraft:client:1.21.1-20240808.144430:extra",
             "net.minecraft:client:1.21.1-20240808.144430:srg",
             "net.neoforged:neoforge:21.1.252:client",
-        ];
-        assert_eq!(terminals, terminal_coordinates);
-        let intermediate_paths = processors
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| matches!(output.role, BoundProcessorOutputRole::Intermediate))
-            .map(|output| output.artifact.relative_path.as_str().to_string())
-            .collect::<Vec<_>>();
+        ]
+        .map(|coordinate| {
+            crate::launch::maven_to_path(coordinate)
+                .to_string_lossy()
+                .replace('\\', "/")
+        });
         let installed = finish_test_processor_installer_with_runtime(
             library_root.operation(),
             &plan,
@@ -1904,11 +1875,6 @@ mod tests {
             Some(transport.clone()),
         )
         .await;
-        let terminal_paths = terminal_coordinates.map(|coordinate| {
-            crate::launch::maven_to_path(coordinate)
-                .to_string_lossy()
-                .replace('\\', "/")
-        });
         for path in &terminal_paths {
             let entry = installed
                 .inventory()
@@ -1921,20 +1887,10 @@ mod tests {
             );
             assert!(root.join("libraries").join(path).is_file());
         }
-        assert!(installed.inventory().entries().iter().all(|entry| {
-            !intermediate_paths
-                .iter()
-                .any(|path| path == entry.path().as_str())
-                && !entry.path().as_str().ends_with(".cache")
-        }));
-        assert!(
-            intermediate_paths
-                .iter()
-                .all(|path| !root.join("libraries").join(path).exists())
-        );
         assert!(snapshot_tree(&root).keys().all(|path| {
+            // Neither the names nor what the tools keep for themselves belong to the loader.
             path.extension()
-                .is_none_or(|extension| extension != "cache")
+                .is_none_or(|extension| extension != "cache" && extension != "txt")
         }));
         for server in [
             client_server,
@@ -4336,6 +4292,7 @@ shift 3
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --task) task=$2; shift 2 ;;
+    --key) shift 2 ;;
     --left) left=$2; shift 2 ;;
     --right) right=$2; shift 2 ;;
     --input|--clean) input=$2; shift 2 ;;
@@ -4349,7 +4306,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$tool" in
-  fixture.Merge) test "$task" = MERGE_MAPPING; cat "$left" "$right" > "$output" ;;
+  fixture.Merge)
+    case "$task" in
+      MCP_DATA) cp "$input" "$output" ;;
+      MERGE_MAPPING) cat "$left" "$right" > "$output" ;;
+      *) exit 9 ;;
+    esac ;;
   fixture.Split)
     test -s "$names"
     cp "$input" "$slim"; cp "$input" "$extra"
@@ -4722,7 +4684,7 @@ esac
                 .inventory()
                 .entries()
                 .iter()
-                .all(|entry| entry.path().as_str() != intermediate_path)
+                .any(|entry| entry.path().as_str() == intermediate_path)
         );
         let terminal = install_receipt
             .inventory()

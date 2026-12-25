@@ -390,6 +390,17 @@ fn read_document(connection: &rusqlite::Connection) -> Result<Option<Document>, 
     Ok(Some(document))
 }
 
+/// Settings that can't be read make room for the standard ones.
+pub(crate) fn keep_readable(transaction: &rusqlite::Transaction<'_>) -> Result<(), SettingsError> {
+    match read_document(transaction) {
+        Err(SettingsError::Corrupt) => {
+            transaction.execute("DELETE FROM settings_config", [])?;
+            Ok(())
+        }
+        read => read.map(|_| ()),
+    }
+}
+
 fn required_document(connection: &rusqlite::Connection) -> Result<Document, SettingsError> {
     read_document(connection)?.ok_or(SettingsError::Corrupt)
 }

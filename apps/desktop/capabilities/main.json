@@ -15,6 +15,7 @@
     "allow-choose-import-folder",
     "allow-api-transport-bootstrap",
     "allow-desktop-chrome",
+    "allow-open-link",
     "allow-window-minimize",
     "allow-window-toggle-maximize",
     "allow-window-is-maximized",
@@ -22,7 +23,6 @@
     "allow-window-set-resize-background",
     "allow-window-close",
     "allow-app-restart",
-    "allow-edits-saved",
-    {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
+    "allow-edits-saved"
   ]
 }

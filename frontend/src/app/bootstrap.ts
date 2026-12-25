@@ -91,6 +91,9 @@ async function runApplicationBootstrap(): Promise<void> {
   bootstrapState.value = 'ready';
   preloadDeferredViews();
 
+  // Lost records are named only once, at this start.
+  for (const warning of statusRes.warnings) toast(warning, 'warn', { duration: 60_000 });
+
   if (configRes.onboarding_done === false) {
     showOnboardingOverlay.value = true;
   } else if (Music.enabled) {

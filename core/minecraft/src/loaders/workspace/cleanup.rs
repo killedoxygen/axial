@@ -255,24 +255,6 @@ impl ProcessorWorkspace {
         self.libraries.revalidate()
     }
 
-    pub(crate) fn ensure_temp_parent(
-        &self,
-        relative: &PortableRelativePath,
-    ) -> Result<(), LoaderError> {
-        let _ = self.temp.open_or_create_relative_parent(relative)?;
-        self.temp.revalidate()
-    }
-
-    pub(crate) fn read_temp_authenticated(
-        &self,
-        relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        self.temp
-            .read_relative_authenticated(relative, expected_size, expected_sha1)
-    }
-
     pub(crate) async fn write_version_exact(
         &self,
         relative: &PortableRelativePath,
@@ -295,53 +277,12 @@ impl ProcessorWorkspace {
         self.root.write_exact("installer.jar", bytes).await
     }
 
-    pub(crate) fn read_library_authenticated(
+    pub(crate) fn read_library(
         &self,
         relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
     ) -> Result<Vec<u8>, LoaderError> {
-        self.libraries
-            .read_relative_authenticated(relative, expected_size, expected_sha1)
-    }
-
-    pub(crate) fn read_version_authenticated(
-        &self,
-        relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        self.version
-            .read_relative_authenticated(relative, expected_size, expected_sha1)
-    }
-
-    pub(crate) fn read_processor_data_authenticated(
-        &self,
-        relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        self.processor_data
-            .read_relative_authenticated(relative, expected_size, expected_sha1)
-    }
-
-    pub(crate) fn read_installer_authenticated(
-        &self,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        self.root.read_relative_authenticated(
-            &PortableRelativePath::new("installer.jar").map_err(|_| {
-                LoaderError::Verify("processor installer path is invalid".to_string())
-            })?,
-            expected_size,
-            expected_sha1,
-        )
-    }
-
-    pub(crate) fn snapshot_root(&self) -> Result<ManagedTreeSnapshot, LoaderError> {
-        self.root
-            .snapshot_tree(ManagedTreeLimits::processor_stage())
+        let (parent, name) = self.libraries.open_or_create_relative_parent(relative)?;
+        parent.read_authenticated(&name, None, None)
     }
 
     pub(crate) fn snapshot_stage(&self) -> Result<ManagedTreeSnapshot, LoaderError> {
@@ -469,7 +410,6 @@ mod tests {
     use super::{create_processor_temporary_in, prepare_ephemeral_processor_workspace};
     use crate::loaders::types::LoaderError;
     use crate::portable_path::PortableRelativePath;
-    use sha1::{Digest as _, Sha1};
     use std::fs;
 
     #[cfg(unix)]
@@ -784,61 +724,10 @@ mod tests {
         fs::write(processor.home_path().join("home-state"), b"scratch").expect("home scratch");
         fs::write(processor.temp_path().join("temp-state"), b"scratch").expect("temp scratch");
 
-        processor
-            .ensure_temp_parent(&library)
-            .expect("output parent");
-        fs::write(processor.temp_path().join(library.as_str()), b"output")
-            .expect("processor output");
-        let output_sha1: [u8; 20] = Sha1::digest(b"output").into();
         assert_eq!(
-            processor
-                .read_temp_authenticated(&library, Some(6), &output_sha1)
-                .unwrap(),
-            b"output"
-        );
-        assert!(
-            processor
-                .read_temp_authenticated(&library, Some(5), &output_sha1)
-                .is_err()
-        );
-        assert!(
-            processor
-                .read_temp_authenticated(&library, Some(6), &[0; 20])
-                .is_err()
-        );
-
-        let library_sha1: [u8; 20] = Sha1::digest(b"library").into();
-        assert_eq!(
-            processor
-                .read_library_authenticated(&library, Some(7), &library_sha1)
-                .expect("authenticated library"),
+            processor.read_library(&library).expect("library"),
             b"library"
         );
-        let version_sha1: [u8; 20] = Sha1::digest(b"client").into();
-        assert_eq!(
-            processor
-                .read_version_authenticated(&version, Some(6), &version_sha1)
-                .expect("authenticated version"),
-            b"client"
-        );
-        let root_snapshot = processor.snapshot_root().expect("root snapshot");
-        assert!(
-            root_snapshot
-                .files()
-                .contains_key(&PortableRelativePath::new("installer.jar").expect("installer path"))
-        );
-        let stage_snapshot = processor.snapshot_stage().expect("stage snapshot");
-        assert!(
-            stage_snapshot
-                .files()
-                .contains_key(&PortableRelativePath::new("home/home-state").expect("home path"))
-        );
-        assert!(
-            stage_snapshot
-                .files()
-                .contains_key(&PortableRelativePath::new("tmp/temp-state").expect("temp path"))
-        );
-
         processor.clear_scratch().expect("clear scratch");
         assert_eq!(
             fs::read_dir(processor.home_path())

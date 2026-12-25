@@ -54,6 +54,7 @@ impl StatusResponse {
 pub struct ApplicationStatus {
     pub version: &'static str,
     pub dev_mode: bool,
+    pub warnings: Vec<String>,
 }
 
 /// Names the default profile directory and binds each profile marker to this application.

@@ -324,6 +324,18 @@ impl Registry {
         })
     }
 
+    /// Removes the records that can't be read. Their folders are still there.
+    pub(crate) fn keep_readable(&self, tx: &Transaction<'_>) -> InstanceResult<()> {
+        let mut statement = tx.prepare("SELECT id, record_json FROM instances")?;
+        let records = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        for (id, _) in records.iter().filter(|(_, json)| decode(json).is_err()) {
+            tx.execute("DELETE FROM instances WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
     pub fn pending(&self) -> InstanceResult<Vec<InstanceRecord>> {
         self.storage.read(|connection| {
             let mut statement = connection.prepare(

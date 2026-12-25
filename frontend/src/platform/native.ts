@@ -21,14 +21,9 @@ interface TauriEventBinding {
   listen(eventName: string, callback: (event: { payload: unknown }) => void): Promise<() => void>;
 }
 
-interface TauriOpenerBinding {
-  openUrl(url: string): Promise<void>;
-}
-
 interface TauriBinding {
   core?: TauriInvokeBinding;
   event?: TauriEventBinding;
-  opener?: TauriOpenerBinding;
 }
 
 declare global {
@@ -286,9 +281,9 @@ export async function openExternalURL(url: string): Promise<void> {
     throw new Error('External URL must be an absolute HTTPS URL');
   }
 
-  const tauri = getTauriBinding();
-  if (tauri?.opener) {
-    await tauri.opener.openUrl(externalUrl.href);
+  const core = nativeCommands();
+  if (core) {
+    await core.invoke('open_link', { url: externalUrl.href });
     return;
   }
 

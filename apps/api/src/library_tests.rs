@@ -5,7 +5,7 @@ use axial_app::{
         packs::{PackArchive, ResolvedPack},
     },
     instances::create::{CreateInstanceRequest, CreateTarget},
-    storage::StorageError,
+    storage::{MetadataStore, StorageError},
 };
 use serde_json::{Value, json};
 

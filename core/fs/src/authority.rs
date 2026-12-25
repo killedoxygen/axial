@@ -780,14 +780,15 @@ impl DirectoryCreateEffectGuard {
         operation: &CapabilityOperation,
     ) {
         assert!(Arc::ptr_eq(&self.authority, &operation.authority));
-        self.record
-            .take()
-            .expect("directory create guard retains record");
         let mut state = self
             .authority
             .operations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Closes it, and from then on its number is free. So the record goes under the same lock.
+        self.record
+            .take()
+            .expect("directory create guard retains record");
         let removed = state
             .directory_creations
             .remove(&self.id)
@@ -938,12 +939,13 @@ impl FileParkRecordGuard {
         operation: &CapabilityOperation,
     ) {
         assert!(Arc::ptr_eq(&self.authority, &operation.authority));
-        self.record.take().expect("file park guard retains record");
         let mut state = self
             .authority
             .operations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Closes it, and from then on its number is free. So the record goes under the same lock.
+        self.record.take().expect("file park guard retains record");
         let removed = state
             .file_parks
             .remove(&self.id)
@@ -1012,14 +1014,15 @@ impl DirectoryParkRecordGuard {
         operation: &CapabilityOperation,
     ) {
         assert!(Arc::ptr_eq(&self.authority, &operation.authority));
-        self.record
-            .take()
-            .expect("directory park guard retains record");
         let mut state = self
             .authority
             .operations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Closes it, and from then on its number is free. So the record goes under the same lock.
+        self.record
+            .take()
+            .expect("directory park guard retains record");
         let removed = state
             .directory_parks
             .remove(&self.id)
@@ -3620,8 +3623,9 @@ impl OperationState {
             {
                 return false;
             }
-            candidate_file.is_some() && candidate_file == record.identity
-                || candidate_conflicts_with_name(&record.directory, record.destination.as_os_str())
+            // Its name is enough. The file can be gone already while this record stays, and Linux
+            // gives the number of a file that is gone to the next one.
+            candidate_conflicts_with_name(&record.directory, record.destination.as_os_str())
         }) || self.directory_creations.values().any(|record| {
             candidate_conflicts_with_name(&record.parent, record.name.as_os_str())
                 || record.identity.is_some_and(|identity| {

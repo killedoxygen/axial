@@ -400,20 +400,7 @@ fn read_snapshot(connection: &Connection) -> Result<AccountSnapshot, AccountErro
     let mut accounts = Vec::new();
     for record in records {
         let (id, json, owns_minecraft_java) = record?;
-        if json.len() > 262_144 {
-            return Err(AccountError::InvalidStoredData);
-        }
-        let mut account: AccountRecord =
-            serde_json::from_str(&json).map_err(|_| AccountError::InvalidStoredData)?;
-        account.owns_minecraft_java = match owns_minecraft_java {
-            0 => false,
-            1 => true,
-            _ => return Err(AccountError::InvalidStoredData),
-        };
-        if account.account_id.as_str() != id {
-            return Err(AccountError::InvalidStoredData);
-        }
-        accounts.push(account);
+        accounts.push(read_account(&id, &json, owns_minecraft_java)?);
     }
     sort_accounts(&mut accounts);
     let snapshot = AccountSnapshot {
@@ -433,6 +420,65 @@ fn read_snapshot(connection: &Connection) -> Result<AccountSnapshot, AccountErro
     };
     validate_snapshot(&snapshot)?;
     Ok(snapshot)
+}
+
+fn read_account(
+    id: &str,
+    json: &str,
+    owns_minecraft_java: i64,
+) -> Result<AccountRecord, AccountError> {
+    if json.len() > 262_144 {
+        return Err(AccountError::InvalidStoredData);
+    }
+    let mut account: AccountRecord =
+        serde_json::from_str(json).map_err(|_| AccountError::InvalidStoredData)?;
+    account.owns_minecraft_java = match owns_minecraft_java {
+        0 => false,
+        1 => true,
+        _ => return Err(AccountError::InvalidStoredData),
+    };
+    if account.account_id.as_str() != id {
+        return Err(AccountError::InvalidStoredData);
+    }
+    Ok(account)
+}
+
+/// Removes the accounts that can't be read and selects one of the others if the
+/// selected one is lost.
+pub(crate) fn keep_readable(transaction: &Transaction<'_>) -> Result<(), AccountError> {
+    let mut statement = transaction
+        .prepare("SELECT account_id, record_json, owns_minecraft_java FROM account_directory")?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<Vec<(String, String, i64)>, _>>()?;
+    let mut accounts = Vec::new();
+    for (id, json, owns_minecraft_java) in rows {
+        match read_account(&id, &json, owns_minecraft_java) {
+            Ok(account) if validate_account(&account).is_ok() => accounts.push(account),
+            _ => {
+                transaction.execute("DELETE FROM account_directory WHERE account_id = ?1", [id])?;
+            }
+        }
+    }
+    if read_snapshot(transaction).is_ok() {
+        return Ok(());
+    }
+    sort_accounts(&mut accounts);
+    let revision = accounts.iter().map(|a| a.account_revision).max();
+    let selected = accounts.first();
+    let mode = selected.map(|a| a.kind.launch_mode()).unwrap_or_default();
+    transaction.execute(
+        "INSERT OR REPLACE INTO account_selection(singleton, revision, active_account_id, launch_auth_mode) VALUES(1, ?1, ?2, ?3)",
+        params![revision.unwrap_or_default(), selected.map(|a| a.account_id.as_str()), mode_name(mode)],
+    )?;
+    read_snapshot(transaction).map(|_| ())
+}
+
+fn mode_name(mode: LaunchAuthMode) -> &'static str {
+    match mode {
+        LaunchAuthMode::Offline => "offline",
+        LaunchAuthMode::Online => "online",
+    }
 }
 
 fn write_snapshot(
@@ -460,7 +506,7 @@ fn write_snapshot(
         transaction.execute("INSERT INTO account_directory(account_id, record_json, owns_minecraft_java) VALUES(?1, ?2, ?3) ON CONFLICT(account_id) DO UPDATE SET record_json = excluded.record_json, owns_minecraft_java = excluded.owns_minecraft_java", params![account.account_id.as_str(), json, account.owns_minecraft_java])?;
     }
     if transaction.execute("UPDATE account_selection SET revision = ?1, active_account_id = ?2, launch_auth_mode = ?3 WHERE singleton = 1",
-        params![next.revision, next.active_account_id.as_ref().map(AccountId::as_str), match next.launch_auth_mode { LaunchAuthMode::Offline => "offline", LaunchAuthMode::Online => "online" }])? != 1
+        params![next.revision, next.active_account_id.as_ref().map(AccountId::as_str), mode_name(next.launch_auth_mode)])? != 1
         || read_snapshot(transaction)? != *next
     {
         return Err(AccountError::InvalidStoredData);
@@ -636,48 +682,9 @@ fn validate_snapshot(snapshot: &AccountSnapshot) -> Result<(), AccountError> {
         return Err(invalid());
     }
     for account in &snapshot.accounts {
-        if account.account_revision == 0
-            || account.account_revision > snapshot.revision
-            || account.profile_revision == 0
-            || account.profile_revision > account.account_revision
-            || account.created_revision == 0
-            || account.created_revision > account.account_revision
-            || !valid_timestamp(&account.created_at)
-            || !valid_timestamp(&account.updated_at)
-        {
+        validate_account(account)?;
+        if account.account_revision > snapshot.revision {
             return Err(invalid());
-        }
-        match account.kind {
-            AccountKind::Offline => {
-                let uuid = offline_uuid(&account.display_name);
-                if account.display_name
-                    != validate_username(&account.display_name).map_err(|_| invalid())?
-                    || account.account_id.as_str() != format!("offline-{uuid}")
-                    || account.offline_uuid.as_deref() != Some(uuid.as_str())
-                    || account.login_id.is_some()
-                    || account.minecraft_profile_id.is_some()
-                    || account.minecraft_profile.is_some()
-                    || account.credential_revision != 0
-                    || account.owns_minecraft_java
-                {
-                    return Err(invalid());
-                }
-            }
-            AccountKind::Microsoft => {
-                let identity = MicrosoftIdentity {
-                    login_id: account.login_id.clone().ok_or_else(invalid)?,
-                    profile_id: account.minecraft_profile_id.clone().ok_or_else(invalid)?,
-                    display_name: account.display_name.clone(),
-                    credential_revision: account.credential_revision,
-                    profile: account.minecraft_profile.clone().ok_or_else(invalid)?,
-                    owns_minecraft_java: account.owns_minecraft_java,
-                };
-                if validate_microsoft(&identity).map_err(|_| invalid())? != account.account_id
-                    || account.offline_uuid.is_some()
-                {
-                    return Err(invalid());
-                }
-            }
         }
     }
     match (&snapshot.active_account_id, snapshot.active_account()) {
@@ -688,6 +695,54 @@ fn validate_snapshot(snapshot: &AccountSnapshot) -> Result<(), AccountError> {
         (None, _) if snapshot.launch_auth_mode != LaunchAuthMode::Offline => Err(invalid()),
         _ => Ok(()),
     }
+}
+
+/// What holds for an account whatever the other accounts are.
+fn validate_account(account: &AccountRecord) -> Result<(), AccountError> {
+    let invalid = || AccountError::InvalidStoredData;
+    if account.account_revision == 0
+        || account.profile_revision == 0
+        || account.profile_revision > account.account_revision
+        || account.created_revision == 0
+        || account.created_revision > account.account_revision
+        || !valid_timestamp(&account.created_at)
+        || !valid_timestamp(&account.updated_at)
+    {
+        return Err(invalid());
+    }
+    match account.kind {
+        AccountKind::Offline => {
+            let uuid = offline_uuid(&account.display_name);
+            if account.display_name
+                != validate_username(&account.display_name).map_err(|_| invalid())?
+                || account.account_id.as_str() != format!("offline-{uuid}")
+                || account.offline_uuid.as_deref() != Some(uuid.as_str())
+                || account.login_id.is_some()
+                || account.minecraft_profile_id.is_some()
+                || account.minecraft_profile.is_some()
+                || account.credential_revision != 0
+                || account.owns_minecraft_java
+            {
+                return Err(invalid());
+            }
+        }
+        AccountKind::Microsoft => {
+            let identity = MicrosoftIdentity {
+                login_id: account.login_id.clone().ok_or_else(invalid)?,
+                profile_id: account.minecraft_profile_id.clone().ok_or_else(invalid)?,
+                display_name: account.display_name.clone(),
+                credential_revision: account.credential_revision,
+                profile: account.minecraft_profile.clone().ok_or_else(invalid)?,
+                owns_minecraft_java: account.owns_minecraft_java,
+            };
+            if validate_microsoft(&identity).map_err(|_| invalid())? != account.account_id
+                || account.offline_uuid.is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
