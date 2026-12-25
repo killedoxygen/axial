@@ -230,7 +230,7 @@ mod tests {
         },
         faults::pack::tests::jar,
         files::ScopedDirectory,
-        library::{LibraryLifecycle, LibraryOpenOutcome},
+        library::LibraryLifecycle,
     };
     use std::fs;
 
@@ -238,9 +238,7 @@ mod tests {
     async fn a_dangerous_mod_waits_for_the_player_until_it_is_off_or_known() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
-        let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open(&home) else {
-            panic!("the game folder cannot be opened")
-        };
+        let library = LibraryLifecycle::open(&home).unwrap();
         let pin = library.admit().unwrap();
         let game = ScopedDirectory::from_admitted(pin.directory().unwrap(), pin).unwrap();
         // Nobody answers there, like without a network.

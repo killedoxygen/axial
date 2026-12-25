@@ -101,7 +101,7 @@ async fn fixture() -> Fixture {
     let path = root.path().join("accounts.sqlite");
     let metadata = Arc::new(MetadataStore::open(&path).unwrap());
     let directory = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
-    let tasks = TaskOwner::new(16).unwrap();
+    let tasks = TaskOwner::new(16);
     let credentials = Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone()));
     let auth = AuthService::new(directory.clone(), credentials.clone(), tasks)
         .with_profile_endpoints_for_tests(&base);
@@ -184,11 +184,8 @@ async fn sync_keeps_credentials_and_reports_negative_ownership() {
         reopened.snapshot().unwrap(),
         f.directory.snapshot().unwrap()
     );
-    let reopened_auth = AuthService::new(
-        reopened.clone(),
-        f.credentials.clone(),
-        TaskOwner::new(8).unwrap(),
-    );
+    let reopened_auth =
+        AuthService::new(reopened.clone(), f.credentials.clone(), TaskOwner::new(8));
     let reopened_capture = reopened.capture_selected().unwrap();
     assert!(!reopened_capture.owns_minecraft_java());
     assert_eq!(

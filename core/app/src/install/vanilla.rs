@@ -1474,7 +1474,6 @@ mod tests {
 
     struct NativeFixture {
         root: tempfile::TempDir,
-        library: crate::library::LibraryLifecycle,
         authority: ManagedLibraryOperation,
         retention: NativeRetention,
     }
@@ -1483,15 +1482,10 @@ mod tests {
         fn new() -> Self {
             let root =
                 tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-            let crate::library::LibraryOpenOutcome::Ready(library) =
-                crate::library::LibraryLifecycle::open(root.path())
-            else {
-                panic!("admitted native fixture library");
-            };
+            let library = crate::library::LibraryLifecycle::open(root.path()).unwrap();
             let authority = library.admit().unwrap().managed_library().unwrap();
             Self {
                 root,
-                library,
                 authority,
                 retention: NativeRetention::default(),
             }
@@ -1775,19 +1769,6 @@ mod tests {
         let reused = fixture.prepare(&version).await;
         assert_eq!(reused.path(), path);
         reused.settle().unwrap();
-        fixture.library.close_admission();
-        fixture.retention.settle_idle().unwrap();
-        assert_eq!(fixture.retention.retained(), 0);
-        assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn shutdown_settles_retained_natives_after_library_admission_closes() {
-        let fixture = NativeFixture::new();
-        let prepared = fixture.prepare(&fixture.version(0)).await;
-        let path = prepared.path().to_owned();
-        prepared.settle().unwrap();
-        fixture.library.close_admission();
         fixture.retention.settle_idle().unwrap();
         assert_eq!(fixture.retention.retained(), 0);
         assert!(!path.exists());

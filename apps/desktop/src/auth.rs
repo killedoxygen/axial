@@ -9,11 +9,7 @@ use axial_app::{
     tasks::CancellationToken,
 };
 use serde::Serialize;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tauri::{AppHandle, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::{Mutex, mpsc};
 
@@ -22,7 +18,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone)]
 pub struct NativeSignIn {
-    auth: Weak<AuthService>,
+    auth: Arc<AuthService>,
     webview_directory: PathBuf,
     gate: Arc<Mutex<()>>,
 }
@@ -30,7 +26,7 @@ pub struct NativeSignIn {
 impl NativeSignIn {
     pub fn new(auth: Arc<AuthService>, webview_directory: PathBuf) -> Self {
         Self {
-            auth: Arc::downgrade(&auth),
+            auth,
             webview_directory,
             gate: Arc::new(Mutex::new(())),
         }
@@ -70,15 +66,9 @@ pub async fn microsoft_sign_in(
         .clone()
         .try_lock_owned()
         .map_err(|_| "Microsoft sign-in is already open.")?;
-    // The native facade can outlive main through Tauri's managed state. Retain
-    // the actual service once at admission, then carry it through all effects.
-    let auth = sign_in
-        .auth
-        .upgrade()
-        .ok_or("Microsoft sign-in is unavailable while the application is closing.")?;
-    let tasks = auth.task_owner().clone();
+    let tasks = sign_in.auth.task_owner().clone();
     tasks
-        .try_spawn(permit, move |cancel| sign_in.run(app, cancel, auth))
+        .try_spawn(permit, move |cancel| sign_in.run(app, cancel))
         .map_err(|_| "Microsoft sign-in is unavailable while the application is closing.")?
         .join()
         .await
@@ -103,12 +93,11 @@ impl NativeSignIn {
         self,
         app: AppHandle<R>,
         cancel: CancellationToken,
-        auth: Arc<AuthService>,
     ) -> Result<NativeMicrosoftSignIn, String> {
         let pending = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(NativeMicrosoftSignIn::cancelled()),
-            result = auth.begin_login() => result.map_err(auth_error)?,
+            result = self.auth.begin_login() => result.map_err(auth_error)?,
         };
         let url = Url::parse(pending.auth_request_uri())
             .map_err(|_| "Microsoft sign-in returned an invalid URL.")?;
@@ -154,7 +143,7 @@ impl NativeSignIn {
             },
         };
         drop(window);
-        match auth.finish_login(pending, callback).await {
+        match self.auth.finish_login(pending, callback).await {
             Ok(capture) => Ok(NativeMicrosoftSignIn {
                 status: "authenticated",
                 login_id: capture.login_id().map(str::to_owned),
@@ -188,38 +177,6 @@ fn oauth_navigation_allowed(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn retained_login_future_owns_auth_until_it_returns_but_idle_facade_does_not() {
-        let directory =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let services = axial_api::start_in_profile(directory.path().join("profile"), None)
-            .await
-            .unwrap();
-        let native = NativeSignIn::new(
-            services.auth.clone(),
-            services.profile_root.join("oauth-webview"),
-        );
-        let auth = Arc::downgrade(&services.auth);
-        let metadata = Arc::downgrade(services.settings.metadata());
-        let app = tauri::test::mock_app();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        // Exercise the actual native login future's ownership without opening
-        // an OAuth window or contacting a provider. Cancellation wins first.
-        let login =
-            native
-                .clone()
-                .run(app.handle().clone(), cancel, native.auth.upgrade().unwrap());
-        services.server.shutdown().await.unwrap();
-        drop(services);
-        assert!(auth.upgrade().is_some());
-        assert!(metadata.upgrade().is_some());
-        assert_eq!(login.await.unwrap().status, "cancelled");
-        assert!(auth.upgrade().is_none());
-        assert!(metadata.upgrade().is_none());
-        assert!(native.auth.upgrade().is_none());
-    }
 
     #[test]
     fn oauth_window_navigation_cannot_enter_local_app_or_script_origins() {

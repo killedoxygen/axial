@@ -37,7 +37,7 @@ struct SettlementSentinel(Arc<SessionEntry>);
 
 impl Drop for SettlementSentinel {
     fn drop(&mut self) {
-        if self.0.current().phase != SessionPhase::Exited {
+        if std::thread::panicking() && self.0.current().phase != SessionPhase::Exited {
             self.0.telemetry.failure(None);
             self.0.publish(|snapshot| {
                 snapshot.phase = SessionPhase::Unresolved;
@@ -263,7 +263,8 @@ struct Ending {
 }
 
 /// Follows a game to its end. Returns whether it failed on its own in a way
-/// that comes back.
+/// that comes back. When Axial closes, the game goes on and the next Axial takes
+/// it back.
 pub(super) async fn supervise(
     mut process: OwnedProcess,
     mut output: Output,
@@ -280,11 +281,14 @@ pub(super) async fn supervise(
         record_recency(entry).await;
     }
     let ending = loop {
-        if *stop.borrow() || cancellation.is_cancelled() {
+        if *stop.borrow() {
             break Ending {
                 stop_requested: true,
                 ..Default::default()
             };
+        }
+        if cancellation.is_cancelled() {
+            return false;
         }
         output.read(entry).await;
         if !startup_observed {

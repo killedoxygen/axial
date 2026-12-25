@@ -45,7 +45,7 @@ export function AdvancedSettingsSection(): JSX.Element {
     try {
       const { showConfirm } = await import('../ui/Dialog');
       const confirmed = await showConfirm(
-        'Stop active work, delete this isolated development profile and its managed library, then restart? Other profiles, external libraries and saved Microsoft credentials are kept.',
+        'Delete this isolated development profile and its managed library, then restart? Other profiles, external libraries and saved Microsoft credentials are kept.',
         {
           destructive: true,
           confirmText: 'Reset',

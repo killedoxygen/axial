@@ -562,7 +562,7 @@ mod tests {
     }
 
     fn service() -> AuthService {
-        let tasks = TaskOwner::new(32).unwrap();
+        let tasks = TaskOwner::new(32);
         AuthService::new(
             directory(),
             Arc::new(CredentialStore::isolated_with_task_owner(tasks.clone())),
@@ -623,7 +623,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_rotation_reconciles_lost_ack_during_shutdown() {
-        let tasks = TaskOwner::new(1).unwrap();
+        let tasks = TaskOwner::new(1);
         let (store, _, lose_ack) = CredentialStore::fault_fixture(tasks.clone());
         let service = AuthService::new(directory(), Arc::new(store), tasks.clone());
         let original = service.login_fixture(FIRST, "PlayerOne").await;
@@ -632,7 +632,7 @@ mod tests {
             .retain(async move {
                 let previous = worker.credentials(&original).await?;
                 let fence = begin_refresh(&worker, &original).await;
-                worker.tasks.close_admission();
+                let _ = worker.tasks.shutdown(std::time::Duration::ZERO).await;
                 lose_ack();
                 let result = provider_result(FIRST, "PlayerOne", "rotated");
                 worker
@@ -813,7 +813,7 @@ mod tests {
             selected.active_account_id.as_ref(),
             Some(capture.identity())
         );
-        service.tasks.close_admission();
+        service.tasks.try_close().unwrap();
         assert!(matches!(
             service
                 .refresh(service.directory.capture_selected().unwrap())

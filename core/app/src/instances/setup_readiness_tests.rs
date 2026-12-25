@@ -40,10 +40,7 @@ fn open_fixture(
     root: &std::path::Path,
     library_id: crate::library::LibraryId,
 ) -> (SetupService, Arc<AccountDirectory>) {
-    let library = match crate::library::LibraryLifecycle::open_with_id(root, library_id) {
-        crate::library::LibraryOpenOutcome::Ready(library) => library,
-        other => panic!("isolated test library did not open: {other:?}"),
-    };
+    let library = crate::library::LibraryLifecycle::open_with_id(root, library_id).unwrap();
     compose_fixture(root, library)
 }
 
@@ -59,7 +56,7 @@ fn compose_fixture(
             library,
             crate::tasks::Exclusions::new(),
         ),
-        crate::tasks::TaskOwner::new(16).unwrap(),
+        crate::tasks::TaskOwner::new(16),
     ));
     let tasks = instances.tasks.clone();
     let directories = instances.directories().clone();
@@ -449,10 +446,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     })
     .catch_unwind()
     .await;
-    service.installs.close_admission();
-    let shutdown = std::panic::AssertUnwindSafe(owner.shutdown(Duration::from_secs(15)))
-        .catch_unwind()
-        .await;
+    let shutdown = owner.shutdown(Duration::from_secs(15)).await;
     let remaining = match caller.take() {
         Some(mut caller) => {
             caller.abort();
@@ -467,8 +461,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
         }
         None => None,
     };
-    let observers =
-        tokio::time::timeout(Duration::from_secs(5), service.installs.join_observers()).await;
     let server = tokio::task::spawn_blocking(move || server.finish());
     let server = tokio::time::timeout(Duration::from_secs(18), server).await;
     let final_state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -481,42 +473,11 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             loaders::fetch_cached_builds(&operation, LoaderComponentId::Fabric, "1.21.4").unwrap(),
         )
     }));
-    let receipt = owner.shutdown_receipt();
-    let receipted = receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.belongs_to(&owner));
-    let idle = owner.status().is_idle();
-    let unsettled = service.installs.has_unsettled_effects();
-    let runtime_settled = service.installs.runtime_cache().settle();
-    drop(receipt);
-    drop(service);
-    drop(owner);
-    let pins = library.wait_for_pins(Duration::from_secs(2)).await;
-    let preserved = if matches!(&shutdown, Ok(Ok(())))
-        && matches!(&observers, Ok(Ok(())))
-        && matches!(&server, Ok(Ok(_)))
-        && receipted
-        && idle
-        && !unsettled
-        && runtime_settled.is_ok()
-        && pins.is_ok()
-    {
-        Some(library.try_preserve())
-    } else {
-        None
-    };
     let verification = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert!(
-            matches!(shutdown, Ok(Ok(()))),
-            "resolution owner did not join"
-        );
+        shutdown.unwrap();
         assert!(
             remaining.is_none_or(|joined| joined),
             "disposable resolution caller did not join"
-        );
-        assert!(
-            matches!(observers, Ok(Ok(()))),
-            "queue observers did not join"
         );
         let requests = server
             .expect("HTTP server join timed out")
@@ -525,15 +486,6 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             .iter()
             .map(|request| request.path().to_owned())
             .collect::<Vec<_>>();
-        assert!(receipted && idle && !unsettled && runtime_settled.is_ok());
-        assert!(
-            pins.is_ok(),
-            "profile capabilities remained after resolution joined"
-        );
-        assert!(
-            matches!(preserved, Some(Ok(()))),
-            "resolution fixture root did not preserve"
-        );
         let (records, pending, queue, cached) = final_state.unwrap();
         assert!(pending.is_empty());
         assert!(queue.items.is_empty() && queue.active.is_none() && queue.failures.is_empty());
@@ -1012,27 +964,13 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         .unwrap();
     let attached = service.installs.has_setup_work(id);
     let queued = service.installs.snapshot();
-    service.installs.close_admission();
     service
         .instances
         .tasks
         .shutdown(Duration::from_secs(2))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), service.installs.join_observers())
-        .await
-        .unwrap()
-        .unwrap();
-    let shutdown = service.instances.tasks.shutdown_receipt().unwrap();
-    service.release_shutdown_admissions(&shutdown).unwrap();
-    service.installs.shutdown_queued().unwrap();
     drop(writer);
-    service
-        .instances
-        .directories()
-        .library()
-        .try_preserve()
-        .unwrap();
 
     assert_eq!(after, accepted);
     assert_eq!(
@@ -1277,10 +1215,10 @@ async fn first_instance_still_queues_uninstalled_runtime() {
     let service = Arc::new(service);
     let request = super::super::create::tests::request("First installation");
     let created = service.create(request).await;
-    service.installs.shutdown_queued().unwrap();
+    let queue = service.installs.snapshot();
+    service.installs.end();
     drop(blocker);
     created.unwrap();
-    let queue = service.installs.snapshot();
     assert!(queue.active.is_none());
     assert_eq!(queue.items.len(), 1);
     assert_eq!(queue.items[0].install_item.version_id, "1.21.4");

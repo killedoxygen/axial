@@ -612,16 +612,6 @@ impl SetupService {
         &self.instances
     }
 
-    /// Once this exact task owner is joined, a pure setup intent can safely
-    /// remain durable across exit. Content/Performance keep ownership of their
-    /// own unsettled receipts; setup never clears those or its pending row.
-    pub fn release_shutdown_admissions(
-        &self,
-        receipt: &crate::tasks::ShutdownReceipt,
-    ) -> InstanceResult<()> {
-        release_setup_admissions(&self.instances, &self.pending, receipt)
-    }
-
     fn admit_selection(&self, selection: &str) -> InstanceResult<GenerationPin> {
         if selection.trim().len() > 2048 {
             return Err(InstanceError::InvalidInput);
@@ -1624,29 +1614,6 @@ pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, Sto
             |row| row.get(0),
         )?)
     })
-}
-
-pub(super) fn release_setup_admissions(
-    instances: &InstanceService,
-    pending: &Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
-    receipt: &crate::tasks::ShutdownReceipt,
-) -> InstanceResult<()> {
-    if !receipt.belongs_to(&instances.tasks) {
-        return Err(InstanceError::Busy);
-    }
-    let mut pending = pending.lock().expect("setup pending lock poisoned");
-    let mut unsafe_pending = false;
-    pending.retain(|id, _| {
-        let unsettled = crate::content::install::has_pending(instances.registry().storage(), id)
-            .unwrap_or(true);
-        unsafe_pending |= unsettled;
-        unsettled
-    });
-    if unsafe_pending {
-        Err(InstanceError::SettlementRequired)
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

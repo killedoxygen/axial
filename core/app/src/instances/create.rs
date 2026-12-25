@@ -16,7 +16,7 @@ use crate::{
         Migration,
         rusqlite::{OptionalExtension, params},
     },
-    tasks::{CancellationToken, ExclusionLease, RetainedEffects, TaskHandle, TaskOwner},
+    tasks::{CancellationToken, ExclusionLease, TaskHandle, TaskOwner},
     telemetry::{Telemetry, TelemetryEvent, TelemetryLoader},
 };
 use serde::{Deserialize, Serialize};
@@ -145,9 +145,8 @@ pub(crate) enum Contents {
 pub struct InstanceService {
     pub(crate) directories: InstanceDirectories,
     pub(crate) tasks: TaskOwner,
-    // A domain error cannot revoke a native effect or its physical generation.
-    // Composition must refuse shutdown/reset while these obligations remain.
-    retained: Arc<RetainedEffects<BTreeMap<Option<InstanceId>, Vec<NativeEffect>>>>,
+    /// File changes with an unknown result. A retry looks again.
+    retained: Arc<Mutex<BTreeMap<Option<InstanceId>, Vec<NativeEffect>>>>,
     admissions: Arc<Mutex<BTreeMap<InstanceId, PendingAdmission>>>,
     operation: Option<InstanceId>,
     telemetry: Option<Arc<Telemetry>>,
@@ -212,34 +211,21 @@ impl InstanceService {
             .expect("instance admissions lock poisoned")
     }
 
-    pub fn has_unsettled_effects(&self) -> bool {
-        !self.retained.is_settled(BTreeMap::is_empty) || !self.admissions().is_empty()
+    fn retained(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<Option<InstanceId>, Vec<NativeEffect>>> {
+        self.retained
+            .lock()
+            .expect("instance effects lock poisoned")
     }
 
-    pub fn settle_shutdown(&self, receipt: &crate::tasks::ShutdownReceipt) -> InstanceResult<()> {
-        if !receipt.belongs_to(&self.tasks) {
-            return Err(InstanceError::Busy);
-        }
-        if !self.admissions().is_empty() {
-            // A refused directory move can leave only the durable creation and its lease.
-            for id in self.pending()? {
-                let held = self.admissions().get(&id).cloned();
-                if let Some(admission) = held {
-                    self.for_operation(id.clone())
-                        .recover_creation_inner(&id, &admission.pin)?;
-                    self.admissions().remove(&id);
-                }
-            }
-        }
-        if self.has_unsettled_effects() {
-            return Err(InstanceError::SettlementRequired);
-        }
-        Ok(())
+    #[cfg(test)]
+    pub(crate) fn has_unsettled_effects(&self) -> bool {
+        !self.retained().is_empty() || !self.admissions().is_empty()
     }
 
-    /// Durable intent remains a reset blocker even when all native work is
-    /// settled and shutdown can safely leave it fenced for a later restart.
-    pub fn has_pending_intents(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_pending_intents(&self) -> bool {
         self.pending().map_or(true, |rows| !rows.is_empty())
             || self
                 .pending_deletions()
@@ -258,8 +244,7 @@ impl InstanceService {
     }
 
     pub(crate) fn retain(&self, effect: NativeEffect) {
-        self.retained
-            .lock()
+        self.retained()
             .entry(self.operation.clone())
             .or_default()
             .push(effect);
@@ -283,23 +268,16 @@ impl InstanceService {
     }
 
     pub(crate) fn settle_effects(&self) -> InstanceResult<()> {
-        let effects = self
-            .retained
-            .lock()
-            .remove(&self.operation)
-            .unwrap_or_default();
+        let effects = self.retained().remove(&self.operation).unwrap_or_default();
         for effect in effects {
             if let Some(effect) = self.settle_effect(effect) {
                 self.retain(effect);
             }
         }
-        if self
-            .retained
-            .is_settled(|retained| !retained.contains_key(&self.operation))
-        {
-            Ok(())
-        } else {
+        if self.retained().contains_key(&self.operation) {
             Err(InstanceError::SettlementRequired)
+        } else {
+            Ok(())
         }
     }
 
@@ -492,7 +470,7 @@ impl InstanceService {
 
     pub async fn recover_pending(&self) -> InstanceResult<()> {
         let mut failed = false;
-        let effects = self.retained.lock().keys().cloned().collect::<Vec<_>>();
+        let effects = self.retained().keys().cloned().collect::<Vec<_>>();
         for operation in effects {
             let mut service = self.clone();
             service.operation = operation;
@@ -801,7 +779,7 @@ impl InstanceService {
         match self.directories.admit(id) {
             Ok(_admitted) => self.registry().update(id, patch),
             Err(InstanceError::Busy) => {
-                if self.tasks.status().closing {
+                if self.tasks.is_closing() {
                     return Err(InstanceError::Closed);
                 }
                 let admitted = sessions.running_instance(id).ok_or(InstanceError::Busy)?;
@@ -1751,62 +1729,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn pure_setup_intent_survives_only_exact_joined_owner_admission_release() {
-        let (_root, service) = fixture();
-        let admitted = service
-            .create_admitted(
-                request("Pending at exit"),
-                target(),
-                service.directories().library().admit().unwrap(),
-                SetupIntent {
-                    plan_id: uuid::Uuid::new_v4().to_string(),
-                    request_json: "{}".into(),
-                    archive: None,
-                },
-            )
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
-            .unwrap();
-        let id = admitted.record().instance.id.clone();
-        let pending = Mutex::new(BTreeMap::from([(id.clone(), admitted)]));
-        let foreign = TaskOwner::new(1).unwrap();
-        foreign.try_close_idle().unwrap();
-        assert!(matches!(
-            super::super::setup::release_setup_admissions(
-                &service,
-                &pending,
-                &foreign.shutdown_receipt().unwrap(),
-            ),
-            Err(InstanceError::Busy)
-        ));
-        assert_eq!(pending.lock().unwrap().len(), 1);
-        assert!(service.tasks.shutdown_receipt().is_none());
-        service
-            .tasks
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-        super::super::setup::release_setup_admissions(
-            &service,
-            &pending,
-            &service.tasks.shutdown_receipt().unwrap(),
-        )
-        .unwrap();
-        assert!(pending.lock().unwrap().is_empty());
-        assert!(!service.has_unsettled_effects());
-        assert!(service.has_pending_intents());
-        assert!(matches!(
-            service.directories.admit(&id),
-            Err(InstanceError::Busy)
-        ));
-        // The setup-specific restart admission proves its old lease was released,
-        // while the durable row continues to refuse normal admission.
-        service.directories.admit_for_setup_settlement(&id).unwrap();
-    }
-
-    #[tokio::test]
     async fn unknown_and_removed_creation_retries_do_not_retain_phantom_authority() {
         let (_root, service) = fixture();
         let absent = InstanceId::new();
@@ -1914,25 +1836,15 @@ pub(crate) mod tests {
         assert!(service.pending().unwrap().is_empty());
     }
 
-    #[test]
-    fn joined_shutdown_finishes_a_refused_stage_cancellation() {
-        let (_root, service) = fixture();
+    #[tokio::test]
+    async fn an_interrupted_cancellation_is_finished() {
+        let (root, service) = fixture();
         let id = interrupted_creation(&service, "cancelling");
-        let stage = payload_path(&service, &id).with_file_name(format!("stage-{id}"));
-        let foreign = TaskOwner::new(1).unwrap();
-        foreign.try_close_idle().unwrap();
-        assert!(
-            service
-                .settle_shutdown(&foreign.shutdown_receipt().unwrap())
-                .is_err()
-        );
-        assert!(service.has_unsettled_effects() && stage.is_dir());
-        service.tasks.try_close_idle().unwrap();
-        service
-            .settle_shutdown(&service.tasks.shutdown_receipt().unwrap())
-            .unwrap();
-        assert!(!service.has_unsettled_effects() && !stage.exists());
+        let task = service.recover_creation(&id).unwrap();
+        assert!(task.join().await.unwrap().unwrap().is_none());
         assert!(service.pending().unwrap().is_empty());
         assert!(service.registry().list().unwrap().is_empty());
+        let left = std::fs::read_dir(root.path().join("instances")).unwrap();
+        assert_eq!(left.count(), 0);
     }
 }

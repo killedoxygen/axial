@@ -8,13 +8,13 @@ use crate::{
     },
     files::{PortableName, ScopedDirectory, ScopedPath},
     instances::{directory::InstanceDirectories, model::InstanceId},
-    tasks::{RetainedEffects, TaskHandle, TaskOwner},
+    tasks::{TaskHandle, TaskOwner},
 };
 use axial_fs::FileTrouble;
 use axial_minecraft::portable_path::managed_content_name_key;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{io, sync::Arc};
+use std::io;
 use ts_rs::TS;
 
 #[derive(Debug, thiserror::Error)]
@@ -103,10 +103,9 @@ impl ResourceCommand {
 
 #[derive(Clone)]
 pub struct ResourceService {
-    directories: InstanceDirectories,
+    pub(super) directories: InstanceDirectories,
     content: ContentMutations,
     tasks: TaskOwner,
-    retained: Arc<RetainedEffects<Vec<Box<dyn Send>>>>,
 }
 
 impl ResourceService {
@@ -119,16 +118,12 @@ impl ResourceService {
             directories,
             content,
             tasks,
-            retained: Arc::default(),
         }
     }
 
-    pub fn has_unsettled_effects(&self) -> bool {
-        !self.retained.is_settled(Vec::is_empty)
-    }
-
+    /// It stays as it is until Axial ends, and the next start looks at the files again.
     fn retain(&self, obligation: impl Send + 'static) -> ResourceError {
-        self.retained.lock().push(Box::new(obligation));
+        std::mem::forget(obligation);
         ResourceError::Pending
     }
 
@@ -775,8 +770,6 @@ impl ResourceService {
             name,
             #[cfg(test)]
             None,
-            #[cfg(test)]
-            None,
         )
     }
 
@@ -784,7 +777,6 @@ impl ResourceService {
         &self,
         id: &InstanceId,
         name: &str,
-        #[cfg(test)] before_copy: Option<Box<dyn FnOnce() + Send + 'static>>,
         #[cfg(test)] after_copy: Option<Box<dyn FnOnce() -> io::Result<()> + Send + 'static>>,
     ) -> Result<TaskHandle<Result<ResourceCommand, ResourceError>>, ResourceError> {
         use axial_minecraft::managed_path::{
@@ -837,10 +829,6 @@ impl ResourceService {
                             &format!("stage-{}", uuid::Uuid::new_v4()),
                         )
                         .map_err(|_| ResourceError::InvalidName)?;
-                        #[cfg(test)]
-                        if let Some(before_copy) = before_copy {
-                            before_copy();
-                        }
                         let limits = ManagedTreeCopyLimits {
                             max_depth: worlds::WORLD_BACKUP_MAX_DEPTH,
                             max_entries: worlds::WORLD_BACKUP_MAX_ENTRIES,
@@ -988,7 +976,7 @@ fn list_logs(game: &ScopedDirectory) -> Result<Vec<InstanceLogInfo>, ResourceErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         content::provenance::ContentManifest,
@@ -996,17 +984,16 @@ mod tests {
             create::{CreateInstanceRequest, CreateTarget, InstanceService},
             directory::Registry,
         },
-        library::{LibraryLifecycle, LibraryOpenOutcome},
+        library::LibraryLifecycle,
         storage::MetadataStore,
         tasks::Exclusions,
     };
+    use std::sync::Arc;
 
-    async fn fixture() -> (tempfile::TempDir, ResourceService, InstanceId) {
+    pub(in crate::resources) async fn fixture() -> (tempfile::TempDir, ResourceService, InstanceId)
+    {
         let root = tempfile::tempdir().unwrap();
-        let library = match LibraryLifecycle::open(&root.path().canonicalize().unwrap()) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("fixture root: {other:?}"),
-        };
+        let library = LibraryLifecycle::open(&root.path().canonicalize().unwrap()).unwrap();
         let service = compose_fixture(library, MetadataStore::in_memory().unwrap());
         let id = create_fixture_instance(&service).await;
         (root, service, id)
@@ -1024,7 +1011,7 @@ mod tests {
             .unwrap();
         let directories =
             InstanceDirectories::new(Registry::new(storage), library, Exclusions::new());
-        let tasks = TaskOwner::new(16).unwrap();
+        let tasks = TaskOwner::new(16);
         let content = ContentMutations::new(directories.clone(), tasks.clone());
         ResourceService::new(directories, content, tasks)
     }
@@ -1185,7 +1172,6 @@ mod tests {
                 std::fs::read(game.join(crate::content::provenance::MANIFEST_FILE)).unwrap(),
                 raw
             );
-            assert!(!service.has_unsettled_effects());
             assert!(service.directories.admit(&id).is_ok());
         }
     }
@@ -1296,7 +1282,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!game.join("mods/new.jar").exists());
-        assert!(!service.has_unsettled_effects());
         assert!(!service.content.has_unsettled_effects());
         assert!(service.directories.admit(&id).is_ok());
     }
@@ -1348,7 +1333,6 @@ mod tests {
             std::fs::read(game.join(crate::content::provenance::MANIFEST_FILE)).unwrap(),
             raw
         );
-        assert!(!service.has_unsettled_effects());
     }
 
     #[tokio::test]
@@ -1420,7 +1404,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["recorded.zip"]
         );
-        assert!(!service.has_unsettled_effects());
     }
 
     #[tokio::test]
@@ -1444,7 +1427,6 @@ mod tests {
             raw
         );
         drop(launch);
-        assert!(!service.has_unsettled_effects());
     }
 
     #[tokio::test]
@@ -1533,7 +1515,6 @@ mod tests {
                 b"dependent"
             );
         }
-        assert!(!service.has_unsettled_effects());
     }
 
     #[tokio::test]
@@ -1596,7 +1577,6 @@ mod tests {
             std::fs::read(game.join("screenshots/shot.png")).unwrap(),
             image
         );
-        assert!(!service.has_unsettled_effects());
     }
 
     #[cfg(unix)]
@@ -1729,12 +1709,8 @@ mod tests {
         library_id: crate::library::LibraryId,
     ) -> ResourceService {
         assert_eq!(root.canonicalize().unwrap(), root);
-        let library = match LibraryLifecycle::open_with_id(root, library_id) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("backup fixture root: {other:?}"),
-        };
         let service = compose_fixture(
-            library,
+            LibraryLifecycle::open_with_id(root, library_id).unwrap(),
             MetadataStore::open(root.join("metadata.sqlite")).unwrap(),
         );
         let instances = InstanceService::new(service.directories.clone(), service.tasks.clone());
@@ -1744,16 +1720,12 @@ mod tests {
     }
 
     async fn close_backup_fixture(service: ResourceService) {
-        let library = service.directories.library().clone();
-        library.close_admission();
         service
             .tasks
             .shutdown(std::time::Duration::from_secs(5))
             .await
             .unwrap();
-        assert!(!service.has_unsettled_effects());
         assert!(!service.content.has_unsettled_effects());
-        library.try_preserve().unwrap();
     }
 
     fn backup_tree(
@@ -1815,7 +1787,6 @@ mod tests {
             .backup_world_inner(
                 &id,
                 "Original",
-                None,
                 Some(Box::new(move || {
                     let copies = std::fs::read_dir(game.join("backups/worlds"))
                         .unwrap()
@@ -1909,7 +1880,7 @@ mod tests {
             assert_eq!(service.directories.registry().list().unwrap(), records);
             assert_eq!(backup_tree(&game.join("saves")), protected);
             assert_eq!(backup_tree(stage), source);
-            assert!(service.tasks.status().is_idle());
+            assert!(service.tasks.is_idle());
             if reopen == 0 {
                 assert_eq!(backup_tree(&backups), interrupted);
                 let result = service
@@ -1935,50 +1906,6 @@ mod tests {
             assert_eq!(backup_tree(&backups), *published.as_ref().unwrap());
             assert_eq!(backup_tree(&game.join("saves")), protected);
         }
-    }
-
-    #[tokio::test]
-    async fn world_backup_worker_panic_retains_unsettled_task_admission() {
-        let (root, service, id) = fixture().await;
-        let game = root.path().join("instances").join(id.as_str());
-        std::fs::create_dir(game.join("saves/Original")).unwrap();
-        std::fs::write(game.join("saves/Original/level.dat"), b"world bytes").unwrap();
-        let task = service
-            .backup_world_inner(
-                &id,
-                "Original",
-                Some(Box::new(|| panic!("test backup worker panic"))),
-                None,
-            )
-            .unwrap();
-        let task_id = task.id();
-        let outcome = task.join().await;
-        let status = service.tasks.status();
-        let exclusion_held = matches!(
-            service.directories.admit(&id),
-            Err(crate::instances::model::InstanceError::Busy)
-        );
-        let pins = service.directories.library().pins();
-        drop(service);
-
-        assert!(matches!(
-            outcome,
-            Err(crate::tasks::TaskJoinError::Panicked)
-        ));
-        assert!(status.running.is_empty());
-        assert_eq!(status.unsettled, vec![task_id]);
-        assert!(exclusion_held);
-        assert!(pins > 0);
-        assert_eq!(
-            std::fs::read(game.join("saves/Original/level.dat")).unwrap(),
-            b"world bytes"
-        );
-        assert_eq!(
-            std::fs::read_dir(game.join("backups/worlds"))
-                .unwrap()
-                .count(),
-            0
-        );
     }
 
     #[tokio::test]
@@ -2024,7 +1951,6 @@ mod tests {
             std::fs::read(game.join("saves/Other/level.dat")).unwrap(),
             b"keep"
         );
-        assert!(!service.has_unsettled_effects());
     }
 
     #[tokio::test]
@@ -2066,6 +1992,5 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(service.resources(&id).unwrap().screenshots.is_empty());
-        assert!(!service.has_unsettled_effects());
     }
 }

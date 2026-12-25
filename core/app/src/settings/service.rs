@@ -245,7 +245,7 @@ mod tests {
             store,
             accounts.clone(),
             telemetry.clone(),
-            TaskOwner::new(8).unwrap(),
+            TaskOwner::new(8),
         )
         .unwrap();
         Fixture {
@@ -304,7 +304,7 @@ mod tests {
                 settings,
                 accounts,
                 Arc::new(Telemetry::new(None)),
-                TaskOwner::new(1).unwrap()
+                TaskOwner::new(1)
             )
             .is_err()
         );

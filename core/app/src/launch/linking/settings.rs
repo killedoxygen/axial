@@ -422,7 +422,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{super::tests::temporary, *};
-    use crate::library::{LibraryLifecycle, LibraryOpenOutcome};
+    use crate::library::LibraryLifecycle;
 
     /// A game folder, its copy after a loader ran there, and what that loader looked at.
     /// Java names a file in `COPY` in its own spelling.
@@ -452,9 +452,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let LibraryOpenOutcome::Ready(owner) = LibraryLifecycle::open(temp.path()) else {
-            panic!("could not open fixture");
-        };
+        let owner = LibraryLifecycle::open(temp.path()).unwrap();
         let root = owner.admit().unwrap().files().unwrap();
         let game = root
             .open_directory(&crate::files::PortableName::new_exact("game").unwrap())
@@ -471,11 +469,6 @@ mod tests {
         fs::write(&report, looks.replace("COPY", &java_path(&target).unwrap())).unwrap();
         test(&folder, &game, copy.settle(&game, &report));
         drop((game, root));
-        owner.close_admission();
-        assert!(matches!(
-            owner.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
     }
 
     #[test]
