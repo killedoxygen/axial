@@ -5,7 +5,7 @@ import type { InstanceLaunchAction } from "./InstanceLaunchAction";
 import type { InstanceVersionDisplay } from "./InstanceVersionDisplay";
 import type { JavaSelection } from "./JavaSelection";
 
-export type EnrichedInstance = { version_display: InstanceVersionDisplay, launchable: boolean, launch_action: InstanceLaunchAction, status_detail: string, needs_install: string, install_target: InstallItem | null, java_major: number, saves_count: number, mods_count: number, resource_count: number, shader_count: number, counts_available: boolean, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, art_seed: number, 
+export type EnrichedInstance = { version_display: InstanceVersionDisplay, launch_action: InstanceLaunchAction, install_target: InstallItem | null, id: InstanceId, name: string, version_id: string, created_at: string, last_played_at: string, art_seed: number, 
 /**
  * Derived presentation only. The registry encoder excludes this field.
  */

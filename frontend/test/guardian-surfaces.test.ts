@@ -27,7 +27,7 @@ function launchViewModel(stateId: string, label: string, overrides: Partial<Sess
   };
 }
 
-test('launch action presentation follows backend launch, install, blocked, queued, and progress states', () => {
+test('launch action presentation follows backend launch, install, queued, and progress states', () => {
   const base = { installQueued: false, installQueuedView: undefined, installProgress: null, preparing: null };
   assert.deepEqual(
     launchActionPresentation({
@@ -36,15 +36,12 @@ test('launch action presentation follows backend launch, install, blocked, queue
         quick_play: false,
         state_id: 'launch_ready',
         label: 'Launch',
-        tone: 'ok',
-        launchable: true,
         primary_action: 'launch',
       },
     }),
     {
       progress: null,
       usesInstallAction: false,
-      blocked: false,
       label: 'Launch',
       icon: 'play',
       pct: 0,
@@ -58,8 +55,6 @@ test('launch action presentation follows backend launch, install, blocked, queue
       quick_play: false,
       state_id: 'install_required',
       label: 'Install required files',
-      tone: 'warn',
-      launchable: false,
       primary_action: 'install',
     },
   });
@@ -68,31 +63,12 @@ test('launch action presentation follows backend launch, install, blocked, queue
   assert.equal(install.usesInstallAction, true);
   assert.equal(install.disabled, false);
 
-  const blocked = launchActionPresentation({
-    ...base,
-    launchAction: {
-      quick_play: false,
-      state_id: 'repair_required',
-      label: 'Repair required',
-      tone: 'err',
-      launchable: false,
-      primary_action: 'blocked',
-      disabled_reason: 'Backend-authored repair guidance.',
-    },
-  });
-  assert.equal(blocked.label, 'Repair required');
-  assert.equal(blocked.icon, 'alert');
-  assert.equal(blocked.blocked, true);
-  assert.equal(blocked.disabled, true);
-
   const queued = launchActionPresentation({
     ...base,
     launchAction: {
       quick_play: false,
       state_id: 'install_required',
       label: 'Install',
-      tone: 'warn',
-      launchable: false,
       primary_action: 'install',
     },
     installQueued: true,
@@ -108,8 +84,6 @@ test('launch action presentation follows backend launch, install, blocked, queue
       quick_play: false,
       state_id: 'launch_ready',
       label: 'Launch',
-      tone: 'ok',
-      launchable: true,
       primary_action: 'launch',
     },
     preparing: {

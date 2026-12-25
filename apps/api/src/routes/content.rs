@@ -401,7 +401,7 @@ mod tests {
             model::{CanonicalId, ContentKind, FileRef, ProviderId},
             provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry},
         },
-        install::model::{InstallOutcome, InstallQueueContentActionRequest},
+        install::model::InstallOutcome,
         instances::model::InstanceId,
     };
     use axum::{Json, Router, http::StatusCode, response::IntoResponse};

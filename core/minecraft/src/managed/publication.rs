@@ -1,5 +1,5 @@
 use crate::loaders::types::LoaderError;
-use crate::managed::fs::{ManagedDir, ManagedDirectoryIdentity, ManagedPersistentFile};
+use crate::managed::fs::{ManagedDir, ManagedPersistentFile};
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,13 +43,6 @@ pub(crate) enum ManagedRootPublicationReadLease {
         publication_directory: ManagedDir,
         lock_file: ManagedPersistentFile,
     },
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) struct ManagedRootPublicationTestGuard {
-    _root: ManagedDir,
-    _publication_directory: ManagedDir,
-    _lock_file: ManagedPersistentFile,
 }
 
 impl std::fmt::Debug for ManagedRootPublicationLease {
@@ -201,35 +194,6 @@ impl ManagedRootPublicationReadLease {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn root_identity(
-        &self,
-    ) -> Result<ManagedDirectoryIdentity, ManagedPublicationError> {
-        let root = match self {
-            Self::NoLane { root } | Self::Locked { root, .. } => root,
-        };
-        Ok(root.identity()?)
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl ManagedRootPublicationTestGuard {
-    pub(crate) fn acquire(root: ManagedDir) -> Result<Self, ManagedPublicationError> {
-        root.revalidate()?;
-        let publication_directory = root.open_child(PUBLICATION_DIRECTORY)?;
-        let lock_file = publication_directory.open_persistent_file(PUBLICATION_LOCK_FILE)?;
-        if !lock_file.try_lock_exclusive()? {
-            return Err(ManagedPublicationError::ReadBusy);
-        }
-        root.revalidate()?;
-        publication_directory.revalidate()?;
-        lock_file.revalidate()?;
-        Ok(Self {
-            _root: root,
-            _publication_directory: publication_directory,
-            _lock_file: lock_file,
-        })
     }
 }
 

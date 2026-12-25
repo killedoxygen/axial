@@ -15,7 +15,7 @@ pub mod outcome;
 mod output;
 pub(crate) mod plan;
 pub(crate) mod prepare;
-mod quick_play;
+pub(crate) mod quick_play;
 pub(crate) use games::GAMES_MIGRATION;
 pub use quick_play::QuickPlay;
 pub(crate) mod bench;

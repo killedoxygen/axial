@@ -14,15 +14,6 @@ function instance(): EnrichedInstance {
     id: 'instance-1',
     name: 'Example',
     version_id: '1.20.1',
-    launchable: false,
-    launch_action: {
-      quick_play: false,
-      state_id: 'blocked',
-      label: 'Unavailable',
-      tone: 'warn',
-      launchable: false,
-      primary_action: 'blocked',
-    },
   });
 }
 

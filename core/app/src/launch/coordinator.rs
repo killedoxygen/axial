@@ -4,9 +4,9 @@
 mod error;
 mod installation;
 mod intents;
-mod preflight;
 #[cfg(test)]
 mod tests;
+mod warm;
 
 use error::*;
 pub use error::{LaunchError, LaunchErrorResponse};
@@ -14,7 +14,6 @@ pub(super) use error::{install_read_error, physical_work_error};
 use installation::{Installation, Java, Preparing};
 use intents::LaunchIntents;
 pub use intents::{LaunchIntentView, LaunchRequest};
-pub use preflight::*;
 
 use crate::instances::model::{Instance, InstanceId};
 use crate::storage::MetadataStore;
@@ -43,20 +42,14 @@ use crate::{
     },
     files::ScopedDirectory,
     guard::Guard,
-    install::{
-        artifacts::{Inspection, InstalledVersionReceipt, InventoryBudget},
-        queue::{InstallError, InstallQueue},
-    },
+    install::queue::{InstallError, InstallQueue},
     instances::{
-        directory::{InstanceDirectories, ReadInstance, RegisteredInstance},
+        directory::{InstanceDirectories, RegisteredInstance},
         model::InstanceError,
     },
-    runtime::{
-        discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
-        model::JavaDiscoveryError,
-    },
+    runtime::{discovery::RuntimeDiscovery, model::JavaDiscoveryError},
     settings::{EffectiveLaunchSettings, SettingsStore},
-    tasks::{CancellationToken, ExclusionLease, TaskOwner},
+    tasks::{CancellationToken, TaskOwner},
 };
 
 /// How long a start gives a new skin to reach Mojang.
@@ -78,10 +71,6 @@ pub struct LaunchCoordinator {
     pub(super) ahead: Arc<super::ahead::Ahead>,
     pub(crate) guard: Option<Guard>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
-    #[cfg(test)]
-    pub(crate) fresh_install_checks: Arc<std::sync::atomic::AtomicUsize>,
-    #[cfg(test)]
-    pub(crate) installed_scans: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl LaunchCoordinator {
@@ -111,10 +100,6 @@ impl LaunchCoordinator {
             ahead: Arc::default(),
             guard: None,
             telemetry: None,
-            #[cfg(test)]
-            fresh_install_checks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            #[cfg(test)]
-            installed_scans: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -396,7 +381,10 @@ impl LaunchCoordinator {
             .read_projection()
             .map_err(|_| LaunchError::InstanceChanged)?;
         let version_guard = axial_minecraft::VersionBundleReadGuard::acquire(&library_operation)
-            .map_err(|_| LaunchError::InstallUnavailable)?;
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::WouldBlock => LaunchError::InstanceBusy,
+                _ => LaunchError::LibraryUnavailable,
+            })?;
         stages.since("capture", "Settings and heap", began);
         let account = stages.time("account", "Account", self.signed_in(selection, player_name));
         let preparing = Preparing {
@@ -414,7 +402,6 @@ impl LaunchCoordinator {
         let (account, installation) = tokio::join!(account, Box::pin(self.installation(preparing)));
         let Installation {
             installed,
-            installed_versions,
             java,
             game_libraries,
             game_assets,
@@ -515,7 +502,6 @@ impl LaunchCoordinator {
             instance.id,
             instance.version_id,
             command,
-            installed_versions,
             self.accounts.clone(),
             selection,
             self.settings.clone(),

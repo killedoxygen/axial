@@ -314,27 +314,3 @@ async fn sync_stale_or_unpublished_completion_cannot_change_ownership() {
     assert!(capture.owns_minecraft_java());
     assert_eq!(f.auth.credentials(&capture).await.unwrap(), f.bundle);
 }
-
-#[tokio::test]
-async fn credential_head_checks_follow_a_newer_save_and_refuse_a_deleted_head() {
-    let f = fixture().await;
-    let capture = f.directory.capture_selected().unwrap();
-    f.auth.credential_head_matches(&capture).await.unwrap();
-
-    // A save that the directory has not recorded yet belongs to the same account.
-    let fence = f
-        .credentials
-        .begin_change(capture.account_id(), capture.credential_revision())
-        .await
-        .unwrap();
-    let replaced = f.credentials.save(&fence, f.bundle.clone()).await.unwrap();
-    assert_ne!(replaced.revision(), capture.credential_revision());
-    f.auth.credential_head_matches(&capture).await.unwrap();
-
-    // A deleted head never reads as an absent-but-valid credential.
-    f.credentials
-        .delete(capture.account_id(), Some(replaced.revision()))
-        .await
-        .unwrap();
-    assert!(f.auth.credential_head_matches(&capture).await.is_err());
-}

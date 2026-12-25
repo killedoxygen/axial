@@ -8,12 +8,8 @@ use crate::{
     faults::{finder::Finder, model::Activity},
     import::{ImportService, ImportState},
     install::{model::InstallQueueStateResponse, queue::InstallQueue},
-    instances::{
-        model::EnrichedInstance,
-        setup::{LibraryView, SetupService},
-    },
-    launch::session::{SessionManager, SessionPhase, SessionSnapshot},
-    settings::{ConfigView, SettingsStore},
+    instances::setup::{LibraryView, SetupService},
+    launch::session::{SessionManager, SessionSnapshot},
     skins::{ProfileMedia, profile_change::SavedSkinsResponse},
     update::{UpdateService, UpdateSnapshot},
 };
@@ -27,8 +23,6 @@ use ts_rs::TS;
 /// Progress changes hundreds of times a second. Nobody sees more than this.
 const PACE: Duration = Duration::from_millis(50);
 const IMPORT_PACE: Duration = Duration::from_millis(300);
-const FIRST_RECHECK: Duration = Duration::from_millis(250);
-const LAST_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "part", content = "value", rename_all = "snake_case")]
@@ -51,7 +45,6 @@ pub struct Live {
     pub skins: Arc<ProfileMedia>,
     pub updates: UpdateService,
     pub import: ImportService,
-    pub settings: Arc<SettingsStore>,
     pub accounts: Arc<AccountDirectory>,
 }
 
@@ -79,7 +72,7 @@ impl Live {
             }),
             skins(self.skins.clone(), self.accounts.changes()),
             import(self.import.clone()),
-            library(self),
+            library(self.setup, self.installs),
         ])
     }
 }
@@ -139,94 +132,42 @@ fn import(import: ImportService) -> BoxStream<'static, Change> {
     .boxed()
 }
 
-/// The instances and whether each one can be played. Checking them reads many
-/// files, so this happens when something changed that the answer depends on,
-/// and only another answer is sent.
-fn library(live: Live) -> BoxStream<'static, Change> {
-    let mut released = live.setup.exclusions().released();
-    let mut settings = live.settings.subscribe();
-    let mut accounts = live.accounts.changes();
-    let (_, mut installs) = live.installs.subscribe();
+/// The instances and whether each one can be played. Whoever changes one of them holds it while
+/// doing so. The queue counts what it changed about the game versions, and it may still have to
+/// set an instance up.
+fn library(setup: Arc<SetupService>, installs: Arc<InstallQueue>) -> BoxStream<'static, Change> {
+    let mut released = setup.exclusions().released();
+    let (_, mut queue) = installs.subscribe();
     stream! {
         let mut sent: Option<LibraryView> = None;
-        let mut pause = FIRST_RECHECK;
         loop {
             released = released.resubscribe();
-            let defaults = launch_defaults(&settings.borrow_and_update());
-            let queue = installs.borrow_and_update().clone();
-            let read = live.setup.library().await;
-            let mut held = true;
-            match read {
-                Ok(mut library) => {
-                    held = library.instances.iter().any(is_held);
-                    if let Some(before) = &sent {
-                        library.keep_known(before);
-                    }
-                    if sent.as_ref() != Some(&library) {
-                        sent = Some(library.clone());
-                        yield Change::Library(library);
-                    }
-                }
+            let before = work(&queue.borrow_and_update());
+            match setup.library() {
+                Ok(library) => if sent.as_ref() != Some(&library) {
+                    sent = Some(library.clone());
+                    yield Change::Library(library);
+                },
                 Err(error) => tracing::warn!(%error, "The instances could not be read"),
             }
-            // An install and a game tell when they are done. Anything else passes by itself.
-            let installing = queue.active.is_some();
-            let games = live.sessions.snapshots();
-            let playing = games.iter().any(|game| game.phase != SessionPhase::Exited);
-            let recheck = if held && !installing && !playing {
-                pause = (pause * 2).min(LAST_RECHECK);
-                pause / 2
-            } else {
-                pause = FIRST_RECHECK;
-                Duration::MAX
-            };
             select! {
                 _ = released.recv() => {}
-                _ = accounts.changed() => {}
-                _ = settings.wait_for(|now| launch_defaults(now) != defaults) => {}
-                _ = installs.wait_for(|now| {
-                    now.registry_revision != queue.registry_revision
-                        || (installing && now.active.is_none())
-                }) => {}
-                () = sleep(recheck) => {}
+                _ = queue.wait_for(|now| work(now) != before) => {}
             }
         }
     }
     .boxed()
 }
 
-impl LibraryView {
-    /// What is held cannot be checked. Its last answer still counts, unless
-    /// something was installed since.
-    fn keep_known(&mut self, before: &Self) {
-        if self.registry_revision != before.registry_revision {
-            return;
-        }
-        for row in self.instances.iter_mut().filter(|row| is_held(row)) {
-            let same = |known: &&EnrichedInstance| {
-                known.instance.id == row.instance.id
-                    && known.instance.version_id == row.instance.version_id
-            };
-            if let Some(known) = before.instances.iter().find(same) {
-                *row = EnrichedInstance {
-                    instance: row.instance.clone(),
-                    ..known.clone()
-                };
-            }
-        }
-    }
-}
-
-fn is_held(row: &EnrichedInstance) -> bool {
-    row.launch_action.state_id == "busy"
-}
-
-fn launch_defaults(config: &ConfigView) -> impl PartialEq + use<> {
-    (
-        config.java_path_override.clone(),
-        config.max_memory_mb,
-        config.min_memory_mb,
-        config.jvm_preset,
-        config.performance_mode,
-    )
+fn work(queue: &InstallQueueStateResponse) -> impl PartialEq + use<> {
+    let waiting: Vec<_> = queue
+        .items
+        .iter()
+        .map(|item| item.queue_id.clone())
+        .collect();
+    let active = queue
+        .active
+        .as_ref()
+        .map(|active| active.install_id.clone());
+    (queue.registry_revision, active, waiting)
 }

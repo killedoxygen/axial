@@ -42,7 +42,7 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
   return enrichedInstance({
     id: 'registered-instance',
     name: 'Survival',
-    version_id: installTarget?.version_id ?? 'unavailable-loader',
+    version_id: installTarget?.version_id ?? 'unfinished-loader',
     version_display: {
       loader_key: 'fabric',
       loader_label: 'Fabric',
@@ -52,16 +52,12 @@ function instance(installTarget: InstallItem | null): EnrichedInstance {
       summary_label: '1.21.4, Fabric',
       supports_mods: true,
     },
-    launchable: false,
     launch_action: {
       quick_play: false,
-      state_id: installTarget ? 'install' : 'blocked',
-      label: installTarget ? 'Install' : 'Unavailable',
-      tone: 'warn',
-      launchable: false,
-      primary_action: installTarget ? 'install' : 'blocked',
+      state_id: installTarget ? 'install' : 'setup_pending',
+      label: installTarget ? 'Install' : 'Resume setup',
+      primary_action: 'install',
     },
-    needs_install: installTarget?.version_id ?? 'unavailable-loader',
     install_target: installTarget,
   });
 }
@@ -139,7 +135,7 @@ for (const component of [
   }
 }
 
-test('an explicit unavailable target cannot become a vanilla install or inherit a stale failure', () => {
+test('an instance without a target cannot become a vanilla install or inherit a stale failure', () => {
   const h = harness();
   const wire = instance(null);
   const stale = target('net.fabricmc.fabric-loader');
@@ -148,7 +144,6 @@ test('an explicit unavailable target cannot become a vanilla install or inherit 
   h.downloads.downloadQueue.value.items = [queued(stale)];
   const parsed = wire;
   assert.equal(parsed.install_target, null);
-  assert.equal(parsed.launch_action.primary_action, 'blocked');
   const status = h.instanceInstallStatus(parsed);
   assert.equal(status.item, null);
   assert.equal(status.target, '');
@@ -380,22 +375,9 @@ test('the real instance header follows installation and backend readiness instea
     h.downloads.downloadFailures.value[0],
   );
   store.instances.value = [
-    { ...inst, launch_action: { ...inst.launch_action, primary_action: 'blocked', label: 'Unavailable' } },
-  ];
-  assert.equal(status(), undefined);
-  assert.equal(h.primaryLabel(), 'Unavailable');
-  store.instances.value = [
     {
       ...inst,
-      launchable: true,
-      launch_action: {
-        quick_play: false,
-        state_id: 'ready',
-        primary_action: 'launch',
-        label: 'Launch',
-        launchable: true,
-        tone: 'ok',
-      },
+      launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
     },
   ];
   assert.equal(status(), undefined);
@@ -429,15 +411,7 @@ test('instance details reread resources once setup releases the instance', async
   };
   const ready: EnrichedInstance = {
     ...pending,
-    launchable: true,
-    launch_action: {
-      quick_play: false,
-      state_id: 'ready',
-      primary_action: 'launch',
-      label: 'Launch',
-      launchable: true,
-      tone: 'ok',
-    },
+    launch_action: { quick_play: false, state_id: 'ready', primary_action: 'launch', label: 'Launch' },
   };
   const h = detailHarness(settling);
   h.mount();

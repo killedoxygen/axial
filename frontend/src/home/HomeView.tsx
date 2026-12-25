@@ -93,11 +93,12 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const install = instanceInstallStatus(inst);
   const action = inst.launch_action;
   const open = (): void => navigate({ name: 'instance', id: inst.id });
-  const canPlay = action.launchable && !session && !install.installing;
+  const ready = action.primary_action === 'launch';
+  const canPlay = ready && !session && !install.installing;
   const warmId = canPlay && !Object.keys(launchSessions.value).length ? inst.id : undefined;
   useEffect(() => warmGame(warmId), [warmId, inst.version_id, inst.revision]);
   // Just after an install the instance is still as it was before it; it stays busy until it is re-read.
-  const busy = install.installing || (install.settling && !action.launchable);
+  const busy = install.installing || (install.settling && !ready);
   return (
     <section class="cp-home-lead" aria-label={inst.name} onContextMenu={(e) => openInstanceContextMenu(e, inst)}>
       <h2 class="cp-home-name" title={inst.name}>
@@ -132,12 +133,7 @@ function Lead({ inst }: { inst: EnrichedInstance }): JSX.Element {
             </Button>
           </>
         ) : (
-          <Button
-            size="lg"
-            icon={session || busy ? undefined : action.primary_action === 'install' ? 'download' : 'alert'}
-            title={action.primary_action === 'blocked' ? action.disabled_reason : undefined}
-            onClick={open}
-          >
+          <Button size="lg" icon={session || busy ? undefined : 'download'} onClick={open}>
             {session || busy ? 'Open' : action.label}
           </Button>
         )}

@@ -78,47 +78,6 @@ pub struct CreateTarget {
     pub(crate) loader_key: String,
 }
 
-#[derive(Clone)]
-pub struct Admission {
-    pin: GenerationPin,
-    scan: Arc<crate::catalog::InstalledSnapshot>,
-}
-
-impl Admission {
-    pub(super) async fn capture(pin: GenerationPin) -> InstanceResult<Self> {
-        let scan = crate::catalog::installed_snapshot(&pin)
-            .await
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        Ok(Self {
-            pin,
-            scan: Arc::new(scan),
-        })
-    }
-
-    pub(crate) fn generation(&self) -> &GenerationPin {
-        &self.pin
-    }
-
-    pub(super) fn scan(&self) -> &crate::catalog::InstalledSnapshot {
-        &self.scan
-    }
-
-    pub(crate) fn validate(&self) -> InstanceResult<()> {
-        self.scan
-            .revalidate()
-            .map_err(|_| InstanceError::VersionUnavailable)
-    }
-}
-
-impl std::fmt::Debug for Admission {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output
-            .debug_struct("Admission")
-            .field("pin", &self.pin)
-            .finish_non_exhaustive()
-    }
-}
-
 impl CreateTarget {
     #[cfg(any(test, feature = "test-support"))]
     pub fn loader_for_tests(
@@ -719,10 +678,9 @@ impl InstanceService {
         &self,
         request: CreateInstanceRequest,
         target: CreateTarget,
-        admission: Admission,
+        pin: GenerationPin,
     ) -> InstanceResult<TaskHandle<InstanceResult<Instance>>> {
         let instance = build_instance(request, &target)?;
-        let pin = admission.generation().clone();
         let lease = self
             .directories
             .exclusions()
@@ -730,18 +688,9 @@ impl InstanceService {
             .map_err(|_| InstanceError::Busy)?;
         let service = self.for_operation(instance.id.clone());
         self.tasks
-            .try_spawn(
-                (admission.clone(), lease.clone()),
-                move |cancel| async move {
-                    let operation = pin
-                        .managed_library()
-                        .map_err(|_| InstanceError::LibraryUnavailable)?;
-                    let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                        .map_err(|_| InstanceError::VersionUnavailable)?;
-                    admission.validate()?;
-                    service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
-                },
-            )
+            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
+                service.publish_instance(instance, pin, lease, Contents::New, None, cancel)
+            })
             .map_err(|_| InstanceError::Closed)
     }
 
@@ -800,11 +749,10 @@ impl InstanceService {
         &self,
         request: CreateInstanceRequest,
         target: CreateTarget,
-        admission: Admission,
+        pin: GenerationPin,
         setup: SetupIntent,
     ) -> InstanceResult<TaskHandle<InstanceResult<super::directory::RegisteredInstance>>> {
         let instance = build_instance(request, &target)?;
-        let pin = admission.generation().clone();
         let lease = self
             .directories
             .exclusions()
@@ -812,49 +760,23 @@ impl InstanceService {
             .map_err(|_| InstanceError::Busy)?;
         let service = self.for_operation(instance.id.clone());
         self.tasks
-            .try_spawn(
-                (admission.clone(), lease.clone()),
-                move |cancel| async move {
-                    let operation = pin
-                        .managed_library()
-                        .map_err(|_| InstanceError::LibraryUnavailable)?;
-                    let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-                        .map_err(|_| InstanceError::VersionUnavailable)?;
-                    admission.validate()?;
-                    let instance = service.publish_instance(
-                        instance,
-                        pin.clone(),
-                        lease.clone(),
-                        Contents::New,
-                        Some(setup),
-                        cancel,
-                    )?;
-                    super::directory::InstanceDirectories::admit_record(
-                        service.registry().clone(),
-                        service.registry().get_live(&instance.id)?,
-                        pin,
-                        lease,
-                    )
-                },
-            )
-            .map_err(|_| InstanceError::Closed)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn creation_admission_for_tests(&self) -> InstanceResult<Admission> {
-        let pin = self
-            .directories
-            .library()
-            .admit()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
-        self.tasks
-            .try_spawn(pin.clone(), move |_cancel| async move {
-                Admission::capture(pin).await
+            .try_spawn((pin.clone(), lease.clone()), move |cancel| async move {
+                let instance = service.publish_instance(
+                    instance,
+                    pin.clone(),
+                    lease.clone(),
+                    Contents::New,
+                    Some(setup),
+                    cancel,
+                )?;
+                super::directory::InstanceDirectories::admit_record(
+                    service.registry().clone(),
+                    service.registry().get_live(&instance.id)?,
+                    pin,
+                    lease,
+                )
             })
-            .map_err(|_| InstanceError::Closed)?
-            .join()
-            .await
-            .map_err(|_| InstanceError::Closed)?
+            .map_err(|_| InstanceError::Closed)
     }
 
     pub fn update(
@@ -1259,7 +1181,7 @@ pub(crate) mod tests {
             .create(
                 request(name),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -1296,7 +1218,7 @@ pub(crate) mod tests {
                 .create(
                     request("Weekend / friends"),
                     target(),
-                    service.creation_admission_for_tests().await.unwrap()
+                    service.directories().library().admit().unwrap()
                 )
                 .unwrap()
                 .join()
@@ -1434,7 +1356,7 @@ pub(crate) mod tests {
                 .create(
                     request(&instance.name),
                     target(),
-                    service.creation_admission_for_tests().await.unwrap()
+                    service.directories().library().admit().unwrap()
                 )
                 .unwrap()
                 .join()
@@ -1485,7 +1407,7 @@ pub(crate) mod tests {
             minecraft_version: version.into(),
             ..target()
         };
-        let admission = service.creation_admission_for_tests().await.unwrap();
+        let admission = service.directories().library().admit().unwrap();
         let task = service.create(request, target, admission).unwrap();
         let source = task.join().await.unwrap().unwrap();
         let source_path = payload_path(&service, &source.id);
@@ -1819,7 +1741,7 @@ pub(crate) mod tests {
             .create_admitted(
                 request("Content pending"),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 setup,
             )
             .unwrap()
@@ -1847,7 +1769,7 @@ pub(crate) mod tests {
             .create_admitted(
                 request("Pending at exit"),
                 target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),

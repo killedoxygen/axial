@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) fn bundle_read_error(error: std::io::Error) -> LaunchError {
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        LaunchError::InstanceBusy
-    } else {
-        LaunchError::LibraryUnavailable
-    }
-}
-
 pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError {
     match error {
         InstallError::NotReady
@@ -18,17 +10,11 @@ pub(in crate::launch) fn install_read_error(error: InstallError) -> LaunchError 
         | InstallError::LibrariesCorrupt
         | InstallError::AssetIndexMissing
         | InstallError::AssetIndexCorrupt => LaunchError::InstallUnavailable,
+        InstallError::FileUnreadable => LaunchError::FileUnreadable,
         InstallError::Busy => LaunchError::InstanceBusy,
         InstallError::AtCapacity => LaunchError::AtCapacity,
         InstallError::Closed => LaunchError::Closed,
         _ => LaunchError::LibraryUnavailable,
-    }
-}
-
-pub(super) fn runtime_error(error: crate::runtime::model::JavaDiscoveryError) -> LaunchError {
-    match error {
-        crate::runtime::model::JavaDiscoveryError::AtCapacity => LaunchError::AtCapacity,
-        error => LaunchError::RuntimeFailure(error),
     }
 }
 
@@ -106,8 +92,10 @@ pub enum LaunchError {
     OnlineAccountUnavailable,
     #[error("The selected library is unavailable. Reconnect it before launching.")]
     LibraryUnavailable,
-    #[error("Could not verify installed versions. Check the library folder and try again.")]
-    InstalledVersionsDegraded,
+    #[error(
+        "A file of this version could not be opened. Another program may be using it. Try again in a moment."
+    )]
+    FileUnreadable,
     #[error("The installed version requires a completed installation before launch.")]
     InstallUnavailable,
     #[error("The selected Java runtime could not be verified. Check Java settings.")]
@@ -152,24 +140,5 @@ impl From<LaunchError> for LaunchErrorResponse {
             error: code.to_string(),
             code,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runtime_capacity_preserves_the_public_launch_capacity_code() {
-        let response = LaunchErrorResponse::from(runtime_error(
-            crate::runtime::model::JavaDiscoveryError::AtCapacity,
-        ));
-        assert_eq!(
-            serde_json::to_value(response).unwrap(),
-            serde_json::json!({
-                "code":"at_capacity",
-                "error":"The launch request capacity is full. Wait for accepted work to finish."
-            })
-        );
     }
 }

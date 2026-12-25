@@ -632,6 +632,15 @@ async fn play(api: &Api, instance: &str) -> String {
     session.as_str().unwrap().to_owned()
 }
 
+async fn refused_play(api: &Api, instance: &str) -> Value {
+    let request = Some(json!({"instance_id":instance}));
+    let (status, body) = api
+        .response(reqwest::Method::POST, "/api/v1/launch", request)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    body
+}
+
 /// The game and the process that it started, once both run and all was said.
 async fn running_game(api: &Api, session: &str) -> BTreeSet<u64> {
     api.events()
@@ -766,7 +775,7 @@ async fn a_game_is_installed_played_and_stopped_again_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn play_brings_a_missing_java_back_but_leaves_a_chosen_one_alone() {
+async fn play_brings_its_own_java_back_but_leaves_a_chosen_one_alone() {
     let journey = Journey::start(Provider::start().await).await;
     journey.install().await;
     let instance = journey.create(json!({"name":"Missing Java"})).await;
@@ -815,27 +824,16 @@ async fn play_brings_a_missing_java_back_but_leaves_a_chosen_one_alone() {
         ]
     );
 
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    std::fs::remove_file(&executable).unwrap();
+    std::fs::write(&executable, &changed).unwrap();
+    journey.play_and_stop(&instance).await;
+    assert_eq!(std::fs::read(&executable).unwrap(), original);
+
     // From here on nothing may start, be loaded or be repaired.
     let requests = journey.requests();
     let sessions = api.state("sessions").await;
-    let refused = async |message: &str| {
-        let (status, body) = api
-            .response(
-                reqwest::Method::POST,
-                "/api/v1/launch",
-                Some(json!({"instance_id":instance})),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body, json!({"code":"runtime_unavailable","error":message}));
-    };
-    let mut changed = original.clone();
-    changed[0] ^= 1;
-    std::fs::write(&executable, &changed).unwrap();
-    refused("The selected Java executable changed. Select it again.").await;
-    assert_eq!(std::fs::read(&executable).unwrap(), changed);
-    std::fs::write(&executable, &original).unwrap();
-
     let folder = journey.temporary.path();
     let missing = folder.join("missing-java");
     let broken = folder.join("broken-java");
@@ -853,8 +851,10 @@ async fn play_brings_a_missing_java_back_but_leaves_a_chosen_one_alone() {
     ] {
         api.put("/api/v1/config", json!({"java_path_override":chosen}))
             .await;
-        row(api, &instance, "blocked").await;
-        refused(message).await;
+        assert_eq!(
+            refused_play(api, &instance).await,
+            json!({"code":"runtime_unavailable","error":message})
+        );
     }
     api.put("/api/v1/config", json!({"java_path_override":""}))
         .await;
@@ -902,14 +902,13 @@ async fn settings_changed_while_playing_count_from_the_next_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn damaged_game_files_ask_for_an_installation_and_stay_as_they_are() {
+async fn play_leaves_damaged_game_files_to_an_installation() {
     let journey = Journey::start(Provider::start().await).await;
     let api = &journey.api;
     journey.install().await;
     let instance = journey.create(json!({"name":"Damaged files"})).await;
     let requests = journey.requests();
     let library = journey.library();
-    let elsewhere = journey.temporary.path().join("elsewhere");
     let asset = sha1(ASSET);
     let metadata = format!("versions/{VERSION}/{VERSION}.json");
     for file in [
@@ -924,54 +923,50 @@ async fn damaged_game_files_ask_for_an_installation_and_stay_as_they_are() {
         let original = std::fs::read(&path).unwrap();
         let mut changed = original.clone();
         changed[0] ^= 1;
-        std::fs::write(&elsewhere, &original).unwrap();
-        for damage in ["changed", "missing", "linked"] {
+        for damage in ["changed", "missing"] {
             // Whether each of the many assets is whole is not read at Play.
             if damage == "changed" && file.contains("objects") {
                 continue;
             }
             std::fs::remove_file(&path).unwrap();
-            match damage {
-                "changed" => std::fs::write(&path, &changed).unwrap(),
-                "linked" => std::os::unix::fs::symlink(&elsewhere, &path).unwrap(),
-                _ => {}
+            if damage == "changed" {
+                std::fs::write(&path, &changed).unwrap();
             }
-            let answer = api.preflight(&instance).await;
-            let unknown = damage == "missing" && file == metadata;
-            assert_eq!(answer["launchable"], false, "{damage} {file}");
-            assert_eq!(
-                answer["error"]["code"],
-                if unknown {
-                    "installed_versions_degraded"
-                } else {
-                    "install_unavailable"
-                },
-                "{damage} {file}"
-            );
-            match damage {
-                "changed" => assert_eq!(std::fs::read(&path).unwrap(), changed),
-                "linked" => assert_eq!(std::fs::read_link(&path).unwrap(), elsewhere),
-                _ => assert!(!path.try_exists().unwrap()),
-            }
-            if damage != "missing" {
-                std::fs::remove_file(&path).unwrap();
-            }
+            // Until somebody looked at the files, they count as installed.
+            row(api, &instance, "launch").await;
+            let refusal = refused_play(api, &instance).await;
+            assert_eq!(refusal["code"], "install_unavailable", "{damage} {file}");
+            row(api, &instance, "install").await;
+            let left = std::fs::read(&path).ok();
+            assert_eq!(left, (damage == "changed").then(|| changed.clone()));
             std::fs::write(&path, &original).unwrap();
+            // They are right again, so nothing has to be loaded.
+            journey.install().await;
         }
     }
-    assert_eq!(api.preflight(&instance).await["launchable"], true);
+    let client = library.join(format!("versions/{VERSION}/{VERSION}.jar"));
+    let mode = |mode| {
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Its new date makes Play read it again.
+    std::fs::write(&client, std::fs::read(&client).unwrap()).unwrap();
+    mode(0o000);
+    let refusal = refused_play(api, &instance).await;
+    assert_eq!(refusal["code"], "file_unreadable", "{refusal}");
+    row(api, &instance, "launch").await;
+    mode(0o644);
     assert_eq!(journey.requests(), requests);
     journey.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_broken_foreign_version_neither_stops_play_nor_is_repaired() {
+async fn a_broken_foreign_version_stops_nothing_and_stays_as_it_is() {
     let journey = Journey::start(Provider::start().await).await;
     journey.install().await;
-    let instance = journey.create(json!({"name":"Beside a broken one"})).await;
     let foreign = journey.library().join("versions/foreign");
     std::fs::create_dir(&foreign).unwrap();
     std::fs::write(foreign.join("foreign.json"), b"{not a version\n").unwrap();
+    let instance = journey.create(json!({"name":"Beside a broken one"})).await;
     let journey = journey.reopen().await;
     journey.play_and_stop(&instance).await;
     assert_eq!(

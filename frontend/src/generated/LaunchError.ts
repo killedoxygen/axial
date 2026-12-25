@@ -3,4 +3,4 @@
 /**
  * Only bounded domain text can cross the transport boundary.
  */
-export type LaunchError = "invalid_request" | "invalid_intent" | "intent_conflict" | "at_capacity" | "invalid_username" | "invalid_memory" | "instance_not_found" | "instance_busy" | "instance_changed" | "account_changed" | "account_unavailable" | "online_account_unavailable" | "library_unavailable" | "installed_versions_degraded" | "install_unavailable" | "runtime_unavailable" | "settings_changed" | "dangerous_mods" | "plan_rejected" | "cancelled" | "closed" | "preparation_failed";
+export type LaunchError = "invalid_request" | "invalid_intent" | "intent_conflict" | "at_capacity" | "invalid_username" | "invalid_memory" | "instance_not_found" | "instance_busy" | "instance_changed" | "account_changed" | "account_unavailable" | "online_account_unavailable" | "library_unavailable" | "file_unreadable" | "install_unavailable" | "runtime_unavailable" | "settings_changed" | "dangerous_mods" | "plan_rejected" | "cancelled" | "closed" | "preparation_failed";

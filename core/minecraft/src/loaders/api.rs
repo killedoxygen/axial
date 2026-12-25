@@ -1,8 +1,6 @@
 use super::MAX_VERSION_ID_BYTES;
-use super::providers::common::infer_loader_build_metadata;
 use super::types::{
-    LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId,
-    LoaderComponentRecord, LoaderError,
+    LoaderBuildId, LoaderBuildRecord, LoaderComponentId, LoaderComponentRecord, LoaderError,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -10,10 +8,6 @@ const INSTALLED_VERSION_ID_PREFIX: &str = "loader-v2-";
 const INSTALLED_VERSION_ID_DOMAIN: &[u8] = b"axial-installed-loader";
 const BUILD_ID_PREFIX: &str = "loader-build-v1-";
 const BUILD_ID_DOMAIN: &[u8] = b"axial-loader-build";
-
-pub(crate) fn is_reserved_installed_loader_id(version_id: &str) -> bool {
-    version_id.starts_with(INSTALLED_VERSION_ID_PREFIX)
-}
 
 pub fn is_canonical_installed_loader_id(version_id: &str) -> bool {
     decode_installed_version_id(version_id).is_ok()
@@ -58,10 +52,6 @@ impl MaterializedLoaderProfile {
 
     pub fn loader_version(&self) -> &str {
         &self.loader_version
-    }
-
-    pub(crate) fn display_metadata(&self) -> LoaderBuildMetadata {
-        infer_loader_build_metadata(&self.loader_version, &[], false, false, None)
     }
 }
 

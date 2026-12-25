@@ -1000,7 +1000,7 @@ mod tests {
             .create_admitted(
                 creation::request("Queued setup"),
                 creation::target(),
-                service.creation_admission_for_tests().await.unwrap(),
+                service.directories().library().admit().unwrap(),
                 super::super::create::SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: "{}".into(),

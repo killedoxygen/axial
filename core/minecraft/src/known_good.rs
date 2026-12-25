@@ -461,17 +461,7 @@ type ManagedVersionBundleFixtureParts = (
 pub(crate) fn managed_version_bundle_fixture_parts_for_test(
     version_id: &str,
 ) -> Result<ManagedVersionBundleFixtureParts, DownloadError> {
-    managed_version_bundle_client_fixture_parts_for_test(
-        version_id,
-        b"axial managed VersionBundle client fixture",
-    )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn managed_version_bundle_client_fixture_parts_for_test(
-    version_id: &str,
-    client_bytes: &[u8],
-) -> Result<ManagedVersionBundleFixtureParts, DownloadError> {
+    let client_bytes = b"axial managed VersionBundle client fixture".as_slice();
     const LOG_ID: &str = "guardian-version-bundle.xml";
     const LOG_BYTES: &[u8] = b"<Configuration/>";
     let client_sha1 = hex::encode(Sha1::digest(client_bytes));

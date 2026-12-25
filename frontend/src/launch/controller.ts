@@ -99,7 +99,7 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
   if (instanceId !== undefined) selectInstance(instanceId);
   const inst = selectedInstance.value;
   const action = inst?.launch_action;
-  if (!inst || !action?.launchable || (target && !action.quick_play)) return;
+  if (!inst || action?.primary_action !== 'launch' || (target && !action.quick_play)) return;
   const measure = (name: string): void => {
     if (started === undefined || !globalThis.performance?.measure) return;
     try {

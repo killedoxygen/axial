@@ -138,11 +138,7 @@ async fn interrupted_content_exit_helper() {
                 ..Default::default()
             },
             target,
-            services
-                .instances
-                .creation_admission_for_tests()
-                .await
-                .unwrap(),
+            services.instances.directories().library().admit().unwrap(),
         )
         .unwrap()
         .join()

@@ -90,9 +90,7 @@ async fn update(
         .instances
         .update_record_with_sessions(&identity(&id)?, patch, &services.sessions)?
         .instance;
-    let rows = services.setup.enrich_all(vec![instance]).await;
-    let [instance] = <[_; 1]>::try_from(rows).map_err(|_| InstanceError::VersionUnavailable)?;
-    Ok(Json(instance))
+    Ok(Json(services.setup.view(instance)?))
 }
 
 async fn duplicate(

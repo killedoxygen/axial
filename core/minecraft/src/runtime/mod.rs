@@ -32,9 +32,7 @@ pub use install::{
     ManagedRuntimeQuarantineObservation, ManagedRuntimeRebuildError,
 };
 pub(crate) use layout::runtime_java_relative_path;
-pub use layout::{
-    ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt, RuntimeAbsence,
-};
+pub use layout::{ManagedRuntimeCache, ManagedRuntimeComponent, ManagedRuntimeLaunchReceipt};
 pub use model::{
     JAVA_8_MINIMUM_UPDATE, JavaRequirement, JavaRequirementRefusal, JavaRuntimeInfo,
     JavaRuntimeLookupError, JavaRuntimeResult, RuntimeEnsureEvent, RuntimeId, RuntimeOverride,

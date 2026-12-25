@@ -1,7 +1,7 @@
 import { whileVisible } from '../../ui/use-now';
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Button, Chip, Empty, IconButton, Notice, Status, Tabs, type TabItem } from '../../ui/Atoms';
+import { Button, Chip, Empty, IconButton, Status, Tabs, type TabItem } from '../../ui/Atoms';
 import { Vista } from '../../vista/Vista';
 import { openContextMenu } from '../../ui/ContextMenu';
 import { contentRevision } from '../../content/activity';
@@ -109,7 +109,8 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
       });
   };
 
-  const warmId = inst?.launch_action.launchable && !Object.keys(launchSessions.value).length ? inst.id : undefined;
+  const warmId =
+    inst?.launch_action.primary_action === 'launch' && !Object.keys(launchSessions.value).length ? inst.id : undefined;
   useEffect(() => warmGame(warmId), [warmId, inst?.version_id, inst?.revision]);
 
   // Setup and install hold the instance directory, so reread once the launch state settles.
@@ -165,7 +166,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   // button keeps working rather than flashing that stale answer.
   const installProgress =
     installStatus.progress ??
-    (installStatus.settling && !inst.launch_action.launchable ? { pct: 0, label: 'Finishing up' } : null);
+    (installStatus.settling && launchAction.primary_action !== 'launch' ? { pct: 0, label: 'Finishing up' } : null);
   const installQueued = installStatus.state === 'queued';
   const installQueuedView = installStatus.queuedItem;
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;
@@ -179,7 +180,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     installProgress,
     preparing,
   });
-  const blocked = launchPresentation.blocked && !sessionActive && !launchPresentation.progress && !installQueued;
   const recovery =
     installLocked && matchingInstallFailure && !launchPresentation.progress ? (
       <RetryInstall failure={matchingInstallFailure} size="lg" />
@@ -216,11 +216,11 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const tabCount = (t: Tab): number | undefined => {
     if (t === 'mods') {
       if (!showModsTab) return undefined;
-      const n = resources.data?.mods_count ?? inst.mods_count ?? 0;
+      const n = resources.data?.mods_count ?? 0;
       return n > 0 ? n : undefined;
     }
     if (t === 'worlds') {
-      const n = resources.data?.worlds_count ?? inst.saves_count ?? 0;
+      const n = resources.data?.worlds_count ?? 0;
       return n > 0 ? n : undefined;
     }
     if (t === 'screenshots') {
@@ -332,9 +332,6 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         <FaultNotice inst={inst} fault={fault} onOpenSettings={() => selectTab('settings')} />
       ) : (
         launchNotice && <LaunchOutcomeNotice inst={inst} notice={launchNotice} />
-      )}
-      {blocked && launchAction.disabled_reason && (
-        <Notice tone={launchAction.tone} title={launchAction.disabled_reason} />
       )}
 
       {installLocked ? (

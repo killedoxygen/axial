@@ -1,6 +1,6 @@
 //! Instance metadata. Names and serialized location hints never authorize files.
 
-use crate::{public::Tone, settings::InstanceSettings};
+use crate::settings::InstanceSettings;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use ts_rs::TS;
@@ -91,17 +91,8 @@ pub struct EnrichedInstance {
     #[serde(flatten)]
     pub instance: Instance,
     pub version_display: InstanceVersionDisplay,
-    pub launchable: bool,
     pub launch_action: InstanceLaunchAction,
-    pub status_detail: String,
-    pub needs_install: String,
     pub install_target: Option<crate::install::model::InstallItem>,
-    pub java_major: i32,
-    pub saves_count: usize,
-    pub mods_count: usize,
-    pub resource_count: usize,
-    pub shader_count: usize,
-    pub counts_available: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -118,14 +109,9 @@ pub struct InstanceVersionDisplay {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstanceLaunchAction {
     pub quick_play: bool,
-    pub state_id: String,
-    pub label: String,
-    pub tone: Tone,
-    pub launchable: bool,
+    pub state_id: &'static str,
+    pub label: &'static str,
     pub primary_action: LaunchPrimaryAction,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub disabled_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -133,7 +119,6 @@ pub struct InstanceLaunchAction {
 pub enum LaunchPrimaryAction {
     Launch,
     Install,
-    Blocked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

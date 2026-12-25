@@ -754,7 +754,6 @@ async fn start_profile_inner(
                         catalog,
                         installs.clone(),
                         settings.clone(),
-                        launch.clone(),
                     )
                     .with_content(content.clone(), content_mutations.clone()),
                 );
@@ -845,7 +844,6 @@ async fn start_profile_inner(
         skins: skins.clone(),
         updates: updates.clone(),
         import: import.clone(),
-        settings: settings.clone(),
         accounts: accounts.clone(),
     };
     let router = Router::new()

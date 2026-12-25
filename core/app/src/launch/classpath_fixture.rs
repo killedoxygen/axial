@@ -123,7 +123,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
                 minecraft_version: "1.20.1".into(),
                 loader_key: "vanilla".into(),
             },
-            instances.creation_admission_for_tests().await.unwrap(),
+            instances.directories().library().admit().unwrap(),
         )
         .unwrap()
         .join()

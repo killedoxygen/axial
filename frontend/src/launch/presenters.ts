@@ -34,7 +34,6 @@ interface LaunchActionPresentationInput {
 interface LaunchActionPresentation {
   progress: { pct: number; label: string; determinate: boolean } | null;
   usesInstallAction: boolean;
-  blocked: boolean;
   label: string;
   icon: IconName;
   pct: number;
@@ -55,11 +54,9 @@ export function launchActionPresentation({
         { ...installProgress, determinate: installProgress.pct > 0 }
       : null;
   const usesInstallAction = launchAction.primary_action === 'install';
-  const blocked = launchAction.primary_action === 'blocked';
   const label = progress?.label || (installQueued ? installQueuedView?.title || 'Queued' : launchAction.label);
-  const icon: IconName =
-    progress || installQueued ? 'clock' : blocked ? 'alert' : usesInstallAction ? 'download' : 'play';
+  const icon: IconName = progress || installQueued ? 'clock' : usesInstallAction ? 'download' : 'play';
   const pct = progress?.determinate ? progress.pct : 0;
-  const disabled = Boolean(progress) || installQueued || blocked;
-  return { progress, usesInstallAction, blocked, label, icon, pct, disabled };
+  const disabled = Boolean(progress) || installQueued;
+  return { progress, usesInstallAction, label, icon, pct, disabled };
 }

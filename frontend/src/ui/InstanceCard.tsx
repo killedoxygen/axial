@@ -62,7 +62,7 @@ export function InstanceCard({
         )}
         {!install.installing && !session && (
           <span class="cp-cover-play" data-action={action} aria-hidden="true">
-            <Icon name={action === 'launch' ? 'play' : action === 'install' ? 'download' : 'alert'} size={12} />
+            <Icon name={action === 'launch' ? 'play' : 'download'} size={12} />
           </span>
         )}
       </div>

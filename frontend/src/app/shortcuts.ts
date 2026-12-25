@@ -61,7 +61,7 @@ export const SHORTCUTS: ShortcutDef[] = [
       const currentRoute = route.value;
       if (currentRoute.name === 'instance') selectInstance(currentRoute.id);
       const inst = selectedInstance.value;
-      if (!inst?.launch_action.launchable) return;
+      if (inst?.launch_action.primary_action !== 'launch') return;
       if (launchSessions.value[inst.id]) return;
       if (launchState.value.status === 'preparing') return;
       Sound.ui('launchPress');

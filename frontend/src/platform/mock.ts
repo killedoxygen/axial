@@ -1263,8 +1263,6 @@ const handlers: Record<string, Handler> = {
       last_played_at: last_played ?? '',
       art_seed: nextArtSeed(name),
       version_display: versionDisplay(loader_key, label, minecraft ?? '', loader_version ?? '', label, mods > 0),
-      mods_count: mods,
-      counts_available: true,
     });
     instanceFixtures.push(created);
     return created.id;
@@ -1460,8 +1458,6 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-07-01T10:00:00.000Z',
     last_played_at: '2026-07-06T20:15:00.000Z',
     art_seed: 12814,
-    saves_count: 1,
-    resource_count: 2,
   }),
   instanceFixture({
     id: 'mock-fabric-lab',
@@ -1470,9 +1466,6 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-06-20T14:30:00.000Z',
     last_played_at: '2026-07-05T18:05:00.000Z',
     art_seed: 84291,
-    mods_count: 12,
-    resource_count: 4,
-    shader_count: 1,
     version_display: {
       loader_key: 'fabric',
       loader_label: 'Fabric',
@@ -1737,7 +1730,6 @@ function createInstance(body: unknown): CreateInstanceResponse {
     auto_optimize: body.auto_optimize !== false,
     icon: typeof body.icon === 'string' ? body.icon : '',
     version_display: selection.versionDisplay,
-    mods_count: selection.supportsMods ? 0 : undefined,
   });
   instanceFixtures.push(created);
 
@@ -1970,24 +1962,13 @@ function instanceFixture(
     icon: input.icon ?? '',
     version_display:
       input.version_display ?? versionDisplay('vanilla', 'Vanilla', input.version_id, '', 'Vanilla', false),
-    launchable: input.launchable ?? true,
     launch_action: {
-      state_id: 'launch_ready',
+      state_id: 'ready',
       label: 'Launch',
-      tone: 'ok',
-      launchable: true,
       primary_action: 'launch',
       quick_play: false,
     },
-    status_detail: '',
-    needs_install: '',
     install_target: input.install_target ?? null,
-    java_major: 21,
-    saves_count: input.saves_count ?? 0,
-    mods_count: input.mods_count ?? 0,
-    resource_count: input.resource_count ?? 0,
-    shader_count: input.shader_count ?? 0,
-    counts_available: input.counts_available ?? false,
     loader_key: input.loader_key ?? input.version_display?.loader_key ?? 'vanilla',
     minecraft_version: input.minecraft_version ?? input.version_display?.minecraft_label ?? input.version_id,
     auto_optimize: input.auto_optimize ?? false,

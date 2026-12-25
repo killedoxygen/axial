@@ -21,13 +21,11 @@ mod transient_transfer;
 pub(crate) use crate::asset_index::parse_asset_index;
 pub use assets::materialize_virtual_assets;
 pub use install::Downloader;
+#[cfg(any(test, feature = "test-support"))]
+pub use install::publish_managed_install_fixture_for_test;
 pub(crate) use install::{
     AuthenticatedVanillaInstallSources, PreparedManagedInstall, prepare_local_managed_install,
     publish_prepared_managed_install,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use install::{
-    publish_managed_install_fixture_for_test, publish_managed_install_fixture_with_client_for_test,
 };
 pub(crate) use libraries::download_installer_libraries_with_declarations_and_facts;
 pub(crate) use libraries::{DownloadJob, ExactLibraryCacheAdmission, decode_sha1};

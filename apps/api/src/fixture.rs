@@ -50,7 +50,7 @@ impl Profile {
                     ..Default::default()
                 },
                 target,
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -82,7 +82,6 @@ pub(crate) struct Api {
     pub(crate) base: String,
     pub(crate) capability: String,
     pub(crate) installs: Weak<axial_app::install::queue::InstallQueue>,
-    launch: Weak<axial_app::launch::coordinator::LaunchCoordinator>,
 }
 
 impl Api {
@@ -97,19 +96,7 @@ impl Api {
             base: bootstrap.base_url,
             capability: bootstrap.capability,
             installs: std::sync::Arc::downgrade(&services.installs),
-            launch: std::sync::Arc::downgrade(&services.launch),
         }
-    }
-
-    pub(crate) async fn preflight(&self, id: &str) -> Value {
-        serde_json::to_value(
-            self.launch
-                .upgrade()
-                .unwrap()
-                .preflight(id.parse().unwrap())
-                .await,
-        )
-        .unwrap()
     }
 
     pub(crate) async fn install_status(&self, path: &str) -> Value {

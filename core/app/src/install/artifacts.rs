@@ -28,58 +28,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const MAX_INVENTORY_ENTRIES: usize = 1_000_000;
-
-pub(crate) fn inspection_capacity(
-    work: &axial_resource::PhysicalWorkOwner,
-    error: axial_resource::PhysicalWorkError,
-    stage: &'static str,
-) -> InstallError {
-    let observed = work.snapshot(axial_resource::PhysicalWorkClass::Foreground);
-    tracing::debug!(
-        stage,
-        cause = ?error,
-        active_admissions = observed.active_admissions,
-        running_workers = observed.running_workers,
-        available_workers = observed.available_workers,
-        available_scratch_bytes = observed.available_scratch_bytes,
-        "Installed inventory admission refused."
-    );
-    InstallError::AtCapacity
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Inspection {
+enum Inspection {
     /// Without the sounds and textures of the game, which are most of its files.
     Code,
     All,
-}
-
-/// What one look at the instance list may check in all.
-pub(crate) struct InventoryBudget {
-    remaining_checks: u64,
-    remaining_bytes: u64,
-}
-
-impl InventoryBudget {
-    pub(crate) fn projection() -> Self {
-        Self {
-            remaining_checks: MAX_INVENTORY_ENTRIES as u64,
-            remaining_bytes: axial_minecraft::known_good::MAX_TIER2_AGGREGATE_BYTES,
-        }
-    }
-
-    pub(crate) fn reserve_record(&mut self, bytes: u64) -> Result<(), InstallError> {
-        let remaining = self.remaining_bytes.checked_sub(bytes);
-        self.remaining_bytes = remaining.ok_or(InstallError::AtCapacity)?;
-        Ok(())
-    }
-
-    pub(crate) fn reserve_checks(&mut self, entries: u64) -> Result<(), InstallError> {
-        let remaining = self.remaining_checks.checked_sub(entries);
-        self.remaining_checks = remaining.ok_or(InstallError::AtCapacity)?;
-        Ok(())
-    }
 }
 
 /// What an installed version consists of.
@@ -120,13 +73,18 @@ impl ActivatedFile {
     /// What the disk says now, if the content is right. Reads the file only if it says
     /// something new, and only if it may.
     fn check(&self, root: &Path, may_read: bool) -> Result<Stamp, Damage> {
+        use std::io::ErrorKind::{InvalidInput, IsADirectory, NotADirectory, NotFound};
+
         let path = root.join(&self.path);
         let now = Stamp::of_file(&path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Damage::Missing,
-            _ => Damage::Changed,
+            NotFound | NotADirectory => Damage::Missing,
+            IsADirectory | InvalidInput => Damage::Changed,
+            _ => Damage::Unreadable,
         })?;
         let is_right = self.stamp == Some(now)
-            || may_read && now.size() == self.size && self.has_content(&path).unwrap_or(false);
+            || may_read
+                && now.size() == self.size
+                && self.has_content(&path).map_err(|_| Damage::Unreadable)?;
         is_right.then_some(now).ok_or(Damage::Changed)
     }
 
@@ -153,6 +111,8 @@ impl ActivatedFile {
 enum Damage {
     Missing,
     Changed,
+    /// It may be right. Another program can hold it for a moment.
+    Unreadable,
 }
 
 /// What the disk says that the version does not know yet.
@@ -219,15 +179,13 @@ impl ActivatedVersion {
         pin: GenerationPin,
         workers: &PhysicalWorkParallelism,
     ) -> Result<InstalledVersionReceipt, InstallError> {
-        self.inspect(pin, Inspection::All, workers)
-            .map(|(receipt, _)| receipt)
+        self.inspect(pin, workers).map(|(receipt, _)| receipt)
     }
 
     /// Also says whether this version now knows more than before.
     pub(crate) fn inspect(
         mut self,
         pin: GenerationPin,
-        inspection: Inspection,
         workers: &PhysicalWorkParallelism,
     ) -> Result<(InstalledVersionReceipt, bool), InstallError> {
         let operation = pin
@@ -238,7 +196,7 @@ impl ActivatedVersion {
             .map_err(|_| InstallError::LibraryUnavailable)?;
         self.files
             .sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        let news = self.check(&root, inspection, true, workers)?;
+        let news = self.check(&root, Inspection::All, true, workers)?;
         let has_news = !news.is_empty();
         for (index, stamp) in news.files {
             self.files[index].stamp = Some(stamp);
@@ -348,6 +306,7 @@ impl ActivatedVersion {
         let or = |missing, corrupt| match damage {
             Damage::Missing => missing,
             Damage::Changed => corrupt,
+            Damage::Unreadable => InstallError::FileUnreadable,
         };
         if path == self.client_path() {
             or(
@@ -367,7 +326,7 @@ impl ActivatedVersion {
                 InstallError::AssetIndexCorrupt,
             )
         } else {
-            InstallError::NotReady
+            or(InstallError::NotReady, InstallError::NotReady)
         }
     }
 
@@ -376,7 +335,7 @@ impl ActivatedVersion {
         if self.file(&path).is_none() || self.file(&self.client_path()).is_none() {
             return Err(InstallError::NotReady);
         }
-        let bytes = std::fs::read(root.join(path)).map_err(|_| InstallError::NotReady)?;
+        let bytes = std::fs::read(root.join(path)).map_err(|_| InstallError::FileUnreadable)?;
         let mut version: VersionJson =
             serde_json::from_slice(&bytes).map_err(|_| InstallError::NotReady)?;
         if version.id != self.version_id
@@ -444,7 +403,6 @@ impl InventoryRetention {
         &self,
         pin: &GenerationPin,
         version_id: &str,
-        inspection: Inspection,
         workers: &PhysicalWorkParallelism,
     ) -> Option<InstalledVersionReceipt> {
         let is_wanted = |checked: &&Arc<Checked>| {
@@ -460,7 +418,8 @@ impl InventoryRetention {
         let news = (pin.read_projection().ok()? == checked.root)
             .then(|| {
                 let files = &checked.files;
-                files.check(&checked.root, inspection, false, workers).ok()
+                let all = Inspection::All;
+                files.check(&checked.root, all, false, workers).ok()
             })
             .flatten();
         if news.is_some_and(|news| news.is_empty()) {
@@ -585,10 +544,6 @@ impl InstalledVersionReceipt {
             }
         }
         digest.finalize().into()
-    }
-
-    pub(crate) fn into_version(self) -> Arc<VersionJson> {
-        self.checked.version.clone()
     }
 
     pub fn version(&self) -> &VersionJson {
@@ -918,8 +873,7 @@ pub(crate) mod tests {
         assert!(knows_layout(key) && !knows_layout([1; 32]));
 
         let inventory = InventoryRetention::default();
-        let reuse =
-            || admitted(|workers| inventory.reuse(&pin, "1.21.4", Inspection::All, workers));
+        let reuse = || admitted(|workers| inventory.reuse(&pin, "1.21.4", workers));
         let first = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
         inventory.insert(&first);
         assert!(matches!(first.legacy_assets().await, Ok(None)));
@@ -936,11 +890,7 @@ pub(crate) mod tests {
         let (temporary, library, activated) = fixture();
         let pin = library.admit().unwrap();
         let inspect = |record: &ActivatedVersion| {
-            admitted(|workers| {
-                record
-                    .clone()
-                    .inspect(pin.clone(), Inspection::All, workers)
-            })
+            admitted(|workers| record.clone().inspect(pin.clone(), workers))
         };
         let (receipt, has_news) = inspect(&activated).unwrap();
         assert!(has_news);
@@ -978,8 +928,7 @@ pub(crate) mod tests {
         let pin = library.admit().unwrap();
         let receipt = admitted(|workers| activated.verify(pin.clone(), workers)).unwrap();
         let known = receipt.files().clone();
-        let inspect =
-            || admitted(|workers| known.clone().inspect(pin.clone(), Inspection::All, workers));
+        let inspect = || admitted(|workers| known.clone().inspect(pin.clone(), workers));
         let revalidate = || admitted(|workers| receipt.revalidate(workers));
         let sound = temporary.path().join("assets/objects/aa/first");
         let new = temporary.path().join("assets/objects/aa/new");

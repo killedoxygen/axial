@@ -20,12 +20,12 @@ pub mod managed_path {
     #[cfg(feature = "test-support")]
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
-        FileAbsence, FileObservation, ManagedContentCancelReceipt, ManagedContentCommitReceipt,
-        ManagedContentCompleteTransfers, ManagedContentEncodedManifest,
-        ManagedContentIssuedTransfer, ManagedContentManifestObservationFailure,
-        ManagedContentMutationPlan, ManagedContentObservationError, ManagedContentObservedState,
-        ManagedContentPathMutation, ManagedContentPathObservation, ManagedContentPathResult,
-        ManagedContentPayloadId, ManagedContentPayloadPlan, ManagedContentPlanError,
+        ManagedContentCancelReceipt, ManagedContentCommitReceipt, ManagedContentCompleteTransfers,
+        ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
+        ManagedContentManifestObservationFailure, ManagedContentMutationPlan,
+        ManagedContentObservationError, ManagedContentObservedState, ManagedContentPathMutation,
+        ManagedContentPathObservation, ManagedContentPathResult, ManagedContentPayloadId,
+        ManagedContentPayloadPlan, ManagedContentPlanError,
         ManagedContentPlanningObservationFailure, ManagedContentPlanningSession,
         ManagedContentPreparationError, ManagedContentPreparationOutcome,
         ManagedContentPreparedTransaction, ManagedContentReadyTransaction,
@@ -96,15 +96,10 @@ pub use runtime::{
     RuntimeOverride, RuntimeSourceFailure, RuntimeSourceFailureKind, is_known_runtime_component,
     list_java_runtimes, parse_runtime_override, preferred_runtime_component, probe_java,
 };
-pub use types::{VersionEntry, VersionLoaderAttachment, VersionSubjectKind};
-#[cfg(feature = "test-support")]
-pub use version::VersionBundlePublicationGuardForTest;
-pub use version::{
-    VersionBundleReadGuard, VersionScanDependencyStamp, VersionScanIssue, VersionScanIssueKind,
-    VersionScanReport, VersionScanSnapshot, VersionScanState, scan_versions_snapshot,
-};
+pub use types::VersionSubjectKind;
+pub use version::VersionBundleReadGuard;
 pub use version_meta::{
-    MinecraftVersionMeta, ReleaseReference, analyze_minecraft_version, compare_version_entries,
-    compare_version_like, enrich_loader_game_versions, enrich_version_entries,
-    manifest_release_entries, manifest_release_references,
+    AnalyzedMinecraftVersion, MinecraftVersionMeta, ReleaseReference, analyze_minecraft_version,
+    compare_version_like, enrich_loader_game_versions, manifest_release_entries,
+    manifest_release_references,
 };

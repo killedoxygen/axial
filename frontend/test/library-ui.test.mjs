@@ -133,8 +133,6 @@ function instance(id, overrides = {}) {
     created_at: '2026-01-01T00:00:00Z',
     last_played_at: '2026-01-01T00:00:00Z',
     art_seed: 40,
-    mods_count: 3,
-    counts_available: true,
     version_display: {
       loader_key: 'fixture-loader',
       loader_label: 'Backend loader',
@@ -148,8 +146,6 @@ function instance(id, overrides = {}) {
     launch_action: {
       quick_play: false,
       state_id: 'ready',
-      tone: 'ok',
-      launchable: true,
       primary_action: 'launch',
       label: 'Launch game',
       ...overrides.launch_action,
@@ -371,44 +367,6 @@ test('Home distinguishes identically named instances by their loader and Minecra
   }
 });
 
-test('unavailable or omitted count availability hides row counts without suppressing known zero', () => {
-  {
-    const unknown = instance('unknown', { counts_available: false });
-    assert.equal(unknown.counts_available, false);
-    const h = libraryHarness([unknown]);
-    const library = h.library();
-
-    const banner = ownComponent(h.home(), 'Lead');
-    assert.doesNotMatch(textOf(banner), /\d+ mods/);
-    ofType(library, parts.Segmented)[0].props.onChange('list');
-    const row = ownComponent(h.library(), 'ListRow');
-    assert.equal(nodes(row, (n) => n.props.class === 'cp-library-cell')[1].props.children, null);
-    assert.match(textOf(row), /Backend Minecraft/);
-  }
-  const known = instance('known', { mods_count: 0 });
-  assert.equal(known.counts_available, true);
-  const h = libraryHarness([known]);
-  const library = h.library();
-  ofType(library, parts.Segmented)[0].props.onChange('list');
-  assert.equal(
-    nodes(ownComponent(h.library(), 'ListRow'), (n) => n.props.class === 'cp-library-cell')[1].props.children,
-    0,
-  );
-});
-
-test('partial count snapshots retain each row availability', () => {
-  const records = [instance('known'), instance('unknown', { counts_available: false, mods_count: 99 })];
-  const h = libraryHarness(records);
-  ofType(h.library(), parts.Segmented)[0].props.onChange('list');
-  const rows = nodes(h.library(), (n) => typeof n.type === 'function' && n.type.name === 'ListRow');
-  assert.equal(rows.length, 2);
-  const counts = rows.map((node) => {
-    const component = /** @type {(props: Record<string, unknown>) => unknown} */ (node.type);
-    return nodes(component(node.props), (n) => n.props.class === 'cp-library-cell')[1].props.children;
-  });
-  assert.deepEqual(counts, [3, null]);
-});
-
 test('the first empty Home greets the player and retains the real create action', () => {
   const h = libraryHarness();
   h.store.config.value = { username: 'Juniper', onboarding_done: false };
@@ -427,25 +385,15 @@ test('empty home keeps its create entrypoint and no lead', () => {
   assert.equal(h.calls.create, 1);
 });
 
-test('featured action renders the backend install and blocked labels and reasons', () => {
-  for (const [action, label, icon] of /** @type {const} */ ([
-    ['install', 'Install required files', 'download'],
-    ['blocked', 'Review launch issue', 'alert'],
-  ])) {
-    const h = libraryHarness([
-      instance('opaque-id', {
-        launch_action: { primary_action: action, launchable: false, label, disabled_reason: 'Backend refusal reason' },
-      }),
-    ]);
-    const banner = ownComponent(h.home(), 'Lead');
-    const button = ofType(banner, parts.Button)[0];
-    assert.equal(textOf(button), label);
-    assert.equal(button.props.icon, icon);
-    if (action === 'blocked') assert.equal(button.props.title, 'Backend refusal reason');
-    const click = event();
-    button.props.onClick(click);
-    assert.equal(h.calls.navigations[0].id, 'opaque-id');
-  }
+test('the featured instance offers its installation and opens the page that runs it', () => {
+  const h = libraryHarness([
+    instance('opaque-id', { launch_action: { primary_action: 'install', label: 'Install required files' } }),
+  ]);
+  const button = ofType(ownComponent(h.home(), 'Lead'), parts.Button)[0];
+  assert.equal(textOf(button), 'Install required files');
+  assert.equal(button.props.icon, 'download');
+  button.props.onClick(event());
+  assert.equal(h.calls.navigations[0].id, 'opaque-id');
 });
 
 test('Home keeps Play and sends confirmed destinations to the same instance', async () => {
@@ -561,7 +509,7 @@ test('grid filtering preserves case-insensitive trimmed names, card selection an
 test('list rows preserve backend labels, keyboard access and independent selection/overflow clicks', () => {
   const h = libraryHarness([
     instance('row', {
-      launch_action: { primary_action: 'blocked', label: 'Unavailable', disabled_reason: 'Backend reason' },
+      launch_action: { primary_action: 'install', label: 'Resume setup' },
     }),
   ]);
   ofType(h.library(), parts.Segmented)[0].props.onChange('list');
@@ -571,10 +519,8 @@ test('list rows preserve backend labels, keyboard access and independent selecti
   assert.equal(row.props['aria-label'], 'Open Instance row');
   assert.match(textOf(row), /Backend loader Backend build/);
   assert.match(textOf(row), /Backend Minecraft/);
-  assert.equal(nodes(row, (n) => n.props.class === 'cp-library-cell')[1].props.children, 3);
   const action = ownComponent(row, 'InstanceAction');
-  assert.equal(textOf(action), 'Unavailable');
-  assert.equal(action.props.title, 'Backend reason');
+  assert.equal(textOf(action), 'Resume setup');
   for (const key of ['Enter', ' ']) {
     const keyEvent = event(key);
     row.props.onKeyDown(keyEvent);

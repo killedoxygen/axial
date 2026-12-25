@@ -314,6 +314,7 @@ impl PublicError for InstallError {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Busy
             | Self::SettlementRequired
+            | Self::FileUnreadable
             | Self::NotReady
             | Self::ClientJarMissing
             | Self::ClientJarCorrupt

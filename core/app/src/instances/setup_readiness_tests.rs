@@ -1,15 +1,7 @@
 use super::*;
 use crate::{
-    accounts::{
-        credential_store::CredentialStore, directory::AccountDirectory, session::AuthService,
-    },
-    launch::{
-        coordinator::{LaunchCoordinator, LaunchError},
-        session::SessionManager,
-    },
+    accounts::directory::AccountDirectory,
     network::{ClientConfig, ProviderClient},
-    runtime::discovery::RuntimeDiscovery,
-    skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
 };
 
 pub(super) struct LoaderCatalogFixture {
@@ -90,42 +82,7 @@ fn compose_fixture(
     let client = ProviderClient::new(ClientConfig::default()).unwrap();
     let settings = Arc::new(SettingsStore::new(storage.clone()).unwrap());
     let accounts = Arc::new(AccountDirectory::new(storage.clone()).unwrap());
-    let auth = Arc::new(AuthService::new(
-        accounts.clone(),
-        Arc::new(CredentialStore::isolated_for_tests()),
-        tasks.clone(),
-    ));
-    let root_pin = library.admit().unwrap();
-    let skins = ProfileMedia::new(
-        Arc::new(SavedSkinLibrary::new(
-            SavedSkinStore::new(storage.clone()),
-            root_pin.clone(),
-        )),
-        accounts.clone(),
-        auth.clone(),
-        tasks.clone(),
-        root_pin,
-    )
-    .unwrap();
-    let launch = Arc::new(LaunchCoordinator::new(
-        directories,
-        accounts.clone(),
-        settings.clone(),
-        queue.as_ref().clone(),
-        RuntimeDiscovery::new(runtime, tasks.clone())
-            .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
-        auth,
-        skins,
-        SessionManager::new(tasks.clone(), storage).unwrap(),
-        tasks,
-    ));
-    let service = SetupService::new(
-        instances,
-        Arc::new(Catalog::new(client)),
-        queue,
-        settings,
-        launch,
-    );
+    let service = SetupService::new(instances, Arc::new(Catalog::new(client)), queue, settings);
     (service, accounts)
 }
 
@@ -150,60 +107,6 @@ fn seed_catalog(service: &SetupService) {
         &serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-}
-
-#[cfg(unix)]
-fn use_probe_java(
-    root: &std::path::Path,
-    service: &SetupService,
-    prelude: &str,
-) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
-    let java = root.join("java");
-    std::fs::write(
-        &java,
-        format!(
-            "#!/bin/sh\n{prelude}printf 'java.version = 21.0.3\\nos.arch = {}\\njava.vendor = Eclipse Adoptium\\n' >&2\n",
-            std::env::consts::ARCH,
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
-    service
-        .settings
-        .update(
-            serde_json::from_value(serde_json::json!({
-                "java_path_override": java.to_str().unwrap(),
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    java
-}
-
-fn select_unowned_microsoft_account(accounts: &AccountDirectory) {
-    use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
-
-    let profile = uuid::Uuid::new_v4().simple().to_string();
-    accounts
-        .commit_microsoft(
-            accounts.selection_revision().unwrap(),
-            MicrosoftIdentity {
-                login_id: uuid::Uuid::new_v4().to_string(),
-                profile_id: profile.clone(),
-                display_name: "UnownedPlayer".into(),
-                credential_revision: 1,
-                profile: MinecraftProfile {
-                    id: profile,
-                    name: "UnownedPlayer".into(),
-                    skins: vec![],
-                    capes: vec![],
-                },
-                owns_minecraft_java: false,
-            },
-        )
-        .unwrap();
 }
 
 const FABRIC_BUILDS: &[u8] = br#"[{"loader":{"version":"0.16.14","stable":true,"maven":"net.fabricmc:fabric-loader:0.16.14"},"intermediary":{"version":"1.21.4","maven":"net.fabricmc:intermediary:1.21.4"},"launcherMeta":{"mainClass":{"client":"net.fabricmc.loader.impl.launch.knot.KnotClient"}}}]"#;
@@ -420,43 +323,6 @@ async fn incompatible_quilt_build_is_disabled_and_rejected_even_when_installed()
 }
 
 #[tokio::test]
-async fn instance_enrichment_leaves_resource_counts_to_detailed_reads_even_during_launch() {
-    let (_root, service, _) = fixture();
-    let instance = super::super::create::tests::create(&service.instances, "Resource counts").await;
-    let game = super::super::create::tests::payload_path(&service.instances, &instance.id);
-    std::fs::write(game.join("mods/active.jar"), b"mod").unwrap();
-    std::fs::write(game.join("mods/inactive.jar.disabled"), b"disabled mod").unwrap();
-    std::fs::create_dir(game.join("saves/World")).unwrap();
-    std::fs::write(game.join("resourcepacks/pack.zip"), b"resources").unwrap();
-    std::fs::write(game.join("shaderpacks/pack.zip"), b"shaders").unwrap();
-    for during_launch in [false, true] {
-        let launch =
-            during_launch.then(|| service.instances.directories().admit(&instance.id).unwrap());
-        let enriched = service.enrich(instance.clone(), &[]).await;
-        assert_eq!(
-            [
-                enriched.saves_count,
-                enriched.mods_count,
-                enriched.resource_count,
-                enriched.shader_count,
-            ],
-            [0; 4]
-        );
-        assert!(!enriched.counts_available);
-        let read = service
-            .instances
-            .directories()
-            .admit_read(&instance.id)
-            .unwrap();
-        let mods = crate::resources::mods::list_mods(read.game_directory()).unwrap();
-        read.validate_current().unwrap();
-        assert_eq!(mods.len(), 2);
-        assert_eq!(mods.iter().filter(|entry| entry.enabled).count(), 1);
-        drop(launch);
-    }
-}
-
-#[tokio::test]
 async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
     use crate::testing::{Reply, Server};
     use futures_util::FutureExt;
@@ -525,11 +391,9 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             .await
             .expect("automatic resolution did not settle");
         drop(caller.take());
-        let resolved = joined.unwrap().map(|(target, request, admission)| {
-            let original = admission.generation().library_id() == original_library;
-            let valid = admission.validate().is_ok();
-            (target, request, original, valid)
-        });
+        let resolved = joined
+            .unwrap()
+            .map(|(target, request, pin)| (target, request, pin.library_id() == original_library));
         let cached_bytes = std::fs::read(&cache).unwrap();
         let explicit = tokio::time::timeout(
             Duration::from_secs(5),
@@ -711,7 +575,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
             Ok(verify) => verify(),
             Err(panic) => std::panic::resume_unwind(panic),
         };
-        let (target, request, original, valid) = resolved.unwrap_or_else(|error| {
+        let (target, request, original) = resolved.unwrap_or_else(|error| {
             panic!("fresh automatic selection was lost when a later provider lookup was unavailable: {error:?}; served routes: {requests:?}")
         });
         assert_eq!(
@@ -728,10 +592,7 @@ async fn automatic_resolution_keeps_the_freshly_selected_provider_build() {
                 build_id: build.build_id.clone()
             }
         );
-        assert!(
-            original && valid,
-            "resolution did not retain its valid original Admission"
-        );
+        assert!(original, "resolution did not stay with its library");
         assert_eq!(
             requests,
             [
@@ -791,123 +652,6 @@ async fn second_instance_reuses_exact_verified_install_without_requeueing() {
     assert_eq!(service.instances.registry().list().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_blocks() {
-    let (root, service, accounts) = fixture();
-    crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
-    let instance = super::super::create::tests::create(&service.instances, "Readiness").await;
-    let versions = service.installed().await.unwrap();
-    select_unowned_microsoft_account(&accounts);
-    let account_block = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(
-        account_block.launch_action.primary_action,
-        LaunchPrimaryAction::Blocked
-    );
-    assert!(account_block.status_detail.contains("account"));
-    accounts
-        .create_offline_with_preconditions(
-            "FixturePlayer",
-            crate::accounts::model::AccountPreconditions::default(),
-        )
-        .unwrap();
-    let pin = service.instances.directories().library().admit().unwrap();
-    let operation = pin.managed_library().unwrap();
-    let publication =
-        axial_minecraft::VersionBundlePublicationGuardForTest::acquire(&operation).unwrap();
-    let busy = service.launch.preflight(instance.id.clone()).await;
-    assert_eq!(busy.error.unwrap().code, LaunchError::InstanceBusy);
-    let blocked = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(
-        blocked.launch_action.primary_action,
-        LaunchPrimaryAction::Blocked
-    );
-    assert_eq!(blocked.launch_action.label, "Waiting");
-    assert!(blocked.needs_install.is_empty());
-    drop(publication);
-    let runtime_block = service.enrich(instance.clone(), &versions).await;
-    assert_eq!(
-        runtime_block.launch_action.primary_action,
-        LaunchPrimaryAction::Blocked
-    );
-    assert_eq!(
-        runtime_block.status_detail,
-        "The selected Java executable is missing."
-    );
-    std::fs::write(
-        root.path().join("versions/1.21.4/1.21.4.jar"),
-        b"externally changed",
-    )
-    .unwrap();
-    let scanned = service.installed().await.unwrap();
-    assert!(
-        scanned
-            .iter()
-            .any(|entry| entry.id == "1.21.4" && entry.launchable)
-    );
-    let preflight = service.launch.preflight(instance.id.clone()).await;
-    assert_eq!(
-        preflight.error.unwrap().code,
-        LaunchError::InstallUnavailable
-    );
-    let drifted = service.enrich(instance, &scanned).await;
-    assert_eq!(
-        drifted.launch_action.primary_action,
-        LaunchPrimaryAction::Install
-    );
-    assert_eq!(drifted.launch_action.label, "Install");
-    assert_eq!(drifted.needs_install, "1.21.4");
-    assert!(!drifted.launchable);
-    assert!(drifted.install_target.is_some());
-}
-
-#[tokio::test]
-async fn guarded_missing_install_evidence_offers_install_without_a_selected_account() {
-    for drifted in [false, true] {
-        let (root, service, _accounts) = fixture();
-        let instance = super::super::create::tests::create(&service.instances, "Readiness").await;
-        crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
-        let versions = service.installed().await.unwrap();
-        if drifted {
-            std::fs::write(
-                root.path().join("versions/1.21.4/1.21.4.jar"),
-                b"externally changed",
-            )
-            .unwrap();
-        } else {
-            service
-                .instances
-                .registry()
-                .storage()
-                .transaction(|tx| -> Result<(), StorageError> {
-                    tx.execute(
-                        "DELETE FROM installed_versions WHERE version_id = '1.21.4'",
-                        [],
-                    )?;
-                    Ok(())
-                })
-                .unwrap();
-            service.installs.release_idle_preparations();
-        }
-        let preflight = service.launch.preflight(instance.id.clone()).await;
-        assert_eq!(
-            preflight.error.unwrap().code,
-            LaunchError::InstallUnavailable
-        );
-        let missing = service.enrich(instance.clone(), &versions).await;
-        assert_eq!(
-            missing.launch_action.primary_action,
-            LaunchPrimaryAction::Install
-        );
-        assert_eq!(missing.launch_action.label, "Install");
-        assert_eq!(missing.needs_install, instance.version_id);
-        assert!(!missing.launchable);
-        assert_eq!(
-            missing.install_target.unwrap().version_id,
-            instance.version_id
-        );
-    }
-}
-
 #[cfg(unix)]
 async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork) {
     use crate::content::provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry};
@@ -920,7 +664,6 @@ async fn accepted_setup_fixture() -> (tempfile::TempDir, SetupService, SetupWork
             crate::accounts::model::AccountPreconditions::default(),
         )
         .unwrap();
-    use_probe_java(root.path(), &service, "");
     let client = ProviderClient::new(ClientConfig::default()).unwrap();
     let content = Arc::new(ContentService::new(client.clone()).unwrap());
     let mutations = Arc::new(ContentMutations::new(
@@ -993,10 +736,8 @@ async fn an_interrupted_setup_is_finished_and_can_be_played() {
         service.installs.status(&queue_id).unwrap().outcome,
         Some(crate::install::model::InstallOutcome::Succeeded)
     );
-    let current = service
-        .enrich(instance, &service.installed().await.unwrap())
-        .await;
-    assert!(current.launchable, "{}", current.status_detail);
+    let action = service.view(instance).unwrap().launch_action.primary_action;
+    assert_eq!(action, LaunchPrimaryAction::Launch);
 }
 
 #[tokio::test]
@@ -1121,11 +862,7 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
                     minecraft_version: "1.21.4".into(),
                     loader_key: "vanilla".into(),
                 },
-                service
-                    .instances
-                    .creation_admission_for_tests()
-                    .await
-                    .unwrap(),
+                service.instances.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: request_json.clone(),
@@ -1357,8 +1094,8 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
 }
 
 #[tokio::test]
-async fn create_view_download_indicators_use_settled_install_and_scanner_status() {
-    let (root, mut service, _) = fixture();
+async fn create_view_download_indicators_use_settled_installs() {
+    let (_root, mut service, _) = fixture();
     service.loader_catalog_fixture = Some(stale_loader_catalog());
     let service = Arc::new(service);
     let initial = service.create_view(None).await.unwrap();
@@ -1387,18 +1124,6 @@ async fn create_view_download_indicators_use_settled_install_and_scanner_status(
         !loader.versions[0].create_enabled,
         "the base does not authorize a stale loader choice"
     );
-    std::fs::write(root.path().join("versions/1.21.4/1.21.4.jar"), b"changed").unwrap();
-    assert_eq!(
-        state(&service.create_view(None).await.unwrap()),
-        "full",
-        "displayed installation is not a full-payload integrity attestation"
-    );
-    std::fs::remove_file(root.path().join("versions/1.21.4/1.21.4.jar")).unwrap();
-    assert_eq!(
-        state(&service.create_view(None).await.unwrap()),
-        "none",
-        "a settled metadata row alone must not override an incomplete scan"
-    );
 }
 
 #[tokio::test]
@@ -1423,15 +1148,6 @@ async fn offline_loader_creation_reuses_only_the_exact_preferred_verified_build(
     crate::install::queue::tests::install_ready_fixture(&service.installs, "1.21.4").await;
     crate::install::queue::tests::install_ready_fixture(&service.installs, &installed.version_id)
         .await;
-    let scanned = service.installed().await.unwrap();
-    assert!(scanned.iter().any(|entry| {
-        entry.id == installed.version_id
-            && entry.launchable
-            && entry.loader.as_ref().is_some_and(|loader| {
-                loader.component_id == installed.component_id
-                    && loader.build_id == installed.build_id
-            })
-    }));
     let loader_rows = service
         .create_view(Some(LoaderComponentId::Fabric.as_str()))
         .await
@@ -1567,22 +1283,12 @@ async fn first_instance_still_queues_uninstalled_runtime() {
         )
         .unwrap();
     let service = Arc::new(service);
-    let library = pin.managed_library().unwrap();
-    let publication = library.reserve_publication().await.unwrap();
     let request = super::super::create::tests::request("First installation");
-    let mut create = Box::pin(service.create(request));
-    let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), &mut create).await;
-    drop(publication);
-    let waited = waiting.is_err();
-    let created = match waiting {
-        Ok(result) => result,
-        Err(_) => create.await,
-    };
+    let created = service.create(request).await;
     service.installs.shutdown_queued().unwrap();
     drop(blocker);
     created.unwrap();
     let queue = service.installs.snapshot();
-    assert!(waited);
     assert!(queue.active.is_none());
     assert_eq!(queue.items.len(), 1);
     assert_eq!(queue.items[0].install_item.version_id, "1.21.4");

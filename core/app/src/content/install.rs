@@ -3060,7 +3060,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
                 target,
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()
@@ -4929,7 +4929,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
                 target,
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
             )
             .unwrap()
             .join()

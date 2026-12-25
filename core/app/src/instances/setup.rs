@@ -1,8 +1,8 @@
-//! Create selection and setup projections. Provider records, installed scans,
-//! registry publication and installation keep their separate authorities.
+//! Create selection and setup projections. Provider records, registry
+//! publication and installation keep their separate authorities.
 
 use super::{
-    create::{Admission, CreateInstanceRequest, CreateTarget, InstanceService, SetupIntent},
+    create::{CreateInstanceRequest, CreateTarget, InstanceService, SetupIntent},
     model::{
         EnrichedInstance, Instance, InstanceError, InstanceLaunchAction, InstanceResult,
         InstanceVersionDisplay, LaunchPrimaryAction,
@@ -17,7 +17,7 @@ use crate::content::{
 };
 use crate::storage::{MetadataStore, StorageError, rusqlite::OptionalExtension};
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, CatalogVersion},
     install::{
         model::{
             InstallItem, InstallLoaderItem, InstallQueueContentActionRequest, InstallQueueRequest,
@@ -25,20 +25,20 @@ use crate::{
         },
         queue::{InstallError, InstallQueue},
     },
+    library::GenerationPin,
     public::Tone,
     settings::SettingsStore,
     tasks::{CancellationToken, TaskHandle},
 };
 use axial_minecraft::{
-    VersionEntry,
+    analyze_minecraft_version,
     loaders::{self, LoaderBuildRecord, LoaderComponentId, LoaderSelectionReason},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 use ts_rs::TS;
 
@@ -53,7 +53,6 @@ pub struct SetupService {
     catalog: Arc<Catalog>,
     pub(super) installs: Arc<InstallQueue>,
     settings: Arc<SettingsStore>,
-    launch: Arc<crate::launch::coordinator::LaunchCoordinator>,
     pub(super) content: Option<(Arc<ContentService>, Arc<ContentMutations>)>,
     plans: Mutex<BTreeMap<String, StoredSetupPlan>>,
     pub(super) pending: Mutex<BTreeMap<InstanceId, RegisteredInstance>>,
@@ -211,14 +210,12 @@ impl SetupService {
         catalog: Arc<Catalog>,
         installs: Arc<InstallQueue>,
         settings: Arc<SettingsStore>,
-        launch: Arc<crate::launch::coordinator::LaunchCoordinator>,
     ) -> Self {
         Self {
             instances,
             catalog,
             installs,
             settings,
-            launch,
             content: None,
             plans: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
@@ -253,7 +250,7 @@ impl SetupService {
             .content
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
-        let (target, install, admission) = self.resolve(&request.selection_id).await?;
+        let (target, install, _) = self.resolve(&request.selection_id).await?;
         let resolution_target = ResolutionTarget {
             loader: target.loader_key.clone(),
             game_version: target.minecraft_version.clone(),
@@ -271,7 +268,6 @@ impl SetupService {
         let resolution = preview_draft(content, &resolution_target, &request.selections)
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
-        admission.validate()?;
         let plan = into_plan(&resolution, None, &resolution_target);
         let plan_id = if resolution.conflicts.is_empty() {
             let mut plans = self.plans.lock().expect("setup plans lock poisoned");
@@ -351,14 +347,13 @@ impl SetupService {
             .content
             .as_ref()
             .ok_or(InstanceError::SetupUnavailable)?;
-        let (target, install, admission) = self.resolve(&stored.selection_id).await?;
+        let (target, install, pin) = self.resolve(&stored.selection_id).await?;
         if target.version_id != stored.version_id || install != stored.install {
             return Err(InstanceError::Conflict);
         }
         let current = preview_draft(content, &stored.target, &stored.selections)
             .await
             .map_err(|_| InstanceError::SetupUnavailable)?;
-        admission.validate()?;
         if content_fingerprint(&current)? != stored.fingerprint {
             return Err(InstanceError::Conflict);
         }
@@ -382,10 +377,10 @@ impl SetupService {
         let work = self
             .instances
             .tasks
-            .try_spawn(admission.clone(), move |_cancel| async move {
+            .try_spawn(pin.clone(), move |_cancel| async move {
                 let admitted = service
                     .instances
-                    .create_admitted(request.create, target, admission, setup)?
+                    .create_admitted(request.create, target, pin, setup)?
                     .join()
                     .await
                     .map_err(|_| InstanceError::SettlementRequired)??;
@@ -630,14 +625,14 @@ impl SetupService {
         release_setup_admissions(&self.instances, &self.pending, receipt)
     }
 
-    fn admit_selection(&self, selection: &str) -> InstanceResult<crate::library::GenerationPin> {
+    fn admit_selection(&self, selection: &str) -> InstanceResult<GenerationPin> {
         if selection.trim().len() > 2048 {
             return Err(InstanceError::InvalidInput);
         }
         self.admit_library()
     }
 
-    fn admit_library(&self) -> InstanceResult<crate::library::GenerationPin> {
+    fn admit_library(&self) -> InstanceResult<GenerationPin> {
         self.instances
             .directories()
             .library()
@@ -648,7 +643,7 @@ impl SetupService {
     pub async fn resolve(
         self: &Arc<Self>,
         selection_id: &str,
-    ) -> InstanceResult<(CreateTarget, InstallQueueRequest, Admission)> {
+    ) -> InstanceResult<(CreateTarget, InstallQueueRequest, GenerationPin)> {
         let pin = self.admit_selection(selection_id)?;
         let service = Arc::clone(self);
         let selection_id = selection_id.trim().to_owned();
@@ -666,28 +661,21 @@ impl SetupService {
     async fn resolve_admitted(
         &self,
         selection_id: &str,
-        pin: crate::library::GenerationPin,
+        pin: GenerationPin,
         cancel: CancellationToken,
-    ) -> InstanceResult<(CreateTarget, InstallQueueRequest, Admission)> {
+    ) -> InstanceResult<(CreateTarget, InstallQueueRequest, GenerationPin)> {
         let parts: Vec<_> = selection_id.split('|').collect();
         let library = pin
             .managed_library()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let admission = Admission::capture(pin).await?;
-        admission.validate()?;
         let mut verified_target = None;
         let request = match parts.as_slice() {
             ["vanilla", version] if !version.is_empty() => {
                 // Existing verified installations remain selectable offline.
-                let present = admission.scan().versions().iter().any(|entry| {
-                    entry.id == *version
-                        && entry.installed
-                        && entry.launchable
-                        && entry.loader.is_none()
-                }) && !loaders::is_canonical_installed_loader_id(version)
+                let present = !loaders::is_canonical_installed_loader_id(version)
                     && self
                         .installs
-                        .has_ready_version(admission.generation(), version)
+                        .has_ready_version(&pin, version)
                         .await
                         .map_err(|_| InstanceError::Busy)?;
                 if present {
@@ -701,7 +689,6 @@ impl SetupService {
                         .resolve_install(&library, version, &cancel)
                         .await
                         .map_err(|_| InstanceError::VersionUnavailable)?;
-                    admission.validate()?;
                 }
                 InstallQueueRequest::Vanilla {
                     version_id: (*version).to_owned(),
@@ -713,7 +700,7 @@ impl SetupService {
                 let target = loader_install_target(component_id, build_id)?;
                 if self
                     .installs
-                    .has_ready_version(admission.generation(), &target.version_id)
+                    .has_ready_version(&pin, &target.version_id)
                     .await
                     .map_err(|_| InstanceError::Busy)?
                 {
@@ -731,7 +718,6 @@ impl SetupService {
                     .loader_build_catalog(&library, component_id, minecraft, &cancel)
                     .await
                     .map_err(loader_catalog_error)?;
-                admission.validate()?;
                 let build = preferred_build(builds).ok_or(InstanceError::VersionUnavailable)?;
                 let target = loader_install_target(component_id, &build.build_id)?;
                 if target.version_id != build.version_id {
@@ -739,7 +725,7 @@ impl SetupService {
                 }
                 if !self
                     .installs
-                    .has_ready_version(admission.generation(), &target.version_id)
+                    .has_ready_version(&pin, &target.version_id)
                     .await
                     .map_err(|_| InstanceError::Busy)?
                     && (!state.availability.fresh || state.availability.stale)
@@ -765,7 +751,6 @@ impl SetupService {
                     _ => InstanceError::VersionUnavailable,
                 })?,
         };
-        admission.validate()?;
         let (minecraft_version, loader_key) = match resolved.loader {
             Some(loader) => (
                 loader.minecraft_version,
@@ -781,7 +766,7 @@ impl SetupService {
                 loader_key,
             },
             request,
-            admission,
+            pin,
         ))
     }
 
@@ -796,35 +781,24 @@ impl SetupService {
             .instances
             .tasks
             .try_spawn(pin.clone(), move |cancel| async move {
-                let library = pin.managed_library().map_err(|_| InstanceError::LibraryUnavailable)?;
-                let publication = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err(InstanceError::Cancelled),
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(90)) => return Err(InstanceError::Busy),
-                    result = library.reserve_publication() => result.map_err(|_| InstanceError::LibraryUnavailable)?,
-                };
-                let (target, install, admission) = service
-                    .resolve_admitted(request.selection_id.trim(), pin.clone(), cancel.clone())
+                let (target, install, pin) = service
+                    .resolve_admitted(request.selection_id.trim(), pin, cancel.clone())
                     .await?;
                 let instance = service
                     .instances
-                    .create(request, target, admission.clone())?
+                    .create(request, target, pin.clone())?
                     .join()
                     .await
                     .map_err(|_| InstanceError::SettlementRequired)??;
                 let install_queue = service
-                    .queue_missing_version(install, &instance.version_id, &admission, &cancel)
+                    .queue_missing_version(install, &instance.version_id, &pin, &cancel)
                     .await;
-                drop(publication);
-                if matches!(install_queue, Ok(Some(_))) {
-                    service.installs.resume_queued();
-                }
                 let view_model = match &install_queue {
                     Ok(queue) => CreateResultView {
                         state_id: "created",
                         tone: Tone::Ok,
                         title: "Instance created",
-                        summary: if queue.is_some() {
+                        summary: if *queue {
                             "Instance created. Installation is queued."
                         } else {
                             "Instance created."
@@ -854,24 +828,22 @@ impl SetupService {
             .map_err(|_| InstanceError::SettlementRequired)?
     }
 
+    /// Whether the version still had to be installed and is on its way now.
     async fn queue_missing_version(
         &self,
         install: InstallQueueRequest,
         version_id: &str,
-        admission: &Admission,
+        pin: &GenerationPin,
         cancel: &CancellationToken,
-    ) -> Result<Option<InstallQueueStateResponse>, InstallError> {
-        if self
-            .installs
-            .has_ready_version(admission.generation(), version_id)
-            .await?
-        {
-            return Ok(None);
+    ) -> Result<bool, InstallError> {
+        if self.installs.has_ready_version(pin, version_id).await? {
+            return Ok(false);
         }
-        self.installs
-            .enqueue_creation(install, version_id, admission, cancel)
-            .await
-            .map(Some)
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(InstallError::Cancelled),
+            queued = self.installs.enqueue(install) => queued.map(|_| true),
+        }
     }
 
     /// The selection that installs exactly this game and loader version, or
@@ -881,7 +853,7 @@ impl SetupService {
         &self,
         minecraft: &str,
         loader: Option<(LoaderComponentId, &str)>,
-        pin: &crate::library::GenerationPin,
+        pin: &GenerationPin,
         cancel: &CancellationToken,
     ) -> InstanceResult<Option<String>> {
         let library = pin
@@ -927,7 +899,7 @@ impl SetupService {
         &self,
         import: super::create::ImportedInstance,
         selection_id: &str,
-        pin: crate::library::GenerationPin,
+        pin: GenerationPin,
         cancel: CancellationToken,
     ) -> InstanceResult<ImportedSetup> {
         let (target, install, _) = self
@@ -939,73 +911,13 @@ impl SetupService {
             .await?;
         // The instance exists from here on. A stop only leaves its version for
         // the ordinary Install action.
-        let queued = async {
-            let library = pin
-                .managed_library()
-                .map_err(|_| InstallError::LibraryUnavailable)?;
-            let publication = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(InstallError::Cancelled),
-                result = library.reserve_publication() => {
-                    result.map_err(|_| InstallError::LibraryUnavailable)?
-                }
-            };
-            let admission = Admission::capture(pin.clone())
-                .await
-                .map_err(|_| InstallError::LibraryUnavailable)?;
-            let queued = self
-                .queue_missing_version(install, &instance.version_id, &admission, &cancel)
-                .await?;
-            drop(publication);
-            Ok(queued.is_some())
-        }
-        .await;
-        if queued == Ok(true) {
-            self.installs.resume_queued();
-        }
+        let queued = self
+            .queue_missing_version(install, &instance.version_id, &pin, &cancel)
+            .await;
         Ok(ImportedSetup {
             instance,
             install_ready: queued.is_ok(),
         })
-    }
-
-    #[cfg(test)]
-    pub async fn installed(&self) -> InstanceResult<Vec<VersionEntry>> {
-        self.installed_snapshot()
-            .await
-            .map(crate::catalog::InstalledSnapshot::into_versions)
-    }
-
-    async fn installed_snapshot(&self) -> InstanceResult<crate::catalog::InstalledSnapshot> {
-        let pin = self.admit_library()?;
-        let _library = pin
-            .managed_library()
-            .map_err(|_| InstanceError::LibraryUnavailable)?;
-        #[cfg(test)]
-        self.launch
-            .installed_scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        crate::catalog::installed_snapshot(&pin)
-            .await
-            .map_err(|_| InstanceError::VersionUnavailable)
-    }
-
-    /// Display status combines settled install metadata with the current scan.
-    /// It is not launch or create admission; those verify the selected payload.
-    fn display_installed_ids(
-        &self,
-        pin: &crate::library::GenerationPin,
-        versions: &[VersionEntry],
-    ) -> InstanceResult<BTreeSet<String>> {
-        let settled = self
-            .installs
-            .ready_version_ids(pin)
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        Ok(versions
-            .iter()
-            .filter(|entry| entry.installed && entry.launchable && settled.contains(&entry.id))
-            .map(|entry| entry.id.clone())
-            .collect())
     }
 
     async fn loader_build_catalog(
@@ -1063,160 +975,65 @@ impl SetupService {
         loaders::fetch_supported_versions_cancellable(library, component, cancel.cancelled()).await
     }
 
-    #[cfg(test)]
-    pub async fn enrich(&self, instance: Instance, versions: &[VersionEntry]) -> EnrichedInstance {
-        let preflight = self.launch.preflight(instance.id.clone()).await;
-        self.enrich_preflight(instance, versions, preflight)
-    }
-
-    pub async fn library(&self) -> InstanceResult<LibraryView> {
+    /// Whether an instance can be played is what the last installation or check of its files
+    /// wrote down. Play looks at the files themselves.
+    pub fn library(&self) -> InstanceResult<LibraryView> {
         let registry_revision = self.installs.snapshot().registry_revision;
-        let mut budget = crate::install::artifacts::InventoryBudget::projection();
-        let (records, _scratch) = self.instances.registry().list_admitted(&mut budget)?;
-        let instances = self
-            .enrich_all_with_budget(
-                records.into_iter().map(|record| record.instance).collect(),
-                budget,
-            )
-            .await;
-        let deletions = self.instances.unfinished_deletions();
+        let ready = self.ready_versions()?;
+        let records = self.instances.registry().list()?;
         Ok(LibraryView {
-            instances,
-            deletions: deletions.map_err(|_| InstanceError::VersionUnavailable)?,
+            instances: records
+                .into_iter()
+                .map(|record| self.view_with(record.instance, &ready))
+                .collect::<InstanceResult<_>>()?,
+            deletions: self
+                .instances
+                .unfinished_deletions()
+                .map_err(|_| InstanceError::VersionUnavailable)?,
             registry_revision,
         })
     }
 
-    pub(crate) fn exclusions(&self) -> &crate::tasks::Exclusions {
-        self.instances.directories().exclusions()
+    pub fn view(&self, instance: Instance) -> InstanceResult<EnrichedInstance> {
+        self.view_with(instance, &self.ready_versions()?)
     }
 
-    pub async fn enrich_all(&self, instances: Vec<Instance>) -> Vec<EnrichedInstance> {
-        self.enrich_all_with_budget(
-            instances,
-            crate::install::artifacts::InventoryBudget::projection(),
-        )
-        .await
+    fn ready_versions(&self) -> InstanceResult<BTreeMap<String, bool>> {
+        self.installs
+            .ready_versions()
+            .map_err(|_| InstanceError::VersionUnavailable)
     }
 
-    async fn enrich_all_with_budget(
-        &self,
-        instances: Vec<Instance>,
-        budget: crate::install::artifacts::InventoryBudget,
-    ) -> Vec<EnrichedInstance> {
-        let measured = tracing::enabled!(tracing::Level::DEBUG);
-        let started = measured.then(Instant::now);
-        // Without it each row says itself why it cannot be checked.
-        let scan = self.installed_snapshot().await.ok().map(Arc::new);
-        let scan_elapsed = started.map(|start| start.elapsed());
-        let mut projection = self.launch.preflight_projection(scan, budget);
-        projection.inspection = crate::install::artifacts::Inspection::Code;
-        let mut pending = instances.into_iter().enumerate().collect::<Vec<_>>();
-        // Registry version strings only schedule adjacent work. Launch admission
-        // checks the actual generation, library and version before sharing proof.
-        pending.sort_by(|(_, left), (_, right)| left.version_id.cmp(&right.version_id));
-        let mut enriched = Vec::with_capacity(pending.len());
-        let observation_started = measured.then(Instant::now);
-        for (index, instance) in pending {
-            let preflight = self
-                .launch
-                .preflight_with_projection(instance.id.clone(), &mut projection)
-                .await;
-            enriched.push((index, instance, preflight));
-        }
-        let observation_elapsed = observation_started.map(|start| start.elapsed());
-        let publication_started = measured.then(Instant::now);
-        let scan = self.launch.finish_preflight_projection(&projection).await;
-        let publication_elapsed = publication_started.map(|start| start.elapsed());
-        enriched.sort_unstable_by_key(|(index, _, _)| *index);
-        let rows_started = measured.then(Instant::now);
-        let rows: Vec<_> = enriched.into_iter().map(|(_, instance, preflight)| {
-            let current = scan.clone().and_then(|_| self.launch
-                .validate_projection_target(&instance));
-            let preflight = match &current {
-                Ok(()) => preflight,
-                Err(error) if preflight.launchable || preflight.error.as_ref().is_some_and(|error|
-                        error.code == crate::launch::coordinator::LaunchError::InstallUnavailable) =>
-                    crate::launch::coordinator::LaunchPreflight::refused(
-                    instance.id.clone(), error.clone(),
-                ),
-                Err(_) => preflight,
-            };
-            self.enrich_preflight(instance, projection.versions(), preflight)
-        }).collect();
-        if let (
-            Some(started),
-            Some(scan),
-            Some(observation),
-            Some(publication),
-            Some(rows_started),
-        ) = (
-            started,
-            scan_elapsed,
-            observation_elapsed,
-            publication_elapsed,
-            rows_started,
-        ) {
-            tracing::debug!(
-                stage = "readiness_projection", rows = rows.len(),
-                elapsed_us = %started.elapsed().as_micros(),
-                scan_us = %scan.as_micros(), observation_us = %observation.as_micros(),
-                publication_us = %publication.as_micros(), rows_us = %rows_started.elapsed().as_micros(),
-                "Instance readiness projection completed."
-            );
-        }
-        rows
-    }
-
-    fn enrich_preflight(
+    fn view_with(
         &self,
         instance: Instance,
-        versions: &[VersionEntry],
-        preflight: crate::launch::coordinator::LaunchPreflight,
-    ) -> EnrichedInstance {
-        let version = versions
-            .iter()
-            .find(|entry| entry.id == instance.version_id);
-        let mut install_target = install_target_for_instance(&instance, version);
-        use crate::launch::coordinator::LaunchError;
-        use LaunchPrimaryAction::{Blocked, Install, Launch};
-        let refusal = preflight.error.as_ref().map(|error| &error.code);
-        let repair_install = refusal == Some(&LaunchError::InstallUnavailable);
-        // This passes by itself: something else still holds the instance, the library or every worker.
-        let busy = matches!(
-            refusal,
-            Some(LaunchError::InstanceBusy | LaunchError::AtCapacity)
-        );
-        let (setup_pending, setup_available) =
-            match has_pending(self.instances.registry().storage(), &instance.id) {
-                Ok(pending) => (pending, true),
-                Err(_) => (false, false),
+        ready: &BTreeMap<String, bool>,
+    ) -> InstanceResult<EnrichedInstance> {
+        use LaunchPrimaryAction::{Install, Launch};
+        let quick_play = ready.get(&instance.version_id);
+        let item = install_item(&instance);
+        let loader_version_label = item
+            .loader
+            .as_ref()
+            .map(|loader| loader.loader_version.clone())
+            .unwrap_or_default();
+        let (state_id, label, primary_action, install_target) =
+            if has_pending(self.instances.registry().storage(), &instance.id)? {
+                // Without its accepted work in the queue nothing continues by itself.
+                let queued = self
+                    .installs
+                    .has_setup_work(&instance.id)
+                    .then(|| setup_queue_target(&self.installs.snapshot(), &instance))
+                    .flatten();
+                match queued {
+                    Some(item) => ("setup_queued", "Install", Install, Some(item)),
+                    None => ("setup_pending", "Resume setup", Install, None),
+                }
+            } else if quick_play.is_some() {
+                ("ready", "Launch", Launch, Some(item))
+            } else {
+                ("install", "Install", Install, Some(item))
             };
-        let status_detail = if setup_available {
-            preflight.error.map(|error| error.error).unwrap_or_default()
-        } else {
-            "Instance setup status could not be read. Refresh and try again.".to_owned()
-        };
-        let launchable = preflight.launchable && setup_available;
-        let queued_setup_target = (setup_pending && self.installs.has_setup_work(&instance.id))
-            .then(|| setup_queue_target(&self.installs.snapshot(), &instance))
-            .flatten();
-        let setup_attached = queued_setup_target.is_some();
-        if setup_pending {
-            // A restored queue row without its accepted setup admission needs
-            // an explicit resume. Do not project it as a running installation
-            // that would disable the only resume action in the existing UI.
-            install_target = queued_setup_target;
-        }
-        let action = if !setup_available {
-            Blocked
-        } else if launchable {
-            Launch
-        } else if setup_pending || (repair_install && install_target.is_some()) {
-            Install
-        } else {
-            Blocked
-        };
         let loader_label = match instance.loader_key.as_str() {
             "fabric" => "Fabric",
             "quilt" => "Quilt",
@@ -1225,13 +1042,9 @@ impl SetupService {
             _ => "Vanilla",
         }
         .to_owned();
-        let loader_version_label = version
-            .and_then(|entry| entry.loader.as_ref())
-            .map(|loader| loader.loader_version.clone())
-            .unwrap_or_default();
         let minecraft_label = instance.minecraft_version.clone();
         let supports_mods = instance.loader_key != "vanilla";
-        EnrichedInstance {
+        Ok(EnrichedInstance {
             version_display: InstanceVersionDisplay {
                 loader_key: instance.loader_key.clone(),
                 loader_label: loader_label.clone(),
@@ -1251,48 +1064,19 @@ impl SetupService {
                 },
                 supports_mods,
             },
-            launchable,
             launch_action: InstanceLaunchAction {
-                quick_play: launchable && preflight.quick_play,
-                state_id: match action {
-                    _ if setup_attached => "setup_queued",
-                    _ if setup_pending => "setup_pending",
-                    Launch => "ready",
-                    Install => "install",
-                    Blocked if busy => "busy",
-                    Blocked => "blocked",
-                }
-                .into(),
-                label: match action {
-                    Launch => "Launch",
-                    Install if setup_pending && !setup_attached => "Resume setup",
-                    Install => "Install",
-                    Blocked if busy => "Waiting",
-                    Blocked => "Unavailable",
-                }
-                .into(),
-                tone: if launchable { Tone::Ok } else { Tone::Warn },
-                launchable,
-                primary_action: action,
-                disabled_reason: (action == Blocked).then(|| status_detail.clone()),
-            },
-            needs_install: if action == Install {
-                instance.version_id.clone()
-            } else {
-                String::new()
+                quick_play: primary_action == Launch && quick_play == Some(&true),
+                state_id,
+                label,
+                primary_action,
             },
             install_target,
-            java_major: version.map(|entry| entry.java_major).unwrap_or_default(),
-            status_detail,
             instance: super::create::public_instance(instance),
-            // Detailed resource counts belong to the resource endpoint, not
-            // list/get/create enrichment or a launch-held mutation admission.
-            saves_count: 0,
-            mods_count: 0,
-            resource_count: 0,
-            shader_count: 0,
-            counts_available: false,
-        }
+        })
+    }
+
+    pub(crate) fn exclusions(&self) -> &crate::tasks::Exclusions {
+        self.instances.directories().exclusions()
     }
 
     pub async fn create_view(self: &Arc<Self>, source: Option<&str>) -> InstanceResult<CreateView> {
@@ -1324,16 +1108,13 @@ impl SetupService {
         &self,
         source: &str,
         component: Option<LoaderComponentId>,
-        pin: crate::library::GenerationPin,
+        pin: GenerationPin,
         cancel: CancellationToken,
     ) -> InstanceResult<CreateView> {
         let library = pin
             .managed_library()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let installed = crate::catalog::installed_snapshot(&pin)
-            .await
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        let displayed_installed = self.display_installed_ids(&pin, installed.versions())?;
+        let ready = self.ready_versions()?;
         let mut notices = Vec::new();
         let versions = if let Some(component) = component {
             let (mut versions, state) = self
@@ -1354,9 +1135,11 @@ impl SetupService {
             versions
                 .into_iter()
                 .map(|entry| {
-                    let full = installed.versions().iter().any(|installed| {
-                        displayed_installed.contains(&installed.id)
-                            && installed_loader_matches(installed, component, &entry.id)
+                    let full = ready.keys().any(|id| {
+                        loaders::api::decode_installed_version_id(id).is_ok_and(|found| {
+                            found.component_id() == component
+                                && found.minecraft_version() == entry.id
+                        })
                     });
                     CreateVersionRow {
                         source_id: source.to_owned(),
@@ -1365,11 +1148,7 @@ impl SetupService {
                         display_name: display_name(&entry.id, &entry.minecraft_meta.display_name),
                         hint: nonempty(entry.minecraft_meta.display_hint),
                         channel: entry.lifecycle.channel,
-                        download_state: download_state(
-                            displayed_installed.contains(&entry.id),
-                            full,
-                        )
-                        .into(),
+                        download_state: download_state(ready.contains_key(&entry.id), full).into(),
                         create_enabled: fresh || full,
                         disabled_reason: (!(fresh || full)).then(|| {
                             "Refresh the loader catalog before creating this instance.".into()
@@ -1383,25 +1162,31 @@ impl SetupService {
             if !fresh {
                 notices.push(CreateNotice::catalog_unavailable());
             }
-            let mut entries = snapshot.versions;
-            for entry in installed.versions() {
-                if entry.loader.is_none()
-                    && !entries.iter().any(|candidate| candidate.id == entry.id)
+            let mut versions = snapshot.versions;
+            for id in ready.keys() {
+                if !loaders::is_canonical_installed_loader_id(id)
+                    && !versions.iter().any(|known| known.id == *id)
                 {
-                    entries.push(entry.clone());
+                    versions.push(CatalogVersion {
+                        id: id.clone(),
+                        meta: analyze_minecraft_version(id, "", "", None, &[]),
+                    });
                 }
             }
-            entries
+            versions
                 .into_iter()
                 .map(|entry| {
-                    let present = displayed_installed.contains(&entry.id);
+                    let present = ready.contains_key(&entry.id);
                     CreateVersionRow {
                         source_id: "vanilla".into(),
                         selection_id: format!("vanilla|{}", entry.id),
                         minecraft_version_id: entry.id.clone(),
-                        display_name: display_name(&entry.id, &entry.minecraft_meta.display_name),
-                        hint: nonempty(entry.minecraft_meta.display_hint),
-                        channel: entry.lifecycle.channel,
+                        display_name: display_name(
+                            &entry.id,
+                            &entry.meta.minecraft_meta.display_name,
+                        ),
+                        hint: nonempty(entry.meta.minecraft_meta.display_hint),
+                        channel: entry.meta.lifecycle.channel,
                         download_state: download_state(present, present).into(),
                         create_enabled: fresh || present,
                         disabled_reason: (!(fresh || present)).then(|| {
@@ -1411,10 +1196,6 @@ impl SetupService {
                 })
                 .collect()
         };
-        installed
-            .revalidate()
-            .map_err(|_| InstanceError::VersionUnavailable)?;
-        self.admit_library()?;
         let config = self
             .settings
             .current()
@@ -1497,25 +1278,22 @@ impl SetupService {
         source: &str,
         minecraft: &str,
         component: LoaderComponentId,
-        pin: crate::library::GenerationPin,
+        pin: GenerationPin,
         cancel: CancellationToken,
     ) -> InstanceResult<CreateLoaderBuildsView> {
         let library = pin
             .managed_library()
             .map_err(|_| InstanceError::LibraryUnavailable)?;
-        let admission = Admission::capture(pin).await?;
         let (builds, catalog) = self
             .loader_build_catalog(&library, component, minecraft, &cancel)
             .await
             .map_err(loader_catalog_error)?;
-        admission.validate()?;
-        let displayed_installed =
-            self.display_installed_ids(admission.generation(), admission.scan().versions())?;
+        let ready = self.ready_versions()?;
         let fresh = catalog.availability.fresh && !catalog.availability.stale;
         let preferred = preferred_build(builds.clone());
         let auto_enabled = preferred
             .as_ref()
-            .is_some_and(|build| fresh || displayed_installed.contains(&build.version_id));
+            .is_some_and(|build| fresh || ready.contains_key(&build.version_id));
         let view = CreateLoaderBuildsView {
             source_id: source.into(),
             minecraft_version_id: minecraft.into(),
@@ -1536,7 +1314,7 @@ impl SetupService {
             builds: builds
                 .into_iter()
                 .map(|build| {
-                    let present = displayed_installed.contains(&build.version_id);
+                    let present = ready.contains_key(&build.version_id);
                     let unstable = unstable_build(&build);
                     let disabled_reason = if incompatible_quilt_build(
                         build.component_id,
@@ -1569,8 +1347,6 @@ impl SetupService {
                 })
                 .collect(),
         };
-        admission.validate()?;
-        self.admit_library()?;
         Ok(view)
     }
 }
@@ -1599,22 +1375,6 @@ fn download_state(base_installed: bool, full_installed: bool) -> &'static str {
     }
 }
 
-fn installed_loader_matches(
-    entry: &VersionEntry,
-    component: LoaderComponentId,
-    minecraft: &str,
-) -> bool {
-    if let Ok(identity) = loaders::api::decode_installed_version_id(&entry.id) {
-        return identity.component_id() == component && identity.minecraft_version() == minecraft;
-    }
-    entry.loader.as_ref().is_some_and(|loader| {
-        loader.component_id == component
-            && (entry.inherits_from == minecraft
-                || loaders::parse_build_id(&loader.build_id)
-                    .is_some_and(|(found, version, _)| found == component && version == minecraft))
-    })
-}
-
 fn loader_install_target(
     component: LoaderComponentId,
     build_id: &str,
@@ -1639,59 +1399,25 @@ fn loader_install_target(
     })
 }
 
-/// The registered selection survives a failed or removed install even when no
-/// installed profile or queue entry remains. This only projects retry input;
-/// the install queue still resolves the build against provider authority.
-fn install_target_for_instance(
-    instance: &Instance,
-    version: Option<&VersionEntry>,
-) -> Option<InstallItem> {
-    let loader =
-        if let Ok(identity) = loaders::api::decode_installed_version_id(&instance.version_id) {
-            let component = identity.component_id();
-            if component.short_key() != instance.loader_key
-                || identity.minecraft_version() != instance.minecraft_version
-            {
-                return None;
-            }
-            Some(InstallLoaderItem {
-                component_id: component,
-                build_id: loaders::build_id_for(
-                    component,
-                    identity.minecraft_version(),
-                    identity.loader_version(),
-                ),
-                minecraft_version: identity.minecraft_version().to_owned(),
-                loader_version: identity.loader_version().to_owned(),
-            })
-        } else if let Some(loader) = version.and_then(|entry| entry.loader.as_ref()) {
-            // Preserve retry support for installed profiles recognized by the
-            // version owner, including profiles with an older identity format.
-            Some(InstallLoaderItem {
-                component_id: loader.component_id,
-                build_id: loader.build_id.clone(),
-                minecraft_version: instance.minecraft_version.clone(),
-                loader_version: loader.loader_version.clone(),
-            })
-        } else if instance.loader_key == "vanilla" {
-            None
-        } else {
-            return None;
-        };
-    let version_id = if loader.is_none() {
-        version
-            .map(|entry| entry.needs_install.as_str())
-            .filter(|target| !target.is_empty())
-            .unwrap_or(&instance.version_id)
-            .to_owned()
-    } else {
-        instance.version_id.clone()
-    };
-    Some(InstallItem {
-        version_id,
+/// What installs the version of this instance again.
+fn install_item(instance: &Instance) -> InstallItem {
+    let loader = loaders::api::decode_installed_version_id(&instance.version_id)
+        .ok()
+        .map(|found| InstallLoaderItem {
+            component_id: found.component_id(),
+            build_id: loaders::build_id_for(
+                found.component_id(),
+                found.minecraft_version(),
+                found.loader_version(),
+            ),
+            minecraft_version: found.minecraft_version().to_owned(),
+            loader_version: found.loader_version().to_owned(),
+        });
+    InstallItem {
+        version_id: instance.version_id.clone(),
         loader,
         content: None,
-    })
+    }
 }
 
 fn stable_build(build: &LoaderBuildRecord) -> bool {
@@ -2228,7 +1954,7 @@ pub(crate) mod tests {
             // Ordinary creation has no durable content-setup intent. A retry
             // must work from the registry after the old queue/profile is gone.
             assert!(!has_pending(registry.storage(), &record.instance.id).unwrap());
-            let target = install_target_for_instance(&record.instance, None).unwrap();
+            let target = install_item(&record.instance);
             assert_eq!(target.version_id, record.instance.version_id);
             assert!(target.content.is_none());
             let loader = target.loader.unwrap();
@@ -2240,56 +1966,6 @@ pub(crate) mod tests {
                 Some((loader.component_id, "1.21.4".into(), "exact-build.7".into()))
             );
         }
-    }
-
-    #[test]
-    fn malformed_or_mismatched_loader_selection_has_no_vanilla_retry_target() {
-        let mut instance = loader_instance(LoaderComponentId::Fabric);
-        instance.loader_key = "quilt".into();
-        assert!(install_target_for_instance(&instance, None).is_none());
-        instance.loader_key = "fabric".into();
-        instance.minecraft_version = "1.20.1".into();
-        assert!(install_target_for_instance(&instance, None).is_none());
-        instance.version_id = "loader-v2-invalid".into();
-        assert_eq!(
-            serde_json::to_value(install_target_for_instance(&instance, None)).unwrap(),
-            serde_json::Value::Null
-        );
-    }
-
-    #[test]
-    fn recognized_installed_loader_attachment_keeps_its_opaque_retry_build() {
-        let mut instance = loader_instance(LoaderComponentId::Fabric);
-        instance.version_id = "fabric-loader-0.16.14-1.21.4".into();
-        let version: VersionEntry = serde_json::from_value(serde_json::json!({
-            "id": instance.version_id, "launchable": false, "installed": true,
-            "status": "incomplete", "needs_install": "1.21.4",
-            "loader": {"component_id": "net.fabricmc.fabric-loader", "component_name": "Fabric",
-                "build_id": "retained-opaque-build", "loader_version": "0.16.14"}
-        }))
-        .unwrap();
-        let target = install_target_for_instance(&instance, Some(&version)).unwrap();
-        assert_eq!(target.version_id, instance.version_id);
-        let loader = target.loader.unwrap();
-        assert_eq!(loader.build_id, "retained-opaque-build");
-        assert_eq!(loader.minecraft_version, "1.21.4");
-        assert_eq!(loader.loader_version, "0.16.14");
-    }
-
-    #[test]
-    fn vanilla_retry_keeps_the_version_owners_missing_base_target() {
-        let mut instance = loader_instance(LoaderComponentId::Fabric);
-        instance.version_id = "custom-profile".into();
-        instance.loader_key = "vanilla".into();
-        let version: VersionEntry = serde_json::from_value(serde_json::json!({
-            "id": instance.version_id, "launchable": false, "installed": true,
-            "status": "incomplete", "needs_install": "1.21.4"
-        }))
-        .unwrap();
-        let target = install_target_for_instance(&instance, Some(&version)).unwrap();
-        assert_eq!(target.version_id, "1.21.4");
-        assert!(target.loader.is_none());
-        assert!(target.content.is_none());
     }
 
     fn approved_content() -> ContentResolution {
@@ -2357,7 +2033,7 @@ pub(crate) mod tests {
             .create_admitted(
                 super::super::create::tests::request("Queued content fixture"),
                 super::super::create::tests::target(),
-                instances.creation_admission_for_tests().await.unwrap(),
+                instances.directories().library().admit().unwrap(),
                 SetupIntent {
                     plan_id: uuid::Uuid::new_v4().to_string(),
                     request_json: request_json.clone(),
@@ -2485,7 +2161,7 @@ pub(crate) mod tests {
     #[test]
     fn setup_projection_tracks_prerequisite_content_and_actionable_settlement() {
         let instance = loader_instance(LoaderComponentId::Fabric);
-        let runtime = install_target_for_instance(&instance, None).unwrap();
+        let runtime = install_item(&instance);
         let content = serde_json::json!({
             "version_id": instance.version_id,
             "content": {"instance_id": instance.id, "label": "Setting up Fixture", "action": {

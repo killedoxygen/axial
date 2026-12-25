@@ -3,7 +3,7 @@
 
 pub use super::artifacts::InstalledVersionReceipt;
 use super::{
-    artifacts::{ActivatedVersion, Inspection, InventoryRetention},
+    artifacts::{ActivatedVersion, InventoryRetention},
     model::*,
 };
 use crate::{
@@ -35,7 +35,7 @@ use axial_resource::{
     PhysicalIoClass, PhysicalWorkAdmission, PhysicalWorkOwner, PhysicalWorkRequest,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -60,6 +60,8 @@ CREATE TABLE install_queue (
 CREATE TABLE installed_versions (
  library_id TEXT NOT NULL, version_id TEXT NOT NULL,
  inventory_json TEXT NOT NULL,
+ is_ready INTEGER NOT NULL,
+ quick_play INTEGER NOT NULL,
  PRIMARY KEY(library_id, version_id)
 );",
 };
@@ -82,6 +84,10 @@ pub enum InstallError {
         "The version is not fully installed or its files changed. Install it before launching."
     )]
     NotReady,
+    #[error(
+        "A file of this version could not be opened. Another program may be using it. Try again in a moment."
+    )]
+    FileUnreadable,
     #[error("Client game files are missing. Install this version before launching.")]
     ClientJarMissing,
     #[error("Client game files are corrupt. Repair this version before launching.")]
@@ -618,14 +624,10 @@ impl InstallQueue {
         self
     }
 
-    /// The physical work owner that admits this queue's inventory passes.
-    pub(crate) fn physical_work(&self) -> &PhysicalWorkOwner {
-        &self.work
-    }
-
     pub fn runtime_cache(&self) -> &ManagedRuntimeCache {
         &self.inner.runtime
     }
+
     #[cfg(test)]
     pub(crate) fn with_loader_url(mut self, url: url::Url) -> Self {
         self.loader_url = Some(url);
@@ -1054,31 +1056,6 @@ impl InstallQueue {
         request: InstallQueueRequest,
     ) -> Result<InstallQueueStateResponse, InstallError> {
         self.enqueue_with_placement(request, None, false).await
-    }
-
-    pub(crate) async fn enqueue_creation(
-        &self,
-        request: InstallQueueRequest,
-        version_id: &str,
-        admission: &crate::instances::create::Admission,
-        cancel: &CancellationToken,
-    ) -> Result<InstallQueueStateResponse, InstallError> {
-        let item = self
-            .resolve_target_cancellable(&request, cancel.cancelled())
-            .await?;
-        if item.version_id != version_id {
-            return Err(InstallError::InvalidRequest);
-        }
-        let pin = admission.generation().clone();
-        let operation = pin
-            .managed_library()
-            .map_err(|_| InstallError::LibraryUnavailable)?;
-        let _guard = axial_minecraft::VersionBundleReadGuard::acquire(&operation)
-            .map_err(|_| InstallError::LibraryUnavailable)?;
-        admission
-            .validate()
-            .map_err(|_| InstallError::LibraryUnavailable)?;
-        self.enqueue_resolved(request, item, pin, None, false)
     }
 
     pub async fn retry(
@@ -1531,29 +1508,14 @@ impl InstallQueue {
         });
     }
 
-    /// Display metadata only. Selected installs still require `ready_version`
-    /// to verify their exact files before reuse or launch.
-    pub(crate) fn ready_version_ids(
-        &self,
-        pin: &GenerationPin,
-    ) -> Result<BTreeSet<String>, InstallError> {
-        const MAX_VERSION_IDS: usize = 4096;
-        pin.revalidate()
-            .map_err(|_| InstallError::LibraryUnavailable)?;
+    /// The versions that are ready to play, and whether they know Quick Play. This says what the
+    /// last check found. Play looks at the files.
+    pub(crate) fn ready_versions(&self) -> Result<BTreeMap<String, bool>, InstallError> {
         self.inner.storage.read(|db| {
-            let mut statement = db.prepare(
-                "SELECT version_id FROM installed_versions WHERE library_id=?1 ORDER BY version_id LIMIT ?2",
-            )?;
-            let mut rows = statement.query(params![pin.library_id().to_string(), MAX_VERSION_IDS + 1])?;
-            let mut ids = BTreeSet::new();
-            while let Some(row) = rows.next()? {
-                let id: String = row.get(0)?;
-                if ids.len() == MAX_VERSION_IDS || axial_minecraft::portable_path::PortableFileName::new_exact(&id).is_err() {
-                    return Err(InstallError::Storage);
-                }
-                ids.insert(id);
-            }
-            Ok(ids)
+            let mut statement =
+                db.prepare("SELECT version_id,quick_play FROM installed_versions WHERE is_ready")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
     }
 
@@ -1564,8 +1526,7 @@ impl InstallQueue {
         pin: &GenerationPin,
         version_id: &str,
     ) -> Result<InstalledVersionReceipt, InstallError> {
-        self.inspect_version(pin, version_id, Inspection::All, INSPECTION)
-            .await
+        self.inspect_version(pin, version_id, INSPECTION).await
     }
 
     /// The same for what Axial does by itself. It leaves the other workers to the player.
@@ -1575,8 +1536,7 @@ impl InstallQueue {
         version_id: &str,
     ) -> Result<InstalledVersionReceipt, InstallError> {
         let request = PhysicalWorkRequest::background(PhysicalIoClass::Read, 0);
-        self.inspect_version(pin, version_id, Inspection::All, request)
-            .await
+        self.inspect_version(pin, version_id, request).await
     }
 
     pub(crate) fn release_idle_preparations(&self) {
@@ -1637,67 +1597,94 @@ impl InstallQueue {
         version_id: &str,
     ) -> Option<InstalledVersionReceipt> {
         let worker = self.work.try_admit_idle_read().ok()?;
-        self.inspect_with(pin, version_id, Inspection::All, worker)
-            .await
-            .ok()
+        self.inspect_with(pin, version_id, worker).await.ok()
     }
 
-    pub(crate) async fn inspect_version(
+    async fn inspect_version(
         &self,
         pin: &GenerationPin,
         version_id: &str,
-        inspection: Inspection,
         request: PhysicalWorkRequest,
     ) -> Result<InstalledVersionReceipt, InstallError> {
         let worker = self.work.admit(request).await;
         let worker = worker.map_err(|_| InstallError::AtCapacity)?;
-        self.inspect_with(pin, version_id, inspection, worker).await
+        self.inspect_with(pin, version_id, worker).await
     }
 
     async fn inspect_with(
         &self,
         pin: &GenerationPin,
         version_id: &str,
-        inspection: Inspection,
         worker: PhysicalWorkAdmission,
     ) -> Result<InstalledVersionReceipt, InstallError> {
+        let (queue, pin, version_id) = (self.clone(), pin.clone(), version_id.to_owned());
+        worker
+            .run_parallel(move |_, workers| queue.check_files(&pin, &version_id, &workers))
+            .await
+            .map_err(|_| InstallError::NotReady)?
+    }
+
+    /// Compares the files with what is recorded about them. Only a file that is really missing or
+    /// different takes "ready" back, and the next check that finds all of them gives it again.
+    fn check_files(
+        &self,
+        pin: &GenerationPin,
+        version_id: &str,
+        workers: &axial_resource::PhysicalWorkParallelism,
+    ) -> Result<InstalledVersionReceipt, InstallError> {
+        let inventories = &self.inner.inventories;
+        if let Some(receipt) = inventories.reuse(pin, version_id, workers) {
+            return Ok(receipt);
+        }
+        let storage = &self.inner.storage;
         let library_id = pin.library_id().to_string();
-        let version_id = version_id.to_owned();
-        let storage = self.inner.storage.clone();
-        let inventories = self.inner.inventories.clone();
-        let pin = pin.clone();
-        let checked = worker.run_parallel(move |_, workers| {
-            if let Some(receipt) = inventories.reuse(&pin, &version_id, inspection, &workers) {
-                return Ok(receipt);
+        let (record, was_ready) = storage
+            .read(|db| {
+                db.query_row(
+                    "SELECT inventory_json,is_ready FROM installed_versions
+                     WHERE library_id=?1 AND version_id=?2",
+                    params![library_id, version_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+                )
+                .optional()
+                .map_err(InstallError::from)
+            })?
+            .ok_or(InstallError::NotReady)?;
+        let version: ActivatedVersion =
+            serde_json::from_str(&record).map_err(|_| InstallError::NotReady)?;
+        let checked = version.inspect(pin.clone(), workers);
+        // Without its disk every file looks missing.
+        pin.revalidate()
+            .map_err(|_| InstallError::LibraryUnavailable)?;
+        let is_ready = match &checked {
+            Ok(_) => true,
+            Err(InstallError::FileUnreadable | InstallError::LibraryUnavailable) => was_ready,
+            Err(_) => false,
+        };
+        let stored = match &checked {
+            Ok((receipt, has_news)) if *has_news || !was_ready => {
+                update_version(storage, &library_id, receipt.files(), Some(&record))
             }
-            let record: String = storage
-                .read(|db| {
-                    db.query_row(
-                        "SELECT inventory_json FROM installed_versions
-                         WHERE library_id=?1 AND version_id=?2",
-                        params![library_id, version_id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(InstallError::from)
-                })?
-                .ok_or(InstallError::NotReady)?;
-            let version: ActivatedVersion =
-                serde_json::from_str(&record).map_err(|_| InstallError::NotReady)?;
-            let (receipt, has_news) = version.inspect(pin, inspection, &workers)?;
-            if has_news {
-                let stored = update_version(&storage, &library_id, receipt.files(), Some(&record));
-                if let Err(error) = stored {
-                    // The next check compares the same files again.
-                    tracing::debug!(?error, "What the disk says could not be stored");
-                }
-            }
-            if inspection == Inspection::All {
-                inventories.insert(&receipt);
-            }
-            Ok(receipt)
-        });
-        checked.await.map_err(|_| InstallError::NotReady)?
+            Err(_) if was_ready && !is_ready => storage.transaction(|db| {
+                db.execute(
+                    "UPDATE installed_versions SET is_ready=0
+                     WHERE library_id=?1 AND version_id=?2 AND inventory_json=?3",
+                    params![library_id, version_id, record],
+                )?;
+                Ok(())
+            }),
+            _ => Ok(()),
+        };
+        if let Err(error) = stored {
+            // The next check compares the same files again.
+            tracing::debug!(?error, "What the disk says could not be stored");
+        }
+        if is_ready != was_ready {
+            self.invalidate_registry();
+        }
+        let (receipt, _) = checked?;
+        inventories.insert(&receipt);
+        Ok(receipt)
     }
 
     fn start_next(&self) {
@@ -1820,6 +1807,17 @@ impl InstallQueue {
     ) -> Result<InstallOutcome, WorkFailure> {
         if cancel.is_cancelled() || owner_cancel.is_cancelled() {
             return Ok(InstallOutcome::Cancelled);
+        }
+        if !matches!(request, InstallQueueRequest::Content { .. }) {
+            let version_id = {
+                let state = self.inner.state.lock().expect("install queue lock");
+                let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
+                entry.item.version_id.clone()
+            };
+            // Its files can be right after all, for example when somebody put them back.
+            if self.ready_version(pin, &version_id).await.is_ok() {
+                return Ok(InstallOutcome::Succeeded);
+            }
         }
         let phase = match request {
             InstallQueueRequest::Content { .. } => "content_planning",
@@ -2205,9 +2203,15 @@ impl InstallQueue {
                 let encoded = encode(receipt.files())?;
                 storage.transaction(|db| {
                     db.execute(
-                        "INSERT OR REPLACE INTO installed_versions(library_id,version_id,inventory_json)
-                         VALUES(?1,?2,?3)",
-                        params![library_id, receipt.files().version_id, encoded],
+                        "INSERT OR REPLACE INTO installed_versions
+                         (library_id,version_id,inventory_json,is_ready,quick_play)
+                         VALUES(?1,?2,?3,1,?4)",
+                        params![
+                            library_id,
+                            receipt.files().version_id,
+                            encoded,
+                            crate::launch::quick_play::supported(receipt.version()),
+                        ],
                     )
                     .map(drop)
                     .map_err(InstallError::from)
@@ -2453,7 +2457,7 @@ fn update_version(
     let encoded = encode(version)?;
     storage.transaction(|db| {
         db.execute(
-            "UPDATE installed_versions SET inventory_json=?3
+            "UPDATE installed_versions SET inventory_json=?3, is_ready=1
              WHERE library_id=?1 AND version_id=?2 AND inventory_json=ifnull(?4,inventory_json)",
             params![library_id, version.version_id, encoded, known],
         )?;
@@ -4036,38 +4040,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn install_ready_fixture(queue: &InstallQueue, version: &str) {
-        install_ready_fixture_using(queue, version, |operation| async move {
-            axial_minecraft::download::publish_managed_install_fixture_for_test(operation, version)
-                .await
-        })
-        .await;
-    }
-
-    #[cfg(unix)]
-    pub(crate) async fn install_ready_fixture_with_client(
-        queue: &InstallQueue,
-        version: &str,
-        client: Vec<u8>,
-    ) {
-        install_ready_fixture_using(queue, version, |operation| async move {
-            axial_minecraft::download::publish_managed_install_fixture_with_client_for_test(
-                operation, version, client,
-            )
-            .await
-        })
-        .await;
-    }
-
-    async fn install_ready_fixture_using<Publish, Publication>(
-        queue: &InstallQueue,
-        version: &str,
-        publish: Publish,
-    ) where
-        Publish: FnOnce(axial_minecraft::managed_path::ManagedLibraryOperation) -> Publication,
-        Publication: std::future::Future<
-                Output = Result<axial_minecraft::KnownGoodInstallReceipt, DownloadError>,
-            >,
-    {
         assert!(queue.snapshot().active.is_none());
         assert!(queue.snapshot().items.is_empty());
         let pin = queue.inner.library.admit().unwrap();
@@ -4092,7 +4064,10 @@ pub(crate) mod tests {
             state.active = Some(id.clone());
         }
         let operation = pin.managed_library().unwrap();
-        let receipt = publish(operation).await.unwrap();
+        let receipt =
+            axial_minecraft::download::publish_managed_install_fixture_for_test(operation, version)
+                .await
+                .unwrap();
         queue.record_version(&pin, receipt).await.unwrap();
         queue.complete(&id, InstallOutcome::Succeeded, None, None);
         let ready = queue.ready_version(&pin, version).await.unwrap();
