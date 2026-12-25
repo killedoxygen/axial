@@ -272,6 +272,10 @@ pub enum InstanceError {
     LibraryUnavailable,
     #[error("The instance directory could not be verified. Its files were preserved.")]
     DirectoryUnavailable,
+    #[error(
+        "\"{0}\" only points to another place or has a name that doesn't work on every system. Move or rename it, then try again."
+    )]
+    NotCopyable(String),
     #[error("The operation requires settlement before this instance can be used.")]
     SettlementRequired,
     #[error("The application is shutting down.")]

@@ -281,6 +281,7 @@ impl PublicError for InstanceError {
             | Self::Busy
             | Self::Cancelled
             | Self::DirectoryUnavailable
+            | Self::NotCopyable(_)
             | Self::SettlementRequired
             | Self::Storage(_) => StatusCode::CONFLICT,
             Self::Closed
