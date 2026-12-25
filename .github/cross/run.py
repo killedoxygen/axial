@@ -244,6 +244,8 @@ def play(label,world=False,change=False):
             if label=='first':
                 try:replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=1)
                 except Exception as e:emit('no_replay',message=str(e)[:200])
+                for f in (root/'compiled').glob('*.jar'):
+                    if not (root.parent/'compiled'/f.name).exists():shutil.copy2(f,root.parent/'compiled'/f.name)
         if pid and len(early)<600 and elapsed()>=warnings_at and elapsed()<9000:
             try:early=[e['text'] for e in call(session+'/logs')['entries']]
             except RuntimeError:pass

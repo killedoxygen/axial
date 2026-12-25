@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [windows-2025]
         game: [fabric-1.21.1, forge-1.18.2]
-        part: [first, first2, first3]
+        part: [first, first2, debug, kinds]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
