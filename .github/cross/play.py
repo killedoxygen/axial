@@ -33,7 +33,7 @@ def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
 
-DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.20.1':3465,'1.21.1':3955}
+DATA={'1.7.10':0,'1.12.2':1343,'1.16.5':2586,'1.18.2':2975,'1.19.2':3120,'1.20.1':3465,'1.21.1':3955}
 def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
@@ -44,7 +44,12 @@ def crashes(d,tag,args):
     """What Java writes when it breaks itself: its report without the command line and the environment, and the data to compile the same method again."""
     private=[args[n+1] for n,v in enumerate(args[:-1]) if v in('--accessToken','--clientId','--xuid') and len(args[n+1])>4]
     def text(file):
-        found=file.read_text(encoding='utf8',errors='replace'); file.unlink()
+        # Windows holds the file until the broken game is really gone.
+        for n in range(40):
+            try:found=file.read_text(encoding='utf8',errors='replace'); file.unlink(); break
+            except PermissionError:
+                if n==39:found='held by another process'
+                time.sleep(.5)
         for v in private:found=found.replace(v,'…')
         return found
     for n,file in enumerate(sorted(d.glob('hs_err*.log'))):

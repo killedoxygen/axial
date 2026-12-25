@@ -5,9 +5,10 @@ import hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.re
 from time import sleep, monotonic
 here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross'))
 import host, launcher, study
+sys.path.insert(0,str(here)); import kept as states
 
 name=sys.argv[1]; loader,version,_=name.rsplit('-',2)
-number=int(version.split('.')[1]) if version.startswith('1.') else 99; chosen=next(s for s in json.loads((here/f'{"fabric" if loader=="quilt" else loader}-{version}.json').read_text()) if s['id']==name.replace('quilt','fabric',1)); told=json.loads((here/'gone.json').read_text()); gone=set(told['gone'].get(name.replace('quilt','fabric',1),[])+told['gone'].get(name,[])); chosen['mods']=[m for m in chosen['mods'] if m['file'] not in gone]; every={m['file']:m for m in chosen['mods']}
+number=int(version.split('.')[1]) if version.startswith('1.') else 99; chosen=dict(mods=[],asked=0) if name.endswith('-0') else next(s for s in json.loads((here/f'{"fabric" if loader=="quilt" else loader}-{version}.json').read_text()) if s['id']==name.replace('quilt','fabric',1)); told=json.loads((here/'gone.json').read_text()); gone=set(told['gone'].get(name.replace('quilt','fabric',1),[])+told['gone'].get(name,[])); chosen['mods']=[m for m in chosen['mods'] if m['file'] not in gone]; every={m['file']:m for m in chosen['mods']}
 out=Path('results').resolve(); out.mkdir(exist_ok=True); lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; root=lab/'game'; root.mkdir(parents=True); jars=lab/'jars'; jars.mkdir()
 exe=Path('bin-new').resolve()/('axial-api'+('.exe' if host.win else '')); start=monotonic(); BUDGET=float(os.environ.get('BUDGET','7200'))
 def emit(event,**details):
@@ -114,6 +115,9 @@ def play(iid,label,seconds=0):
                 if number<20 and ended=='came up':
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
                     except Exception as e:emit('not_kept',error=str(e)[:200])
+                if ended=='came up' and label in look:
+                    try:emit('kept',label=label,**states.write(pid,out/f'{label}.kept.gz',lab)); held[label]=out/f'{label}.kept.gz'
+                    except Exception as e:emit('kept',label=label,error=repr(e)[:400])
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 stopped=now(); app.api('launch/'+sid+'/kill','POST')
@@ -142,10 +146,10 @@ def play(iid,label,seconds=0):
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
-kept={}; count=0; world=[]
+kept={}; count=0; world=[]; look={'plain0','again','third','linked'}; held={}
 def visit(iid,label):
     """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
-    os.environ.update(GAME=f'{loader}-{version}',MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); first=not (lab/'run').exists(); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
+    os.environ.update(GAME=loader.replace('quilt','fabric')+'-'+version,MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); first=not (lab/'run').exists(); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
     import play as observer
     if not first:observer.build=lambda:None
     observer.prepare(); game=root/'instances'/iid; shutil.rmtree(game/'crash-reports',ignore_errors=True)
@@ -169,7 +173,10 @@ def trial(files,linked,label,also_world=True):
             emit('prepared',label=label,done=done,seconds=round(monotonic()-began),parts=parts,**({} if done else dict(why=why[-6:]))); return done
         if linked:
             app.patch(iid,auto_optimize=True); done=ready()
-            if not done:return dict(ended='not prepared',linked=False,text='',rows=[])
+            if not done:
+                # As for a player: this start is a normal one, and the game is prepared again after it.
+                first=play(iid,label+'-normal'); sleep(3)
+                if first['ended']!='came up' or not ready():return dict(ended='not prepared',linked=False,text='',rows=[])
         r=play(iid,label)
         # Prepared, and yet the original start: the launcher went back to it by itself.
         if linked and r['ended']=='came up' and not r['linked']:r['ended']='not linked'
@@ -181,7 +188,8 @@ def trial(files,linked,label,also_world=True):
                 # The settings of the first start are written now, so this is the start that the visit repeats.
                 again=play(iid,label+'-again')
                 if again['ended']!='came up' or iid not in kept:return dict(again,stage='second start',first=r['linked'])
-                w=visit(iid,label+'-world')
+                try:w=visit(iid,label+'-world')
+                except Exception as e:emit('no_visit',error=repr(e)[:300]); w=dict(ended='no world',linked=False,text='',rows=[repr(e)[:200]])
             else:w=play(iid,label+'-world',60)
             w['stage']='world'; w['first']=r['linked']; return w
         return r
@@ -205,6 +213,15 @@ def new_world():
     for d in('region','entities','poi','DIM-1','DIM1','playerdata','stats','advancements'):shutil.rmtree(folder/'world'/d,ignore_errors=True)
     (folder/'world/session.lock').unlink(missing_ok=True); return folder/'world' if (folder/'world/level.dat').exists() else None
 
+def lacks():
+    """What the first optimized start has not collected, or has collected twice."""
+    first=next((held[x] for x in held if x.startswith('plain')),None)
+    if not first or 'again' not in held or 'linked' not in held:emit('lacks',error='a start was not read',read=sorted(held)); return
+    a,b=states.read(first),states.read(held['again'])
+    for label in('third','linked'):
+        if label not in held:continue
+        rows,noisy=states.compare(a,b,states.read(held[label])); (out/f'{label}.lacks.txt').write_text('\n'.join('\t'.join(map(str,r)) for r in rows),encoding='utf8')
+        emit('lacks',label=label,missing=sum(r[0]=='missing' for r in rows),more=sum(r[0]=='more' for r in rows),noisy=noisy,handlers=[r[2][:120] for r in rows if r[0]=='missing' and 'EventHandler' in r[2]][:30],first=[' | '.join(map(str,r))[:160] for r in rows if r[0]=='missing' and not r[1].startswith('#')][:20])
 def left():return BUDGET-(monotonic()-start)
 def failed(r):return r['ended'] not in('came up','not prepared','not linked')
 def closed(files,without):
@@ -235,8 +252,12 @@ try:
     if name not in told['noworld']:
         world.append(ThreadPoolExecutor(1).submit(new_world))
         if not world[0].result():emit('no_world')
+    # Two starts without the optimization show what differs by itself.
+    if os.environ.get('ONLY')!='plain':
+        look.add(f'plain{n}')
+        for label in('again','third') if os.environ.get('ONLY')=='third' else ('again',):result[label]=trial(files,False,label,False)['ended']
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
-    r=trial(files,True,'linked'); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
+    r=trial(files,True,'linked',os.environ.get('ONLY')!='third'); lacks(); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
     if failed(r) and r.get('stage')=='world':
         p=trial(files,False,'plain-world'); result['plain_world']=p['ended']
         if p['ended']!='came up':r=dict(r,ended='came up')

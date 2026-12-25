@@ -885,5 +885,121 @@
     ]
    }
   ]
+ },
+ {
+  "id": "forge-1.7.10-m",
+  "loader": "forge",
+  "minecraft": "1.7.10",
+  "asked": 6,
+  "mods": [
+   {
+    "file": "+unimixins-all-1.7.10-0.3.1.jar",
+    "version": "1.7.10-0.3.1",
+    "sha1": "75f9251b1ac4eeacdce0b86a1a68bd8ff4fbf604",
+    "url": "https://cdn.modrinth.com/data/ghjoiQAl/versions/SeOh2lEZ/%2Bunimixins-all-1.7.10-0.3.1.jar",
+    "slug": "ghjoiQAl",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   },
+   {
+    "file": "hodgepodge-2.8.33.jar",
+    "version": "2.8.33",
+    "sha1": "7b67ec8a2b1259747eb35e6d9664d54ed6288132",
+    "url": "https://cdn.modrinth.com/data/6QQe8Ldy/versions/vLbPKQUk/hodgepodge-2.8.33.jar",
+    "slug": "6QQe8Ldy",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   },
+   {
+    "file": "gtnhlib-0.12.26.jar",
+    "version": "0.12.26",
+    "sha1": "f1e2cbb18d92efac16fa1f75da734b6d584c214f",
+    "url": "https://cdn.modrinth.com/data/vTvnv7qp/versions/MzQxXQwD/gtnhlib-0.12.26.jar",
+    "slug": "vTvnv7qp",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   },
+   {
+    "file": "angelica-2.2.61.jar",
+    "version": "2.2.61",
+    "sha1": "c272c14513bc222f46e1ffc23d3035de10d4d8a4",
+    "url": "https://cdn.modrinth.com/data/XN5jnYB4/versions/MQ7KocFH/angelica-2.2.61.jar",
+    "slug": "XN5jnYB4",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   },
+   {
+    "file": "archaicfix-0.8.2.jar",
+    "version": "0.8.2",
+    "sha1": "0c7b2396d6ecb5da917da868b28c231acd213476",
+    "url": "https://cdn.modrinth.com/data/xTJanN3v/versions/HagnT2ce/archaicfix-0.8.2.jar",
+    "slug": "xTJanN3v",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   },
+   {
+    "file": "bugtorch-1.3.1.jar",
+    "version": "1.3.1",
+    "sha1": "d18bb0db6dfac7f09eea3343886b4fd282aeddc4",
+    "url": "https://cdn.modrinth.com/data/6su8A6OH/versions/A2m3mnBQ/bugtorch-1.3.1.jar",
+    "slug": "6su8A6OH",
+    "asked": true,
+    "ids": [],
+    "inner": [],
+    "family": [
+     "+unimixins-all-1.7.10-0.3.1.jar",
+     "hodgepodge-2.8.33.jar",
+     "gtnhlib-0.12.26.jar",
+     "angelica-2.2.61.jar",
+     "archaicfix-0.8.2.jar",
+     "bugtorch-1.3.1.jar"
+    ]
+   }
+  ]
  }
 ]

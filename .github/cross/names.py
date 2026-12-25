@@ -2,7 +2,7 @@
 from pathlib import Path
 import io, json, re, sys, urllib.request, zipfile
 
-GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg'}
+GAMES={'fabric-1.21.1':'intermediary','fabric-1.18.2':'intermediary','neoforge-1.21.1':None,'forge-1.20.1':'srg','forge-1.18.2':'srg','forge-1.16.5':'srg','fabric-1.16.5':'intermediary','fabric-1.19.2':'intermediary','forge-1.19.2':'srg','fabric-1.20.1':'intermediary'}
 PRIMITIVE=dict(void='V',boolean='Z',byte='B',char='C',short='S',int='I',long='J',float='F',double='D')
 
 def get(url):return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'compatibility-check/1.0'}),timeout=60).read()
