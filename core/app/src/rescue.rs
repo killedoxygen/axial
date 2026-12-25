@@ -2,6 +2,9 @@
 //! put aside and what can still be read of it goes into a new one. Instances
 //! whose record is lost come back from their folders.
 //!
+//! Damage is what SQLite reports, or a text that breaks off. A record that is
+//! whole but doesn't fit comes from another version of Axial and stays.
+//!
 //! An empty database is the only sign that there is something to bring back, and
 //! one transaction fills it. So a start that was interrupted begins again.
 
@@ -17,7 +20,7 @@ use crate::{
     settings::{SettingsError, SettingsStore},
     storage::{
         MetadataStore, SCHEMA, StorageError,
-        rusqlite::{self, Connection, ErrorCode, OpenFlags, Transaction, types::Value},
+        rusqlite::{self, Connection, ErrorCode, OpenFlags, Row, Transaction, types::Value},
     },
 };
 use axial_fs::{FileTrouble, LeafName, Outcome, Resolution};
@@ -38,6 +41,8 @@ pub struct Records {
 
 enum Failure {
     Damaged,
+    /// A record that this version of Axial doesn't understand.
+    Unfit,
     Storage(StorageError),
     Other(String),
 }
@@ -46,6 +51,8 @@ impl From<StorageError> for Failure {
     fn from(error: StorageError) -> Self {
         match error {
             StorageError::Corrupt => Self::Damaged,
+            // The value is what doesn't fit, not the database.
+            StorageError::Sqlite(error) if error.sqlite_error_code().is_none() => Self::Unfit,
             error => Self::Storage(error),
         }
     }
@@ -66,7 +73,7 @@ impl From<std::io::Error> for Failure {
 impl From<SettingsError> for Failure {
     fn from(error: SettingsError) -> Self {
         match error {
-            SettingsError::Corrupt => Self::Damaged,
+            SettingsError::Corrupt => Self::Unfit,
             SettingsError::Storage(error) => error.into(),
             error => Self::Other(error.to_string()),
         }
@@ -76,7 +83,7 @@ impl From<SettingsError> for Failure {
 impl From<AccountError> for Failure {
     fn from(error: AccountError) -> Self {
         match error {
-            AccountError::InvalidStoredData => Self::Damaged,
+            AccountError::InvalidStoredData => Self::Unfit,
             error => Self::Other(error.to_string()),
         }
     }
@@ -88,7 +95,7 @@ impl From<InstanceError> for Failure {
             InstanceError::Storage(error) => error.into(),
             InstanceError::InvalidInput
             | InstanceError::InvalidName
-            | InstanceError::InvalidSettings => Self::Damaged,
+            | InstanceError::InvalidSettings => Self::Unfit,
             error => Self::Other(error.to_string()),
         }
     }
@@ -103,10 +110,17 @@ pub fn open(
         .admit_application_root()
         .map_err(|error| error.to_string())?;
     let open = || attempt(profile.root(), &root, library, telemetry_exported);
-    let result = open().or_else(|failure| match failure {
-        Failure::Damaged => put_aside(&root).and_then(|()| open()),
-        failure => Err(failure),
-    });
+    let result = open()
+        .or_else(|failure| match failure {
+            Failure::Unfit | Failure::Other(_) => {
+                look_for_damage(&profile.root().join(FILE)).and(Err(failure))
+            }
+            failure => Err(failure),
+        })
+        .or_else(|failure| match failure {
+            Failure::Damaged => put_aside(&root).and_then(|()| open()),
+            failure => Err(failure),
+        });
     result.map_err(|failure| match failure {
         Failure::Damaged => {
             "Axial's records are damaged, and Axial couldn't make new ones. Your files are untouched."
@@ -121,7 +135,7 @@ pub fn open(
         Failure::Storage(StorageError::WrongApplication) => {
             "The selected folder contains the records of a different application.".into()
         }
-        Failure::Storage(StorageError::InvalidMigration(_)) => format!(
+        Failure::Unfit | Failure::Storage(StorageError::InvalidMigration(_)) => format!(
             "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
             profile.root().display(),
         ),
@@ -191,34 +205,73 @@ fn damaged(root: &ApplicationRootPin) -> std::io::Result<Option<String>> {
     Ok(damaged.max().map(str::to_owned))
 }
 
-/// Copies every row that can be read. A damaged page ends the reading, so each
-/// table is read from both ends.
-fn salvage(damaged: &Path, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+fn read_only(file: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let damaged = Connection::open_with_flags(damaged, flags)?;
-    let mut tables = tx.prepare(
+    Connection::open_with_flags(file, flags)
+}
+
+fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut tables = connection.prepare(
         "SELECT name FROM sqlite_schema
          WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_axial_%'
          ORDER BY rowid",
     )?;
-    let tables = tables
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    for table in tables {
-        let columns = tx
-            .prepare(&format!("SELECT * FROM {table}"))?
-            .column_names()
-            .collect::<Vec<_>>()
-            .join(",");
-        let count = columns.split(',').count() + 1;
-        let places = vec!["?"; count].join(",");
+    tables.query_map([], |row| row.get(0))?.collect()
+}
+
+fn columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    let rows = connection.prepare(&format!("SELECT * FROM {table}"))?;
+    Ok(rows.column_names().map(str::to_owned).collect())
+}
+
+/// The values of a row, if none of them breaks off. SQLite does not notice
+/// damage inside of a text.
+fn whole(row: &Row<'_>, columns: &[String]) -> Option<Vec<Value>> {
+    let values = columns.iter().enumerate().map(|(index, column)| {
+        let json = column.ends_with("_json")
+            || ["document", "game", "mods", "record", "signs"].contains(&column.as_str());
+        let value = row.get(index).ok()?;
+        match &value {
+            Value::Text(text) if json => serde_json::from_str::<serde::de::IgnoredAny>(text)
+                .is_ok()
+                .then_some(value),
+            _ => Some(value),
+        }
+    });
+    values.collect()
+}
+
+fn look_for_damage(file: &Path) -> Result<(), Failure> {
+    let records = read_only(file)?;
+    for table in tables(&records)? {
+        let columns = columns(&records, &table)?;
+        let mut rows = records.prepare(&format!("SELECT * FROM {table}"))?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            if whole(row, &columns).is_none() {
+                return Err(Failure::Damaged);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copies every row that can be read. A damaged page ends the reading, so each
+/// table is read from both ends.
+fn salvage(damaged: &Path, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let damaged = read_only(damaged)?;
+    for table in tables(tx)? {
+        let mut columns = columns(tx, &table)?;
+        columns.insert(0, "rowid".into());
+        let places = vec!["?"; columns.len()].join(",");
+        let names = columns.join(",");
         let mut insert = tx.prepare(&format!(
-            "INSERT OR REPLACE INTO {table}(rowid,{columns}) VALUES({places})"
+            "INSERT OR REPLACE INTO {table}({names}) VALUES({places})"
         ))?;
         for order in ["ASC", "DESC"] {
-            let read = format!("SELECT rowid,{columns} FROM {table} ORDER BY rowid {order}");
+            let read = format!("SELECT {names} FROM {table} ORDER BY rowid {order}");
             let Ok(mut read) = damaged.prepare(&read) else {
                 break;
             };
@@ -231,13 +284,9 @@ fn salvage(damaged: &Path, tx: &Transaction<'_>) -> rusqlite::Result<()> {
                     Ok(None) => break true,
                     Err(_) => break false,
                 };
-                let values = (0..count).map(|index| row.get(index));
-                let Ok(values) = values.collect::<rusqlite::Result<Vec<Value>>>() else {
+                let Some(values) = whole(row, &columns) else {
                     continue;
                 };
-                if !values.iter().all(whole) {
-                    continue;
-                }
                 match insert.execute(rusqlite::params_from_iter(values)) {
                     Err(error)
                         if error.sqlite_error_code() != Some(ErrorCode::ConstraintViolation) =>
@@ -253,16 +302,6 @@ fn salvage(damaged: &Path, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         }
     }
     Ok(())
-}
-
-/// SQLite does not notice damage inside of a text.
-fn whole(value: &Value) -> bool {
-    match value {
-        Value::Text(text) if text.starts_with(['{', '[']) => {
-            serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
-        }
-        _ => true,
-    }
 }
 
 fn report(salvaged: bool, adopted: &Adopted) -> Vec<String> {
@@ -303,6 +342,10 @@ mod tests {
     use std::fs;
 
     fn started<T>(root: &Path, use_records: impl FnOnce(&Records) -> T) -> T {
+        opened(root, |records| use_records(&records.unwrap()))
+    }
+
+    fn opened<T>(root: &Path, use_records: impl FnOnce(Result<Records, String>) -> T) -> T {
         let profile = Profile::admit(root).unwrap();
         let id = LibraryId::parse(&profile.id().to_string()).unwrap();
         let LibraryOpenOutcome::Ready(library) = LibraryLifecycle::open_with_id(root, id) else {
@@ -310,9 +353,7 @@ mod tests {
         };
         profile.bind(&library).unwrap();
         library.restore_startup_selection(id).unwrap();
-        let records = open(&profile, &library, false).unwrap();
-        let result = use_records(&records);
-        drop(records);
+        let result = use_records(open(&profile, &library, false));
         library.try_preserve().unwrap();
         result
     }
@@ -381,14 +422,29 @@ mod tests {
             assert_eq!(instances(records).len(), 1);
             assert!(records.warnings.is_empty());
         });
-        let kept = fs::read_dir(&root).unwrap().filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(DAMAGED)
+        let kept = || {
+            let names = fs::read_dir(&root).unwrap();
+            let names = names.map(|entry| entry.unwrap().file_name());
+            let damaged = names.filter(|name| name.to_string_lossy().starts_with(DAMAGED));
+            damaged.count()
+        };
+        assert_eq!(kept(), 2);
+
+        let settings = |document: &str| {
+            let set = format!("UPDATE settings_config SET document = {document}");
+            Connection::open(&file).unwrap().execute(&set, []).unwrap();
+        };
+        settings("json_set(document, '$.from_another_version', 1)");
+        opened(&root, |records| {
+            let message = records.err().unwrap();
+            assert!(message.contains("another version of Axial"), "{message}");
         });
-        assert_eq!(kept.count(), 2);
+        assert_eq!(kept(), 2);
+        settings("substr(document, 1, 40)");
+        started(&root, |records| {
+            assert_eq!(instances(records).len(), 1);
+            assert_eq!(records.warnings.len(), 1);
+        });
+        assert_eq!(kept(), 3);
     }
 }
