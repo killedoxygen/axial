@@ -18,6 +18,12 @@ pub(super) const LOADERS: [&str; 8] = [
     "cpw/mods/modlauncher",
 ];
 
+/// The libraries that start such a loader. They ask for the name of each archive.
+const STARTERS: [&str; 2] = [
+    "cpw/mods/bootstraplauncher",
+    "net/neoforged/fancymodloader/bootstraplauncher",
+];
+
 /// The arguments that can change a class. VM options cannot. Neither can what
 /// the launcher and the account are called, nor the names of `folders` that
 /// belong to this one launch.
@@ -133,21 +139,26 @@ pub(super) fn replace(args: &mut [String], original: &str, patched: &str) -> io:
     found.then_some(()).ok_or_else(refused)
 }
 
+/// The folder of a library inside `libraries`.
+fn folder(path: &str, libraries: &str) -> Option<String> {
+    let path = Path::new(path).strip_prefix(libraries).ok()?;
+    let names: Vec<_> = path.iter().filter_map(OsStr::to_str).collect();
+    Some(names[..names.len().checked_sub(2)?].join("/"))
+}
+
 /// The archive with the class loader of the game and which of the known ones it
 /// is. Two archives of one kind leave no answer.
 pub(super) fn loader(
-    archives: Vec<String>,
+    archives: &[String],
     libraries: &str,
 ) -> io::Result<Option<(&'static str, String)>> {
-    let kind = |path: &str| {
-        let path = Path::new(path).strip_prefix(libraries).ok()?;
-        let names: Vec<_> = path.iter().filter_map(OsStr::to_str).collect();
-        let folder = names[..names.len().checked_sub(2)?].join("/");
+    let kind = |path: &String| {
+        let folder = folder(path, libraries)?;
         LOADERS.iter().position(|loader| *loader == folder)
     };
     let found: Vec<_> = archives
-        .into_iter()
-        .filter_map(|path| kind(&path).map(|kind| (kind, path)))
+        .iter()
+        .filter_map(|path| kind(path).map(|kind| (kind, path)))
         .collect();
     let Some((first, path)) = found.iter().min_by_key(|(kind, _)| kind) else {
         return Ok(None);
@@ -161,7 +172,15 @@ pub(super) fn loader(
             "two archives load the classes of the game",
         ));
     }
-    Ok(Some((LOADERS[*first], path.clone())))
+    Ok(Some((LOADERS[*first], (*path).clone())))
+}
+
+/// The archive that starts the loader, if that is another one.
+pub(super) fn starter(archives: &[String], libraries: &str) -> Option<String> {
+    let starts = |path: &&String| {
+        folder(path, libraries).is_some_and(|folder| STARTERS.contains(&folder.as_str()))
+    };
+    archives.iter().find(starts).cloned()
 }
 
 /// The loader that leaves the libraries of the game to the class path.
@@ -244,7 +263,7 @@ mod tests {
                 SPELLINGS[module],
                 "Main",
             ]);
-            let (kind, path) = loader(archives(&args), library).unwrap().unwrap();
+            let (kind, path) = loader(&archives(&args), library).unwrap().unwrap();
             assert_eq!(kind, "cpw/mods/securejarhandler");
             replace(&mut args, &path, "patched.jar").unwrap();
             assert_eq!(args, strings(&["-cp", "", "-p", "patched.jar", "Main"]));
@@ -254,11 +273,11 @@ mod tests {
     #[test]
     fn one_archive_loads_the_classes_of_a_game() {
         let of = |paths: &[&str]| {
-            let paths = paths
+            let paths: Vec<_> = paths
                 .iter()
                 .map(|path| format!("/library/{path}"))
                 .collect();
-            loader(paths, "/library")
+            loader(&paths, "/library")
         };
         let modules =
             "net/neoforged/fancymodloader/securejarhandler/9.0.18/securejarhandler-9.0.18.jar";

@@ -151,7 +151,30 @@ public final class Startup {
         setup.invoke(null);
     }
 
-    private static void join(Worker worker) {
+    private static Thread processor;
+
+    /** Ask the system for the name of its processor. The game drops an error here. */
+    public static void processor(Class<?> game, String question) {
+        Thread worker = new Thread(() -> {
+            try {
+                Method ask = game.getDeclaredMethod(question);
+                ask.setAccessible(true);
+                ask.invoke(null);
+            } catch (Exception | LinkageError unknown) { /* Then it has no name. */ }
+        }, "Ask for processor");
+        worker.setDaemon(true);
+        try {
+            worker.start();
+        } catch (SecurityException | OutOfMemoryError unavailable) {
+            worker.run();
+        }
+        processor = worker;
+    }
+
+    /** Something is about to read that name. */
+    public static void processor() { join(processor); }
+
+    private static void join(Thread worker) {
         boolean interrupted = false;
         while (worker != null && worker.isAlive()) {
             try {

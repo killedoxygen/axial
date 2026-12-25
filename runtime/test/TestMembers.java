@@ -281,16 +281,23 @@ public final class TestMembers {
             assert calls(live.methods.get(3)).equals(expected) : calls(live.methods.get(3));
             assert live.methods.get(3).maxStack >= 3;
         }
+        // A new value for a variable only matters to code that did not read it before.
+        for (boolean reads : new boolean[]{false, true}) {
+            var live = caller(false);
+            live.methods.get(3).instructions.insert(new VarInsnNode(ISTORE, 0));
+            live.methods.get(3).instructions.insert(new InsnNode(ICONST_1));
+            var compiled = caller(true);
+            if (reads) compiled.methods.get(3).instructions.insert(new InsnNode(POP));
+            if (reads) compiled.methods.get(3).instructions.insert(new VarInsnNode(ILOAD, 0));
+            var spans = Map.of("load(I)I", new int[][]{{0, 0, reads ? 3 : 1}, {2, 5, 4}});
+            assert Objects.equals(Members.merge(live, caller(false), compiled, spans), reads ? "modified-call:load" : null);
+        }
         var conflicts = new ArrayList<java.util.function.Consumer<MethodNode>>();
-        // Redirect, remove, change an argument, wrap an argument, change a variable that it reads.
+        // Redirect, remove, change an argument, wrap an argument.
         conflicts.add(m -> ((MethodInsnNode) m.instructions.get(4)).owner = "Mod");
         conflicts.add(m -> m.instructions.set(m.instructions.get(4), new InsnNode(IADD)));
         conflicts.add(m -> m.instructions.set(m.instructions.get(3), new InsnNode(ICONST_3)));
         conflicts.add(m -> m.instructions.insertBefore(m.instructions.get(4), new MethodInsnNode(INVOKESTATIC, "Mod", "limit", "(I)I", false)));
-        conflicts.add(m -> {
-            m.instructions.insert(new VarInsnNode(ISTORE, 0));
-            m.instructions.insert(new InsnNode(ICONST_1));
-        });
         // The same call twice leaves no unique place. A handler range must not split the replaced code.
         conflicts.add(m -> {
             var first = m.instructions.get(2);

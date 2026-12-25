@@ -36,7 +36,8 @@ pub(super) enum Image {
     /// Launches with equal inputs share one image.
     Ready {
         inputs: String,
-        output: Output,
+        /// Each one lies on top of the one before.
+        outputs: Vec<Output>,
     },
 }
 
@@ -45,7 +46,7 @@ pub(super) enum Image {
 pub(super) struct Classes {
     /// The mods that were there.
     pub(super) mods: BTreeMap<String, String>,
-    pub(super) loader: Output,
+    pub(super) loaders: Vec<Output>,
     pub(super) table: Output,
     pub(super) settings: Settings,
 }
@@ -63,23 +64,26 @@ pub(super) struct Record {
 
 impl Record {
     pub(super) fn outputs(&self) -> impl Iterator<Item = (&Output, &'static str)> {
-        let image = match &self.image {
-            Image::Ready { output, .. } => Some((output, "jsa")),
-            Image::Pending | Image::Absent => None,
+        let images = match &self.image {
+            Image::Ready { outputs, .. } => outputs.as_slice(),
+            Image::Pending | Image::Absent => &[],
         };
         self.classes
             .iter()
-            .flat_map(|classes| [(&classes.loader, "jar"), (&classes.table, "tab")])
-            .chain(image)
+            .flat_map(|classes| {
+                let loaders = classes.loaders.iter().map(|loader| (loader, "jar"));
+                loaders.chain([(&classes.table, "tab")])
+            })
+            .chain(images.iter().map(|image| (image, "jsa")))
     }
 
     /// The image, unless one of its archives was replaced since.
-    pub(super) fn image(&self, launch: &Launch, library: &Path) -> Option<&Output> {
-        let Image::Ready { inputs, output } = &self.image else {
+    pub(super) fn image(&self, launch: &Launch, library: &Path) -> Option<&[Output]> {
+        let Image::Ready { inputs, outputs } = &self.image else {
             return None;
         };
         let dump = Dump::of(launch, self.classes.as_ref(), library).ok()?;
-        (dump.inputs == *inputs).then_some(output)
+        (dump.inputs == *inputs).then_some(outputs)
     }
 
     /// Whether the settings still are what its classes were made with.

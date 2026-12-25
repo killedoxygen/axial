@@ -83,6 +83,8 @@ fn enter(args: &mut Vec<String>, main: &str, jar: &str, java: u32) {
         "-XX:+UnlockDiagnosticVMOptions",
         "-XX:+WhiteBoxAPI",
         "-XX:-DisplayVMOutput",
+        // The log goes to Axial, never to a terminal that NeoForge could draw in.
+        "-Dterminal.jline=false",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -115,16 +117,16 @@ mod tests {
             &["-cp", "a.jar", "-DEmu= Game ", "Game", "--name", "Game"],
         );
         assert_eq!(
-            args[4..],
+            args[5..],
             ["-cp", &path, "-DEmu= Game ", MAIN, "Game", "--name", "Game"]
         );
-        assert!(start(17, &["-cp", "a.jar", "Game"])[4].starts_with("--add-exports="));
+        assert!(start(17, &["-cp", "a.jar", "Game"])[5].starts_with("--add-exports="));
         assert_eq!(start(17, &["-cp", "", "Game"]), ["-cp", "", "Game"]);
 
         let mut forge = ["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]
             .map(str::to_owned)
             .to_vec();
         enter(&mut forge, "cpw.Launcher", "start.jar", 17);
-        assert_eq!(forge[5], "--add-exports=cpw/cpw=ALL-UNNAMED");
+        assert_eq!(forge[6], "--add-exports=cpw/cpw=ALL-UNNAMED");
     }
 }

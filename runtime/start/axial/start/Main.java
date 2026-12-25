@@ -70,7 +70,7 @@ public final class Main extends Thread {
     @Override public void run() {
         try {
             try {
-                if (compile != null) digests();
+                if (compile != null) signatures();
                 hold();
             } finally {
                 level(THOROUGH);
@@ -79,16 +79,20 @@ public final class Main extends Thread {
     }
 
     /**
-     * Loaders check signed archives of many megabytes. Only the thorough compiler knows how a processor does that
-     * quickly, about 30 times as fast. It drops code for a class that never ran.
+     * Loaders check signed archives of many megabytes, and the signatures themselves. Only the thorough compiler knows how
+     * a processor does that quickly, about 30 times as fast. It drops code for a class that never ran.
      */
-    private void digests() throws Exception {
+    private void signatures() throws Exception {
         for (String name : new String[]{"SHA-1", "SHA-256", "SHA-384"}) MessageDigest.getInstance(name).digest(new byte[200]);
         level(THOROUGH);
-        for (String owner : new String[]{"SHA", "SHA2", "SHA5"})
-            for (Method method : Class.forName("sun.security.provider." + owner).getDeclaredMethods())
-                if (method.getName().equals("implCompress")) compile.invoke(vm, method, THOROUGH, -1);
+        for (String owner : new String[]{"SHA", "SHA2", "SHA5"}) compile("sun.security.provider." + owner, "implCompress");
+        compile("java.math.BigInteger", "montgomerySquare", "montgomeryMultiply", "squareToLen", "multiplyToLen", "mulAdd");
         level(QUICK);
+    }
+
+    private void compile(String owner, String... names) throws Exception {
+        for (Method method : Class.forName(owner).getDeclaredMethods())
+            if (Arrays.asList(names).contains(method.getName())) compile.invoke(vm, method, THOROUGH, -1);
     }
 
     private void hold() throws Exception {

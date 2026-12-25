@@ -6,55 +6,84 @@ import java.lang.ref.SoftReference;
 import java.net.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.*;
 import java.util.zip.*;
 
 /**
- * The game files on the class path. The Java 8 loader walks every archive for each request, and a resource takes
- * several. One index answers them all. It covers every place where that loader looks, or nothing at all.
+ * The game's own files. A class loader walks every archive for each request, and a resource takes several. One index
+ * answers them all. On a plain class path it covers every place where Java looks, or nothing at all. The loader of
+ * mods answered for every file in the run that linked it.
  */
 public final class Assets {
     private static final String ROOT = "assets/";
     private static final int END = 0x06054b50, ENTRY = 0x02014b50, TAIL = 22, HEADER = 46;
+    /** One of these is in the archive of every client. The older one has no other mark. */
+    private static final String[] MARKS = {ROOT + ".mcassetsroot", ROOT + "minecraft/lang/en_US.lang"};
+    private static final String DETAILS = ".mcmeta";
     private static final Map<String, String> parents = new HashMap<>();
-    private static Map<String, Archive> files;
-    private static boolean started;
+    private static volatile Index index;
 
     /** Whether the game has its images decoded here. A native decoder needs no help. */
     static volatile boolean decodes;
 
     static final class Archive {
+        /** Null where the loader shows several archives as one. */
         private final File file;
         /** The loader names every file relative to this. */
         final URL root;
         private ZipFile open;
 
-        Archive(URL url) throws IOException, URISyntaxException {
-            file = new File(url.toURI());
-            root = new URL("jar", "", -1, url + "!/");
+        Archive(URL url) throws IOException, URISyntaxException { this(new File(url.toURI()), new URL("jar", "", -1, url + "!/")); }
+
+        private Archive(File file, URL root) {
+            this.file = file;
+            this.root = root;
+        }
+
+        /** The archive behind the address that a loader puts before the names of its files. */
+        static Archive at(String root) throws IOException, URISyntaxException {
+            return root.startsWith("jar:file:") && root.indexOf("!/") == root.length() - 2 ? new Archive(new URL(root.substring(4, root.length() - 2))) : new Archive(null, new URL(root));
         }
 
         InputStream open(String name) throws IOException {
+            if (file == null) return new URL(root, name).openStream();
+            ByteBuffer known = Contents.find(file.getPath(), name);
+            if (known != null) return Contents.stream(known);
             synchronized (this) { if (open == null) open = new ZipFile(file); }
             return open.getInputStream(open.getEntry(name));
         }
     }
 
+    private static final class Index {
+        final Map<String, Archive> files;
+        /** Whether there is nothing else. */
+        private final boolean whole;
+
+        Index(Map<String, Archive> files, boolean whole) {
+            this.files = files;
+            this.whole = whole;
+        }
+
+        /** The game asks for the details of every image. Most have none. */
+        boolean lacks(String name) { return whole || name.endsWith(DETAILS) && files.containsKey(name.substring(0, name.length() - DETAILS.length())); }
+    }
+
     public static URL getResource(Class<?> type, String name) {
-        Map<String, Archive> known = plain(name) ? index(type) : null;
-        if (known == null) return type.getResource(name);
-        Archive archive = known.get(name.substring(1));
-        if (archive == null) return null;
-        try { return new URL(archive.root, name.substring(1)); }
-        catch (MalformedURLException impossible) { return type.getResource(name); }
+        Index known = plain(name) ? index(type) : null;
+        Archive archive = known == null ? null : known.files.get(name.substring(1));
+        if (archive != null) try { return new URL(archive.root, name.substring(1)); } catch (MalformedURLException impossible) { /* The loader answers. */ }
+        else if (known != null && known.lacks(name.substring(1))) return null;
+        return type.getResource(name);
     }
 
     public static InputStream getResourceAsStream(Class<?> type, String name) {
-        Map<String, Archive> known = plain(name) ? index(type) : null;
-        if (known == null) return type.getResourceAsStream(name);
-        Archive archive = known.get(name.substring(1));
-        return archive == null ? null : new Content(archive, name.substring(1));
+        Index known = plain(name) ? index(type) : null;
+        Archive archive = known == null ? null : known.files.get(name.substring(1));
+        if (archive != null) return new Content(archive, name.substring(1));
+        return known != null && known.lacks(name.substring(1)) ? null : type.getResourceAsStream(name);
     }
 
     /**
@@ -63,8 +92,8 @@ public final class Assets {
      */
     public static String getCanonicalPath(File file) throws IOException {
         String path = file.getPath();
-        int inside = path.indexOf("!/") + 1;
-        if (inside == 0 || File.separatorChar != '/' || !path.startsWith("file:") || !plain(path.substring(inside))) return file.getCanonicalPath();
+        int inside = path.indexOf("!" + File.separatorChar) + 1;
+        if (inside == 0 || !plain(path.substring(inside).replace(File.separatorChar, '/'))) return file.getCanonicalPath();
         String parent = path.substring(0, inside);
         synchronized (parents) {
             String canonical = parents.get(parent);
@@ -78,7 +107,7 @@ public final class Assets {
 
     /** Names that no archive, no URL and no path has to change. */
     private static boolean plain(String name) {
-        if (!name.startsWith(ROOT, 1) || name.charAt(0) != '/' || name.endsWith("/") || name.contains("//") || name.contains("/.")) return false;
+        if (!name.startsWith(ROOT, 1) || name.charAt(0) != '/' || name.endsWith("/") || name.endsWith(".") || name.contains("//") || name.contains("/.") || name.contains("./")) return false;
         for (int i = 1; i < name.length(); i++) {
             char c = name.charAt(i);
             if (!(c >= 'a' && c <= 'z' || c >= '-' && c <= '9' || c == '_')) return false;
@@ -141,7 +170,7 @@ public final class Assets {
             if (threads < 1 || folders.merge(folder, 1, Integer::sum) != FEW) return;
             Map<String, FutureTask<BufferedImage>> known = new ConcurrentHashMap<>();
             Archive archive = content.archive;
-            for (Map.Entry<String, Archive> file : files.entrySet()) {
+            for (Map.Entry<String, Archive> file : index.files.entrySet()) {
                 String name = file.getKey();
                 if (file.getValue() == archive && name.startsWith(folder) && name.indexOf('/', length) < 0 && name.endsWith(".png"))
                     known.put(name, new FutureTask<>(() -> decode(archive, name)));
@@ -190,23 +219,73 @@ public final class Assets {
         }
     }
 
-    private static synchronized Map<String, Archive> index(Class<?> type) {
-        if (!started) {
-            started = true;
-            try {
-                files = read(type.getClassLoader());
-            } catch (IOException | URISyntaxException | RuntimeException unavailable) {
-                // The loader answers instead.
+    private static Index index(Class<?> type) {
+        Index known = index;
+        if (known == null) synchronized (Assets.class) {
+            if ((known = index) == null) {
+                Map<String, Archive> files = null;
+                ByteBuffer found = Found.about("files");
+                try { files = found == null ? read(type.getClassLoader()) : answered(found); }
+                catch (IOException | URISyntaxException | RuntimeException unavailable) { /* The loader answers instead. */ }
+                index = known = new Index(files, found == null);
             }
         }
-        return type.getClassLoader() == Assets.class.getClassLoader() ? files : null;
+        return known.files != null && (!known.whole || type.getClassLoader() == ClassLoader.getSystemClassLoader()) ? known : null;
+    }
+
+    private static Map<String, Archive> answered(ByteBuffer found) throws IOException, URISyntaxException {
+        Map<String, Archive> files = new HashMap<>(1 << 14);
+        Archive archive = Archive.at(Found.text(found));
+        for (String name : Found.text(found).split("\n")) files.put(name, archive);
+        return files;
+    }
+
+    /** What the loader answers for every game file. Whatever it answers differently, it has to answer again during Play. */
+    static byte[] survey(Class<?> type) throws IOException, URISyntaxException {
+        for (String mark : MARKS) {
+            URL first = type.getResource("/" + mark);
+            if (first == null || !first.toString().endsWith("/" + mark)) continue;
+            String root = first.toString().substring(0, first.toString().length() - mark.length());
+            Archive archive = Archive.at(root);
+            FileSystem opened = null;
+            List<String> files;
+            try {
+                Path place;
+                try { place = Paths.get(first.toURI()); }
+                catch (FileSystemNotFoundException closed) { place = (opened = FileSystems.newFileSystem(first.toURI(), Collections.emptyMap())).getPath("/" + mark); }
+                try (Stream<Path> all = Files.walk(place.getFileSystem().getPath("/" + ROOT))) {
+                    // A loader's own file system can name them without the first slash.
+                    files = all.filter(Files::isRegularFile).map(file -> "/" + file.toString().replaceFirst("^/", "")).filter(Assets::plain).collect(Collectors.toList());
+                }
+            } finally {
+                if (opened != null) opened.close();
+            }
+            files = files.parallelStream().filter(name -> same(archive, type, name) && (type.getResource(name + DETAILS) == null || same(archive, type, name + DETAILS)))
+                .map(name -> name.substring(1)).sorted().collect(Collectors.toList());
+            ByteArrayOutputStream answer = new ByteArrayOutputStream();
+            Found.text(new DataOutputStream(answer), root);
+            Found.text(new DataOutputStream(answer), String.join("\n", files));
+            return answer.toByteArray();
+        }
+        return new byte[0];
+    }
+
+    private static boolean same(Archive archive, Class<?> type, String name) {
+        URL found = type.getResource(name);
+        try { return found != null && found.toString().equals(new URL(archive.root, name.substring(1)).toString()); }
+        catch (MalformedURLException unknown) { return false; }
     }
 
     private static Map<String, Archive> read(ClassLoader loader) throws IOException, URISyntaxException {
-        String platform = System.getProperty("sun.boot.class.path");
-        if (platform == null || loader != ClassLoader.getSystemClassLoader() || !loader.getClass().getName().equals("sun.misc.Launcher$AppClassLoader")
-                || !(loader.getParent() instanceof URLClassLoader)) return null;
+        if (loader != ClassLoader.getSystemClassLoader()) return null;
         Map<String, Archive> found = new HashMap<>(1 << 14);
+        String platform = System.getProperty("sun.boot.class.path");
+        if (platform == null) {
+            if (!loader.getClass().getName().equals("jdk.internal.loader.ClassLoaders$AppClassLoader")) return null;
+            for (String path : System.getProperty("java.class.path").split(File.pathSeparator)) if (!list(new File(path).toURI().toURL(), found)) return null;
+            return found;
+        }
+        if (!loader.getClass().getName().equals("sun.misc.Launcher$AppClassLoader") || !(loader.getParent() instanceof URLClassLoader)) return null;
         for (String path : platform.split(File.pathSeparator)) if (!list(new File(path).toURI().toURL(), found)) return null;
         for (URL url : ((URLClassLoader) loader.getParent()).getURLs()) if (!list(url, found)) return null;
         // The platform holds no game files. An archive that did would answer before the class path.
