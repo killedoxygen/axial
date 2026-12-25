@@ -16,8 +16,8 @@ final class Old {
     }
     private static Object get(Object on, String name) throws Exception { return field(on, name).get(on); }
 
-    private static Object call(Object on, String name, Object... args) throws Exception { return call(on.getClass(), on, name, args); }
-    private static Object call(Class<?> owner, Object on, String name, Object... args) throws Exception {
+    private static Object call(Object on, String name, Object... args) throws Exception { return inside(on.getClass(), on, name, args); }
+    private static Object inside(Class<?> owner, Object on, String name, Object... args) throws Exception {
         for (Class<?> type = owner; type != null; type = type.getSuperclass()) for (Method m : type.getDeclaredMethods()) if (m.getName().equals(name) && m.getParameterCount() == args.length) {
             m.setAccessible(true);
             try { return m.invoke(on, args); } catch (InvocationTargetException failed) { throw failed.getCause() instanceof Exception ? (Exception) failed.getCause() : failed; }
@@ -42,7 +42,7 @@ final class Old {
         // Asking for the class would load it before the game does.
         while ((type = (Class<?>) known.invoke(loader, "net.minecraft.client.Minecraft")) == null) Thread.sleep(100);
         Thread.sleep(3000);
-        while ((game = call(type, null, "func_71410_x")) == null) Thread.sleep(100);
+        while ((game = inside(type, null, "func_71410_x")) == null) Thread.sleep(100);
         long since = 0;
         while (true) {
             Object screen = get(game, "field_71462_r");
@@ -94,7 +94,7 @@ final class Old {
             Thread.sleep(1500);
             String file = new File(Look.out).getName() + "." + name + "." + copy + ".png";
             File folder = new File("look-pictures");
-            Object told = on(game, () -> call(c("net.minecraft.util.ScreenShotHelper"), null, "func_148259_a", folder, file, get(game, "field_71443_c"), get(game, "field_71440_d"), call(game, "func_147110_a")));
+            Object told = on(game, () -> inside(c("net.minecraft.util.ScreenShotHelper"), null, "func_148259_a", folder, file, get(game, "field_71443_c"), get(game, "field_71440_d"), call(game, "func_147110_a")));
             File made = new File(folder, "screenshots/" + file);
             for (int i = 0; i < 100 && made.length() == 0; i++) Thread.sleep(100);
             Thread.sleep(1500);
