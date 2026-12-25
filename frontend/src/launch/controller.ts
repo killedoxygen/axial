@@ -1,61 +1,52 @@
 import { isApiError } from '../platform/transport';
 import { Sound } from '../app/sound';
-import { onGameplayIdle, presentationPaused } from '../ui/use-now';
 import { Music } from '../music/music';
-import { appendLog } from '../app/log';
 import { errMessage, showError } from '../app/toast';
 import { config } from '../settings/state';
 import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
 import { flushEdits } from '../settings/autosave';
-import { refreshInstanceReadiness } from '../instances/readiness';
-import {
-  clearLaunchNotice,
-  confirmLaunch,
-  convergeLaunchStatus,
-  endLaunchPrep,
-  endSessionIfCurrent,
-  launchSessions,
-  launchState,
-  launchStatusUpdate,
-  setLaunchNotice,
-  startLaunch,
-  updateLaunchPrep,
-  updateLaunchPrepView,
-  updateLaunchSessionState,
-} from './state';
-import { createLaunchNoticeTracker, type LaunchNoticeTracker } from './notices';
-import {
-  launch,
-  launchIntent,
-  launchRefusal,
-  sessionLogs,
-  sessionStatus,
-  stopSession,
-  subscribeSession,
-  warmLaunch,
-} from './api';
+import { clearLaunchNotice, launchSessions, launchState, setLaunchNotice } from './state';
+import { launch, launchIntent, stopSession, warmLaunch } from './api';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
+import type { LaunchRequest } from '../generated/LaunchRequest';
 import type { QuickPlay } from '../generated/QuickPlay';
-import type { LogEntry } from '../generated/LogEntry';
-import type { SessionNotice } from '../generated/SessionNotice';
-import type { SessionOutcome } from '../generated/SessionOutcome';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
 
-function rollbackLaunch(instanceId: string): void {
-  if (launchSessions.value[instanceId]) return;
-  if (Object.keys(launchSessions.value).length === 0) Music.unsuppress();
+let latest: SessionSnapshot[] = [];
+/** The sessions that this window asked for, until their game plays or ends. */
+const asked = new Set<string>();
 
-  if (launchState.value.status === 'preparing' && launchState.value.instanceId === instanceId) endLaunchPrep();
+export function receiveSessions(sessions: SessionSnapshot[]): void {
+  latest = sessions;
+  const before = launchSessions.value;
+  const now: Record<string, SessionSnapshot> = {};
+  for (const session of sessions) {
+    const { instance_id: id, session_id: sessionId, view_model: view, notice } = session;
+    const known = before[id]?.session_id === sessionId ? before[id] : undefined;
+    // One that had ended before anyone here knew it has nothing left to say.
+    if (view.terminal && !known && !asked.has(sessionId)) continue;
+    if (notice && notice.message !== known?.notice?.message) setLaunchNotice(id, notice);
+    if (view.playing) markPlayed(session);
+    if (view.playing && asked.has(sessionId)) Sound.ui('launchSuccess');
+    if (view.playing || view.terminal) asked.delete(sessionId);
+    if (!view.terminal) now[id] = session;
+    if (isPreparing(id)) launchState.value = { status: 'idle' };
+  }
+  const had = Object.keys(before).length > 0;
+  const has = Object.keys(now).length > 0;
+  launchSessions.value = now;
+  if (has && !had) Music.suppress();
+  if (had && !has) Music.unsuppress();
 }
 
-function surfaceLaunchNotice(notice: SessionNotice | null, instanceId: string, tracker: LaunchNoticeTracker): void {
-  const fresh = tracker.consume(notice);
-  if (fresh) setLaunchNotice(instanceId, fresh);
+function markPlayed({ instance_id: id, launched_at: since }: SessionSnapshot): void {
+  const instance = instances.value.find((instance) => instance.id === id);
+  if (instance && (!instance.last_played_at || Date.parse(instance.last_played_at) < Date.parse(since)))
+    updateInstanceInList({ ...instance, last_played_at: since });
 }
 
-/** The launch owner does not know this session or request. It knows every game that runs, also after a restart. */
-function unknownToOwner(error: unknown): boolean {
-  return isApiError(error) && error.status === 404 && launchRefusal(error)?.code === 'instance_not_found';
+function isPreparing(instanceId: string): boolean {
+  return launchState.value.status === 'preparing' && launchState.value.instanceId === instanceId;
 }
 
 /** Ignore brief selections and never publish a speculative readiness result. */
@@ -119,378 +110,71 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
     }
   };
   measure('axial.play.readiness');
-  if (launchSessions.value[inst.id]) return;
-  if (launchState.value.status === 'preparing') return;
+  if (launchSessions.value[inst.id] || launchState.value.status === 'preparing') return;
 
-  const cfg = config.value;
-  const username = cfg?.username;
-  const intentKey = crypto.randomUUID();
-  const noticeTracker = createLaunchNoticeTracker();
-
+  const say = (label: string): void => {
+    launchState.value = { status: 'preparing', instanceId: inst.id, label };
+  };
   clearLaunchNotice(inst.id);
-  startLaunch(inst.id);
+  say('Starting launch');
   // Measure the first rendering opportunity separately from saving and IPC.
   if (started !== undefined && typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(() => measure('axial.play.feedback'));
   }
 
-  let launchRequested = false;
-
-  const acceptLaunch = (snapshot: SessionSnapshot): void => {
-    if (snapshot.instance_id !== inst.id) throw new Error('Launch response did not match the requested instance.');
-    const sessionId = snapshot.session_id;
-    const initialStatus = launchStatusUpdate(snapshot, sessionId);
-    if (!initialStatus) throw new Error('Launch response was not a consistent session status.');
-    const launchedAt = snapshot.launched_at;
-    updateLaunchPrepView(inst.id, initialStatus.viewModel);
-    confirmLaunch(inst.id, {
-      sessionId,
-      launchedAt,
-      viewModel: initialStatus.viewModel,
-      statusRevision: initialStatus.revision,
-    });
-    surfaceLaunchNotice(initialStatus.notice, inst.id, noticeTracker);
-    if (initialStatus.viewModel.terminal) {
-      onSessionTerminal(initialStatus.outcome, inst.id, inst.name, sessionId, { close() {} });
-      return;
-    }
-
-    Music.suppress();
-    connectLaunchEvents(sessionId, inst.id, inst.name, noticeTracker, () => Sound.ui('launchSuccess'));
-  };
-
   try {
     if (!(await flushEdits())) throw new Error('Could not save settings. Check your changes before launching.');
-    updateLaunchPrep(inst.id, 0, 'Requesting launch');
-    launchRequested = true;
-    acceptLaunch(
-      await launch({
+    say('Requesting launch');
+    const sessionId = await requestLaunch(
+      {
         instance_id: inst.id,
         ...(target && { quick_play: target, version_id: inst.version_id }),
-        username,
-        intent_key: intentKey,
+        username: config.value?.username,
+        intent_key: crypto.randomUUID(),
         client_started_at_ms: clicked,
-      }),
+      },
+      () => say('Checking launch status'),
     );
-  } catch (err: unknown) {
-    const code = launchRefusal(err)?.code;
-    const refused = code === 'at_capacity' || (code && isApiError(err) && [400, 404, 409].includes(err.status));
-    if (launchRequested && !refused && !launchSessions.value[inst.id]) {
-      showError('The launch response was interrupted. Checking whether the launch was accepted.');
-      updateLaunchPrep(inst.id, 0, 'Checking launch status');
-      void recoverLaunchIntent(intentKey, inst.id, inst.name, noticeTracker, acceptLaunch);
-      return;
-    }
-    showError(errMessage(err));
-    rollbackLaunch(inst.id);
-  }
-}
-
-async function recoverLaunchIntent(
-  intentKey: string,
-  instanceId: string,
-  instanceName: string,
-  noticeTracker: LaunchNoticeTracker,
-  acceptLaunch: (snapshot: SessionSnapshot) => void,
-): Promise<void> {
-  const current = launchState.value;
-  if (current.status !== 'preparing' || current.instanceId !== instanceId || launchSessions.value[instanceId]) return;
-  try {
-    const result = await launchIntent(intentKey);
-    if (result.state === 'accepted') {
-      acceptLaunch(result.session);
-      return;
-    }
-    if (result.state === 'rejected') {
-      showError(result.error || 'The launch request was rejected.');
-      rollbackLaunch(instanceId);
-      return;
-    }
+    asked.add(sessionId);
+    // Its game may have shown up before this answer.
+    receiveSessions(latest);
   } catch (error) {
-    if (unknownToOwner(error)) {
-      showError('The launch request got lost. Try again.');
-      rollbackLaunch(instanceId);
-      return;
-    }
+    if (isPreparing(inst.id)) launchState.value = { status: 'idle' };
+    showError(errMessage(error));
   }
-  window.setTimeout(() => {
-    void recoverLaunchIntent(intentKey, instanceId, instanceName, noticeTracker, acceptLaunch);
-  }, 1000);
 }
 
-function makeLaunchStatusPoller(
-  sessionId: string,
-  instanceId: string,
-  onStatus: (snapshot: SessionSnapshot, handle: { close(): void }) => void,
-  onGone: () => void,
-): { close(): void } {
-  let stopped = false;
-  let timerId = 0;
-  let inFlight = false;
-
-  const handle = {
-    close(): void {
-      stopped = true;
-      if (timerId) window.clearInterval(timerId);
-      unsubscribeIdle();
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', watch);
-    },
-  };
-
-  const poll = async (): Promise<void> => {
-    if (stopped) return;
-    if (inFlight) return;
-    if (finishingSessions.has(sessionId)) return;
-    const session = launchSessions.value[instanceId];
-    if (session?.sessionId !== sessionId) {
-      handle.close();
-      return;
-    }
-    inFlight = true;
-    try {
-      const snapshot = await sessionStatus(sessionId);
-      if (!stopped) onStatus(snapshot, handle);
-    } catch (error) {
-      if (!stopped && launchSessions.value[instanceId] === session && unknownToOwner(error)) onGone();
-    } finally {
-      inFlight = false;
-    }
-  };
-
-  let paused: boolean | undefined;
-  const watch = (): void => {
-    const next = typeof document !== 'undefined' && presentationPaused();
-    if (stopped || next === paused) return;
-    if (timerId) window.clearInterval(timerId);
-    timerId = window.setInterval(() => void poll(), next ? 5000 : 1000);
-    const initial = paused === undefined;
-    paused = next;
-    if (initial || !paused) void poll();
-  };
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', watch);
-  // An idle subscription can run synchronously. Establish the handle first.
-  const unsubscribeIdle = onGameplayIdle(() => {
-    if (paused !== undefined) watch();
-  });
-  watch();
-  return handle;
-}
-
-const launchConnections = new Map<string, { close(): void }>();
-const launchLogSequences = new Map<string, number>();
-const finishingSessions = new Map<string, Promise<void>>();
-
-function appendSessionLog(entry: LogEntry, sessionId: string, instanceId: string, instanceName: string): void {
-  if (launchSessions.value[instanceId]?.sessionId !== sessionId) return;
-  const previous = launchLogSequences.get(sessionId) ?? 0;
-  if (entry.sequence <= previous) return;
-  if (entry.sequence > previous + 1) {
-    appendLog(
-      'system',
-      'Earlier launch output is no longer available in the retained log history.',
-      instanceId,
-      instanceName,
-    );
+/** A launch is requested once. When the answer gets lost, what became of the request is asked for. */
+async function requestLaunch(request: LaunchRequest & { intent_key: string }, onLost: () => void): Promise<string> {
+  try {
+    return (await launch(request)).session_id;
+  } catch (error) {
+    if (isApiError(error)) throw error;
   }
-  appendLog(entry.source, entry.truncated ? `${entry.text} [truncated]` : entry.text, instanceId, instanceName);
-  launchLogSequences.set(sessionId, entry.sequence);
-}
-
-export function reconnectLaunchSession(instanceId: string, instanceName: string): void {
-  const session = launchSessions.value[instanceId];
-  if (!session) return;
-  if (session.viewModel.terminal) return;
-  Music.suppress();
-  connectLaunchEvents(session.sessionId, instanceId, instanceName, createLaunchNoticeTracker());
-}
-
-function connectLaunchEvents(
-  sessionId: string,
-  instanceId: string,
-  instanceName: string,
-  noticeTracker: LaunchNoticeTracker,
-  onStarted?: () => void,
-): void {
-  if (launchConnections.has(sessionId)) return;
-  let launchStarted = false;
-  const onPlaying = (): void => {
-    const session = launchSessions.value[instanceId];
-    if (launchStarted || session?.sessionId !== sessionId || !session.viewModel.playing) return;
-    launchStarted = true;
-    const current = instances.value.find((instance) => instance.id === instanceId);
-    if (current && (!current.last_played_at || Date.parse(current.last_played_at) < Date.parse(session.launchedAt))) {
-      updateInstanceInList({ ...current, last_played_at: session.launchedAt });
-    }
-    onStarted?.();
-  };
-  const onStatus = (data: SessionSnapshot, handle: { close(): void }): void => {
-    const session = launchSessions.value[instanceId];
-    if (session?.sessionId !== sessionId) {
-      handle.close();
-      return;
-    }
-    if (finishingSessions.has(sessionId)) return;
-    const update = convergeLaunchStatus(instanceId, sessionId, data);
-    if (!update) return;
-    surfaceLaunchNotice(update.notice, instanceId, noticeTracker);
-    if (update.viewModel.playing) onPlaying();
-    if (update.viewModel.terminal) {
-      onSessionTerminal(update.outcome, instanceId, instanceName, sessionId, handle);
-    }
-  };
-
-  let unsubscribe: (() => void) | null = null;
-  let pollSubscription: { close(): void } | null = null;
-  let closed = false;
-  const streamHandle = {
-    close(): void {
-      closed = true;
-      unsubscribe?.();
-      unsubscribe = null;
-      pollSubscription?.close();
-      pollSubscription = null;
-      launchConnections.delete(sessionId);
-      launchLogSequences.delete(sessionId);
-    },
-  };
-  launchConnections.set(sessionId, streamHandle);
-  onPlaying();
-  // Status is polled only until a stream connection delivers its first
-  // authoritative snapshot, and again while that stream is disconnected.
-  const startPolling = (): void => {
-    if (closed || pollSubscription) return;
-    pollSubscription = makeLaunchStatusPoller(
-      sessionId,
-      instanceId,
-      (data) => onStatus(data, streamHandle),
-      () => onSessionTerminal(null, instanceId, instanceName, sessionId, streamHandle),
-    );
-  };
-  startPolling();
-  unsubscribe = subscribeSession(sessionId, {
-    status: (snapshot) => {
-      if (closed) return;
-      // A stream snapshot ends fallback polling only once it proves this exact
-      // session incarnation at or beyond the latest state already applied.
-      const session = launchSessions.value[instanceId];
-      const update = launchStatusUpdate(snapshot, sessionId);
-      const converged =
-        !!update &&
-        session?.sessionId === sessionId &&
-        snapshot.instance_id === instanceId &&
-        update.launchedAt === session.launchedAt &&
-        update.revision >= session.statusRevision;
-      onStatus(snapshot, streamHandle);
-      if (converged && !closed) {
-        pollSubscription?.close();
-        pollSubscription = null;
-      }
-    },
-    log: (entry) => {
-      if (!closed) appendSessionLog(entry, sessionId, instanceId, instanceName);
-    },
-    error: () => {
-      if (closed || launchSessions.value[instanceId]?.sessionId !== sessionId) return;
-      startPolling();
-      appendLog(
-        'system',
-        `Live logs are reconnecting for ${instanceName || instanceId}. Checking session status continues.`,
-        instanceId,
-        instanceName,
-      );
-    },
-  });
-  if (closed) unsubscribe();
-}
-
-function onSessionTerminal(
-  outcome: SessionOutcome | null,
-  instanceId: string,
-  instanceName: string,
-  sessionId: string,
-  eventSource: { close(): void },
-): void {
-  const session = launchSessions.value[instanceId];
-  if (!session || session.sessionId !== sessionId || finishingSessions.has(sessionId)) return;
-  const finishing = Promise.resolve().then(async (): Promise<void> => {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const entries = await Promise.race([
-        sessionLogs(sessionId),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(() => reject(new Error('Final launch logs timed out.')), 5000);
-        }),
-      ]);
-      for (const entry of entries) appendSessionLog(entry, sessionId, instanceId, instanceName);
-    } catch {
-      if (launchSessions.value[instanceId]?.sessionId === sessionId) {
-        appendLog(
-          'system',
-          'The session ended, but its final log history could not be refreshed.',
-          instanceId,
-          instanceName,
-        );
-      }
-    } finally {
-      if (timeout !== undefined) clearTimeout(timeout);
-      eventSource.close();
-      launchLogSequences.delete(sessionId);
-      finishingSessions.delete(sessionId);
-    }
-    if (!endSessionIfCurrent(instanceId, sessionId)) return;
-    if (Object.keys(launchSessions.value).length === 0) Music.unsuppress();
-    appendLog('system', outcome?.summary || `${instanceName || instanceId} session ended.`, instanceId, instanceName);
-    await refreshInstanceReadiness(instanceId);
-  });
-  finishingSessions.set(sessionId, finishing);
+  showError('The launch response was interrupted. Checking whether the launch was accepted.');
+  onLost();
+  for (;;) {
+    const intent = await launchIntent(request.intent_key).catch((error: unknown) => {
+      if (isApiError(error) && error.status === 404) throw new Error('The launch request got lost. Try again.');
+      return null;
+    });
+    if (intent?.state === 'accepted') return intent.session.session_id;
+    if (intent?.state === 'rejected') throw new Error(intent.error || 'The launch request was rejected.');
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
 }
 
 export async function killGame(): Promise<void> {
-  const inst = selectedInstance.value;
-  if (!inst) return;
-  const session = launchSessions.value[inst.id];
-  if (!session) return;
-  if (session.stopping) return;
-  if (!session.viewModel.can_stop) return;
-
-  let result: SessionSnapshot;
-  let interrupted = false;
+  const instance = selectedInstance.value;
+  const session = instance && launchSessions.value[instance.id];
+  if (!session?.view_model.can_stop || session.phase === 'stopping') return;
   try {
-    updateLaunchSessionState(inst.id, { stopping: true });
-    result = await stopSession(session.sessionId);
-  } catch (err: unknown) {
-    if (launchSessions.value[inst.id]?.sessionId !== session.sessionId) return;
-    if (finishingSessions.has(session.sessionId)) return;
-    const refusal = launchRefusal(err);
-    if (refusal?.code === 'invalid_request' || refusal?.code === 'instance_not_found') {
-      updateLaunchSessionState(inst.id, { stopping: false });
-      showError(`Stop request was refused: ${errMessage(err)}`);
-      return;
-    }
-    interrupted = true;
-    try {
-      result = await sessionStatus(session.sessionId);
-    } catch {
-      if (launchSessions.value[inst.id]?.sessionId !== session.sessionId) return;
-      if (finishingSessions.has(session.sessionId)) return;
-      updateLaunchSessionState(inst.id, { stopping: false });
-      showError('The stop response was interrupted. Game status is unavailable.');
-      return;
-    }
-  }
-  if (launchSessions.value[inst.id]?.sessionId !== session.sessionId) return;
-  if (finishingSessions.has(session.sessionId)) return;
-  const update = convergeLaunchStatus(inst.id, session.sessionId, result);
-  if (update?.viewModel.terminal) {
-    onSessionTerminal(
-      update.outcome,
-      inst.id,
-      inst.name,
-      session.sessionId,
-      launchConnections.get(session.sessionId) ?? { close() {} },
+    await stopSession(session.session_id);
+  } catch (error) {
+    showError(
+      isApiError(error)
+        ? `Stop request was refused: ${errMessage(error)}`
+        : 'The stop response was interrupted. Watching the current game status.',
     );
-  } else if (update || interrupted) {
-    updateLaunchSessionState(inst.id, { stopping: false });
-    if (interrupted) showError('The stop response was interrupted. Watching the current game status.');
   }
 }

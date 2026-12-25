@@ -77,18 +77,8 @@ export function isApiError(error: unknown): error is Error & { status: number; p
   );
 }
 
-/**
- * A real feature `api.ts` over a fake transport, so its paths and bodies are the ones under test. `subscribe` stands
- * in for the event stream.
- */
-export function apiModule<T>(
-  path: string,
-  call: Call,
-  subscribe: (
-    path: string,
-    options: { onValue(value: unknown, event: string, revision: number | null): void; onError?(error: unknown): void },
-  ) => () => void = () => () => {},
-): T {
+/** A real feature `api.ts` over a fake transport, so its paths and bodies are the ones under test. */
+export function apiModule<T>(path: string, call: Call): T {
   return loadSource<T>(path, {
     'platform/transport': {
       request: call,
@@ -96,6 +86,5 @@ export function apiModule<T>(
       apiResourceUrl: (target: string) => `/api/v1${target}`,
       isApiError,
     },
-    'platform/events': { subscribeApiEvents: subscribe },
   });
 }

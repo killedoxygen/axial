@@ -5,8 +5,7 @@ use crate::lifecycle::DesktopLifecycle;
 use axial_app::{
     tasks::TaskOwner,
     update::{
-        NativeUpdateAdapter, UpdateAttempt, UpdateError, UpdateFlow, UpdateFuture, UpdateInfo,
-        UpdateService,
+        NativeUpdateAdapter, UpdateAttempt, UpdateError, UpdateFuture, UpdateInfo, UpdateService,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -172,12 +171,7 @@ impl NativeUpdateAdapter for NativeUpdates {
     fn check(&self, service: UpdateService) -> UpdateFuture<UpdateInfo> {
         let native = self.clone();
         Box::pin(async move {
-            let attempt = {
-                let mut state = native.state.lock().expect("native update state poisoned");
-                let attempt = service.begin_check()?;
-                state.release = None;
-                attempt
-            };
+            let attempt = service.begin_check()?;
             let work_service = service.clone();
             let tasks = native.tasks.clone();
             let work = tasks.try_spawn((), move |cancel| async move {
@@ -217,7 +211,7 @@ impl NativeUpdateAdapter for NativeUpdates {
         })
     }
 
-    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<UpdateFlow> {
+    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
             let (attempt, update) = {
@@ -247,11 +241,11 @@ impl NativeUpdateAdapter for NativeUpdates {
                 return Err(UpdateError::Busy);
             }
             // Dropping this waiter does not cancel TaskOwner's accepted download.
-            Ok(service.snapshot().flow)
+            Ok(())
         })
     }
 
-    fn apply(&self, service: UpdateService) -> UpdateFuture<UpdateFlow> {
+    fn apply(&self, service: UpdateService) -> UpdateFuture<()> {
         let native = self.clone();
         Box::pin(async move {
             {
@@ -285,7 +279,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     // The Windows plugin exits the process after spawning its
                     // installer. Release the HTTP response first, then join that
                     // server before permitting the native installation effect.
-                    let _ = accepted.send(service.snapshot().flow);
+                    let _ = accepted.send(());
                     if let Err(message) = native.lifecycle.prepare_update_process_exit().await {
                         let error = UpdateError::Failed(message);
                         guard.finish(&Err::<(), _>(error.clone()));
@@ -324,8 +318,7 @@ impl NativeUpdateAdapter for NativeUpdates {
                     service.installed(attempt);
                 }
                 guard.finish(&result);
-                result?;
-                Ok(service.snapshot().flow)
+                result
             });
             #[cfg(not(windows))]
             {

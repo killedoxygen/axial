@@ -11,7 +11,6 @@ import { saveInOrder, useAutoSave } from '../../../settings/autosave';
 import { instancePresets, normalizeJvmPreset, useJvmPresets } from '../../../launch/jvm-presets';
 import { updateInstance } from '../../api';
 import { heapGuidance, isAutomaticMemory } from '../../../settings/memory';
-import { refreshInstanceReadiness } from '../../readiness';
 import { config, systemInfo } from '../../../settings/state';
 import { instances, updateInstanceInList } from '../../state';
 import { memoryGb } from '../../../ui/format';
@@ -99,14 +98,6 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   useEffect(() => {
     if (pendingArgs.current === null) setJvmArgs(savedArgs);
   }, [savedArgs]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void refreshInstanceReadiness(inst.id, { isCurrent: () => !cancelled, retry: false }).catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [inst.id]);
 
   const commitArgs = (next: string): void => {
     pendingArgs.current = null;

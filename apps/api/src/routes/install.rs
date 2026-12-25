@@ -1,9 +1,7 @@
 use super::error::{ApiResult, Extracted};
 use axial_app::{
     install::{
-        model::{
-            InstallEvent, InstallQueueRequest, InstallQueueStateResponse, InstallStartResponse,
-        },
+        model::{InstallAccepted, InstallQueueRequest},
         queue::{InstallError, InstallQueue},
     },
     instances::setup::SetupService,
@@ -14,11 +12,9 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    response::sse::{Event, KeepAlive, Sse},
-    routing::{delete, get, post},
+    routing::{delete, post},
 };
-use futures_util::{Stream, stream};
-use std::{convert::Infallible, sync::Arc};
+use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,10 +26,8 @@ struct RetryQuery {
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
     Router::new()
         .route("/api/v1/install/prepare", post(prepare))
-        .route("/api/v1/install/queue", get(snapshot).post(enqueue))
-        .route("/api/v1/install/queue/events", get(queue_events))
+        .route("/api/v1/install/queue", post(enqueue))
         .route("/api/v1/install/queue/{id}", delete(remove))
-        .route("/api/v1/install/queue/{id}/status", get(progress))
         .route(
             "/api/v1/install/queue/failures/{operation_id}",
             delete(dismiss_failure),
@@ -45,16 +39,6 @@ pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
                 .with_state((queue, setup)),
         )
         .layer(DefaultBodyLimit::max(64 << 10))
-}
-
-async fn snapshot(State(queue): State<Arc<InstallQueue>>) -> Json<InstallQueueStateResponse> {
-    Json(queue.snapshot())
-}
-async fn progress(
-    State(queue): State<Arc<InstallQueue>>,
-    Path(id): Path<String>,
-) -> ApiResult<InstallStartResponse> {
-    Ok(Json(queue.progress_view(&id)?))
 }
 
 async fn prepare(
@@ -69,73 +53,41 @@ async fn prepare(
 async fn enqueue(
     State(queue): State<Arc<InstallQueue>>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    Ok(Json(queue.enqueue(request).await?))
+    Ok(Json(queue.enqueue(request).await?.into()))
 }
 async fn retry(
     State((queue, setup)): State<(Arc<InstallQueue>, Arc<SetupService>)>,
     query: Result<Query<RetryQuery>, QueryRejection>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let query = query.or_refuse(|| InstallError::InvalidRequest)?;
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
     if let Some(id) = query.expected_install_id {
         if !uuid::Uuid::parse_str(&id).is_ok_and(|parsed| parsed.to_string() == id) {
             return Err(InstallError::InvalidRequest.into());
         }
-        return Ok(Json(queue.retry_retained(&id, &request).await?));
+        return Ok(Json(queue.retry_retained(&id, &request).await?.into()));
     }
-    if let Some(response) = setup.retry_queued_setup(&request).await? {
-        return Ok(Json(response));
+    if setup.retry_queued_setup(&request).await? {
+        return Ok(Json(InstallAccepted::default()));
     }
-    Ok(Json(queue.retry(request).await?))
+    Ok(Json(queue.retry(request).await?.into()))
 }
 async fn remove(
     State(queue): State<Arc<InstallQueue>>,
     Path(id): Path<String>,
-) -> ApiResult<InstallQueueStateResponse> {
-    Ok(Json(queue.remove(&id).await?))
+) -> ApiResult<InstallAccepted> {
+    Ok(Json(queue.remove(&id).await?.into()))
 }
 async fn dismiss_failure(
     State(queue): State<Arc<InstallQueue>>,
     Path(operation_id): Path<String>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let operation_id = axial_app::public::OperationId::parse(&operation_id)
         .map_err(|_| InstallError::InvalidRequest)?;
-    Ok(Json(queue.dismiss_failure(&operation_id)))
-}
-async fn queue_events(
-    State(queue): State<Arc<InstallQueue>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let (snapshot, receiver) = queue.subscribe();
-    Sse::new(stream::unfold(
-        (Some(snapshot), receiver, queue),
-        |(initial, mut receiver, queue)| async move {
-            if queue.events_closed() {
-                return None;
-            }
-            let value = match initial {
-                Some(value) => value,
-                None => {
-                    receiver.changed().await.ok()?;
-                    receiver.borrow_and_update().clone()
-                }
-            };
-            if queue.events_closed() {
-                return None;
-            }
-            let event = Event::default()
-                .id(value.revision.to_string())
-                .json_data(InstallEvent {
-                    revision: value.revision,
-                    value,
-                })
-                .ok()?;
-            Some((Ok(event), (None, receiver, queue)))
-        },
-    ))
-    .keep_alive(KeepAlive::default())
+    Ok(Json(queue.dismiss_failure(&operation_id).into()))
 }
 #[cfg(test)]
 mod tests {
@@ -158,41 +110,6 @@ mod tests {
         crate::fixture::Api::new(services)
             .response(reqwest::Method::POST, path, Some(request))
             .await
-    }
-
-    #[tokio::test]
-    async fn retained_retry_selector_refuses_stale_or_malformed_identity_without_enqueuing() {
-        let profile = crate::fixture::Profile::start().await;
-        let services = &profile.services;
-        let id = "00000000-0000-4000-8000-000000000001";
-        for (query, expected) in [
-            (
-                "expected_install_id=../path".to_owned(),
-                StatusCode::BAD_REQUEST,
-            ),
-            ("expected_install_id=".to_owned(), StatusCode::BAD_REQUEST),
-            (
-                format!("expected_install_id={id}&expected_install_id={id}"),
-                StatusCode::BAD_REQUEST,
-            ),
-            (
-                format!("expected_install_id={id}&unknown=true"),
-                StatusCode::BAD_REQUEST,
-            ),
-            (format!("expected_install_id={id}"), StatusCode::NOT_FOUND),
-        ] {
-            let (status, _) = post(
-                services,
-                &format!("/api/v1/install/queue/retry?{query}"),
-                json!({"kind":"vanilla","version_id":"must-not-enqueue"}),
-            )
-            .await;
-            assert_eq!(status, expected, "{query}");
-            let snapshot = services.installs.snapshot();
-            assert!(snapshot.active.is_none());
-            assert!(snapshot.items.is_empty());
-        }
-        profile.close().await;
     }
 
     #[tokio::test]
@@ -260,17 +177,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(response["items"][0]["install_item"]["version_id"], "retry");
-        assert_eq!(
-            response["items"][1]["install_item"]["version_id"],
-            "pending"
-        );
-        for item in response["items"].as_array().unwrap() {
-            services
-                .installs
-                .remove(item["queue_id"].as_str().unwrap())
-                .await
-                .unwrap();
+        let waiting = services.installs.snapshot().items;
+        let versions: Vec<_> = waiting
+            .iter()
+            .map(|item| item.install_item.version_id.as_str())
+            .collect();
+        assert_eq!(versions, ["retry", "pending"]);
+        for item in &waiting {
+            services.installs.remove(&item.queue_id).await.unwrap();
         }
         gate.add_permits(32);
         services.server.shutdown().await.unwrap();

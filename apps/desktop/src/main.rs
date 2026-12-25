@@ -97,23 +97,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::other(message).into());
         }
     };
-    let presence = match presence::Presence::start(
+    let presence = presence::Presence::start(
         &services.settings,
         services.instances.clone(),
         services.sessions.clone(),
-    ) {
-        Ok(presence) => presence,
-        Err(error) => {
-            tracing::error!(%error, "Could not start desktop presence; settling application services");
-            services.telemetry.report_startup_failure();
-            let _ = tokio::time::timeout(lifecycle::PATIENCE, services.server.shutdown()).await;
-            let message = startup::report(context, error.into()).await;
-            if !services.server.is_shutdown_settled() {
-                std::process::exit(1);
-            }
-            return Err(std::io::Error::other(message).into());
-        }
-    };
+    );
     let skin_files = native_skin::NativeSkinFiles::default();
     let content_files = native_content::NativeContentFiles::default();
     let lifecycle = DesktopLifecycle::new(&services, presence);

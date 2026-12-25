@@ -24,7 +24,6 @@ import { enrichedInstance } from './wire';
  * @property {(...args: Parameters<typeof import('../src/content/api').installContent>) => Promise<unknown>} install
  * @property {(...args: Parameters<typeof import('../src/content/api').uninstallContents>) => Promise<unknown>} uninstall
  * @property {typeof import('../src/launch/controller').quickPlay} launch
- * @property {() => Promise<void>} queue
  */
 
 const frontend = basename(process.cwd()) === 'frontend' ? process.cwd() : resolve(process.cwd(), 'frontend');
@@ -39,7 +38,7 @@ const boundaries = {
   'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'err']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
   'ui/Dialog': `export const prompt = (...args) => io.prompt(...args); export const showChoice = (...args) => io.choice(...args); export const showConfirm = (...args) => io.confirm(...args);`,
   'content/api': `export const listInstanceContent = (...args) => io.list(...args); export const getInstanceContentArt = (...args) => io.art(...args); export const checkContentUpdates = (...args) => io.updates(...args); export const installContent = (...args) => io.install(...args); export const uninstallContents = (...args) => io.uninstall(...args); export const requiredRefusal = error => error && error.status === 409 && error.payload && 'required_by' in error.payload ? error.payload : null;`,
-  'install/queue': `export const applyInstallQueueResponse = (...args) => io.queue(...args);`,
+  'install/queue': `export const showInstallNotice = () => {};`,
   'app/route': `export const route = {value:{name:'home'}}; export const navigate = (...args) => io.navigation.push(args);`,
   'instances/detail/instance-actions': `export const openInstanceFolder = (...args) => io.folders.push(args);`,
 };
@@ -106,7 +105,6 @@ function setup(overrides = {}) {
     install: async () => ({ accepted: true }),
     uninstall: async () => ({ accepted: true }),
     launch: async () => undefined,
-    queue: async () => undefined,
     ...overrides,
   };
   const module = { exports: {} };
@@ -533,16 +531,6 @@ test('update all leaves modpack members alone and a single member update asks fi
     submissions.map((items) => items.map((item) => item.canonical_id)),
     [['modrinth:own'], ['modrinth:member']],
   );
-});
-
-test('cache eviction cannot let a prior provenance request replace the next incarnation', () => {
-  const { actions } = setup();
-  const stale = actions.beginModProvenanceRefresh(instance.id);
-  actions.clearModProvenance(instance.id);
-  const current = actions.beginModProvenanceRefresh(instance.id);
-  assert.notEqual(stale, current);
-  assert.equal(actions.isCurrentModProvenanceRefresh(instance.id, stale), false);
-  assert.equal(actions.isCurrentModProvenanceRefresh(instance.id, current), true);
 });
 
 test('failed update check retains listed mod details and an explicit failure', async () => {

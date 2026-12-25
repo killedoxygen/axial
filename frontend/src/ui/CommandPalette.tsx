@@ -1,3 +1,4 @@
+import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLeave } from './use-leave';
@@ -11,7 +12,6 @@ import { instances } from '../instances/state';
 import { launchSessions } from '../launch/state';
 import { setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
-import type { LaunchSession } from '../launch/state';
 import { commandPaletteOpen, navigate, openAccountSwitcher, openCreate, quickCreate } from '../app/route';
 import type { InterfaceRoute } from '../app/local-state';
 import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
@@ -51,7 +51,7 @@ interface Command {
   /** Found by its own search, so not matched against the text again. */
   found?: boolean;
   instance?: EnrichedInstance;
-  session?: LaunchSession;
+  session?: SessionSnapshot;
   keys?: string[];
   perform: () => void | Promise<void>;
 }

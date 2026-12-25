@@ -217,7 +217,7 @@ fn corruption_is_preserved_on_read_open_and_mutation() {
 #[test]
 fn failed_sql_commit_does_not_publish_a_revision_or_replace_preferences() {
     let (metadata, settings) = store();
-    let changes = settings.subscribe().unwrap();
+    let changes = settings.subscribe();
     metadata.transaction(|tx| -> Result<(),StorageError> {
         tx.execute_batch("CREATE TRIGGER reject_settings BEFORE UPDATE ON settings_config BEGIN SELECT RAISE(ABORT,'private-path'); END;")?;
         Ok(())
@@ -228,21 +228,6 @@ fn failed_sql_commit_does_not_publish_a_revision_or_replace_preferences() {
     assert!(!error.to_string().contains("private-path"));
     assert_eq!(settings.current().unwrap(), ConfigView::default());
     assert!(!changes.has_changed().unwrap());
-}
-
-#[test]
-fn subscribers_receive_only_committed_latest_snapshots() {
-    let (_, settings) = store();
-    let mut changes = settings.subscribe().unwrap();
-    assert_eq!(changes.borrow_and_update().revision, 0);
-    settings
-        .update(patch(json!({"discord_rpc_enabled":false})))
-        .unwrap();
-    assert!(changes.has_changed().unwrap());
-    assert_eq!(changes.borrow_and_update().revision, 1);
-    assert!(!changes.borrow().discord_rpc_enabled);
-    let late = settings.subscribe().unwrap();
-    assert_eq!(late.borrow().revision, 1);
 }
 
 #[test]

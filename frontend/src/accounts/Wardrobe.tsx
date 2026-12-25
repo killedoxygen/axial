@@ -160,7 +160,7 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
             }
           : data.state === 'ready'
             ? { kind: 'default', skin: DEFAULT_SKINS[0]!, worn: false }
-            : { kind: 'empty', loading: data.state === 'loading' };
+            : { kind: 'loading' };
 
   // The profile's own skin gets a tile while no saved skin is known to be it.
   const profileTile = Boolean(profileSkin && !onlyProfile && !profileSavedKey);
@@ -204,7 +204,6 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
     lookup.lookupState === 'error' ? lookup.lookupError : lookup.lookupUsernameError,
     wardrobeNotice.value,
     pending?.error ? boundedMessage(pending.error, 'Minecraft profile apply failed.') : null,
-    data.error ?? (data.state === 'unavailable' ? 'Saved skins are unavailable.' : null),
   ].filter((text): text is string => Boolean(text));
 
   const editingSkin = edit.editKey ? (savedByKey.get(edit.editKey) ?? null) : null;
@@ -368,12 +367,7 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
           )}
         </div>
 
-        <SkinStage
-          model={stage}
-          back={back}
-          onSaveLookup={(wear) => void lookup.saveUsernameSkin(wear)}
-          onOpenUploadPicker={upload.openUploadPicker}
-        />
+        <SkinStage model={stage} back={back} onSaveLookup={(wear) => void lookup.saveUsernameSkin(wear)} />
       </div>
 
       <SkinUploadDialog upload={upload} capes={capes} capeSrc={capeSrc} disabledReason={skinActionDisabledReason} />

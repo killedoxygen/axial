@@ -1,6 +1,5 @@
 import { signal } from '@preact/signals';
 import type { Tone } from '../generated/Tone';
-import { appendLog } from './log';
 
 export interface ToastAction {
   label: string;
@@ -42,7 +41,6 @@ export function toast(message: string, tone: Tone = 'ok', options: ToastOptions 
 }
 
 export function showError(msg: string): void {
-  appendLog('stderr', `ERROR: ${msg}`);
   toast(msg, 'err');
 }
 

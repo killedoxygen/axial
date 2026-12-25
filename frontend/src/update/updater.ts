@@ -1,25 +1,23 @@
-import { batch, signal } from '@preact/signals';
+import { batch, effect, signal } from '@preact/signals';
 import { local, saveLocalState } from '../app/local-state';
-import { isApiError } from '../platform/transport';
-import { applyUpdate, checkForUpdate, downloadUpdate, updateFlow as readUpdateFlow, updateSnapshot } from './api';
+import { applyUpdate, checkForUpdate, downloadUpdate } from './api';
 import { toast, errMessage } from '../app/toast';
 import { hasNativeDesktopRuntime, openExternalURL, requestNativeAppRestart } from '../platform/native';
-import { appVersion, bootstrapState } from '../app/store';
+import { appVersion } from '../app/store';
 import { launchSessions, launchState } from '../launch/state';
 import { activeDownload, downloadQueue } from '../install/queue';
 import { Sound } from '../app/sound';
 import type { UpdateFlow } from '../generated/UpdateFlow';
 import type { UpdateInfo } from '../generated/UpdateInfo';
-import type { UpdatePhase } from '../generated/UpdatePhase';
+import type { UpdateSnapshot } from '../generated/UpdateSnapshot';
 
 const AUTO_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const AUTO_CHECK_DELAY_MS = 1600;
 const AUTO_CHECK_RETRY_MS = 15000;
 const AUTO_CHECK_FAILURE_RETRY_DELAYS_MS = [60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000] as const;
-const FLOW_POLL_MS = 350;
 
-export const idleUpdateFlow: UpdateFlow = {
-  revision: 0,
+export const updateInfo = signal<UpdateInfo | null>(null);
+export const updateFlow = signal<UpdateFlow>({
   phase: 'idle',
   version: '',
   received_bytes: 0,
@@ -31,28 +29,14 @@ export const idleUpdateFlow: UpdateFlow = {
   can_download: false,
   can_apply: false,
   can_restart: false,
-};
-
-let autoCheckTimer: number | null = null;
-let autoCheckFailureCount = 0;
-let autoApplyOnReady = false;
-let pendingCheck: Promise<UpdateInfo | null> | null = null;
-let pendingCheckSeq = 0;
-let pendingCheckToken: symbol | null = null;
-let flowPollTimer: number | null = null;
-let flowPollPending = false;
-let updateRequestSequence = 0;
-let pendingUpdateRequest: {
-  kind: 'download' | 'apply';
-  version: string;
-  revision: number;
-  response: 'pending' | 'unknown' | 'returned';
-} | null = null;
-
-export const updateInfo = signal<UpdateInfo | null>(null);
-export const updateCheckState = signal<'idle' | 'checking' | 'ready' | 'error'>('idle');
-export const updateFlow = signal<UpdateFlow>(idleUpdateFlow);
+});
+export const updateCheckState = signal<'idle' | 'checking' | 'error'>('idle');
 export const updateRestartRequested = signal(false);
+
+/** Set by "Update and restart": the update installs as soon as it is here and nothing runs. */
+const installWhenReady = signal(false);
+let autoCheckFailures = 0;
+let pendingCheck: Promise<UpdateInfo | null> | null = null;
 
 function displayVersion(version: string): string {
   return version.startsWith('v') ? version : `v${version}`;
@@ -60,22 +44,6 @@ function displayVersion(version: string): string {
 
 function updaterSurfaceAvailable(): boolean {
   return hasNativeDesktopRuntime() || __AXIAL_MOCK_API__;
-}
-
-function stampUpdateCheck(): void {
-  local.lastUpdateCheckAt = new Date().toISOString();
-  saveLocalState();
-}
-
-function resetAutoCheckFailureBackoff(): void {
-  autoCheckFailureCount = 0;
-}
-
-function nextFailedAutoCheckDelay(): number {
-  const delay =
-    AUTO_CHECK_FAILURE_RETRY_DELAYS_MS[Math.min(autoCheckFailureCount, AUTO_CHECK_FAILURE_RETRY_DELAYS_MS.length - 1)];
-  autoCheckFailureCount += 1;
-  return delay;
 }
 
 export function hasVisibleUpdate(): boolean {
@@ -133,7 +101,8 @@ export function restartBlockedByActivity(): boolean {
   return (
     activeDownload.value !== null ||
     downloadQueue.value.view_model.queued_count > 0 ||
-    launchState.value.status !== 'idle'
+    launchState.value.status !== 'idle' ||
+    Object.keys(launchSessions.value).length > 0
   );
 }
 
@@ -156,279 +125,111 @@ export async function restartDesktopApp(): Promise<void> {
   }
 }
 
-function setUpdateFlow(next: UpdateFlow, applyOnReady = true): void {
-  const previous = updateFlow.value;
-  updateFlow.value = next;
-  if (next.phase === 'failed') {
-    autoApplyOnReady = false;
-    if (previous.phase !== 'failed' && (!hasVisibleUpdate() || Object.keys(launchSessions.value).length > 0)) {
-      toast(next.message || 'Update failed', 'err');
+export function receiveUpdate({ info, flow }: UpdateSnapshot): void {
+  const { phase } = updateFlow.value;
+  batch(() => {
+    updateInfo.value = info;
+    updateFlow.value = flow;
+  });
+  if (flow.phase === phase) return;
+  if (flow.phase === 'failed') {
+    installWhenReady.value = false;
+    if (!hasVisibleUpdate() || Object.keys(launchSessions.value).length > 0) {
+      toast(flow.message || 'Update failed', 'err');
     }
   }
-  if (previous.phase !== 'ready' && next.phase === 'ready') {
+  if (flow.phase === 'ready') {
     Sound.ui('affirm');
-    if (autoApplyOnReady && applyOnReady) {
-      if (restartBlockedByActivity()) {
-        toast(`Update ${displayVersion(next.version)} ready. It installs once downloads and games finish.`);
-      }
-    } else {
-      toast(`Update ${displayVersion(next.version)} downloaded. Restart to install.`);
+    if (!installWhenReady.value) {
+      toast(`Update ${displayVersion(flow.version)} downloaded. Restart to install.`);
+    } else if (restartBlockedByActivity()) {
+      toast(`Update ${displayVersion(flow.version)} ready. It installs once downloads and games finish.`);
     }
   }
-  if (next.phase === 'ready' && autoApplyOnReady && applyOnReady && !restartBlockedByActivity()) {
-    void applyUpdateAndRestart();
-  }
+  if (flow.phase === 'restart-pending' && (phase === 'ready' || phase === 'applying')) void restartInstalledUpdate();
 }
 
-function updateFlowPollActive(phase: UpdatePhase): boolean {
-  return phase === 'downloading' || phase === 'applying';
-}
+effect(() => {
+  if (!installWhenReady.value || updateFlow.value.phase !== 'ready' || restartBlockedByActivity()) return;
+  installWhenReady.value = false;
+  void applyUpdateAndRestart();
+});
 
-function updateFlowNeedsPolling(): boolean {
-  const phase = updateFlow.value.phase;
-  return updateFlowPollActive(phase) || (phase === 'ready' && autoApplyOnReady);
-}
-
-function scheduleUpdateFlowPoll(): void {
-  if (flowPollTimer != null) return;
-  flowPollTimer = window.setTimeout(() => {
-    flowPollTimer = null;
-    void pollUpdateFlow();
-  }, FLOW_POLL_MS);
-}
-
-async function pollUpdateFlow(): Promise<void> {
-  if (flowPollPending || pendingUpdateRequest?.response === 'pending') return;
-  flowPollPending = true;
-  const sequence = updateRequestSequence;
+async function order(request: Promise<void>): Promise<void> {
   try {
-    const next = await readUpdateFlow();
-    if (sequence !== updateRequestSequence || next.revision < updateFlow.value.revision) return;
-    const request = pendingUpdateRequest;
-    if (request?.response === 'unknown') {
-      if (next.version !== request.version || next.revision <= request.revision) return;
-      if (request.kind === 'download' && next.phase === 'idle') return;
-      if (request.kind === 'apply' && next.phase !== 'applying' && !next.can_restart) return;
-    }
-    pendingUpdateRequest = null;
-    if (next.phase === 'idle') autoApplyOnReady = false;
-    setUpdateFlow(next);
-    await restartInstalledUpdate();
-  } catch {
-    // An unavailable read cannot settle an accepted or possibly accepted command.
-  } finally {
-    flowPollPending = false;
-    if ((pendingUpdateRequest && pendingUpdateRequest.response !== 'pending') || updateFlowNeedsPolling())
-      scheduleUpdateFlowPoll();
+    await request;
+  } catch (err: unknown) {
+    installWhenReady.value = false;
+    toast(`Update request failed: ${errMessage(err)}`, 'err');
   }
-}
-
-function beginUpdateRequest(kind: 'download' | 'apply', version: string): boolean {
-  if (pendingUpdateRequest || updateFlow.value.can_restart) return false;
-  pendingUpdateRequest = { kind, version, revision: updateFlow.value.revision, response: 'pending' };
-  updateRequestSequence++;
-  return true;
-}
-
-function recoverUpdateRequest(error: unknown): void {
-  if (!pendingUpdateRequest) return;
-  const returned =
-    isApiError(error) &&
-    typeof error.payload === 'object' &&
-    error.payload !== null &&
-    [
-      'update_unsupported',
-      'update_busy',
-      'update_stale_release',
-      'update_not_ready',
-      'update_failed',
-      'invalid_update_request',
-    ].includes(String((error.payload as { code?: unknown }).code));
-  pendingUpdateRequest.response = returned ? 'returned' : 'unknown';
-  if (returned) autoApplyOnReady = false;
-  toast(
-    returned ? `Update request failed: ${errMessage(error)}` : 'Update response unavailable. Checking update status.',
-    returned ? 'err' : 'warn',
-  );
-  void pollUpdateFlow();
 }
 
 export async function startUpdateDownload(): Promise<void> {
   const info = updateInfo.value;
   if (!info?.available) return;
-  if (!canInstallUpdateInApp()) {
-    await openUpdateAction();
-    return;
-  }
-  if (updateFlowPollActive(updateFlow.value.phase)) return;
-  if (!beginUpdateRequest('download', info.latest_version)) return;
-  try {
-    const next = await downloadUpdate(info.latest_version);
-    pendingUpdateRequest = null;
-    setUpdateFlow(next);
-    if (updateFlowNeedsPolling()) scheduleUpdateFlowPoll();
-  } catch (err: unknown) {
-    recoverUpdateRequest(err);
-  }
+  if (!canInstallUpdateInApp()) await openUpdateAction();
+  else await order(downloadUpdate(info.latest_version));
 }
 
 export async function downloadAndInstallUpdate(): Promise<void> {
-  const info = updateInfo.value;
-  if (!info?.available) return;
-  if (!canInstallUpdateInApp()) {
-    await openUpdateAction();
-    return;
-  }
-  if (updateFlow.value.phase === 'ready') {
-    await applyUpdateAndRestart();
-    return;
-  }
-  autoApplyOnReady = true;
+  installWhenReady.value = canInstallUpdateInApp();
   await startUpdateDownload();
 }
 
 export async function applyUpdateAndRestart(): Promise<void> {
-  if (updateFlow.value.phase !== 'ready') return;
   if (restartBlockedByActivity()) {
     toast('Finish downloads and close running games before updating.', 'warn');
     return;
   }
-  if (!beginUpdateRequest('apply', updateFlow.value.version)) return;
-  autoApplyOnReady = false;
-  try {
-    const next = await applyUpdate();
-    pendingUpdateRequest = null;
-    setUpdateFlow(next);
-  } catch (err: unknown) {
-    recoverUpdateRequest(err);
-    return;
-  }
-  if (updateFlowPollActive(updateFlow.value.phase)) {
-    scheduleUpdateFlowPoll();
-    return;
-  }
-  await restartInstalledUpdate();
+  await order(applyUpdate());
 }
 
 async function restartInstalledUpdate(): Promise<void> {
-  if (updateFlow.value.phase !== 'restart-pending' || updateRestartRequested.value) return;
-  if (!hasNativeDesktopRuntime()) {
-    toast('Update applied. Restart Axial to finish.');
-    return;
-  }
-  await restartDesktopApp();
+  if (hasNativeDesktopRuntime()) await restartDesktopApp();
+  else toast('Update applied. Restart Axial to finish.');
 }
 
-export async function checkForUpdates(options: { force?: boolean; silent?: boolean } = {}): Promise<UpdateInfo | null> {
-  const { force = false, silent = false } = options;
-  if (!force && pendingCheck) return pendingCheck;
+export function checkForUpdates({ silent = false } = {}): Promise<UpdateInfo | null> {
+  pendingCheck ??= check(silent).finally(() => {
+    pendingCheck = null;
+  });
+  return pendingCheck;
+}
 
-  const checkSeq = ++pendingCheckSeq;
-  const checkToken = Symbol('update-check');
-  pendingCheckToken = checkToken;
+async function check(silent: boolean): Promise<UpdateInfo | null> {
   updateCheckState.value = 'checking';
-  const request = (async () => {
-    try {
-      const res = await checkForUpdate(force);
-      if (checkSeq === pendingCheckSeq) {
-        updateInfo.value = res;
-        if (res.available && local.dismissedUpdateVersion && local.dismissedUpdateVersion !== res.latest_version) {
-          local.dismissedUpdateVersion = '';
-        }
-        updateCheckState.value = 'ready';
-        stampUpdateCheck();
-        resetAutoCheckFailureBackoff();
-        if (!silent) {
-          if (res.available) toast(`Update ${displayVersion(res.latest_version)} available`, 'info');
-          else toast(`You already have ${displayVersion(appVersion.value)}`);
-        }
-      }
-      return res;
-    } catch (err: unknown) {
-      if (checkSeq === pendingCheckSeq) {
-        updateCheckState.value = 'error';
-        if (!silent) toast(`Failed to check updates: ${errMessage(err)}`, 'err');
-      }
-      return null;
-    } finally {
-      if (pendingCheckToken === checkToken) {
-        pendingCheck = null;
-        pendingCheckToken = null;
-      }
+  try {
+    const info = await checkForUpdate();
+    updateCheckState.value = 'idle';
+    autoCheckFailures = 0;
+    if (!silent) {
+      if (info.available) toast(`Update ${displayVersion(info.latest_version)} available`, 'info');
+      else toast(`You already have ${displayVersion(appVersion.value)}`);
     }
-  })();
-  pendingCheck = request;
-
-  return request;
+    return info;
+  } catch (err: unknown) {
+    updateCheckState.value = 'error';
+    if (!silent) toast(`Failed to check updates: ${errMessage(err)}`, 'err');
+    return null;
+  }
 }
 
 export function scheduleAutoUpdateCheck(): void {
-  if (!updaterSurfaceAvailable()) return;
-  queueAutoUpdateCheck(AUTO_CHECK_DELAY_MS);
+  if (updaterSurfaceAvailable()) queueAutoUpdateCheck(AUTO_CHECK_DELAY_MS);
 }
 
 async function runAutoUpdateCheck(): Promise<void> {
-  if (!updaterSurfaceAvailable()) return;
-  if (
-    bootstrapState.value !== 'ready' ||
-    pendingCheck ||
-    pendingUpdateRequest ||
-    updateFlowPollActive(updateFlow.value.phase)
-  ) {
+  const { phase, can_check } = updateFlow.value;
+  if (phase === 'downloading' || phase === 'applying' || restartBlockedByActivity()) {
     queueAutoUpdateCheck(AUTO_CHECK_RETRY_MS);
-    return;
+  } else if (!can_check || (await checkForUpdates({ silent: true }))) {
+    queueAutoUpdateCheck(AUTO_CHECK_INTERVAL_MS);
+  } else {
+    const last = AUTO_CHECK_FAILURE_RETRY_DELAYS_MS.length - 1;
+    queueAutoUpdateCheck(AUTO_CHECK_FAILURE_RETRY_DELAYS_MS[Math.min(autoCheckFailures++, last)]);
   }
-  const checkSequence = pendingCheckSeq;
-  const requestSequence = updateRequestSequence;
-  const flowRevision = updateFlow.value.revision;
-  try {
-    const { flow, info } = await updateSnapshot();
-    const canCheck = flow.can_check;
-    if (
-      checkSequence !== pendingCheckSeq ||
-      requestSequence !== updateRequestSequence ||
-      flowRevision !== updateFlow.value.revision ||
-      flow.revision < flowRevision ||
-      pendingCheck ||
-      pendingUpdateRequest
-    ) {
-      queueAutoUpdateCheck(AUTO_CHECK_RETRY_MS);
-      return;
-    }
-    batch(() => {
-      updateInfo.value = info;
-      if (info) updateCheckState.value = 'ready';
-      setUpdateFlow(flow, false);
-    });
-    if (updateFlowPollActive(flow.phase)) scheduleUpdateFlowPoll();
-    if (!canCheck) {
-      queueAutoUpdateCheck(AUTO_CHECK_INTERVAL_MS);
-      return;
-    }
-  } catch {
-    queueAutoUpdateCheck(nextFailedAutoCheckDelay());
-    return;
-  }
-  if (
-    activeDownload.value !== null ||
-    downloadQueue.value.view_model.queued_count > 0 ||
-    launchState.value.status !== 'idle'
-  ) {
-    queueAutoUpdateCheck(AUTO_CHECK_RETRY_MS);
-    return;
-  }
-  const info = await checkForUpdates({ silent: true });
-  if (!info) {
-    queueAutoUpdateCheck(nextFailedAutoCheckDelay());
-    return;
-  }
-  queueAutoUpdateCheck(AUTO_CHECK_INTERVAL_MS);
 }
 
 function queueAutoUpdateCheck(delay: number): void {
-  if (autoCheckTimer != null) window.clearTimeout(autoCheckTimer);
-  autoCheckTimer = window.setTimeout(() => {
-    autoCheckTimer = null;
-    void runAutoUpdateCheck();
-  }, delay);
+  window.setTimeout(() => void runAutoUpdateCheck(), delay);
 }

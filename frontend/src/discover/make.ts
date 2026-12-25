@@ -48,9 +48,9 @@ export async function createEach(packs: StagedPack[], extras: TrayItem[]): Promi
       icon: defaultIconFor((target.loader ?? 'vanilla') as LoaderKey),
       modpack: { canonicalId: target.canonical_id, versionId: target.version_id },
     });
-    if (!result.ok || !result.instance) continue;
+    if (!result.ok) continue;
     made.push(item);
-    for (const pick of await addPicksTo(result.instance.id, extras, fit.drops)) {
+    for (const pick of await addPicksTo(result.id, extras, fit.drops)) {
       held.add(pick.canonical_id);
     }
   }

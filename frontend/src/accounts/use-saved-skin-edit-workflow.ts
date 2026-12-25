@@ -3,7 +3,6 @@ import {
   applySavedSkin,
   captureWardrobeContext,
   isWardrobeContextCurrent,
-  refreshWardrobe,
   runWardrobeOp,
   selectSavedSkin,
   setWardrobeNotice,
@@ -208,21 +207,16 @@ export function useSavedSkinEditWorkflow() {
           const updated = await updateSavedSkin(textureKey, payload);
           savedTextureKey = updated.texture_key;
         }
-        if (!isWardrobeContextCurrent(capture)) {
-          void refreshWardrobe();
-          return;
-        }
+        if (!isWardrobeContextCurrent(capture)) return;
         cancelEdit();
         if (shouldApplyEditedSkin) {
           try {
             await applySavedSkin(savedTextureKey, { capture });
           } catch (err) {
-            void refreshWardrobe();
             if (isWardrobeContextCurrent(capture))
               setWardrobeNotice(skinActionErrorMessage(err, 'Minecraft profile apply failed.'));
           }
         } else {
-          void refreshWardrobe();
           toast(savedMessage);
         }
       } catch (err) {

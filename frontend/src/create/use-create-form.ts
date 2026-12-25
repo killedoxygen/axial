@@ -457,13 +457,11 @@ export function useCreateForm() {
           }
         }
       }
-      if (result.instance) {
-        const held = pack && draft ? await addPicksTo(result.instance.id, draft, draftDropped) : [];
-        unstageAll([
-          ...(pack?.pick ? [pack.pick] : []),
-          ...(draft ?? []).filter((item) => !held.includes(item)).map(selectionOf),
-        ]);
-      }
+      const held = pack && draft ? await addPicksTo(result.id, draft, draftDropped) : [];
+      unstageAll([
+        ...(pack?.pick ? [pack.pick] : []),
+        ...(draft ?? []).filter((item) => !held.includes(item)).map(selectionOf),
+      ]);
       if (isCurrent()) closeCreate();
     } finally {
       submittingRef.current = false;

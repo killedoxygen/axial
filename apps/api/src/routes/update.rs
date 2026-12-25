@@ -1,7 +1,7 @@
 //! Native package authority stays with the desktop adapter; HTTP carries only
 //! commands and the feature-owned update state.
 use super::error::{ApiError, ApiResult, update_failure};
-use axial_app::update::{UpdateError, UpdateFlow, UpdateInfo, UpdateService, UpdateSnapshot};
+use axial_app::update::{UpdateError, UpdateInfo, UpdateService};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
@@ -13,8 +13,6 @@ use serde::Deserialize;
 pub fn router(updates: UpdateService) -> Router {
     Router::new()
         .route("/api/v1/update", get(check))
-        .route("/api/v1/update/flow", get(flow))
-        .route("/api/v1/update/snapshot", get(snapshot))
         .route("/api/v1/update/download", post(download))
         .route("/api/v1/update/apply", post(apply))
         .layer(DefaultBodyLimit::max(1024))
@@ -34,7 +32,7 @@ struct DownloadRequest {
 async fn download(
     State(updates): State<UpdateService>,
     request: Result<Json<DownloadRequest>, JsonRejection>,
-) -> ApiResult<UpdateFlow> {
+) -> ApiResult<()> {
     if !updates.snapshot().flow.supported {
         return Err(UpdateError::Unsupported.into());
     }
@@ -54,16 +52,8 @@ async fn download(
     Ok(Json(updates.download(&request.version).await?))
 }
 
-async fn apply(State(updates): State<UpdateService>) -> ApiResult<UpdateFlow> {
+async fn apply(State(updates): State<UpdateService>) -> ApiResult<()> {
     Ok(Json(updates.apply().await?))
-}
-
-async fn flow(State(updates): State<UpdateService>) -> Json<UpdateFlow> {
-    Json(updates.snapshot().flow)
-}
-
-async fn snapshot(State(updates): State<UpdateService>) -> Json<UpdateSnapshot> {
-    Json(updates.snapshot())
 }
 
 fn invalid_request(status: StatusCode) -> ApiError {
@@ -105,24 +95,24 @@ mod tests {
             })
         }
 
-        fn download(&self, service: UpdateService, version: String) -> UpdateFuture<UpdateFlow> {
+        fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()> {
             Box::pin(async move {
                 let attempt = service.begin_download(&version)?;
                 service.progress(attempt, 100, Some(100));
                 service.verifying(attempt);
                 service.staged(attempt);
-                Ok(service.snapshot().flow)
+                Ok(())
             })
         }
 
-        fn apply(&self, service: UpdateService) -> UpdateFuture<UpdateFlow> {
+        fn apply(&self, service: UpdateService) -> UpdateFuture<()> {
             let complete = self.complete_apply;
             Box::pin(async move {
                 let attempt = service.begin_apply()?;
                 if complete {
                     service.installed(attempt);
                 }
-                Ok(service.snapshot().flow)
+                Ok(())
             })
         }
     }
@@ -162,36 +152,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_commands_reach_the_adapter_and_publish_authoritative_status() {
+    async fn commands_reach_the_adapter_and_change_the_state() {
         for complete_apply in [false, true] {
             let updates = fixture(complete_apply);
-            let (status, info) = request(&updates, "GET", "/api/v1/update?force=1", None).await;
+            let (status, info) = request(&updates, "GET", "/api/v1/update", None).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(info["latest_version"], "1.1.0");
             assert_eq!(info["available"], true);
-            let (status, flow) = request(
+            let (status, accepted) = request(
                 &updates,
                 "POST",
                 "/api/v1/update/download",
                 Some(r#"{"version":"1.1.0"}"#),
             )
             .await;
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(flow["phase"], "ready");
-            assert_eq!(flow["can_apply"], true);
-            let (status, applied) = request(&updates, "POST", "/api/v1/update/apply", None).await;
-            assert_eq!(status, StatusCode::OK);
+            assert_eq!((status, accepted), (StatusCode::OK, Value::Null));
+            let ready = updates.snapshot().flow;
+            assert_eq!(ready.phase, UpdatePhase::Ready);
+            assert!(ready.can_apply);
+            let (status, accepted) = request(&updates, "POST", "/api/v1/update/apply", None).await;
+            assert_eq!((status, accepted), (StatusCode::OK, Value::Null));
             assert_eq!(
-                applied["phase"],
+                updates.snapshot().flow.phase,
                 if complete_apply {
-                    "restart-pending"
+                    UpdatePhase::RestartPending
                 } else {
-                    "applying"
+                    UpdatePhase::Applying
                 }
             );
-            let (status, observed) = request(&updates, "GET", "/api/v1/update/flow", None).await;
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(observed, applied);
         }
     }
 
@@ -226,7 +214,7 @@ mod tests {
         .await;
         let ready = updates.snapshot();
         assert_eq!(ready.flow.phase, UpdatePhase::Ready);
-        let (status, error) = request(&updates, "GET", "/api/v1/update?force=1", None).await;
+        let (status, error) = request(&updates, "GET", "/api/v1/update", None).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(error["code"], "update_busy");
         assert_eq!(updates.snapshot(), ready);
@@ -284,7 +272,7 @@ mod tests {
         let updates = UpdateService::new("1.0.0", "macos", "aarch64");
         let before = updates.snapshot();
         for (method, path) in [
-            ("GET", "/api/v1/update?force=1"),
+            ("GET", "/api/v1/update"),
             ("POST", "/api/v1/update/download"),
             ("POST", "/api/v1/update/apply"),
         ] {

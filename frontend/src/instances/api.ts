@@ -1,5 +1,4 @@
 import { apiResourceUrl, request, send } from '../platform/transport';
-import type { DeletionResponse } from '../generated/DeletionResponse';
 import type { DeletionSnapshot } from '../generated/DeletionSnapshot';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceLogTailResponse } from '../generated/InstanceLogTailResponse';
@@ -9,30 +8,19 @@ import type { InstancePatch } from '../generated/InstancePatch';
 import type { InstanceResourcesResponse } from '../generated/InstanceResourcesResponse';
 import type { JavaRuntimesResponse } from '../generated/JavaRuntimesResponse';
 import type { ModImportResponse } from '../generated/ModImportResponse';
-import type { ListResponse } from '../generated/ListResponse';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
-import type { PendingInstancesResponse } from '../generated/PendingInstancesResponse';
 import type { ResourceCommand } from '../generated/ResourceCommand';
 import type { StatusResponse } from '../generated/StatusResponse';
-import type { VersionsResponse } from '../generated/VersionsResponse';
 
 const instance = (id: string): string => `/instances/${encodeURIComponent(id)}`;
 const named = (id: string, folder: string, name: string): string =>
   `${instance(id)}/${folder}/${encodeURIComponent(name)}`;
 
-export function listInstances(): Promise<ListResponse> {
-  return request('GET', '/instances');
-}
-
-export function getInstance(id: string): Promise<EnrichedInstance> {
-  return request('GET', instance(id));
-}
-
 export function updateInstance(id: string, patch: InstancePatch): Promise<EnrichedInstance> {
   return request('PUT', instance(id), patch);
 }
 
-export function duplicateInstance(id: string): Promise<EnrichedInstance> {
+export function duplicateInstance(id: string): Promise<unknown> {
   return request('POST', `${instance(id)}/duplicate`, {});
 }
 
@@ -40,26 +28,20 @@ export function resumeSetup(id: string): Promise<CreateInstanceResponse> {
   return request('POST', `${instance(id)}/setup/resume`, {});
 }
 
-export function deleteInstance(id: string, keepFiles: boolean, operationId: string): Promise<DeletionResponse> {
-  const query = new URLSearchParams({ operation_id: operationId, keep_files: String(keepFiles) });
-  return request('DELETE', `${instance(id)}?${query}`);
+export type Removal = Pick<DeletionSnapshot, 'operation_id' | 'instance_id' | 'intent'>;
+
+export function deleteInstance({ operation_id, instance_id, intent }: Removal): Promise<DeletionSnapshot> {
+  const query = new URLSearchParams({ operation_id, keep_files: String(intent === 'keep_files') });
+  return request('DELETE', `${instance(instance_id)}?${query}`);
 }
 
 export function deletionStatus(operationId: string): Promise<DeletionSnapshot> {
   return request('GET', `/instances/deletions/${encodeURIComponent(operationId)}`);
 }
 
-export function pendingOperations(): Promise<PendingInstancesResponse> {
-  return request('GET', '/instances/pending');
-}
-
 export function openFolder(id: string, sub?: string): Promise<StatusResponse> {
   const query = sub ? `?${new URLSearchParams({ sub })}` : '';
   return request('POST', `${instance(id)}/open-folder${query}`);
-}
-
-export function listVersions(): Promise<VersionsResponse> {
-  return request('GET', '/versions');
 }
 
 export function listJavaRuntimes(): Promise<JavaRuntimesResponse> {

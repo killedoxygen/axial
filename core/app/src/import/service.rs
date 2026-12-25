@@ -30,6 +30,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use tokio::sync::watch;
 use ts_rs::TS;
 
 const MAX_INSTANCES: usize = 4096;
@@ -122,6 +123,7 @@ struct Candidate {
 
 #[derive(Default)]
 struct State {
+    asked: bool,
     work: Option<Work>,
     next_id: u32,
     candidates: Vec<Candidate>,
@@ -143,6 +145,7 @@ struct Inner {
     content: Arc<ContentService>,
     places: Vec<Place>,
     state: Mutex<State>,
+    started: watch::Sender<()>,
 }
 
 /// Whatever ends the work, nothing keeps waiting for it.
@@ -190,11 +193,19 @@ impl ImportService {
             content,
             places,
             state: Mutex::default(),
+            started: watch::Sender::new(()),
         }))
     }
 
-    pub fn snapshot(&self) -> ImportState {
-        self.0.state().view()
+    /// Absent until someone looked for instances.
+    pub fn snapshot(&self) -> Option<ImportState> {
+        let state = self.0.state();
+        state.asked.then(|| state.view())
+    }
+
+    /// Resolves when a search or an import starts. Until it ends, its state changes all the time.
+    pub fn starts(&self) -> watch::Receiver<()> {
+        self.0.started.subscribe()
     }
 
     /// The launchers that have something to bring over. This is quick, asks the
@@ -241,12 +252,12 @@ impl ImportService {
 
     /// Looks again in every known place, and the previous list and its results
     /// go, or adds what is in a folder the player chose.
-    pub fn look(&self, folder: Option<PathBuf>) -> Result<ImportState, ImportError> {
+    pub fn look(&self, folder: Option<PathBuf>) -> Result<(), ImportError> {
         let pin = self.0.admit()?;
         let mut state = self.0.state();
         match &state.work {
             Some(work) if work.copying || folder.is_some() => return Err(ImportError::Busy),
-            Some(_) => return Ok(state.view()),
+            Some(_) => return Ok(()),
             None => {}
         }
         let inner = self.0.clone();
@@ -272,11 +283,13 @@ impl ImportService {
             copying: false,
             task: task.map_err(closed)?,
         });
-        Ok(state.view())
+        state.asked = true;
+        self.0.started.send_replace(());
+        Ok(())
     }
 
     /// Accepts the chosen instances; they are copied in the order of the list.
-    pub fn start(&self, request: StartImportRequest) -> Result<ImportState, ImportError> {
+    pub fn start(&self, request: StartImportRequest) -> Result<(), ImportError> {
         let pin = self.0.admit()?;
         let mut state = self.0.state();
         if state.work.is_some() {
@@ -342,17 +355,16 @@ impl ImportService {
                 candidate.view.problem = None;
             }
         }
-        Ok(state.view())
+        self.0.started.send_replace(());
+        Ok(())
     }
 
     /// Ends the current copy without a trace and does not begin the next one.
     /// Finished instances stay.
-    pub fn stop(&self) -> ImportState {
-        let state = self.0.state();
-        if let Some(work) = &state.work {
+    pub fn stop(&self) {
+        if let Some(work) = &self.0.state().work {
             work.task.cancel();
         }
-        state.view()
     }
 }
 

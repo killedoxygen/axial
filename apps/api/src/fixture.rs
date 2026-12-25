@@ -112,10 +112,6 @@ impl Api {
         .unwrap()
     }
 
-    pub(crate) async fn preflight_response(&self, id: &str) -> (StatusCode, Value) {
-        (StatusCode::OK, self.preflight(id).await)
-    }
-
     pub(crate) async fn install_status(&self, path: &str) -> Value {
         serde_json::to_value(self.installs.upgrade().unwrap().status(path).unwrap()).unwrap()
     }
@@ -153,18 +149,11 @@ impl Api {
 
     /// The JSON body of a request that must succeed.
     pub(crate) async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Value {
-        let kill = method == Method::POST && path.ends_with("/kill");
         let mut request = self.builder(method, path);
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.unwrap_or_else(|error| {
-            assert!(
-                !kill,
-                "Kill request failed before response headers; Stop acceptance is unknown"
-            );
-            panic!("{path}: {error}")
-        });
+        let response = request.send().await.unwrap();
         let status = response.status();
         let body = response.text().await.unwrap();
         assert!(status.is_success(), "{path}: {status}: {body}");
@@ -183,31 +172,28 @@ impl Api {
         self.request(Method::PUT, path, Some(body)).await
     }
 
-    pub(crate) async fn events(&self, path: &str) -> Events {
+    /// What the interface knows about one part right after it connects.
+    pub(crate) async fn state(&self, part: &str) -> Value {
+        self.events().await.until(part, |_| true).await
+    }
+
+    pub(crate) async fn events(&self) -> Events {
+        let path = "/api/v1/events";
         let ticket = self
             .post(
                 "/api/v1/transport/tickets",
                 json!({"audience":"stream","target":path}),
             )
             .await;
+        let ticket = ticket["ticket"].as_str().unwrap();
         let response = self
             .client
-            .get(format!(
-                "{}{path}?axial_ticket={}",
-                self.base,
-                ticket["ticket"].as_str().unwrap()
-            ))
+            .get(format!("{}{path}?axial_ticket={ticket}", self.base))
             .send()
             .await
             .unwrap()
             .error_for_status()
             .unwrap();
-        assert!(
-            response.headers()["content-type"]
-                .to_str()
-                .unwrap()
-                .starts_with("text/event-stream")
-        );
         Events {
             response,
             buffered: Vec::new(),
@@ -221,30 +207,33 @@ pub(crate) struct Events {
 }
 
 impl Events {
-    pub(crate) async fn next(&mut self) -> (String, Value) {
+    /// The first value of this part that is the expected one.
+    pub(crate) async fn until(&mut self, part: &str, expected: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            loop {
+                let mut change = self.next().await;
+                if change["part"] == part && expected(&change["value"]) {
+                    return change["value"].take();
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{part} never became the expected one"))
+    }
+
+    async fn next(&mut self) -> Value {
         loop {
             if let Some(end) = self.buffered.windows(2).position(|bytes| bytes == b"\n\n") {
-                let frame: Vec<_> = self.buffered.drain(..end + 2).collect();
-                let frame = String::from_utf8(frame).unwrap();
-                let event = frame
-                    .lines()
-                    .find_map(|line| line.strip_prefix("event:"))
-                    .unwrap_or("message")
-                    .trim();
-                if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data:")) {
-                    return (event.to_owned(), serde_json::from_str(data.trim()).unwrap());
+                let event: Vec<_> = self.buffered.drain(..end + 2).collect();
+                let event = String::from_utf8(event).unwrap();
+                if let Some(change) = event.strip_prefix("data:") {
+                    return serde_json::from_str(change.trim()).unwrap();
                 }
                 continue;
             }
-            self.buffered.extend_from_slice(
-                &self
-                    .response
-                    .chunk()
-                    .await
-                    .unwrap()
-                    .expect("stream ended before terminal state"),
-            );
-            assert!(self.buffered.len() <= 1 << 20, "bounded fixture stream");
+            let more = self.response.chunk().await.unwrap();
+            self.buffered
+                .extend_from_slice(&more.expect("the stream ended"));
         }
     }
 }

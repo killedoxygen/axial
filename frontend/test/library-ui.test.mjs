@@ -169,7 +169,7 @@ function libraryHarness(initialInstances = [], recent = []) {
   const store = {
     instances: { value: initialInstances },
     config: { value: { username: 'Offline player', onboarding_done: true } },
-    launchSessions: { value: /** @type {Record<string, { viewModel: { playing: boolean, label: string } }>} */ ({}) },
+    launchSessions: { value: /** @type {Record<string, { view_model: { playing: boolean, label: string } }>} */ ({}) },
     launchState: { value: { status: 'idle' } },
     versionById: () => undefined,
   };
@@ -520,7 +520,7 @@ test('home preserves queue title and backend session label without inferring pla
     label: 'fallback',
     queuedItem: { title: 'Waiting for Java' },
   });
-  h.store.launchSessions.value.busy = { viewModel: { playing: false, label: 'Settling process output' } };
+  h.store.launchSessions.value.busy = { view_model: { playing: false, label: 'Settling process output' } };
   let banner = ownComponent(h.home(), 'Lead');
   let button = ofType(banner, parts.Button)[0];
   assert.equal(textOf(button), 'Open');
@@ -532,7 +532,7 @@ test('home preserves queue title and backend session label without inferring pla
   delete h.store.launchSessions.value.busy;
   banner = ownComponent(h.home(), 'Lead');
   assert.ok(ofType(banner, parts.Chip).some((n) => textOf(n) === 'Waiting for Java'));
-  h.store.launchSessions.value.busy = { viewModel: { playing: false, label: 'Settling process output' } };
+  h.store.launchSessions.value.busy = { view_model: { playing: false, label: 'Settling process output' } };
   h.installs.clear();
   banner = ownComponent(h.home(), 'Lead');
   button = ofType(banner, parts.Button)[0];

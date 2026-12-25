@@ -67,15 +67,16 @@ pub struct SetupService {
     loader_manifest_url: Option<url::Url>,
 }
 
-#[derive(Serialize, TS)]
-pub struct ListResponse {
-    instances: Vec<EnrichedInstance>,
-    last_instance_id: Option<InstanceId>,
-    #[serde(skip)]
-    _scratch: Option<axial_resource::PhysicalScratchPermit>,
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct LibraryView {
+    pub instances: Vec<EnrichedInstance>,
+    /// Removals that still have to finish or to be undone.
+    pub deletions: Vec<super::delete::DeletionSnapshot>,
+    /// What the install queue had completed before the instances were checked.
+    pub registry_revision: u64,
 }
 
-type QueuedSetup = (Instance, InstallQueueStateResponse, CreateResultView);
+type QueuedSetup = (Instance, CreateResultView);
 
 /// The queue schedules this accepted setup, while instances retains its exact
 /// plan and completion authority. This value has no queue or scheduler owner.
@@ -401,26 +402,22 @@ impl SetupService {
         self.resume_setup_with_priority(id, false, None).await
     }
 
-    /// Adapt a retained Downloads retry only when it is exactly the accepted
-    /// setup content request. Ordinary content remains queue-owned.
+    /// Whether this Downloads retry was one of an accepted setup. Ordinary
+    /// content remains queue-owned.
     pub async fn retry_queued_setup(
         self: &Arc<Self>,
         request: &InstallQueueRequest,
-    ) -> InstanceResult<Option<InstallQueueStateResponse>> {
+    ) -> InstanceResult<bool> {
         let InstallQueueRequest::Content { instance_id, .. } = request else {
-            return Ok(None);
+            return Ok(false);
         };
         let id: InstanceId = instance_id.parse()?;
         if !has_pending(self.instances.registry().storage(), &id)? {
-            return Ok(None);
+            return Ok(false);
         }
-        let response = self
-            .resume_setup_with_priority(&id, true, Some(request))
+        self.resume_setup_with_priority(&id, true, Some(request))
             .await?;
-        response
-            .install_queue
-            .map(Some)
-            .ok_or(InstanceError::SetupUnavailable)
+        Ok(true)
     }
 
     async fn resume_setup_with_priority(
@@ -461,22 +458,15 @@ impl SetupService {
             self.installs.resume_attached_setup(id).await
         }
         .map_err(|_| InstanceError::SettlementRequired)?;
-        if let Some(snapshot) = attached {
-            let instance = self.instances.registry().get_live(id)?.instance;
-            let versions = self.installed().await.unwrap_or_default();
+        if attached.is_some() {
             return Ok(CreateInstanceResponse {
-                instance: self.enrich(instance, &versions).await,
-                install_queue: Some(snapshot),
+                instance: self.instances.registry().get_live(id)?.instance,
                 view_model: setup_queued_result(),
             });
         }
         if phase == "complete" {
-            let instance = self.instances.registry().get_live(id)?.instance;
-            let snapshot = self.installs.snapshot();
-            let versions = self.installed().await.unwrap_or_default();
             return Ok(CreateInstanceResponse {
-                instance: self.enrich(instance, &versions).await,
-                install_queue: Some(snapshot),
+                instance: self.instances.registry().get_live(id)?.instance,
                 view_model: match stored {
                     StoredSetupIntent::Content(_) => setup_result(true),
                     StoredSetupIntent::Modpack(_) => super::from_pack::pack_setup_result(true),
@@ -547,26 +537,18 @@ impl SetupService {
             let result = match work.join().await {
                 Ok(result) => {
                     installs.invalidate_registry();
-                    result.map(|(instance, accepted, view)| {
-                        let mut snapshot = installs.snapshot();
-                        snapshot.started_install = accepted.started_install;
-                        snapshot.notice = accepted.notice;
-                        snapshot.removed_instance_id = accepted.removed_instance_id;
-                        (instance, snapshot, view)
-                    })
+                    result
                 }
                 Err(_) => Err(InstanceError::SettlementRequired),
             };
             drop(installs);
             let _ = sender.send(result);
         });
-        let (instance, snapshot, view_model) = receiver
+        let (instance, view_model) = receiver
             .await
             .map_err(|_| InstanceError::SettlementRequired)??;
-        let versions = self.installed().await.unwrap_or_default();
         Ok(CreateInstanceResponse {
-            instance: self.enrich(instance, &versions).await,
-            install_queue: Some(snapshot),
+            instance,
             view_model,
         })
     }
@@ -626,7 +608,6 @@ impl SetupService {
         }
         Ok((
             instance,
-            result.unwrap_or_else(|_| self.installs.snapshot()),
             if success {
                 setup_queued_result()
             } else {
@@ -862,11 +843,8 @@ impl SetupService {
                         }),
                     },
                 };
-                let versions = service.installed().await.unwrap_or_default();
-                let instance = service.enrich(instance, &versions).await;
                 Ok(CreateInstanceResponse {
                     instance,
-                    install_queue: install_queue.ok().flatten(),
                     view_model,
                 })
             })
@@ -991,6 +969,7 @@ impl SetupService {
         })
     }
 
+    #[cfg(test)]
     pub async fn installed(&self) -> InstanceResult<Vec<VersionEntry>> {
         self.installed_snapshot()
             .await
@@ -1084,43 +1063,35 @@ impl SetupService {
         loaders::fetch_supported_versions_cancellable(library, component, cancel.cancelled()).await
     }
 
+    #[cfg(test)]
     pub async fn enrich(&self, instance: Instance, versions: &[VersionEntry]) -> EnrichedInstance {
         let preflight = self.launch.preflight(instance.id.clone()).await;
         self.enrich_preflight(instance, versions, preflight)
     }
 
-    /// Display of a committed instance; inspection failure never refuses the write.
-    pub async fn enrich_committed(&self, instance: Instance) -> EnrichedInstance {
-        if let Ok(projected) = self.enrich_all(vec![instance.clone()]).await
-            && let Ok([enriched]) = <[_; 1]>::try_from(projected)
-        {
-            return enriched;
-        }
-        let versions = self.installed().await.unwrap_or_default();
-        self.enrich(instance, &versions).await
-    }
-
-    pub async fn list(&self) -> InstanceResult<ListResponse> {
+    pub async fn library(&self) -> InstanceResult<LibraryView> {
+        let registry_revision = self.installs.snapshot().registry_revision;
         let mut budget = crate::install::artifacts::InventoryBudget::projection();
-        let (records, scratch) = self.instances.registry().list_admitted(&mut budget)?;
+        let (records, _scratch) = self.instances.registry().list_admitted(&mut budget)?;
         let instances = self
             .enrich_all_with_budget(
                 records.into_iter().map(|record| record.instance).collect(),
                 budget,
             )
-            .await?;
-        let last_instance_id = self.instances.registry().last_instance_id()?;
-        Ok(ListResponse {
+            .await;
+        let deletions = self.instances.unfinished_deletions();
+        Ok(LibraryView {
             instances,
-            last_instance_id,
-            _scratch: scratch,
+            deletions: deletions.map_err(|_| InstanceError::VersionUnavailable)?,
+            registry_revision,
         })
     }
 
-    pub async fn enrich_all(
-        &self,
-        instances: Vec<Instance>,
-    ) -> InstanceResult<Vec<EnrichedInstance>> {
+    pub(crate) fn exclusions(&self) -> &crate::tasks::Exclusions {
+        self.instances.directories().exclusions()
+    }
+
+    pub async fn enrich_all(&self, instances: Vec<Instance>) -> Vec<EnrichedInstance> {
         self.enrich_all_with_budget(
             instances,
             crate::install::artifacts::InventoryBudget::projection(),
@@ -1132,14 +1103,11 @@ impl SetupService {
         &self,
         instances: Vec<Instance>,
         budget: crate::install::artifacts::InventoryBudget,
-    ) -> InstanceResult<Vec<EnrichedInstance>> {
+    ) -> Vec<EnrichedInstance> {
         let measured = tracing::enabled!(tracing::Level::DEBUG);
         let started = measured.then(Instant::now);
-        let scan = match self.installed_snapshot().await {
-            Ok(scan) => Some(Arc::new(scan)),
-            Err(InstanceError::VersionUnavailable) => None,
-            Err(failure) => return Err(failure),
-        };
+        // Without it each row says itself why it cannot be checked.
+        let scan = self.installed_snapshot().await.ok().map(Arc::new);
         let scan_elapsed = started.map(|start| start.elapsed());
         let mut projection = self.launch.preflight_projection(scan, budget);
         projection.inspection = crate::install::artifacts::Inspection::Summary;
@@ -1197,7 +1165,7 @@ impl SetupService {
                 "Instance readiness projection completed."
             );
         }
-        Ok(rows)
+        rows
     }
 
     fn enrich_preflight(
@@ -1786,10 +1754,7 @@ fn preferred_build(builds: Vec<LoaderBuildRecord>) -> Option<LoaderBuildRecord> 
 #[derive(Serialize, TS)]
 pub struct CreateInstanceResponse {
     #[serde(flatten)]
-    pub instance: EnrichedInstance,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub install_queue: Option<InstallQueueStateResponse>,
+    pub instance: Instance,
     pub view_model: CreateResultView,
 }
 #[derive(Serialize, TS)]

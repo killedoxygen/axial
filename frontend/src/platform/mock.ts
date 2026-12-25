@@ -1,20 +1,19 @@
 import type { ApplicationStatus } from '../generated/ApplicationStatus';
-import type { VersionsResponse } from '../generated/VersionsResponse';
-import type { ListResponse } from '../generated/ListResponse';
-import type { VersionScanViewModel } from '../generated/VersionScanViewModel';
+import type { Change } from '../generated/Change';
 import type { CreateOption } from '../generated/CreateOption';
 import type { CreateVersionRow } from '../generated/CreateVersionRow';
 import type { PresetOption } from '../generated/PresetOption';
 import type { CreateView } from '../generated/CreateView';
 import type { CreateLoaderBuildsView } from '../generated/CreateLoaderBuildsView';
 import type { CreateInstanceResponse } from '../generated/CreateInstanceResponse';
-import { importHandlers } from './mock-import';
+import { importHandlers, importState, stepImport } from './mock-import';
 import { modBaseName } from '../instances/detail/mod-actions';
 import type { ConfigView } from '../generated/ConfigView';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { InstanceModInfo } from '../generated/InstanceModInfo';
 import type { InstanceResourcesResponse } from '../generated/InstanceResourcesResponse';
+import type { InstallAccepted } from '../generated/InstallAccepted';
 import type { InstallQueueStateResponse } from '../generated/InstallQueueStateResponse';
 import type { FlagViewModel } from '../generated/FlagViewModel';
 import type { FlagsResponse } from '../generated/FlagsResponse';
@@ -23,17 +22,16 @@ import type { AccountView } from '../generated/AccountView';
 import type { AccountActionState } from '../generated/AccountActionState';
 import type { UpdateFlow } from '../generated/UpdateFlow';
 import type { UpdateInfo } from '../generated/UpdateInfo';
-import type { UpdateSnapshot } from '../generated/UpdateSnapshot';
 import type { ContentFileMetadata } from '../generated/ContentFileMetadata';
 import type { InstancePackInfo } from '../generated/InstancePackInfo';
 import type { InstallQueueFailureViewModel } from '../generated/InstallQueueFailureViewModel';
-import type { VersionEntry } from '../generated/VersionEntry';
 import type { SearchItem } from '../generated/SearchItem';
 import type { CompatibilityResponse } from '../generated/CompatibilityResponse';
 import type { ContentDetail } from '../generated/ContentDetail';
 import type { ContentKind } from '../generated/ContentKind';
 import type { ContentPage } from '../content/api';
 import type { ResolutionSelection } from '../generated/ResolutionSelection';
+import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
 import type { ArtResponse } from '../generated/ArtResponse';
 import type { UpdatesResponse } from '../generated/UpdatesResponse';
 import type { InstalledEntry } from '../generated/InstalledEntry';
@@ -115,12 +113,7 @@ let configFixture: ConfigView = {
   music_track: 0,
 };
 
-const scanState: VersionScanViewModel = {
-  state_id: 'ready',
-  label: 'Versions ready',
-  degraded: false,
-};
-
+const MOCK_VANILLA_VERSIONS = ['1.21.6', '1.21.5', '1.20.1'];
 const MOCK_GAME_VERSIONS = ['1.20.1', '1.20.4', '1.21.1', '1.21.4', '1.21.5', '1.21.6'];
 
 function daysAgo(days: number): string {
@@ -664,10 +657,15 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
   },
 ];
 
-function mockDismissFailure(operationId: string): InstallQueueStateResponse {
+function mockDismissFailure(operationId: string): InstallAccepted {
   mockQueueFailures = mockQueueFailures.filter((failure) => failure.operation_id !== operationId);
-  return mockEmptyInstallQueue();
+  return { started_install: null, notice: null };
 }
+
+const mockQueued = (detail: string): InstallAccepted => ({
+  started_install: null,
+  notice: { state_id: 'queued', tone: 'info', message: 'Content queued', detail },
+});
 
 function mockCatalogItem(canonicalId: string): SearchItem | undefined {
   return Object.values(mockContentCatalog)
@@ -870,7 +868,7 @@ function mockModpackTarget(canonicalId: string): ModpackTarget {
   };
 }
 
-function mockModpackInstall(body: unknown): InstallQueueStateResponse {
+function mockModpackInstall(body: unknown): InstallAccepted {
   if (
     !isRecord(body) ||
     typeof body.instance_id !== 'string' ||
@@ -879,10 +877,10 @@ function mockModpackInstall(body: unknown): InstallQueueStateResponse {
   ) {
     throw apiError(400, 'Bad Request', { error: 'invalid modpack install request' });
   }
-  return mockEmptyInstallQueue('Content queued', 'Modpack files');
+  return mockQueued('Modpack files');
 }
 
-function mockContentInstall(body: unknown): InstallQueueStateResponse {
+function mockContentInstall(body: unknown): InstallAccepted {
   if (!isRecord(body) || typeof body.instance_id !== 'string' || !Array.isArray(body.selections)) {
     throw apiError(400, 'Bad Request', { error: 'invalid install request' });
   }
@@ -919,25 +917,25 @@ function mockContentInstall(body: unknown): InstallQueueStateResponse {
       enabled: true,
     });
   }
-  return mockEmptyInstallQueue('Content queued', `${plan.items.length} items`);
+  return mockQueued(`${plan.items.length} items`);
 }
 
 function mockInstanceContentList(instanceId: string): InstalledContent {
   return { entries: mockInstanceContent[instanceId] ?? [], packs: mockInstancePacks[instanceId] ?? [] };
 }
 
-function mockContentUninstall(instanceId: string, canonicalId: string): InstallQueueStateResponse {
+function mockContentUninstall(instanceId: string, canonicalId: string): InstallAccepted {
   return mockContentUninstalls(instanceId, [canonicalId]);
 }
 
-function mockContentUninstalls(instanceId: string, canonicalIds: string[]): InstallQueueStateResponse {
+function mockContentUninstalls(instanceId: string, canonicalIds: string[]): InstallAccepted {
   const selected = new Set(canonicalIds);
   const current = mockInstanceContent[instanceId] ?? [];
   mockInstanceContent[instanceId] = current.filter((entry) => !selected.has(entry.canonical_id));
-  return mockEmptyInstallQueue('Content queued', 'Removal');
+  return mockQueued('Removal');
 }
 
-function mockEmptyInstallQueue(message?: string, detail?: string): InstallQueueStateResponse {
+function mockInstallQueue(): InstallQueueStateResponse {
   return {
     queue_epoch: 'mock-queue',
     revision: 0,
@@ -956,7 +954,6 @@ function mockEmptyInstallQueue(message?: string, detail?: string): InstallQueueS
       empty_title: 'No installs queued',
       empty_summary: 'Install requests will appear here.',
     },
-    ...(message ? { notice: { state_id: 'queued', tone: 'info', message, ...(detail ? { detail } : {}) } } : {}),
   };
 }
 
@@ -1156,6 +1153,20 @@ function accountListResponse(): AccountListResponse {
   };
 }
 
+const savedSkinFixtures: SavedSkinRecord[] = [
+  {
+    texture_key: 'mock-steve',
+    name: 'Steve',
+    variant: 'classic',
+    source: 'minecraft_default_skin',
+    cape_id: 'mock-cape-migrator',
+    created_at: daysAgo(3),
+    updated_at: daysAgo(3),
+    applied_at: daysAgo(1),
+    byte_size: 1200,
+  },
+];
+
 const handlers: Record<string, Handler> = {
   'GET /accounts': accountListResponse,
   'POST /accounts/offline': (body) => {
@@ -1182,22 +1193,6 @@ const handlers: Record<string, Handler> = {
     accountSelectionRevision += 1;
     return { status: 'account_selected', account: accountFixtures.find((account) => account.active) };
   },
-  'GET /skins': () => ({
-    skins: [
-      {
-        texture_key: 'mock-steve',
-        name: 'Steve',
-        variant: 'classic',
-        source: 'minecraft_default_skin',
-        cape_id: 'mock-cape-migrator',
-        created_at: daysAgo(3),
-        updated_at: daysAgo(3),
-        applied_at: daysAgo(1),
-        byte_size: 1200,
-      },
-    ],
-    pending: null,
-  }),
   'GET /config': () => configFixture,
   'PUT /config': (body) => {
     if (isRecord(body)) {
@@ -1224,25 +1219,11 @@ const handlers: Record<string, Handler> = {
     tracks: [],
     count: 0,
   }),
-  'GET /versions': (): VersionsResponse => ({
-    versions: versionFixtures,
-    scan_state: scanState,
-  }),
-  'GET /instances': (): ListResponse => ({
-    instances: instanceFixtures.map(publicInstance),
-    last_instance_id: lastInstanceId,
-  }),
   'GET /instances/create-view': (_body, _path, request): CreateView => createInstanceView(request),
   'GET /instances/create-view/loader-builds': (_body, _path, request): CreateLoaderBuildsView =>
     createLoaderBuildsView(request),
   'POST /instances': (body): CreateInstanceResponse => createInstance(body),
-  'POST /instances/modpack': (body): CreateInstanceResponse => {
-    const created = createInstance(body);
-    return {
-      ...created,
-      install_queue: mockEmptyInstallQueue('Content queued', 'Modpack setup'),
-    };
-  },
+  'POST /instances/modpack': (body): CreateInstanceResponse => createInstance(body),
   'POST /instances/setup/plan': (body) => {
     if (
       !isRecord(body) ||
@@ -1291,10 +1272,8 @@ const handlers: Record<string, Handler> = {
     return created.id;
   }),
   'POST /install/prepare': () => null,
-  'GET /install/queue': (): InstallQueueStateResponse => mockEmptyInstallQueue(),
   'POST /launch/prepare/{id}': () => null,
   'GET /launch/{id}/destinations': () => [],
-  'GET /launch/sessions': () => ({ sessions: [] }),
   'GET /flags': () => flagsResponse(),
   'PUT /flags/{key}': (body, path) => updateFlag(path?.slice('/flags/'.length) ?? '', body),
   'POST /telemetry/frontend-error': () => null,
@@ -1307,8 +1286,6 @@ const handlers: Record<string, Handler> = {
     ],
   }),
   'GET /update': () => mockUpdateInfo(),
-  'GET /update/snapshot': (): UpdateSnapshot => ({ info: mockUpdateInfo(), flow: mockUpdateFlow() }),
-  'GET /update/flow': () => mockUpdateFlow(),
   'POST /update/download': () => startMockUpdateDownload(),
   'POST /update/apply': () => applyMockUpdate(),
   'GET /content/search': (_body, _path, request) => mockContentSearch(request),
@@ -1405,7 +1382,6 @@ function mockUpdateInfo(): UpdateInfo {
 function mockUpdateFlow(): UpdateFlow {
   if (mockUpdateApplied) {
     return {
-      revision: MOCK_UPDATE_DOWNLOAD_MS + 2,
       phase: 'restart-pending',
       version: MOCK_UPDATE_VERSION,
       received_bytes: MOCK_UPDATE_TOTAL_BYTES,
@@ -1421,7 +1397,6 @@ function mockUpdateFlow(): UpdateFlow {
   }
   if (mockUpdateDownloadStartedAt === null) {
     return {
-      revision: 0,
       phase: 'idle',
       version: '',
       received_bytes: 0,
@@ -1439,7 +1414,6 @@ function mockUpdateFlow(): UpdateFlow {
   const fraction = Math.min(1, elapsed / MOCK_UPDATE_DOWNLOAD_MS);
   if (fraction >= 1) {
     return {
-      revision: MOCK_UPDATE_DOWNLOAD_MS + 1,
       phase: 'ready',
       version: MOCK_UPDATE_VERSION,
       received_bytes: MOCK_UPDATE_TOTAL_BYTES,
@@ -1454,7 +1428,6 @@ function mockUpdateFlow(): UpdateFlow {
     };
   }
   return {
-    revision: Math.max(0, Math.floor(elapsed)) + 1,
     phase: 'downloading',
     version: MOCK_UPDATE_VERSION,
     received_bytes: Math.round(MOCK_UPDATE_TOTAL_BYTES * fraction),
@@ -1469,43 +1442,17 @@ function mockUpdateFlow(): UpdateFlow {
   };
 }
 
-function startMockUpdateDownload(): UpdateFlow {
+function startMockUpdateDownload(): void {
   if (mockUpdateApplied) throw apiError(409, 'Conflict', { error: 'an update is already applied; restart to finish' });
   mockUpdateDownloadStartedAt = Date.now();
-  return mockUpdateFlow();
 }
 
-function applyMockUpdate(): UpdateFlow {
+function applyMockUpdate(): void {
   if (mockUpdateFlow().phase !== 'ready') {
     throw apiError(409, 'Conflict', { error: 'no staged update is ready to apply' });
   }
   mockUpdateApplied = true;
-  return mockUpdateFlow();
 }
-
-const versionFixtures: VersionEntry[] = [
-  vanillaVersion('1.21.6', '2025-06-17T12:00:00Z', true),
-  vanillaVersion('1.21.5', '2025-03-25T12:00:00Z', true),
-  vanillaVersion('1.20.1', '2023-06-12T12:00:00Z', true),
-  {
-    ...vanillaVersion(MOCK_FABRIC_VERSION_ID, '2025-03-26T12:00:00Z', true),
-    raw_kind: 'fabric',
-    inherits_from: '1.21.5',
-    minecraft_meta: minecraftMeta('1.21.5'),
-    loader: {
-      component_id: 'net.fabricmc.fabric-loader',
-      component_name: 'Fabric',
-      build_id: MOCK_FABRIC_BUILD_ID,
-      loader_version: '0.16.14',
-      build_meta: {
-        terms: [],
-        evidence: [],
-        selection: { default_rank: 0, reason: 'stable', source: 'explicit_api_flag' },
-        display_tags: [],
-      },
-    },
-  },
-];
 
 const instanceFixtures: InstanceFixture[] = [
   instanceFixture({
@@ -1548,7 +1495,43 @@ const instanceFixtures: InstanceFixture[] = [
 ];
 
 if (onboarding) instanceFixtures.length = 0;
-let lastInstanceId: string | null = onboarding ? null : 'mock-fabric-lab';
+
+/** Everything the stream tells, as it is now. */
+function changes(): Change[] {
+  return [
+    { part: 'installs', value: mockInstallQueue() },
+    {
+      part: 'library',
+      value: { instances: instanceFixtures.map(publicInstance), deletions: [], registry_revision: 0 },
+    },
+    { part: 'sessions', value: [] },
+    { part: 'activity', value: { preparing: null, faults: [] } },
+    {
+      part: 'skins',
+      value: {
+        account_id: accountFixtures.find((account) => account.active)?.account_id ?? null,
+        skins: savedSkinFixtures,
+        pending: null,
+      },
+    },
+    { part: 'update', value: { info: mockUpdateInfo(), flow: mockUpdateFlow() } },
+    { part: 'import', value: importState() },
+  ];
+}
+
+let follow: ((change: Change) => void) | null = null;
+const tellAll = (): void => {
+  for (const change of changes()) follow?.(cloneJsonResponse(change) as Change);
+};
+
+/** Stands in for the event stream. */
+export function followMock(onChange: (change: Change) => void): void {
+  follow = onChange;
+  tellAll();
+  window.setInterval(() => {
+    if (stepImport() || (mockUpdateDownloadStartedAt !== null && !mockUpdateApplied)) tellAll();
+  }, 350);
+}
 
 export async function mockApi(method: string, path: string, body?: unknown): Promise<unknown> {
   const normalizedMethod = method.toUpperCase();
@@ -1557,7 +1540,9 @@ export async function mockApi(method: string, path: string, body?: unknown): Pro
   const key = handlerKey(normalizedMethod, normalizedPath);
   const handler = handlers[key];
   if (!handler) throw missingHandlerError(key);
-  return cloneJsonResponse(await handler(body, normalizedPath, request));
+  const reply = cloneJsonResponse(await handler(body, normalizedPath, request));
+  if (normalizedMethod !== 'GET') tellAll();
+  return reply;
 }
 
 function handlerKey(method: string, path: string): string {
@@ -1757,7 +1742,6 @@ function createInstance(body: unknown): CreateInstanceResponse {
     mods_count: selection.supportsMods ? 0 : undefined,
   });
   instanceFixtures.push(created);
-  lastInstanceId = created.id;
 
   return {
     ...publicInstance(created),
@@ -1794,21 +1778,17 @@ function createSourceOptions(): CreateOption[] {
 }
 
 function createVersionRows(): CreateVersionRow[] {
-  const vanillaRows = versionFixtures
-    .filter((version) => !version.loader)
-    .map((version): CreateVersionRow => {
-      return {
-        source_id: 'vanilla',
-        selection_id: `vanilla|${version.id}`,
-        minecraft_version_id: version.id,
-        display_name: version.minecraft_meta.display_name || version.id,
-        hint: version.minecraft_meta.display_hint || null,
-        channel: version.lifecycle.channel,
-        download_state: version.installed ? 'full' : 'none',
-        create_enabled: true,
-        disabled_reason: null,
-      };
-    });
+  const vanillaRows = MOCK_VANILLA_VERSIONS.map((id): CreateVersionRow => ({
+    source_id: 'vanilla',
+    selection_id: `vanilla|${id}`,
+    minecraft_version_id: id,
+    display_name: id,
+    hint: null,
+    channel: 'stable',
+    download_state: 'full',
+    create_enabled: true,
+    disabled_reason: null,
+  }));
   return [
     ...vanillaRows,
     {
@@ -1868,8 +1848,8 @@ function createSelection(selectionId: string): {
   const componentId = rawComponentId === 'fabric' ? FABRIC_COMPONENT_ID : rawComponentId;
   if (kind === 'vanilla') {
     const versionId = componentId ?? '';
-    const version = versionFixtures.find((fixture) => !fixture.loader && fixture.id === versionId);
-    if (!version) throw apiError(400, 'Bad Request', { error: 'unknown version selection' });
+    if (!MOCK_VANILLA_VERSIONS.includes(versionId))
+      throw apiError(400, 'Bad Request', { error: 'unknown version selection' });
     return {
       versionId,
       versionDisplay: versionDisplay('vanilla', 'Vanilla', versionId, '', 'Vanilla', false),
@@ -1967,43 +1947,6 @@ function normalizeRequest(path: string): MockRequest {
   return {
     path: unprefixed.startsWith('/') ? unprefixed : `/${unprefixed}`,
     searchParams: url.searchParams,
-  };
-}
-
-function vanillaVersion(id: string, releaseTime: string, installed: boolean): VersionEntry {
-  return {
-    subject_kind: 'installed_version',
-    id,
-    raw_kind: 'release',
-    release_time: releaseTime,
-    minecraft_meta: minecraftMeta(id),
-    lifecycle: {
-      channel: 'stable',
-      labels: ['release'],
-      default_rank: 100,
-      badge_text: 'Release',
-      provider_terms: [],
-    },
-    inherits_from: '',
-    launchable: installed,
-    installed,
-    status: installed ? 'installed' : 'missing',
-    status_detail: installed ? '' : 'Version files are not installed.',
-    needs_install: installed ? '' : 'client',
-    java_component: 'java-runtime-delta',
-    java_major: 21,
-  };
-}
-
-function minecraftMeta(id: string): VersionEntry['minecraft_meta'] {
-  return {
-    family: id,
-    base_id: id,
-    effective_version: id,
-    variant_of: '',
-    variant_kind: '',
-    display_name: id,
-    display_hint: '',
   };
 }
 

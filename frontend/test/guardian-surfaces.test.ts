@@ -1,18 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  clearLaunchNotice,
-  confirmLaunch,
-  convergeLaunchStatus,
-  launchNotices,
-  launchSessions,
-  setLaunchNotice,
-  updateLaunchSessionState,
-} from '../src/launch/state';
 import { createResultToastMessage } from '../src/create/presenters';
 import { installQueueNoticePresentation } from '../src/install/presenters';
-import { createLaunchNoticeTracker } from '../src/launch/notices';
 import {
   launchActionPresentation,
   launchSessionActivityLabel,
@@ -21,11 +11,8 @@ import {
   launchSessionIsPlaying,
 } from '../src/launch/presenters';
 import type { InstallQueueNoticeViewModel } from '../src/generated/InstallQueueNoticeViewModel';
-import type { SessionNotice } from '../src/generated/SessionNotice';
-import type { SessionOutcome } from '../src/generated/SessionOutcome';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
 import type { SessionViewModel } from '../src/generated/SessionViewModel';
-import type { LaunchSession } from '../src/launch/state';
 
 function launchViewModel(stateId: string, label: string, overrides: Partial<SessionViewModel> = {}): SessionViewModel {
   return {
@@ -39,73 +26,6 @@ function launchViewModel(stateId: string, label: string, overrides: Partial<Sess
     ...overrides,
   };
 }
-
-function launchWireStatus(
-  sessionId: string,
-  revision: number,
-  viewModel: SessionViewModel,
-  outcome: SessionOutcome | null = null,
-  notice: SessionNotice | null = null,
-): SessionSnapshot {
-  return {
-    session_id: sessionId,
-    instance_id: 'instance-a',
-    revision,
-    phase: viewModel.terminal ? 'exited' : 'running',
-    launched_at: '2026-07-17T00:00:00.000Z',
-    started_at_ms: null,
-    pid: null,
-    process_alive: viewModel.process_live,
-    stop_allowed: viewModel.can_stop,
-    exit_code: null,
-    tree_settled: viewModel.terminal,
-    output_drained: viewModel.terminal,
-    boot_observed: false,
-    outcome,
-    notice,
-    view_model: viewModel,
-  };
-}
-
-test('launch notice tracker keeps dismissal across duplicate transports', () => {
-  launchNotices.value = {};
-  const tracker = createLaunchNoticeTracker();
-  const initial: SessionNotice = { message: 'Session cleanup is unfinished.', tone: 'warn' };
-
-  const presented = tracker.consume(initial);
-  assert.ok(presented);
-  setLaunchNotice('instance-a', presented);
-  clearLaunchNotice('instance-a');
-
-  assert.equal(tracker.consume({ ...initial }), null);
-  assert.equal(tracker.consume({ ...initial, message: `  ${initial.message}  ` }), null);
-  assert.equal(launchNotices.value['instance-a'], undefined);
-  launchNotices.value = {};
-});
-
-test('launch notice tracker accepts distinct live and terminal notices while suppressing replay', () => {
-  const tracker = createLaunchNoticeTracker();
-  const liveA: SessionNotice = { message: 'Session cleanup is unfinished.', tone: 'warn' };
-  const liveB: SessionNotice = { message: 'Launch report unavailable.', tone: 'warn' };
-  const terminal: SessionNotice = { message: 'Minecraft stopped during startup.', tone: 'err' };
-
-  assert.deepEqual(tracker.consume(liveA), liveA);
-  assert.deepEqual(tracker.consume(liveB), liveB);
-  assert.equal(tracker.consume(liveA), null);
-  assert.equal(tracker.consume(liveB), null);
-  assert.deepEqual(tracker.consume(terminal), terminal);
-  assert.equal(tracker.consume({ ...terminal }), null);
-  assert.equal(tracker.consume(null), null);
-  assert.equal(tracker.consume({ message: '  ', tone: 'info' }), null);
-});
-
-test('launch notice tracker resets for a fresh session', () => {
-  const notice: SessionNotice = { message: 'Minecraft closed normally.', tone: 'info' };
-  const firstSession = createLaunchNoticeTracker();
-  assert.ok(firstSession.consume(notice));
-  assert.equal(firstSession.consume(notice), null);
-  assert.deepEqual(createLaunchNoticeTracker().consume(notice), notice);
-});
 
 test('launch action presentation follows backend launch, install, blocked, queued, and progress states', () => {
   const base = { installQueued: false, installQueuedView: undefined, installProgress: null, preparing: null };
@@ -195,49 +115,17 @@ test('launch action presentation follows backend launch, install, blocked, queue
     preparing: {
       status: 'preparing',
       instanceId: 'instance-a',
-      pct: 37,
       label: 'Backend launch preparation',
-      determinate: true,
     },
   });
   assert.equal(progress.label, 'Backend launch preparation');
-  assert.equal(progress.pct, 37);
+  assert.equal(progress.progress?.determinate, false);
   assert.equal(progress.disabled, true);
 });
 
-test('launch session patches and notice dismissal remain independently scoped', () => {
-  launchSessions.value = {};
-  launchNotices.value = {};
-  const session: LaunchSession = {
-    sessionId: 'session-a',
-    launchedAt: '2026-07-17T00:00:00.000Z',
-    viewModel: launchViewModel('queued', 'Preparing launch', { progress_pct: 8 }),
-    statusRevision: 0,
-  };
-
-  confirmLaunch('instance-a', session);
-  updateLaunchSessionState('instance-a', { stopping: true });
-  assert.equal(launchSessions.value['instance-a']?.viewModel?.label, 'Preparing launch');
-
-  const first: SessionNotice = { message: 'First backend notice', tone: 'warn' };
-  const second: SessionNotice = { message: 'Second backend notice', tone: 'info' };
-  setLaunchNotice('instance-a', first);
-  setLaunchNotice('instance-b', second);
-  clearLaunchNotice('instance-a');
-  assert.equal(launchNotices.value['instance-a'], undefined);
-  assert.equal(launchNotices.value['instance-b'], second);
-
-  launchSessions.value = {};
-  launchNotices.value = {};
-});
-
 test('launch session presentation distinguishes active recovery from a live process', () => {
-  const session = (state: string, viewModel: SessionViewModel): LaunchSession => ({
-    sessionId: `session-${state}`,
-    launchedAt: '2026-07-17T00:00:00.000Z',
-    viewModel,
-    statusRevision: 0,
-  });
+  const session = (state: string, viewModel: SessionViewModel) =>
+    ({ session_id: `session-${state}`, view_model: viewModel }) as SessionSnapshot;
 
   const recovering = session('recovering', launchViewModel('recovering', 'Guardian is repairing startup'));
   assert.equal(launchSessionIsPlaying(recovering), false);
@@ -273,68 +161,6 @@ test('launch session presentation distinguishes active recovery from a live proc
     assert.equal(launchSessionActivityLabel(current), label);
   }
 });
-
-test('launch session convergence rejects stale and replacement-session updates atomically', () => {
-  const session: LaunchSession = {
-    sessionId: 'ordered-session',
-    launchedAt: '2026-07-17T00:00:00.000Z',
-    viewModel: launchViewModel('monitoring', 'Monitoring startup', { process_live: true, can_stop: true }),
-    statusRevision: 7,
-  };
-  launchSessions.value = { 'instance-a': session };
-
-  assert.equal(
-    convergeLaunchStatus(
-      'instance-a',
-      'ordered-session',
-      launchWireStatus(
-        'ordered-session',
-        7,
-        launchViewModel('exited', 'Exited', { progress_pct: 100, terminal: true }),
-        { reason: 'clean_exit', kind: 'clean', failure_class: null, summary: 'Minecraft closed normally.' },
-      ),
-    ),
-    null,
-  );
-  assert.equal(launchSessions.value['instance-a']?.statusRevision, 7);
-  const recovery = convergeLaunchStatus(
-    'instance-a',
-    'ordered-session',
-    launchWireStatus('ordered-session', 8, launchViewModel('recovering', 'Recovering startup')),
-  );
-  assert.equal(recovery?.revision, 8);
-  assert.equal(launchSessions.value['instance-a']?.viewModel.state_id, 'recovering');
-  assert.equal(launchSessions.value['instance-a']?.statusRevision, 8);
-  assert.equal(
-    convergeLaunchStatus(
-      'instance-a',
-      'ordered-session',
-      launchWireStatus(
-        'other-session',
-        9,
-        launchViewModel('running', 'Running', { playing: true, process_live: true, can_stop: true }),
-      ),
-    ),
-    null,
-  );
-  const running = convergeLaunchStatus(
-    'instance-a',
-    'ordered-session',
-    launchWireStatus(
-      'ordered-session',
-      9,
-      launchViewModel('running', 'Running', { playing: true, process_live: true, can_stop: true }),
-      null,
-      { message: 'Guardian completed recovery.', tone: 'ok' },
-    ),
-  );
-  assert.equal(running?.notice?.message, 'Guardian completed recovery.');
-  assert.equal(launchSessions.value['instance-a']?.viewModel.playing, true);
-  launchSessions.value = {};
-});
-
-// Transport failure/polling and operation-scoped failure dismissal are exercised
-// against the API owners in session-download-recovery.test.ts.
 
 test('install queue notices render backend copy and backend action tone for every current notice state', () => {
   for (const tone of ['info', 'ok', 'warn', 'err', 'mute'] as const) {

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { getModpackFiles, installModpack } from '../content/api';
 import { contentRevision } from '../content/activity';
 import { formatBytes, plural } from '../ui/format';
-import { applyInstallQueueResponse } from '../install/queue';
+import { showInstallNotice } from '../install/queue';
 import { Button, Chip, Empty, Notice, Status } from '../ui/Atoms';
 import { Art } from '../ui/Art';
 import { Modal, ModalContent, ModalHeader, ModalTitle } from '../ui/Modal';
@@ -134,11 +134,11 @@ export function ModpackPicker({
     setBusy(true);
     setError('');
     try {
-      const queue = await installModpack(instanceId, canonicalId, plan.version_id, {
+      const accepted = await installModpack(instanceId, canonicalId, plan.version_id, {
         selectedFileIds: [...selected],
         includeOverrides: false,
       });
-      await applyInstallQueueResponse(queue, { showNotice: true, connectActive: true });
+      showInstallNotice(accepted);
       if (current()) onClose();
     } catch (reason) {
       if (current()) {

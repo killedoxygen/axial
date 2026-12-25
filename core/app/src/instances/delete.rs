@@ -76,21 +76,6 @@ pub struct DeletionSnapshot {
     pub status: DeletionStatus,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct DeletionResponse {
-    pub deletion: DeletionSnapshot,
-    pub status: DeletionStatus,
-}
-
-impl From<DeletionSnapshot> for DeletionResponse {
-    fn from(deletion: DeletionSnapshot) -> Self {
-        Self {
-            status: deletion.status,
-            deletion,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DeletionError {
     #[error("The deletion request does not match its accepted intent.")]
@@ -446,6 +431,14 @@ impl super::create::InstanceService {
                 .map(|record| record.snapshot())
                 .collect()
         })
+    }
+
+    /// Removals that stopped halfway. One that still runs is not among them.
+    pub(super) fn unfinished_deletions(&self) -> DeletionResult<Vec<DeletionSnapshot>> {
+        let mut deletions = self.pending_deletions()?;
+        let left = self.admissions();
+        deletions.retain(|deletion| left.contains_key(&deletion.instance_id));
+        Ok(deletions)
     }
 
     fn settle_deletion(

@@ -311,6 +311,7 @@ dependencies = [
 name = "axial-app"
 version = "0.4.0-rc.8"
 dependencies = [
+ "async-stream",
  "axial-fs",
  "axial-minecraft",
  "axial-resource",

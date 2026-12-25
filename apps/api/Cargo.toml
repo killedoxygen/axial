@@ -13,7 +13,6 @@ axial-app.workspace = true
 axial-fs.workspace = true
 axial-minecraft.workspace = true
 axum.workspace = true
-async-stream.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -36,6 +35,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+async-stream.workspace = true
 axial-app = { workspace = true, features = ["test-support"] }
 axial-minecraft = { workspace = true, features = ["test-support"] }
 axial-resource = { workspace = true, features = ["test-support"] }

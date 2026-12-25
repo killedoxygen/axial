@@ -6,7 +6,6 @@ import test from 'node:test';
 import vm from 'node:vm';
 import type { ResolutionSelection } from '../src/generated/ResolutionSelection';
 import type { ModpackFilesPlan } from '../src/generated/ModpackFilesPlan';
-import type { InstallQueueStateResponse } from '../src/generated/InstallQueueStateResponse';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
 
 type ApiCall = [method: string, path: string, body?: unknown];
@@ -24,28 +23,6 @@ function deferred<T>() {
     reject = no;
   });
   return { promise, resolve: resolveValue, reject };
-}
-
-function queue(revision = 1, registryRevision = 0): InstallQueueStateResponse {
-  return {
-    queue_epoch: 'queue-a',
-    revision,
-    registry_revision: registryRevision,
-    items: [],
-    failures: [],
-    view_model: {
-      state_id: 'empty',
-      status_label: `Snapshot ${revision}`,
-      title: 'Downloads',
-      summary: '',
-      queued_count: 0,
-      queued_count_label: '0',
-      queued_item_label: 'Queued',
-      section_title: 'Queue',
-      empty_title: 'Empty',
-      empty_summary: '',
-    },
-  };
 }
 
 function plan(files = ['a', 'b'], installed: string[] = []): ModpackFilesPlan {
@@ -70,8 +47,7 @@ function harness() {
   const calls: ApiCall[] = [];
   const notices: unknown[][] = [];
   const io = {
-    post: async (_call: ApiCall): Promise<unknown> => queue(),
-    queue: async (): Promise<unknown> => queue(),
+    post: async (_call: ApiCall): Promise<unknown> => ({ started_install: null, notice: null }),
     plan: async (_path: string): Promise<unknown> => plan(),
   };
   const cells: unknown[] = [];
@@ -123,14 +99,10 @@ function harness() {
         calls.push(structuredClone(args));
         if (args[0] === 'POST') return io.post(args);
         assert.equal(args[0], 'GET');
-        if (args[1] === '/install/queue') return io.queue();
         if (args[1].startsWith('/content/modpack/files?')) return io.plan(args[1]);
-        if (args[1] === '/versions') return { versions: [] };
-        if (args[1] === '/instances') return { instances: [], last_instance_id: null };
         throw new Error(`Unexpected content request: ${args[1]}`);
       },
     },
-    'platform/events': { subscribeApiEvents: () => () => {} },
     'app/toast': {
       toast: (...args: unknown[]) => notices.push(args),
       showError: (...args: unknown[]) => notices.push(args),
@@ -171,8 +143,6 @@ function harness() {
     );
     return module.exports as T;
   }
-  const client = load<typeof import('../src/content/api')>('content/api');
-  const downloads = load<typeof import('../src/install/queue')>('install/queue');
   const activity = load<typeof import('../src/content/activity')>('content/activity');
   const { ModpackPicker } = load<typeof import('../src/discover/ModpackPicker')>('discover/ModpackPicker');
   function render(next: Partial<PickerProps> = {}): unknown {
@@ -184,8 +154,6 @@ function harness() {
     calls,
     notices,
     io,
-    client,
-    downloads,
     activity,
     load,
     render,
@@ -206,111 +174,39 @@ function harness() {
     },
     dispose(): void {
       for (const cleanup of cleanups.values()) cleanup();
-      downloads.disconnectInstallQueue();
     },
   };
 }
 
-for (const readFails of [false, true]) {
-  test(`lost mod update batch stops submissions and ${readFails ? 'retains uncertainty when the queue read fails' : 'observes accepted work through the queue'}`, async (t) => {
-    const h = harness();
-    t.after(h.dispose);
-    const mods = h.load<typeof import('../src/instances/detail/mod-actions')>('instances/detail/mod-actions');
-    const bulk = h.load<typeof import('../src/instances/detail/bulk-actions')>('instances/detail/bulk-actions');
-    const accepted = queue(1);
-    h.io.post = async ([method, path, body]) => {
-      assert.equal(method, 'POST');
-      assert.equal(path, '/content/install');
-      const request = body as { instance_id: string; selections: ResolutionSelection[]; allow_incompatible: boolean };
-      assert.equal(request.instance_id, 'instance-a');
-      assert.equal(request.allow_incompatible, false);
-      const index = accepted.items.length;
-      accepted.items.push({
-        queue_id: `accepted-${index}`,
-        state_id: 'queued',
-        kind: 'content',
-        title: 'Mod updates',
-        label: 'Mod updates',
-        summary: '',
-        detail: '',
-        position: index + 1,
-        total: index + 1,
-        install_item: {
-          version_id: 'fabric',
-          content: {
-            instance_id: 'instance-a',
-            label: 'Mod updates',
-            action: {
-              kind: 'install',
-              selections: structuredClone(request.selections),
-              allow_incompatible: false,
-            },
-          },
-        },
-        remove_action: { action: 'remove_from_queue', label: 'Remove', enabled: true },
-      });
-      for (const item of accepted.items) item.total = accepted.items.length;
-      accepted.view_model = {
-        ...accepted.view_model,
-        state_id: 'queued',
-        status_label: 'Queued',
-        queued_count: accepted.items.length,
-        queued_count_label: String(accepted.items.length),
-      };
-      accepted.revision++;
-      if (index === 1) throw new Error('Admission response lost');
-      return structuredClone(accepted);
-    };
-    h.io.queue = async () => {
-      if (readFails) throw new Error('Queue read unavailable');
-      return structuredClone(accepted);
-    };
-    await mods.applyModUpdates(
-      { id: 'instance-a' } as EnrichedInstance,
-      Array.from({ length: 85 }, (_, index) => ({
-        canonical_id: `modrinth:${index}`,
-        kind: 'mod',
-        current_version_id: 'old',
-        latest_version_id: `pinned-${index}`,
-        latest_channel: 'release',
-        latest_version_number: 'new',
-      })),
-    );
-    const posts = h.calls.filter(([method]) => method === 'POST');
-    assert.deepEqual(
-      posts.map(([, , body]) => (body as { selections: unknown[] }).selections.length),
-      [40, 40],
-    );
-    assert.equal(h.calls.filter(([, path]) => path === '/install/queue').length, 1);
-    assert.deepEqual(
-      h.downloads.downloadQueue.value.items.map((item) => item.queue_id),
-      readFails ? ['accepted-0'] : ['accepted-0', 'accepted-1'],
-    );
-    assert.equal(h.downloads.downloadQueue.value.view_model.queued_count, readFails ? 1 : 2);
-    assert.equal(h.activity.contentRevision.value, 1);
-    for (const [batch, [, , body]] of posts.entries()) {
-      assert.deepEqual(
-        (body as { selections: unknown[] }).selections,
-        Array.from({ length: 40 }, (_, offset) => ({
-          canonical_id: `modrinth:${batch * 40 + offset}`,
-          kind: 'mod',
-          version_id: `pinned-${batch * 40 + offset}`,
-        })),
-      );
-    }
-    const state = bulk.resourceMutationState('instance-a');
-    assert.equal(state.status, 'error');
-    assert.ok(state.status === 'error');
-    assert.match(
-      state.error,
-      /Queued 40 of 85 updates\. Could not confirm the remaining update requests: Admission response lost/,
-    );
-    assert.equal(
-      h.notices.some(([message]) => /updates queued$/.test(String(message))),
-      false,
-    );
-  });
-}
+test('mod updates are sent in batches, and a lost answer ends them without repeating one', async (t) => {
+  const h = harness();
+  t.after(h.dispose);
+  const mods = h.load<typeof import('../src/instances/detail/mod-actions')>('instances/detail/mod-actions');
+  const bulk = h.load<typeof import('../src/instances/detail/bulk-actions')>('instances/detail/bulk-actions');
+  const sent: string[][] = [];
+  h.io.post = async ([, path, body]) => {
+    assert.equal(path, '/content/install');
+    sent.push((body as { selections: ResolutionSelection[] }).selections.map((mod) => mod.version_id ?? ''));
+    if (sent.length === 2) throw new Error('Connection lost');
+    return { started_install: null, notice: null };
+  };
+  const versions = Array.from({ length: 85 }, (_, index) => `new-${index}`);
+  await mods.applyModUpdates(
+    { id: 'instance-a' } as EnrichedInstance,
+    versions.map((version) => ({
+      canonical_id: `modrinth:${version}`,
+      kind: 'mod',
+      current_version_id: 'old',
+      latest_version_id: version,
+      latest_channel: 'release',
+      latest_version_number: 'new',
+    })),
+  );
+  assert.deepEqual(structuredClone(sent), [versions.slice(0, 40), versions.slice(40, 80)]);
+  const state = bulk.resourceMutationState('instance-a');
+  assert.ok(state.status === 'error');
+  assert.match(state.error, /Queued 40 of 85 updates\. .*Connection lost/);
+});
 
 function toggleFile(check: ViewNode): void {
   (check.props.onToggle as (event: { stopPropagation(): void }) => void)({ stopPropagation() {} });
@@ -340,56 +236,6 @@ function checks(tree: unknown): ViewNode[] {
   return nodes(tree).filter((node) => node.type === 'SelectionCheckbox');
 }
 
-for (const kind of ['install', 'pack', 'uninstall'] as const) {
-  test(`${kind} admission loss refreshes the queue and preserves the original rejection without replay`, async (t) => {
-    const h = harness();
-    t.after(h.dispose);
-    const lost = new Error('Admission response lost');
-    h.io.post = async () => {
-      throw lost;
-    };
-    h.io.queue = async () => queue(3, 1);
-    const submit =
-      kind === 'install'
-        ? () => h.client.installContent('instance-a', [{ canonical_id: 'modrinth:a', kind: 'mod' }])
-        : kind === 'pack'
-          ? () =>
-              h.client.installModpack('instance-a', 'modrinth:pack', 'pack-version', {
-                selectedFileIds: ['a'],
-                includeOverrides: false,
-              })
-          : () => h.client.uninstallContents('instance-a', ['modrinth:a']);
-    await assert.rejects(submit(), (error) => error === lost);
-    assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-    assert.equal(h.calls.filter(([, path]) => path === '/install/queue').length, 1);
-    assert.equal(h.downloads.downloadQueue.value.view_model.status_label, 'Snapshot 3');
-    assert.equal(h.notices.length, 0);
-  });
-}
-
-test('lost pack response rechecks installed files without closing as success or retaining a stale selection', async (t) => {
-  const h = harness();
-  t.after(h.dispose);
-  await h.settle();
-  h.io.post = async () => {
-    throw new Error('Admission response lost');
-  };
-  h.io.queue = async () => queue(3, 1);
-  h.io.plan = async () => plan(['a', 'b'], ['a', 'b']);
-  (addButton(h.render()).props.onClick as () => void)();
-  const tree = await h.settle();
-  assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-  assert.equal(h.calls.filter(([, path]) => path === '/install/queue').length, 1);
-  assert.equal(checks(tree).length, 0);
-  assert.equal(addButton(tree).props.disabled, true);
-  assert.equal(h.closed(), 0);
-  assert.equal(
-    h.notices.some(([, kind]) => kind === 'ok'),
-    false,
-  );
-  assert.match(text(tree), /Admission response lost/);
-});
-
 test('pack revision refresh preserves customized choices and excludes newly available files', async (t) => {
   const h = harness();
   t.after(h.dispose);
@@ -404,38 +250,6 @@ test('pack revision refresh preserves customized choices and excludes newly avai
   );
   assert.equal(addButton(tree).props.disabled, false);
 });
-
-for (const refreshFails of [false, true]) {
-  test(`lost admission and queue responses require a fresh pack plan when that read ${refreshFails ? 'fails' : 'finds installed files'}`, async (t) => {
-    const h = harness();
-    t.after(h.dispose);
-    await h.settle();
-    const originalClick = addButton(h.render()).props.onClick as () => void;
-    const freshPlan = deferred<unknown>();
-    h.io.post = async () => {
-      throw new Error('Admission response lost');
-    };
-    h.io.queue = async () => {
-      throw new Error('Queue read unavailable');
-    };
-    h.io.plan = () => freshPlan.promise;
-    originalClick();
-    let tree = await h.settle();
-    assert.equal(h.calls.filter(([, path]) => path.startsWith('/content/modpack/files?')).length, 2);
-    assert.equal(addButton(tree).props.disabled, true);
-    originalClick();
-    assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-    if (refreshFails) freshPlan.reject(new Error('Pack read unavailable'));
-    else freshPlan.resolve(plan(['a', 'b'], ['a', 'b']));
-    tree = await h.settle();
-    assert.equal(addButton(tree).props.disabled, true);
-    assert.equal(checks(tree).length, 0);
-    assert.match(text(tree), /Admission response lost/);
-    assert.equal(h.closed(), 0);
-    assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-    assert.equal(h.activity.contentRevision.value, 0);
-  });
-}
 
 test('pack submission captures the selected files and closes once after its acknowledgement', async (t) => {
   const h = harness();
@@ -464,7 +278,7 @@ test('pack submission captures the selected files and closes once after its ackn
       ],
     ],
   );
-  admission.resolve(queue());
+  admission.resolve({ started_install: null, notice: null });
   await h.settle();
   assert.equal(h.closed(), 1);
 });
@@ -484,7 +298,7 @@ test('late pack reads and submission completion cannot affect a changed target i
   h.render({ instanceId: 'instance-a' });
   await h.settle();
   oldRead.resolve(plan(['stale']));
-  admission.resolve(queue(3, 1));
+  admission.resolve({ started_install: null, notice: null });
   const tree = await h.settle();
   assert.equal(h.closed(), 0);
   assert.match(text(tree), /fresh/);

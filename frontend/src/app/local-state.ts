@@ -35,7 +35,6 @@ export interface LocalPreferences {
   selectedSkinsByAccount: Record<string, string>;
   shortcuts: Record<string, ShortcutBinding>;
   overlayPositions: Record<string, OverlayPosition>;
-  lastUpdateCheckAt: string;
   dismissedUpdateVersion: string;
   /** How often the user has done each counted thing. */
   habits: Record<string, number>;
@@ -55,7 +54,6 @@ export const defaults: LocalPreferences = {
   selectedSkinsByAccount: {},
   shortcuts: {},
   overlayPositions: {},
-  lastUpdateCheckAt: '',
   dismissedUpdateVersion: '',
   habits: {},
   quietCautions: [],

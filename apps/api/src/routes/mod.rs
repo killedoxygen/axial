@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod content;
 pub(crate) mod error;
+pub mod events;
 pub mod faults;
 pub mod import;
 pub mod install;
@@ -14,7 +15,6 @@ pub mod skin;
 pub mod system;
 pub mod telemetry;
 pub mod update;
-pub mod versions;
 
 use axial_app::public::ApplicationStatus;
 use axum::{

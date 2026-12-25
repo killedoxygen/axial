@@ -86,7 +86,7 @@ pub enum JavaSelection {
     Custom,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct EnrichedInstance {
     #[serde(flatten)]
     pub instance: Instance,
@@ -104,7 +104,7 @@ pub struct EnrichedInstance {
     pub counts_available: bool,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstanceVersionDisplay {
     pub loader_key: String,
     pub loader_label: String,
@@ -115,7 +115,7 @@ pub struct InstanceVersionDisplay {
     pub supports_mods: bool,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct InstanceLaunchAction {
     pub quick_play: bool,
     pub state_id: String,

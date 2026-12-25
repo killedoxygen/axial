@@ -7,7 +7,6 @@ import type { MinecraftCape } from '../generated/MinecraftCape';
 import type { ProfileRefreshResponse } from '../generated/ProfileRefreshResponse';
 import type { ProfileResetResponse } from '../generated/ProfileResetResponse';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
-import type { SavedSkinsResponse } from '../generated/SavedSkinsResponse';
 import type { SkinApplyResponse } from '../generated/SkinApplyResponse';
 import type { SkinCancelResponse } from '../generated/SkinCancelResponse';
 import type { SkinFlushResponse } from '../generated/SkinFlushResponse';
@@ -67,10 +66,6 @@ export function updateMicrosoftAccount(
     expected_account_id: id,
     expected_selection_revision: revision,
   });
-}
-
-export function listSavedSkins(): Promise<SavedSkinsResponse> {
-  return request('GET', '/skins');
 }
 
 export function applySavedSkinCommand(textureKey: string, query: URLSearchParams): Promise<SkinApplyResponse> {

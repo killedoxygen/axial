@@ -162,20 +162,6 @@ impl CreateTarget {
     }
 }
 
-/// Interrupted creations and deletions awaiting recovery.
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct PendingInstancesResponse {
-    pub creations: Vec<PendingCreation>,
-    pub deletions: Vec<super::delete::DeletionSnapshot>,
-}
-
-/// These are status records, never permission to reopen serialized paths.
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct PendingCreation {
-    pub instance_id: InstanceId,
-    pub phase: String,
-}
-
 #[derive(Clone)]
 pub(crate) struct SetupIntent {
     pub plan_id: String,
@@ -263,7 +249,9 @@ impl InstanceService {
     pub fn registry(&self) -> &Registry {
         self.directories.registry()
     }
-    fn admissions(&self) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
+    pub(super) fn admissions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<InstanceId, PendingAdmission>> {
         self.admissions
             .lock()
             .expect("instance admissions lock poisoned")
@@ -279,10 +267,7 @@ impl InstanceService {
         }
         if !self.admissions().is_empty() {
             // A refused directory move can leave only the durable creation and its lease.
-            for PendingCreation {
-                instance_id: id, ..
-            } in self.pending()?
-            {
+            for id in self.pending()? {
                 let held = self.admissions().get(&id).cloned();
                 if let Some(admission) = held {
                     self.for_operation(id.clone())
@@ -332,8 +317,10 @@ impl InstanceService {
     }
 
     pub(crate) fn hold_admission(&self, id: InstanceId, pin: GenerationPin, lease: ExclusionLease) {
+        let exclusions = self.directories.exclusions();
         self.admissions()
-            .insert(id, PendingAdmission { pin, lease });
+            .insert(id.clone(), PendingAdmission { pin, lease });
+        exclusions.left_unfinished(id.as_str());
     }
 
     pub(crate) fn retained_admission(&self, id: &InstanceId) -> Option<PendingAdmission> {
@@ -538,12 +525,13 @@ impl InstanceService {
         }
     }
 
-    pub fn pending(&self) -> InstanceResult<Vec<PendingCreation>> {
+    /// Creations that did not end. This is no permission to open their folders.
+    pub fn pending(&self) -> InstanceResult<Vec<InstanceId>> {
         self.registry().storage().read(|db| {
-            let mut query = db.prepare("SELECT instance_id,phase FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
-            let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            let mut query = db.prepare("SELECT instance_id FROM instance_creations WHERE phase NOT IN ('complete','cancelled') ORDER BY rowid")?;
+            let rows = query.query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter().map(|(id, phase)| Ok(PendingCreation { instance_id: id.parse()?, phase })).collect()
+            rows.into_iter().map(|id| id.parse()).collect()
         })
     }
 
@@ -556,7 +544,7 @@ impl InstanceService {
             failed |= service.settle_effects().is_err();
         }
         for creation in self.pending()? {
-            match self.recover_creation(&creation.instance_id) {
+            match self.recover_creation(&creation) {
                 Ok(task) => failed |= !matches!(task.join().await, Ok(Ok(_))),
                 Err(_) => failed = true,
             }

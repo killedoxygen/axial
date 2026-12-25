@@ -16,7 +16,6 @@ use axial_app::{
             validate_variant,
         },
         lookup::{ProfileMediaError, UsernameProfile},
-        profile_change::SavedSkinsResponse,
         view::{ProfileResetResponse, SkinApplyResponse, SkinCancelResponse, SkinFlushResponse},
     },
 };
@@ -44,7 +43,7 @@ pub fn router(service: SkinState) -> Router {
         .route("/api/v1/skin/lookup/file", get(lookup_file))
         .route("/api/v1/skin/lookup/cape", get(lookup_cape))
         .route("/api/v1/skins/normalize", post(normalize))
-        .route("/api/v1/skins", get(list).post(save))
+        .route("/api/v1/skins", post(save))
         .route("/api/v1/skins/from-profile", post(save_profile))
         .route("/api/v1/skins/from-username", post(save_username))
         .route("/api/v1/skins/pending", delete(cancel))
@@ -217,10 +216,6 @@ async fn lookup_cape(
 
 async fn normalize(body: Body) -> ApiResult<SkinNormalizeResponse> {
     Ok(Json(normalize_upload(&image_body(body).await?)?))
-}
-
-async fn list(State(service): State<SkinState>) -> ApiResult<SavedSkinsResponse> {
-    Ok(Json(service.list()?))
 }
 
 async fn save(
@@ -490,15 +485,18 @@ mod tests {
             accounts.capture_selected().unwrap()
         }
 
-        /// The selected account's queued skin, as listed with its wardrobe.
-        async fn pending(&self) -> (StatusCode, Value) {
-            let (status, body) = self.request(Method::GET, "/api/v1/skins").await;
-            let mut pending = body["pending"].clone();
+        /// The saved skins and the queued one, as the interface sees them.
+        async fn skins(&self) -> Value {
+            let mut skins = self.profile.api.state("skins").await;
             // The countdown changes between reads; the queued choice does not.
-            if let Some(pending) = pending.as_object_mut() {
+            if let Some(pending) = skins["pending"].as_object_mut() {
                 pending.remove("due_in_ms");
             }
-            (status, pending)
+            skins
+        }
+
+        async fn pending(&self) -> Value {
+            self.skins().await["pending"].take()
         }
 
         async fn request(&self, method: Method, path: &str) -> (StatusCode, Value) {
@@ -587,7 +585,7 @@ mod tests {
             .select(first.account_id())
             .unwrap();
         let before = fixture.pending().await;
-        assert_eq!(before.1["generation"], first_generation);
+        assert_eq!(before["generation"], first_generation);
         for (method, path) in &delayed {
             assert_eq!(
                 fixture.request(method.clone(), path).await.0,
@@ -626,7 +624,7 @@ mod tests {
             .unwrap();
         fixture.queue(&current).await;
         let before = fixture.pending().await;
-        assert_eq!(before.1["phase"], "queued");
+        assert_eq!(before["phase"], "queued");
         let (status, body) = fixture.request(Method::POST, &delayed).await;
         let after = fixture.pending().await;
         fixture.finish().await;
@@ -702,7 +700,7 @@ mod tests {
             fixture.finish().await;
             // Admission cancels only its target before the absent fixture credentials refuse I/O.
             assert_eq!(status, StatusCode::UNAUTHORIZED);
-            assert_eq!(after.1["phase"], "idle");
+            assert_eq!(after["phase"], "idle");
             assert_eq!(other_after, other);
         }
     }
@@ -722,7 +720,7 @@ mod tests {
                     .select(confirmed.account_id())
                     .unwrap();
             }
-            let before = fixture.request(Method::GET, "/api/v1/skins").await;
+            let before = fixture.skins().await;
             let (status, body) = fixture
                 .profile
                 .api
@@ -734,7 +732,7 @@ mod tests {
                 .await;
             assert_eq!(status, StatusCode::CONFLICT, "{body}");
             assert_eq!(body["error"], ProfileMediaError::StaleIdentity.to_string());
-            assert_eq!(fixture.request(Method::GET, "/api/v1/skins").await, before);
+            assert_eq!(fixture.skins().await, before);
         }
         fixture.finish().await;
     }
@@ -743,7 +741,7 @@ mod tests {
     async fn profile_save_requires_a_complete_valid_selection_fence() {
         let fixture = Fixture::new().await;
         let capture = fixture.add_account("12345678123442348234123456789abc", "PlayerOne");
-        let before = fixture.request(Method::GET, "/api/v1/skins").await;
+        let before = fixture.skins().await;
         for suffix in [
             String::new(),
             format!("?expected_account_id={}", capture.account_id()),
@@ -770,7 +768,7 @@ mod tests {
                 )
                 .await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(fixture.request(Method::GET, "/api/v1/skins").await, before);
+            assert_eq!(fixture.skins().await, before);
         }
         fixture.finish().await;
     }
@@ -804,7 +802,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["cleared"], true);
-        let (_, after) = fixture.pending().await;
+        let after = fixture.pending().await;
         assert_eq!(after["phase"], "idle");
         assert!(after["texture_key"].is_null());
         fixture.finish().await;
@@ -831,7 +829,7 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
-        assert!(fixture.pending().await.1.is_null());
+        assert!(fixture.pending().await.is_null());
         fixture.finish().await;
     }
 }

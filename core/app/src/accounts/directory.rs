@@ -7,6 +7,8 @@ use crate::storage::{
     rusqlite::{Connection, Transaction, params},
 };
 
+use tokio::sync::watch;
+
 use super::{
     model::{
         AccountError, AccountId, AccountKind, AccountPreconditions, AccountRecord, AccountSnapshot,
@@ -37,6 +39,7 @@ pub(super) const MAX_SAFE_REVISION: u64 = 9_007_199_254_740_991;
 #[derive(Clone)]
 pub struct AccountDirectory {
     store: Arc<MetadataStore>,
+    changed: watch::Sender<()>,
 }
 
 impl AccountDirectory {
@@ -46,7 +49,10 @@ impl AccountDirectory {
 
     pub fn new(store: Arc<MetadataStore>) -> Result<Self, AccountError> {
         store.migrate(&[MIGRATION])?;
-        let directory = Self { store };
+        let directory = Self {
+            store,
+            changed: watch::Sender::new(()),
+        };
         directory.snapshot()?;
         Ok(directory)
     }
@@ -58,6 +64,11 @@ impl AccountDirectory {
             transaction.commit()?;
             Ok(snapshot)
         })
+    }
+
+    /// Resolves when an account was added, changed, chosen or removed.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub fn selection_revision(&self) -> Result<u64, AccountError> {
@@ -310,8 +321,11 @@ impl AccountDirectory {
         &self,
         mutation: impl FnOnce(&mut AccountSnapshot, u64) -> Result<(), AccountError>,
     ) -> Result<AccountSnapshot, AccountError> {
-        self.store
-            .transaction(|transaction| mutate_transaction(transaction, mutation))
+        let snapshot = self
+            .store
+            .transaction(|transaction| mutate_transaction(transaction, mutation))?;
+        self.changed.send_replace(());
+        Ok(snapshot)
     }
 }
 

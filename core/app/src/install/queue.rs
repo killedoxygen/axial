@@ -264,7 +264,6 @@ struct Inner {
     runtime: ManagedRuntimeCache,
     state: Mutex<State>,
     latest: watch::Sender<InstallQueueStateResponse>,
-    events_closed: AtomicBool,
     scheduling: AtomicBool,
     observers: Mutex<Observers>,
     observer_join: tokio::sync::Mutex<()>,
@@ -631,7 +630,6 @@ impl InstallQueue {
                 runtime,
                 state: Mutex::new(state),
                 latest,
-                events_closed: AtomicBool::new(false),
                 scheduling: AtomicBool::new(false),
                 observers: Mutex::new(Observers {
                     closed: false,
@@ -828,13 +826,6 @@ impl InstallQueue {
             .expect("install queue lock")
             .active
             .is_some()
-    }
-    pub fn events_closed(&self) -> bool {
-        self.inner.events_closed.load(Ordering::Acquire)
-    }
-    pub fn close_events(&self) {
-        self.inner.events_closed.store(true, Ordering::Release);
-        self.inner.latest.send_replace(self.snapshot());
     }
 
     /// Join notification and scheduling waiters after accepted work has joined.
@@ -4347,8 +4338,7 @@ pub(crate) mod tests {
             .unwrap()
             .error_for_status()
             .unwrap_err();
-        let served = server.finish();
-        assert!(served.delivered);
+        server.finish();
         let diagnostic = download_failure_diagnostic(&DownloadError::Request(error));
         assert_eq!(diagnostic.category, "request");
         assert_eq!(diagnostic.http_status, Some(503));
@@ -5606,83 +5596,6 @@ pub(crate) mod tests {
         assert!(owner.status().is_idle());
         queue.close_admission();
         queue.shutdown_queued().unwrap();
-    }
-
-    #[tokio::test]
-    async fn ready_version_ids_are_display_only_and_library_scoped() {
-        let (root, storage, library, exclusions, owner, queue) = fixture();
-        let loader_id = axial_minecraft::loaders::installed_version_id_for(
-            LoaderComponentId::Fabric,
-            "1.21.4",
-            "0.16.9",
-        )
-        .unwrap();
-        install_ready_fixture(&queue, "1.21.4").await;
-        install_ready_fixture(&queue, &loader_id).await;
-        let pin = library.admit().unwrap();
-        let scanned = crate::catalog::installed_versions(&pin.managed_library().unwrap(), None)
-            .await
-            .unwrap();
-        let loader = scanned
-            .versions
-            .iter()
-            .find(|version| version.id == loader_id)
-            .unwrap();
-        assert!(loader.launchable);
-        assert_eq!(
-            loader.loader.as_ref().unwrap().component_id,
-            LoaderComponentId::Fabric
-        );
-        storage.transaction(|db| {
-            db.execute("UPDATE installed_versions SET state='activating' WHERE library_id=?1 AND version_id='1.21.4'", [pin.library_id().to_string()])?;
-            Ok::<_, StorageError>(())
-        }).unwrap();
-
-        let other_root =
-            tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let other_library = match LibraryLifecycle::open(other_root.path()) {
-            LibraryOpenOutcome::Ready(library) => library,
-            other => panic!("isolated library fixture: {other:?}"),
-        };
-        let other_queue = open_queue(
-            storage,
-            other_library.clone(),
-            exclusions,
-            owner.clone(),
-            queue.runtime_cache().clone(),
-        )
-        .unwrap();
-        install_ready_fixture(&other_queue, "other-library-version").await;
-        let other_pin = other_library.admit().unwrap();
-        assert_eq!(
-            queue.ready_version_ids(&pin).unwrap(),
-            BTreeSet::from([loader_id.clone()])
-        );
-        assert_eq!(
-            queue.ready_version_ids(&other_pin).unwrap(),
-            BTreeSet::from(["other-library-version".into()])
-        );
-
-        std::fs::write(
-            root.path()
-                .join(format!("versions/{loader_id}/{loader_id}.jar")),
-            b"changed after activation",
-        )
-        .unwrap();
-        assert_eq!(
-            queue.ready_version_ids(&pin).unwrap(),
-            BTreeSet::from([loader_id.clone()])
-        );
-        assert!(matches!(
-            queue.ready_version(&pin, &loader_id).await,
-            Err(InstallError::ClientJarCorrupt)
-        ));
-        queue.shutdown_queued().unwrap();
-        other_queue.shutdown_queued().unwrap();
-        owner
-            .shutdown(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

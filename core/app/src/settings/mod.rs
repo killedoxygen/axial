@@ -17,7 +17,7 @@ pub use service::SettingsService;
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use crate::storage::{
@@ -200,15 +200,10 @@ impl SettingsStore {
         }
     }
 
-    /// Read and subscribe under the same mutation gate. The receiver starts with
-    /// the latest committed revision and coalesces later snapshots without gaps.
-    pub fn subscribe(&self) -> Result<watch::Receiver<ConfigView>, SettingsError> {
-        let changes = self
-            .changes
-            .lock()
-            .map_err(|_| SettingsError::Unavailable)?;
-        changes.send_replace(self.current()?);
-        Ok(changes.subscribe())
+    /// Holds what was saved last.
+    pub fn subscribe(&self) -> watch::Receiver<ConfigView> {
+        let changes = self.changes.lock();
+        changes.unwrap_or_else(PoisonError::into_inner).subscribe()
     }
 
     pub fn update(&self, patch: ConfigPatch) -> Result<ConfigView, SettingsError> {

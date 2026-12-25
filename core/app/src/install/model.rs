@@ -241,6 +241,22 @@ pub struct InstallQueueStateResponse {
     pub removed_instance_id: Option<String>,
 }
 
+/// What a command starts or changes is told by the stream, not by its reply.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+pub struct InstallAccepted {
+    pub started_install: Option<InstallStartResponse>,
+    pub notice: Option<InstallQueueNoticeViewModel>,
+}
+
+impl From<InstallQueueStateResponse> for InstallAccepted {
+    fn from(queue: InstallQueueStateResponse) -> Self {
+        Self {
+            started_install: queue.started_install,
+            notice: queue.notice,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallKind {
@@ -278,12 +294,6 @@ pub struct InstallQueueFailureViewModel {
     pub label: String,
     pub install_item: InstallItem,
     pub failure_view_model: InstallFailureViewModel,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct InstallEvent<T> {
-    pub revision: u64,
-    pub value: T,
 }
 
 impl InstallActionViewModel {

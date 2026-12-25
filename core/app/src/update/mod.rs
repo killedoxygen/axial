@@ -38,8 +38,6 @@ pub struct UpdateInfo {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct UpdateFlow {
-    #[ts(type = "number")]
-    pub revision: u64,
     pub phase: UpdatePhase,
     pub version: String,
     #[ts(type = "number")]
@@ -84,8 +82,8 @@ pub type UpdateFuture<T> = Pin<Box<dyn Future<Output = Result<T, UpdateError>> +
 /// signing keys, endpoints or bytes; the native owner retains that authority.
 pub trait NativeUpdateAdapter: Send + Sync {
     fn check(&self, service: UpdateService) -> UpdateFuture<UpdateInfo>;
-    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<UpdateFlow>;
-    fn apply(&self, service: UpdateService) -> UpdateFuture<UpdateFlow>;
+    fn download(&self, service: UpdateService, version: String) -> UpdateFuture<()>;
+    fn apply(&self, service: UpdateService) -> UpdateFuture<()>;
 }
 
 #[derive(Clone)]
@@ -115,7 +113,6 @@ impl UpdateService {
         let snapshot = UpdateSnapshot {
             info: None,
             flow: UpdateFlow {
-                revision: 0,
                 phase: UpdatePhase::Idle,
                 version: String::new(),
                 received_bytes: 0,
@@ -168,11 +165,11 @@ impl UpdateService {
         self.adapter()?.check(self.clone()).await
     }
 
-    pub async fn download(&self, version: &str) -> Result<UpdateFlow, UpdateError> {
+    pub async fn download(&self, version: &str) -> Result<(), UpdateError> {
         self.adapter()?.download(self.clone(), version.into()).await
     }
 
-    pub async fn apply(&self) -> Result<UpdateFlow, UpdateError> {
+    pub async fn apply(&self) -> Result<(), UpdateError> {
         self.adapter()?.apply(self.clone()).await
     }
 
@@ -184,7 +181,7 @@ impl UpdateService {
             .clone()
     }
 
-    /// `watch` subscribes atomically to the latest revision and rebases a slow reader.
+    /// `watch` subscribes atomically to the latest state and rebases a slow reader.
     pub fn subscribe(&self) -> watch::Receiver<UpdateSnapshot> {
         self.changes.subscribe()
     }
@@ -208,7 +205,6 @@ impl UpdateService {
             return Err(UpdateError::Busy);
         }
         let attempt = Self::start(&mut inner);
-        inner.snapshot.info = None;
         inner.snapshot.flow.phase = UpdatePhase::Idle;
         inner.snapshot.flow.version.clear();
         inner.snapshot.flow.received_bytes = 0;
@@ -288,7 +284,7 @@ impl UpdateService {
             .snapshot
             .flow
             .total_bytes
-            .map(|total| received as f64 / total as f64 * 100.0);
+            .map(|total| (received as f64 / total as f64 * 100.0).floor());
         self.publish(&mut inner);
     }
 
@@ -347,8 +343,13 @@ impl UpdateService {
             return;
         }
         inner.active = None;
-        inner.snapshot.flow.phase = UpdatePhase::Failed;
-        inner.snapshot.flow.message = safe_message.chars().take(500).collect();
+        if inner.snapshot.flow.phase == UpdatePhase::Idle {
+            // Who asked for the check hears why it failed. What is known stays.
+            inner.snapshot.flow.message.clear();
+        } else {
+            inner.snapshot.flow.phase = UpdatePhase::Failed;
+            inner.snapshot.flow.message = safe_message.chars().take(500).collect();
+        }
         self.publish(&mut inner);
     }
 
@@ -374,10 +375,6 @@ impl UpdateService {
 
     fn publish(&self, inner: &mut Inner) {
         let flow = &mut inner.snapshot.flow;
-        flow.revision = flow
-            .revision
-            .checked_add(1)
-            .expect("update revision exhausted");
         flow.can_check = flow.supported
             && inner.active.is_none()
             && !inner.terminal

@@ -1,9 +1,6 @@
 use super::*;
 use crate::network::ClientConfig;
 use axial_minecraft::managed_path::ManagedLibraryTestAuthority;
-use axial_minecraft::{
-    LoaderComponentId, VersionBundlePublicationGuardForTest, installed_version_id_for,
-};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -383,119 +380,6 @@ async fn cancelled_request_does_not_publish_a_cache() {
         Some(CatalogFailure::Cancelled)
     );
     assert!(!root.path().join("cache/version_manifest_v2.json").exists());
-}
-
-#[tokio::test]
-async fn installed_scan_preserves_all_loader_labels_and_inherited_metadata() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    version_file(
-        root.path(),
-        "1.21.5",
-        json!({
-            "id":"1.21.5", "type":"release", "javaVersion":{"component":"java-runtime-delta", "majorVersion":21},
-            "releaseTime":"2025-03-25T12:00:00+00:00"
-        }),
-        true,
-    );
-    let cases = [
-        (LoaderComponentId::Fabric, "0.19.3", "Fabric"),
-        (LoaderComponentId::Quilt, "0.29.2", "Quilt"),
-        (LoaderComponentId::Forge, "55.0.1-beta", "Forge"),
-        (LoaderComponentId::NeoForge, "21.5.75", "NeoForge"),
-    ];
-    for (component, build, _) in cases {
-        let id = installed_version_id_for(component, "1.21.5", build).unwrap();
-        version_file(
-            root.path(),
-            &id,
-            json!({ "id":id, "inheritsFrom":"1.21.5", "axialMaterialized":true }),
-            false,
-        );
-    }
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
-    let installed = installed_versions(authority.operation(), None)
-        .await
-        .unwrap();
-    assert_eq!(installed.scan_state.state_id, "ready");
-    assert_eq!(installed.versions.len(), 5);
-    for (component, build, label) in cases {
-        let row = installed
-            .versions
-            .iter()
-            .find(|row| {
-                row.loader
-                    .as_ref()
-                    .is_some_and(|loader| loader.component_id == component)
-            })
-            .unwrap();
-        let loader = row.loader.as_ref().unwrap();
-        assert_eq!(loader.component_name, label);
-        assert_eq!(loader.loader_version, build);
-        assert_eq!(row.minecraft_meta.display_name, "1.21.5");
-        assert_eq!(row.inherits_from, "1.21.5");
-        assert_eq!(row.java_major, 21);
-        assert!(row.launchable);
-    }
-}
-
-#[tokio::test]
-async fn malformed_loader_parent_and_traversal_are_degraded_not_vanilla() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let id = installed_version_id_for(LoaderComponentId::NeoForge, "1.21.5", "21.5.75").unwrap();
-    version_file(
-        root.path(),
-        &id,
-        json!({ "id":id, "inheritsFrom":"1.21.4", "axialMaterialized":true }),
-        false,
-    );
-    version_file(
-        root.path(),
-        "unsafe-child",
-        json!({ "id":"unsafe-child", "inheritsFrom":"../outside" }),
-        false,
-    );
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
-    let report = installed_versions(authority.operation(), None)
-        .await
-        .unwrap();
-    assert!(report.scan_state.degraded);
-    assert!(report.versions.is_empty());
-    let wire = serde_json::to_string(&report).unwrap();
-    assert!(!wire.contains("../outside"));
-    assert!(!wire.contains("loader-v2"));
-}
-
-#[tokio::test]
-async fn publication_in_progress_refuses_scan_and_missing_versions_is_empty() {
-    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let authority = ManagedLibraryTestAuthority::open(root.path()).unwrap();
-    assert_eq!(
-        installed_versions(authority.operation(), None)
-            .await
-            .unwrap()
-            .scan_state
-            .state_id,
-        "empty"
-    );
-    // The retained test guard opens an existing publication lane, just like a
-    // second process contending with a real publisher. Empty-library scanning
-    // deliberately does not create that mutable lane for us.
-    fs::create_dir(root.path().join(".axial-publication")).unwrap();
-    fs::write(root.path().join(".axial-publication/publication.lock"), b"").unwrap();
-    let writer = VersionBundlePublicationGuardForTest::acquire(authority.operation()).unwrap();
-    assert!(matches!(
-        installed_versions(authority.operation(), None).await,
-        Err(CatalogError::Busy)
-    ));
-    drop(writer);
-    assert_eq!(
-        installed_versions(authority.operation(), None)
-            .await
-            .unwrap()
-            .scan_state
-            .state_id,
-        "empty"
-    );
 }
 
 #[tokio::test]

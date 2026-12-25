@@ -1,13 +1,13 @@
 use super::error::{ApiResult, Extracted};
 use axial_app::instances::{
-    create::{CreateInstanceRequest, InstanceService, PendingInstancesResponse},
-    delete::{DeleteIntent, DeletionResponse, DeletionSnapshot},
+    create::{CreateInstanceRequest, InstanceService},
+    delete::{DeleteIntent, DeletionSnapshot},
     duplicate::DuplicateRequest,
     from_pack::CreateFromModpackRequest,
-    model::{EnrichedInstance, InstanceError, InstanceId, InstancePatch},
+    model::{EnrichedInstance, Instance, InstanceError, InstanceId, InstancePatch},
     setup::{
         CreateInstanceResponse, CreateLoaderBuildsView, CreateView, InstanceSetupExecuteRequest,
-        InstanceSetupPlanRequest, InstanceSetupPlanResponse, ListResponse, SetupService,
+        InstanceSetupPlanRequest, InstanceSetupPlanResponse, SetupService,
     },
 };
 use axial_app::launch::session::SessionManager;
@@ -17,7 +17,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -36,14 +36,13 @@ pub fn router(
     sessions: SessionManager,
 ) -> Router<()> {
     Router::new()
-        .route("/api/v1/instances", get(list).post(create))
+        .route("/api/v1/instances", post(create))
         .route("/api/v1/instances/modpack", post(create_modpack))
         .route("/api/v1/instances/create-view", get(create_view))
         .route(
             "/api/v1/instances/create-view/loader-builds",
             get(loader_builds),
         )
-        .route("/api/v1/instances/pending", get(pending))
         .route("/api/v1/instances/setup/plan", post(plan_setup))
         .route("/api/v1/instances/setup", post(execute_setup))
         .route("/api/v1/instances/{id}/setup/resume", post(resume_setup))
@@ -51,10 +50,7 @@ pub fn router(
             "/api/v1/instances/deletions/{operation_id}",
             get(deletion_status),
         )
-        .route(
-            "/api/v1/instances/{id}",
-            get(detail).put(update).delete(delete),
-        )
+        .route("/api/v1/instances/{id}", put(update).delete(delete))
         .route("/api/v1/instances/{id}/duplicate", post(duplicate))
         .layer(DefaultBodyLimit::max(32 * 1024))
         .with_state(Services {
@@ -66,21 +62,6 @@ pub fn router(
 
 fn identity(value: &str) -> Result<InstanceId, InstanceError> {
     value.parse()
-}
-
-async fn list(State(services): State<Services>) -> ApiResult<ListResponse> {
-    Ok(Json(services.setup.list().await?))
-}
-
-async fn detail(
-    State(services): State<Services>,
-    Path(id): Path<String>,
-) -> ApiResult<EnrichedInstance> {
-    let record = services.instances.registry().get_live(&identity(&id)?)?;
-    let instances = services.setup.enrich_all(vec![record.instance]).await?;
-    let [instance] =
-        <[_; 1]>::try_from(instances).map_err(|_| InstanceError::VersionUnavailable)?;
-    Ok(Json(instance))
 }
 
 async fn create(
@@ -109,14 +90,16 @@ async fn update(
         .instances
         .update_record_with_sessions(&identity(&id)?, patch, &services.sessions)?
         .instance;
-    Ok(Json(services.setup.enrich_committed(instance).await))
+    let rows = services.setup.enrich_all(vec![instance]).await;
+    let [instance] = <[_; 1]>::try_from(rows).map_err(|_| InstanceError::VersionUnavailable)?;
+    Ok(Json(instance))
 }
 
 async fn duplicate(
     State(services): State<Services>,
     Path(id): Path<String>,
     body: Result<Option<Json<DuplicateRequest>>, JsonRejection>,
-) -> ApiResult<EnrichedInstance> {
+) -> ApiResult<Instance> {
     let request = body
         .map_err(|_| InstanceError::InvalidInput)?
         .map(|Json(request)| request)
@@ -126,7 +109,7 @@ async fn duplicate(
         .join()
         .await
         .map_err(|_| InstanceError::SettlementRequired)??;
-    Ok(Json(services.setup.enrich_committed(instance).await))
+    Ok(Json(instance))
 }
 
 #[derive(Default, Deserialize)]
@@ -141,7 +124,7 @@ async fn delete(
     State(services): State<Services>,
     Path(id): Path<String>,
     query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> ApiResult<DeletionResponse> {
+) -> ApiResult<DeletionSnapshot> {
     let query = query.or_refuse(|| InstanceError::InvalidInput)?;
     let intent = if query.keep_files {
         DeleteIntent::KeepFiles
@@ -157,7 +140,7 @@ async fn delete(
         .join()
         .await
         .map_err(|_| InstanceError::SettlementRequired)??;
-    Ok(Json(snapshot.into()))
+    Ok(Json(snapshot))
 }
 
 async fn deletion_status(
@@ -167,13 +150,6 @@ async fn deletion_status(
     let operation_id =
         uuid::Uuid::parse_str(&operation_id).map_err(|_| InstanceError::InvalidInput)?;
     Ok(Json(services.instances.deletion_status(operation_id)?))
-}
-
-async fn pending(State(services): State<Services>) -> ApiResult<PendingInstancesResponse> {
-    Ok(Json(PendingInstancesResponse {
-        creations: services.instances.pending()?,
-        deletions: services.instances.pending_deletions()?,
-    }))
 }
 
 async fn plan_setup(

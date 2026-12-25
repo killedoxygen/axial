@@ -14,7 +14,7 @@ use axial_app::{
             TargetRef, UpdatesResponse,
         },
     },
-    install::{model::InstallQueueStateResponse, queue::InstallQueue},
+    install::{model::InstallAccepted, queue::InstallQueue},
     instances::{from_pack::ModpackTarget, model::InstanceId},
 };
 use axum::{
@@ -250,7 +250,7 @@ fn default_true() -> bool {
 async fn modpack_install(
     State(state): Content,
     request: Result<Json<PackInstall>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| invalid(INVALID_REQUEST))?;
     if !request.selected_file_ids.is_empty() && request.include_overrides {
         return Err(invalid(
@@ -277,7 +277,7 @@ async fn modpack_install(
         request.selected_file_ids,
         request.include_overrides,
     );
-    Ok(Json(state.queue.enqueue(queued).await?))
+    Ok(Json(state.queue.enqueue(queued).await?.into()))
 }
 
 #[derive(Deserialize)]
@@ -345,7 +345,7 @@ struct InstallRequest {
 async fn install(
     State(state): Content,
     request: Result<Json<InstallRequest>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let request = request.or_refuse(|| invalid(INVALID_REQUEST))?;
     let instance = id(&request.instance_id)?;
     let queued = state.mutations.install_request(
@@ -355,7 +355,7 @@ async fn install(
         request.replace_files,
         request.label.as_deref(),
     );
-    Ok(Json(state.queue.enqueue(queued).await?))
+    Ok(Json(state.queue.enqueue(queued).await?.into()))
 }
 
 async fn installed(State(state): Content, Path(raw): Path<String>) -> ApiResult<InstalledContent> {
@@ -388,14 +388,14 @@ async fn uninstall(
     State(state): Content,
     Path(raw): Path<String>,
     request: Result<Json<Uninstall>, JsonRejection>,
-) -> ApiResult<InstallQueueStateResponse> {
+) -> ApiResult<InstallAccepted> {
     let instance = id(&raw)?;
     let request = request.or_refuse(|| invalid(INVALID_REQUEST))?;
     let queued = state
         .mutations
         .uninstall_request(&instance, request.canonical_ids)
         .map_err(|refusal| ApiError::body(StatusCode::CONFLICT, refusal))?;
-    Ok(Json(state.queue.enqueue(queued).await?))
+    Ok(Json(state.queue.enqueue(queued).await?.into()))
 }
 
 #[cfg(test)]
@@ -406,9 +406,7 @@ mod tests {
             model::{CanonicalId, ContentKind, FileRef, ProviderId},
             provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry},
         },
-        install::model::{
-            InstallOutcome, InstallQueueContentActionRequest, InstallQueueStateResponse,
-        },
+        install::model::{InstallOutcome, InstallQueueContentActionRequest},
         instances::model::InstanceId,
     };
     use axum::{Json, Router, http::StatusCode, response::IntoResponse};
@@ -551,7 +549,7 @@ mod tests {
             &self.profile.services.installs
         }
 
-        async fn blocked_install(&self) -> InstallQueueStateResponse {
+        async fn blocked_install(&self) -> String {
             let (status, value) = self
                 .post(
                     "/api/v1/content/install",
@@ -561,16 +559,15 @@ mod tests {
                 )
                 .await;
             assert_eq!(status, StatusCode::OK, "{value}");
-            let response: InstallQueueStateResponse = serde_json::from_value(value).unwrap();
-            assert_eq!(queued_label(&response), "Install Blocked pack");
-            assert!(response.started_install.is_some());
-            assert!(response.notice.is_none());
+            assert!(value["notice"].is_null(), "{value}");
+            let active = self.queue().snapshot().active.unwrap();
+            assert_eq!(active.label, "Install Blocked pack");
             tokio::time::timeout(Duration::from_secs(3), self.requested.acquire())
                 .await
                 .expect("accepted worker reaches provider")
                 .unwrap()
                 .forget();
-            response
+            started(&value)
         }
 
         async fn terminal(&self, id: &str) -> InstallOutcome {
@@ -653,13 +650,9 @@ mod tests {
         .unwrap()
     }
 
-    fn queued_label(response: &InstallQueueStateResponse) -> &str {
-        response
-            .active
-            .as_ref()
-            .map(|active| active.label.as_str())
-            .or_else(|| response.items.first().map(|item| item.label.as_str()))
-            .expect("accepted content work is visible in the queue")
+    fn started(accepted: &Value) -> String {
+        let install = &accepted["started_install"]["install_id"];
+        install.as_str().unwrap().to_owned()
     }
 
     #[tokio::test]
@@ -696,9 +689,8 @@ mod tests {
             )
             .await;
         assert_eq!(install_status, StatusCode::OK, "{install_response}");
-        let accepted: InstallQueueStateResponse = serde_json::from_value(install_response).unwrap();
-        let install_id = accepted.started_install.unwrap().install_id;
-        assert_eq!(fixture.terminal(&install_id).await, InstallOutcome::Failed);
+        let failed = fixture.terminal(&started(&install_response)).await;
+        assert_eq!(failed, InstallOutcome::Failed);
         assert_eq!(
             std::fs::read(fixture.game.join(MANIFEST_FILE)).unwrap(),
             malformed
@@ -881,15 +873,10 @@ mod tests {
     #[tokio::test]
     async fn install_returns_accepted_identity_before_provider_io_and_retains_failure() {
         let fixture = Fixture::new().await;
-        let accepted = fixture.blocked_install().await;
-        let id = accepted.started_install.unwrap().install_id;
+        let id = fixture.blocked_install().await;
         let status = fixture.queue().status(&id).unwrap();
         assert!(!status.done);
         assert_eq!(status.outcome, None);
-        assert_eq!(
-            accepted.registry_revision,
-            fixture.queue().snapshot().registry_revision
-        );
         fixture.gate.add_permits(1);
         assert_eq!(fixture.terminal(&id).await, InstallOutcome::Failed);
         assert!(!fixture.game.join("resourcepacks/blocked.zip").exists());
@@ -961,10 +948,8 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        let accepted: InstallQueueStateResponse = serde_json::from_value(value).unwrap();
-        assert_eq!(queued_label(&accepted), "Remove Owned pack and 1 more");
-        let id = accepted.started_install.unwrap().install_id;
-        assert_eq!(fixture.terminal(&id).await, InstallOutcome::Succeeded);
+        let removed = fixture.terminal(&started(&value)).await;
+        assert_eq!(removed, InstallOutcome::Succeeded);
         assert!(fixture.queue().snapshot().registry_revision > before);
         assert!(!fixture.game.join("resourcepacks/owned.zip").exists());
         assert_eq!(
@@ -992,13 +977,8 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        let accepted: InstallQueueStateResponse = serde_json::from_value(value).unwrap();
-        let action = &accepted.items[0]
-            .install_item
-            .content
-            .as_ref()
-            .unwrap()
-            .action;
+        let waiting = fixture.queue().snapshot().items;
+        let action = &waiting[0].install_item.content.as_ref().unwrap().action;
         assert_eq!(
             action,
             &InstallQueueContentActionRequest::Modpack {
@@ -1013,11 +993,7 @@ mod tests {
             assert_eq!(paths.iter().filter(|path| *path == requested).count(), 1);
         }
         assert!(paths.iter().all(|path| !path.ends_with(".mrpack")));
-        fixture
-            .queue()
-            .remove(&accepted.items[0].queue_id)
-            .await
-            .unwrap();
+        fixture.queue().remove(&waiting[0].queue_id).await.unwrap();
         fixture.close().await;
     }
 

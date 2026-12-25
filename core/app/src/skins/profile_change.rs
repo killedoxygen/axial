@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{oneshot, watch};
 
 use crate::{
     accounts::{
@@ -42,8 +42,10 @@ pub enum SkinError {
 }
 
 /// The wardrobe of the selected account: the saved skins and its queued change, if any.
-#[derive(Serialize, ts_rs::TS)]
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct SavedSkinsResponse {
+    /// The selected account.
+    pub account_id: Option<String>,
     pub skins: Vec<SavedSkinRecord>,
     pub pending: Option<PendingSkinStatus>,
 }
@@ -70,7 +72,7 @@ pub struct ProfileMedia {
     tasks: TaskOwner,
     root: GenerationPin,
     admission: Mutex<Admission>,
-    changed: Notify,
+    changed: watch::Sender<()>,
 }
 
 impl ProfileMedia {
@@ -114,7 +116,7 @@ impl ProfileMedia {
             provider,
             pending,
             admission: Mutex::new(Admission::default()),
-            changed: Notify::new(),
+            changed: watch::Sender::new(()),
         });
         let weak = Arc::downgrade(&service);
         service
@@ -125,6 +127,11 @@ impl ProfileMedia {
                 }
             }));
         Ok(service)
+    }
+
+    /// Resolves when a saved skin or a waiting change is another one.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub fn selected(&self) -> Result<CapturedAccount, ProfileMediaError> {
@@ -146,6 +153,7 @@ impl ProfileMedia {
                 skin.applied_at = None;
             }
             return Ok(SavedSkinsResponse {
+                account_id: None,
                 skins,
                 pending: None,
             });
@@ -153,6 +161,7 @@ impl ProfileMedia {
         Ok(SavedSkinsResponse {
             skins: self.library.list_for_account(id.as_str())?,
             pending: self.pending.status(id.as_str()),
+            account_id: Some(id.as_str().to_owned()),
         })
     }
 
@@ -471,7 +480,7 @@ impl ProfileMedia {
                 if let Ok(Some(pending)) = receive.await {
                     service.run_scheduled(&pending).await;
                     service.finished_worker(&pending);
-                    service.changed.notify_waiters();
+                    service.changed.send_replace(());
                 }
             })
             .map_err(|_| ProfileMediaError::Busy)?;
@@ -502,6 +511,7 @@ impl ProfileMedia {
             .status(&pending.account_id)
             .expect("just queued skin");
         let _ = send.send(Some(pending));
+        self.changed.send_replace(());
         drop(handle);
         Ok(status)
     }
@@ -523,7 +533,7 @@ impl ProfileMedia {
                 },
             )
             .map_err(account_error)?;
-        self.changed.notify_waiters();
+        self.changed.send_replace(());
         result
     }
 
@@ -566,15 +576,13 @@ impl ProfileMedia {
                 }
             }
         }
-        self.changed.notify_waiters();
+        self.changed.send_replace(());
+        let mut changed = self.changed.subscribe();
         loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             if let Some(outcome) = self.pending.outcome(account_id, generation) {
                 return outcome;
             }
-            notified.await;
+            let _ = changed.changed().await;
         }
     }
 
@@ -642,12 +650,10 @@ impl ProfileMedia {
         for account in self.pending.queued_accounts() {
             self.pending.expedite(&account);
         }
-        self.changed.notify_waiters();
+        self.changed.send_replace(());
+        let mut changed = self.changed.subscribe();
         let joined = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let notified = self.changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
                 let idle = {
                     let admission = self.admission.lock().expect("skin admission lock poisoned");
                     admission.active.is_empty() && admission.resets == 0 && admission.mutations == 0
@@ -655,7 +661,7 @@ impl ProfileMedia {
                 if idle {
                     break;
                 }
-                notified.await;
+                let _ = changed.changed().await;
             }
         })
         .await
@@ -714,7 +720,7 @@ impl ProfileMedia {
                 }
             }
         }
-        self.changed.notify_waiters();
+        self.changed.send_replace(());
     }
 
     /// Composition calls this after the account owner's acknowledged removal.
@@ -727,7 +733,7 @@ impl ProfileMedia {
             .expect("skin admission lock poisoned")
             .unsettled
             .remove(account_id);
-        self.changed.notify_waiters();
+        self.changed.send_replace(());
     }
 
     pub async fn delete_saved(
@@ -763,7 +769,7 @@ impl ProfileMedia {
                         .lock()
                         .expect("skin admission lock poisoned")
                         .mutations -= 1;
-                    service.changed.notify_waiters();
+                    service.changed.send_replace(());
                     outcome
                 })
                 .map_err(|_| ProfileMediaError::Busy)?;
@@ -787,10 +793,8 @@ impl ProfileMedia {
     }
 
     async fn run_scheduled(&self, scheduled: &PendingSkin) {
+        let mut changed = self.changed.subscribe();
         loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             let Some(due) = self
                 .pending
                 .due_generation(&scheduled.account_id, scheduled.generation)
@@ -798,7 +802,7 @@ impl ProfileMedia {
                 return;
             };
             if due > Instant::now() {
-                tokio::select! { _ = tokio::time::sleep_until(due.into()) => {}, _ = &mut notified => {} }
+                tokio::select! { _ = tokio::time::sleep_until(due.into()) => {}, _ = changed.changed() => {} }
                 continue;
             }
             let gate = self.gate(&scheduled.account_id);
@@ -810,9 +814,10 @@ impl ProfileMedia {
                 Ok(Some(pending)) => pending,
                 _ => return,
             };
+            self.changed.send_replace(());
             let outcome = self.apply(&pending).await;
             self.pending.finish(&pending, outcome);
-            self.changed.notify_waiters();
+            self.changed.send_replace(());
             if self
                 .admission
                 .lock()
@@ -1075,7 +1080,7 @@ impl ProfileMedia {
                             .expect("skin admission lock poisoned");
                         admission.resets -= 1;
                     }
-                    service.changed.notify_waiters();
+                    service.changed.send_replace(());
                     outcome
                 })
                 .map_err(|_| ProfileMediaError::Busy)?;
@@ -1093,7 +1098,7 @@ impl ProfileMedia {
                 .map_err(account_error)??;
             admission.resets += 1;
             let _ = send.send(capture);
-            self.changed.notify_waiters();
+            self.changed.send_replace(());
             handle
         };
         handle

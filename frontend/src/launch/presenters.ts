@@ -1,24 +1,24 @@
 import type { InstanceLaunchAction } from '../generated/InstanceLaunchAction';
-import type { LaunchSession } from './state';
+import type { SessionSnapshot } from '../generated/SessionSnapshot';
 import type { LaunchState } from './state';
 import type { IconName } from '../ui/Icons';
 
-type LaunchSessionPresentationInput = Pick<LaunchSession, 'viewModel'>;
+type LaunchSessionPresentationInput = Pick<SessionSnapshot, 'view_model'>;
 
 export function launchSessionIsPlaying(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.playing === true;
+  return session?.view_model.playing === true;
 }
 
 export function launchSessionCanStop(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.can_stop === true;
+  return session?.view_model.can_stop === true;
 }
 
 export function launchSessionHasLiveProcess(session: LaunchSessionPresentationInput | undefined): boolean {
-  return session?.viewModel?.process_live === true;
+  return session?.view_model.process_live === true;
 }
 
 export function launchSessionActivityLabel(session: LaunchSessionPresentationInput | undefined): string {
-  const backendLabel = session?.viewModel?.label.trim();
+  const backendLabel = session?.view_model.label.trim();
   if (backendLabel) return backendLabel;
   return 'Preparing launch';
 }
@@ -49,7 +49,7 @@ export function launchActionPresentation({
   preparing,
 }: LaunchActionPresentationInput): LaunchActionPresentation {
   const progress = preparing
-    ? { pct: preparing.pct, label: preparing.label, determinate: preparing.determinate !== false }
+    ? { pct: 0, label: preparing.label, determinate: false }
     : installProgress
       ? // Until a first measured step there is no figure to show: the ring travels instead of sitting at 0.
         { ...installProgress, determinate: installProgress.pct > 0 }

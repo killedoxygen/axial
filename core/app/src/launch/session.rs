@@ -38,7 +38,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 use ts_rs::TS;
 
 const RETAINED_TERMINAL_SESSIONS: usize = 64;
@@ -142,11 +142,6 @@ pub struct SessionViewModel {
 pub struct SessionNotice {
     pub message: String,
     pub tone: Tone,
-}
-
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct SessionsResponse {
-    pub sessions: Vec<SessionSnapshot>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -269,13 +264,6 @@ pub enum SessionError {
     Unrecorded,
 }
 
-/// Subscribe before reading this retained history. Broadcast lag requires a
-/// fresh subscription; callers never recover a lost event by repeating launch.
-pub struct SessionLogSubscription {
-    pub entries: Vec<LogEntry>,
-    pub events: broadcast::Receiver<LogEntry>,
-}
-
 pub(super) struct EntryState {
     snapshot: SessionSnapshot,
     pub(super) logs: LogCollector,
@@ -291,7 +279,6 @@ pub(super) struct EntryState {
 pub(super) struct SessionEntry {
     pub(super) state: Mutex<EntryState>,
     snapshot: watch::Sender<SessionSnapshot>,
-    log_events: broadcast::Sender<LogEntry>,
     pub(super) stop: watch::Sender<bool>,
     changes: watch::Sender<u64>,
     store: SessionStore,
@@ -372,7 +359,6 @@ impl SessionEntry {
                 instance,
                 game,
             }),
-            log_events: broadcast::channel(256).0,
             stop: watch::channel(false).0,
             changes,
             store,
@@ -544,13 +530,10 @@ impl SessionEntry {
 
     pub(super) fn output(&self, stream: LogStream, bytes: Option<&[u8]>) {
         let mut state = self.lock();
-        let entries = match bytes {
+        match bytes {
             Some(bytes) => state.logs.push(stream, bytes),
             None => state.logs.finish_stream(stream),
         };
-        for entry in entries {
-            let _ = self.log_events.send(entry);
-        }
         let boot = state.logs.evidence().boot_observed;
         if boot && state.boot_duration_ms.is_none() {
             state.boot_duration_ms = state
@@ -910,17 +893,6 @@ impl SessionManager {
                     .flatten()
                     .map(|report| report.logs)
             })
-    }
-
-    pub fn subscribe_logs_by_session_id(&self, session_id: &str) -> Option<SessionLogSubscription> {
-        self.entry_by_session_id(session_id).map(|entry| {
-            let state = entry.lock();
-            let events = entry.log_events.subscribe();
-            SessionLogSubscription {
-                entries: state.logs.entries(),
-                events,
-            }
-        })
     }
 
     pub fn stop(&self, instance_id: &InstanceId) -> Result<SessionSnapshot, SessionError> {
@@ -1392,10 +1364,9 @@ pub(super) mod tests {
         let entry = entry(None);
         let script = "sleep 120 & printf 'ordinary startup output\\n'; wait";
         let worker = play(&entry, script, None, None).await;
-        let mut logs = entry.log_events.subscribe();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !entry.state.lock().unwrap().logs.has_entries() {
-                logs.recv().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

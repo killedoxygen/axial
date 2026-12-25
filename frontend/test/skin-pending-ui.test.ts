@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apiModule, loadSource } from './source';
 import type { PendingSkinStatus } from '../src/generated/PendingSkinStatus';
+import type { SavedSkinsResponse } from '../src/generated/SavedSkinsResponse';
 import type { WardrobeContext } from '../src/accounts/wardrobe-state';
-
-const signals = { signal: <V>(value: V) => ({ value }) };
 
 function deferred<T>() {
   let resolveValue!: (value: T) => void;
@@ -74,17 +73,12 @@ function nodes(tree: unknown): ViewNode[] {
 }
 
 function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<boolean | undefined> => undefined) {
-  let nextTimer = 0;
-  const timers = new Map<number, () => void>();
   const calls: [string, string][] = [];
   const profileSaves: { path: string; body: string }[] = [];
   const notices: string[] = [];
   const preferences = new Map<string, string>();
   let accountRefreshes = 0;
-  let status: PendingSkinStatus | null = null;
-  let skinsRead: (() => Promise<unknown>) | null = null;
-  let statusRead: (() => Promise<unknown>) | null = null;
-  let cancelRead: (() => Promise<unknown>) | null = null;
+  let cancel = async (): Promise<unknown> => ({ status: 'cleared', view_model: { summary: 'Skin change canceled.' } });
   let normalize: (body: unknown) => Promise<unknown> = async () => {
     throw new Error('Unexpected skin normalization');
   };
@@ -93,32 +87,24 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     async request(method: string, path: string, body?: unknown) {
       calls.push([method, path]);
       const url = new URL(path, 'http://skin-fixture.invalid');
-      if (method === 'GET' && url.pathname === '/skins')
-        return skinsRead ? skinsRead() : { skins: [skin], pending: statusRead ? await statusRead() : status };
       if (method === 'POST' && url.pathname === '/skins/from-profile') {
         profileSaves.push({ path, body: JSON.stringify(body) });
         return skin;
       }
       if (method === 'POST' && url.pathname === '/skins/normalize') return normalize(body);
-      if (method !== 'GET') {
-        assert.ok(url.searchParams.get('expected_account_id'));
-        assert.ok(url.searchParams.get('expected_selection_revision'));
-      }
+      assert.ok(url.searchParams.get('expected_account_id'));
+      assert.ok(url.searchParams.get('expected_selection_revision'));
       if (method === 'POST' && url.pathname.endsWith('/apply')) {
         assert.equal(url.searchParams.get('defer'), 'true');
-        status = pending();
-        return { status: 'queued', pending: status, view_model: { summary: 'Skin queued.' } };
+        return { status: 'queued', view_model: { summary: 'Skin queued.' } };
       }
       if (method === 'POST' && url.pathname === '/skins/flush') {
         assert.ok(url.searchParams.get('expected_generation'));
-        status = pending({ phase: 'idle', texture_key: null });
         return { status: 'flushed', applied: 1, view_model: { summary: 'Skin applied.' } };
       }
       if (method === 'DELETE' && url.pathname === '/skins/pending') {
         assert.ok(url.searchParams.get('expected_generation'));
-        if (cancelRead) return cancelRead();
-        status = pending({ phase: 'idle', texture_key: null });
-        return { status: 'cleared', cleared: true, view_model: { summary: 'Skin change canceled.' } };
+        return cancel();
       }
       if (method === 'POST' && (url.pathname === '/skin/profile/reset' || url.pathname === '/skin/cape/reset')) {
         return { status: 'reset', profile_updated: true, view_model: { summary: 'Profile reset.' } };
@@ -130,44 +116,27 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
   };
   const defaults = { DEFAULT_SKINS: [{ id: 'steve', name: 'Steve', variant: 'classic', src: 'fixture.png' }] };
   const api = apiModule<typeof import('../src/accounts/api')>('accounts/api.ts', transport.request);
-  const machine = loadSource<typeof import('../src/accounts/wardrobe-state')>(
-    'accounts/wardrobe-state.ts',
-    {
-      '@preact/signals': signals,
-      'accounts/default-skins': defaults,
-      'accounts/api': { ...api, fetchSavedSkinPng: async () => new Blob(['png']) },
-      'platform/native': { saveNativeSkinPng },
-      'app/toast': { toast: (message: string) => notices.push(message) },
-      'ui/Dialog': { showConfirm: () => confirm() },
-      'accounts/state': {
-        refreshAccountsData: async () => {
-          accountRefreshes += 1;
-        },
-      },
-      'accounts/player-skin': {
-        FALLBACK_SKIN_ACCOUNT_KEY: 'account:fallback',
-        launcherSkinAccountKey: (id: string) => `account:${id.trim()}`,
-        hasSelectedSkinForAccount: (key: string) => preferences.has(key),
-        selectedSkinForAccount: (key: string) => preferences.get(key) ?? 'default:steve',
-        setSelectedSkin: (value: string, key: string) => preferences.set(key, value),
-        resetSelectedSkin: (key: string) => preferences.delete(key),
-        refreshAccountSkin() {},
+  const machine = loadSource<typeof import('../src/accounts/wardrobe-state')>('accounts/wardrobe-state.ts', {
+    'accounts/default-skins': defaults,
+    'accounts/api': { ...api, fetchSavedSkinPng: async () => new Blob(['png']) },
+    'platform/native': { saveNativeSkinPng },
+    'app/toast': { toast: (message: string) => notices.push(message) },
+    'ui/Dialog': { showConfirm: () => confirm() },
+    'accounts/state': {
+      refreshAccountsData: async () => {
+        accountRefreshes += 1;
       },
     },
-    {
-      window: {
-        setTimeout(callback: () => void, delay: number) {
-          assert.equal(delay, 11_500);
-          const id = ++nextTimer;
-          timers.set(id, callback);
-          return id;
-        },
-        clearTimeout(id: number) {
-          timers.delete(id);
-        },
-      },
+    'accounts/player-skin': {
+      FALLBACK_SKIN_ACCOUNT_KEY: 'account:fallback',
+      launcherSkinAccountKey: (id: string) => `account:${id.trim()}`,
+      hasSelectedSkinForAccount: (key: string) => preferences.has(key),
+      selectedSkinForAccount: (key: string) => preferences.get(key) ?? 'default:steve',
+      setSelectedSkin: (value: string, key: string) => preferences.set(key, value),
+      resetSelectedSkin: (key: string) => preferences.delete(key),
+      refreshAccountSkin() {},
     },
-  );
+  });
   const primitives = Object.fromEntries(
     ['CapePicker', 'SkinEditDialog', 'SkinFinder', 'SkinSnapshotImg', 'SkinStage', 'SkinUploadDialog', 'WearTile'].map(
       (name) => [`accounts/${name}`, { [name]: name }],
@@ -196,24 +165,29 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
       Fragment: 'Fragment',
     },
   });
+  let skins: SavedSkinsResponse = { account_id: accountA, skins: [skin], pending: null };
+  // As the accounts page does whenever the account or its saved skins are other ones.
+  const look = (next = machine.wardrobeContext.value): Promise<void> => {
+    machine.setWardrobeContext(next);
+    return settle();
+  };
   return {
     machine,
     api,
-    timers,
     calls,
     profileSaves,
     notices,
-    setStatus(value: PendingSkinStatus | null) {
-      status = value;
+    receive(next: Partial<SavedSkinsResponse>): Promise<void> {
+      skins = { ...skins, ...next };
+      machine.receiveSkins(skins);
+      return look();
     },
-    setStatusRead(read: (() => Promise<unknown>) | null) {
-      statusRead = read;
+    async wear(next = context(), change: Partial<SavedSkinsResponse> = {}): Promise<void> {
+      await look(next);
+      await this.receive({ account_id: next.accountKey.slice('account:'.length), ...change });
     },
-    setSkinsRead(read: () => Promise<unknown>) {
-      skinsRead = read;
-    },
-    setCancelRead(read: () => Promise<unknown>) {
-      cancelRead = read;
+    setCancel(answer: typeof cancel) {
+      cancel = answer;
     },
     setNormalize(read: (body: unknown) => Promise<unknown>) {
       normalize = read;
@@ -226,13 +200,6 @@ function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<
     },
     view() {
       return nodes(Wardrobe({ skinActionDisabledReason: '' }));
-    },
-    async recheck() {
-      const timer = timers.entries().next().value;
-      assert.ok(timer, 'A queued skin change has a scheduled recheck');
-      timers.delete(timer[0]);
-      timer[1]();
-      await settle();
     },
   };
 }
@@ -406,8 +373,7 @@ function stagedSkinPngFixture(h: ReturnType<typeof harness>) {
 
 test('a staged upload keeps only its latest PNG, revokes each preview once and ignores late validation', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   const f = stagedSkinPngFixture(h);
   const { useSavedSkinUploadWorkflow } = loadSource<typeof import('../src/accounts/use-saved-skin-upload-workflow')>(
     'accounts/use-saved-skin-upload-workflow.ts',
@@ -467,15 +433,14 @@ test('a staged upload keeps only its latest PNG, revokes each preview once and i
     'blob:fifth.png',
   ]);
   assert.deepEqual(
-    h.calls.filter(([method]) => method !== 'GET'),
+    h.calls,
     ['first', 'second', 'third', 'fourth', 'fifth'].map(() => ['POST', '/skins/normalize']),
   );
 });
 
 test('an edit replacement adopts only its current detected model and a closed edit ignores late validation', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   const f = stagedSkinPngFixture(h);
   const { useSavedSkinEditWorkflow } = loadSource<typeof import('../src/accounts/use-saved-skin-edit-workflow')>(
     'accounts/use-saved-skin-edit-workflow.ts',
@@ -553,209 +518,61 @@ test('unexpected native skin rejection shapes use safe copy and later file reads
   assert.equal(await nativeSkinBoundary(async () => null).pickNativeSkinFile(), null);
 });
 
-test('a post-import wardrobe refresh rejects an older in-flight skin list without changing account selection', async () => {
-  const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
-  const oldRead = deferred<unknown>();
-  h.setSkinsRead(() => oldRead.promise);
-  const beforeImport = h.machine.refreshWardrobe();
-  const imported = { ...skin, name: 'Imported name', texture_key: 'e'.repeat(64) };
-  h.setSkinsRead(async () => ({ skins: [imported], pending_apply_texture_key: null }));
-  await h.machine.refreshWardrobe();
-  oldRead.resolve({ skins: [skin], pending_apply_texture_key: null });
-  await beforeImport;
-  assert.equal(h.machine.wardrobeData.value.skins[0]?.name, 'Imported name');
-  assert.equal(h.machine.wardrobeContext.value.accountKey, `account:${accountA}`);
-  assert.equal(h.calls.filter(([method]) => method !== 'GET').length, 0);
-  assert.equal(h.timers.size, 0);
-});
+const queuedTiles = (h: ReturnType<typeof harness>): number =>
+  h.view().filter((node) => node.type === 'WearTile' && node.props.queued === true).length;
 
-test('accepted deferred apply exposes its later backend failure in the retained wardrobe', async () => {
+test('an applied skin waits in the wardrobe until it has settled, and then says why it failed', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   await h.machine.applySkin(skin.texture_key);
   assert.deepEqual(h.notices, ['Skin queued.']);
-  assert.equal(h.timers.size, 1);
-  h.setStatus(pending({ phase: 'failed', texture_key: null, error: failure }));
-  await h.recheck();
-  assert.deepEqual(inlineErrors(h), [failure]);
-  assert.equal(
-    h.view().some((node) => node.type === 'WearTile' && node.props.queued === true),
-    false,
-  );
-  assert.equal(h.machine.wardrobeData.value.skins[0].applied_at, null);
-  assert.equal(h.timers.size, 0);
-  assert.equal(h.calls.filter(([method, path]) => method === 'POST' && path.includes('/apply')).length, 1);
-});
-
-test('retrying background failure remains visible until cancel clears its status and recheck', async () => {
-  const h = harness();
-  h.setStatus(pending({ error: 'Minecraft is temporarily unavailable.' }));
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.receive({ pending: pending() });
+  assert.equal(queuedTiles(h), 1);
+  assert.deepEqual(inlineErrors(h), []);
+  await h.receive({ pending: pending({ error: 'Minecraft is temporarily unavailable.' }) });
+  assert.equal(queuedTiles(h), 1);
   assert.deepEqual(inlineErrors(h), ['Minecraft is temporarily unavailable.']);
-  assert.equal(h.timers.size, 1);
-  const stale = deferred<unknown>();
-  h.setStatusRead(() => stale.promise);
-  const oldRefresh = h.machine.refreshWardrobe();
-  h.setStatusRead(null);
-  await h.machine.cancelPendingApply();
-  stale.resolve(pending({ error: failure }));
-  await oldRefresh;
-  assert.deepEqual(inlineErrors(h), []);
-  assert.equal(h.machine.wardrobeData.value.pendingApply?.phase, 'idle');
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.accountRefreshes, 0);
+  await h.receive({ pending: pending({ phase: 'failed', error: failure }) });
+  assert.equal(queuedTiles(h), 0);
+  assert.deepEqual(inlineErrors(h), [failure]);
+  assert.equal(h.accountRefreshes, 1, 'the Minecraft profile may be another one now');
+  assert.equal(h.calls.length, 1);
 });
 
-test('account changes discard queued rechecks and in-flight failures, including an A-B-A switch', async () => {
+test('the wardrobe shows only the queue of the account it is open for', async () => {
   const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
-  assert.equal(h.timers.size, 1);
-  const stale = deferred<unknown>();
-  h.setStatusRead(() => stale.promise);
-  const oldRefresh = h.machine.refreshWardrobe();
-  h.setStatusRead(null);
-  h.setStatus(null);
+  await h.wear(context(), { pending: pending({ error: failure }) });
   h.machine.setWardrobeContext(context(accountB));
-  await settle();
-  assert.equal(h.timers.size, 0);
-  h.machine.setWardrobeContext(context());
-  await settle();
-  stale.resolve(pending({ phase: 'failed', texture_key: null, error: failure }));
-  await oldRefresh;
+  assert.equal(h.machine.wardrobeData.value.state, 'loading');
   assert.deepEqual(inlineErrors(h), []);
-  assert.equal(h.machine.wardrobeData.value.pendingApply, null);
+  await h.receive({ account_id: accountB, pending: null });
+  assert.equal(h.machine.wardrobeData.value.state, 'ready');
+  assert.equal(queuedTiles(h), 0);
 });
 
-test('a status for another exact account cannot publish its failure or pending marker', async () => {
+test('a late cancellation of the previous account says nothing', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
-  const before = h.machine.wardrobeData.value;
-  h.setStatus(pending({ account_id: accountB, error: failure }));
-  await h.machine.refreshWardrobe();
-  assert.equal(h.machine.wardrobeData.value, before);
-  assert.deepEqual(inlineErrors(h), []);
-  assert.equal(h.timers.size, 0);
-  assert.equal(h.accountRefreshes, 1);
-});
-
-test('late cancellation from the previous account cannot cancel the new account recheck', async () => {
-  const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear(context(), { pending: pending() });
   const cancelled = deferred<unknown>();
-  h.setCancelRead(() => cancelled.promise);
+  h.setCancel(() => cancelled.promise);
   const operation = h.machine.cancelPendingApply();
-  h.setStatus(pending({ account_id: accountB, generation: 2 }));
-  h.machine.setWardrobeContext(context(accountB));
-  await settle();
-  assert.equal(h.timers.size, 1);
-  const reads = h.calls.length;
+  await h.wear(context(accountB), { pending: pending({ account_id: accountB, generation: 2 }) });
   cancelled.resolve({ status: 'cleared', view_model: { summary: 'Skin change canceled.' } });
   await operation;
-  assert.equal(h.timers.size, 1);
-  assert.equal(h.calls.length, reads);
   assert.equal(h.machine.wardrobeData.value.pendingApply?.account_id, accountB);
   assert.deepEqual(h.notices, []);
 });
 
-test('an unreadable wardrobe remains visibly unavailable', async () => {
-  const h = harness();
-  h.setSkinsRead(async () => {
-    throw new Error('Skin status could not be read.');
-  });
-  h.machine.setWardrobeContext(context());
-  await settle();
-  assert.equal(h.machine.wardrobeData.value.state, 'unavailable');
-  assert.deepEqual(inlineErrors(h), ['Skin status could not be read.']);
-  assert.equal(h.timers.size, 0);
-});
-
-test('a failed background status read preserves the queue and recovers its terminal failure', async () => {
-  const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
-  h.setStatusRead(async () => {
-    throw new Error('Skin status could not be read.');
-  });
-  await h.recheck();
-  assert.equal(h.machine.wardrobeData.value.state, 'ready');
-  assert.equal(h.machine.wardrobeData.value.skins[0].texture_key, skin.texture_key);
-  assert.equal(h.machine.wardrobeData.value.pendingApply?.texture_key, skin.texture_key);
-  assert.deepEqual(inlineErrors(h), ['Skin status could not be read.']);
-  assert.equal(h.timers.size, 1);
-  h.setStatusRead(null);
-  h.setStatus(pending({ phase: 'failed', texture_key: null, error: failure }));
-  await h.recheck();
-  assert.deepEqual(inlineErrors(h), [failure]);
-  assert.equal(h.timers.size, 0);
-});
-
-test('repeated status read failures stop after three retries with a visible unresolved queue', async () => {
-  const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
-  h.setStatusRead(async () => {
-    throw new Error('Skin status could not be read.');
-  });
-  for (let failure = 0; failure < 4; failure += 1) await h.recheck();
-  assert.equal(h.timers.size, 0);
-  assert.deepEqual(inlineErrors(h), ['Skin status could not be read.']);
-  assert.equal(h.machine.wardrobeData.value.pendingApply?.phase, 'queued');
-  assert.equal(h.calls.filter(([method]) => method !== 'GET').length, 0);
-});
-
-test('the accepted generation survives failure of the first status read after applying', async () => {
-  const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
-  h.setStatusRead(async () => {
-    throw new Error('Skin status could not be read.');
-  });
-  await h.machine.applySkin(skin.texture_key);
-  assert.equal(h.machine.wardrobeData.value.pendingApply?.generation, 1);
-  assert.equal(h.timers.size, 1);
-  assert.deepEqual(inlineErrors(h), ['Skin status could not be read.']);
-  h.setStatusRead(null);
-  h.setStatus(pending({ phase: 'failed', texture_key: null, error: failure }));
-  await h.recheck();
-  assert.deepEqual(inlineErrors(h), [failure]);
-  assert.equal(h.timers.size, 0);
-});
-
-test('terminal status stops rechecking and removes the queued marker even when it retains a texture key', async () => {
-  const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
-  h.setStatus(pending({ phase: 'failed', error: failure }));
-  await h.recheck();
-  assert.deepEqual(inlineErrors(h), [failure]);
-  assert.equal(
-    h.view().some((node) => node.type === 'WearTile' && node.props.queued === true),
-    false,
-  );
-  assert.equal(h.timers.size, 0);
-});
-
 test('skin commands bind account and selection, and queue commands bind the displayed generation', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   await h.machine.applySkin(skin.texture_key);
+  await h.receive({ pending: pending() });
   await h.machine.flushPendingApply();
-  h.setStatus(pending({ generation: 8 }));
-  await h.machine.refreshWardrobe();
+  await h.receive({ pending: pending({ generation: 8 }) });
   await h.machine.cancelPendingApply();
-  const commands = h.calls.filter(([method]) => method !== 'GET');
+  const commands = h.calls;
   assert.equal(commands.length, 3);
   for (const [, path] of commands) {
     const params = new URL(path, 'http://skin-fixture.invalid').searchParams;
@@ -768,13 +585,11 @@ test('skin commands bind account and selection, and queue commands bind the disp
 
 test('a changed selection revision invalidates delayed apply even when the selected account returns to A', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   const capture = h.machine.captureWardrobeContext();
-  h.machine.setWardrobeContext(context(accountA, 9));
-  await settle();
+  await h.wear(context(accountA, 9));
   await assert.rejects(h.machine.applySavedSkin(skin.texture_key, { capture }), /The account changed/);
-  assert.equal(h.calls.filter(([method]) => method !== 'GET').length, 0);
+  assert.equal(h.calls.length, 0);
 });
 
 test('profile reset commands bind the confirmed account and selection', async () => {
@@ -783,11 +598,10 @@ test('profile reset commands bind the confirmed account and selection', async ()
     ['resetProfileCape', '/skin/cape/reset'],
   ] as const) {
     const h = harness();
-    h.machine.setWardrobeContext(profileContext());
-    await settle();
+    await h.wear(profileContext());
     h.calls.length = 0;
     await h.machine[action]();
-    const commands = h.calls.filter(([method]) => method !== 'GET');
+    const commands = h.calls;
     assert.equal(commands.length, 1);
     const url = new URL(commands[0][1], 'http://skin-fixture.invalid');
     assert.equal(url.pathname, route);
@@ -799,8 +613,7 @@ test('profile reset commands bind the confirmed account and selection', async ()
 
 test('automatic seeding and manual profile save serialize the displayed account and selection with the profile options', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(profileContext());
-  await settle();
+  await h.wear(profileContext());
   const assertSaved = (label: string): void => {
     assert.equal(h.profileSaves.length, 1, label);
     const { path, body } = h.profileSaves[0];
@@ -920,8 +733,7 @@ test('cancelled or stale profile reset confirmations never send a reset', async 
   for (const action of ['resetProfileSkin', 'resetProfileCape'] as const) {
     for (const outcome of ['cancel', 'switch', 'reselect'] as const) {
       const h = harness();
-      h.machine.setWardrobeContext(profileContext());
-      await settle();
+      await h.wear(profileContext());
       h.calls.length = 0;
       const confirmation = deferred<boolean>();
       h.setConfirm(() => confirmation.promise);
@@ -937,29 +749,13 @@ test('cancelled or stale profile reset confirmations never send a reset', async 
 
 test('missing selection or pending generation refuses commands with a visible actionable error', async () => {
   const h = harness();
-  h.machine.setWardrobeContext(context(accountA, null));
-  await settle();
+  await h.wear(context(accountA, null));
   await h.machine.applySkin(skin.texture_key);
   assert.deepEqual(inlineErrors(h), ['Refresh the selected account before changing its skin.']);
-  h.machine.setWardrobeContext(context());
-  await settle();
+  await h.wear();
   await h.machine.cancelPendingApply();
   assert.deepEqual(inlineErrors(h), ['Refresh the queued skin change before trying again.']);
-  assert.equal(h.calls.filter(([method]) => method !== 'GET').length, 0);
-});
-
-test('an acknowledged cancellation never rearms the old queue after a status read failure', async () => {
-  const h = harness();
-  h.setStatus(pending());
-  h.machine.setWardrobeContext(context());
-  await settle();
-  h.setStatusRead(async () => {
-    throw new Error('Skin status could not be read.');
-  });
-  await h.machine.cancelPendingApply();
-  assert.deepEqual(inlineErrors(h), ['Skin status could not be read.']);
-  assert.equal(h.machine.wardrobeData.value.pendingApply, null);
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.calls.length, 0);
 });
 
 test('Download PNG says how saving ended', async () => {

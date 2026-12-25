@@ -39,10 +39,3 @@ export function isCurrentModProvenanceRefresh(instanceId: string, generation: nu
 export function cacheModProvenance(instanceId: string, provenance: ModProvenance): void {
   provenanceCache.value = new Map(provenanceCache.value).set(instanceId, provenance);
 }
-
-export function clearModProvenance(instanceId: string): void {
-  const next = new Map(provenanceCache.value);
-  next.delete(instanceId);
-  provenanceCache.value = next;
-  provenanceGenerations.delete(instanceId);
-}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource } from './source';
-import { enrichedInstance, queueSnapshot } from './wire';
+import { apiModule, isApiError, loadSource } from './source';
+import { enrichedInstance } from './wire';
 import * as presenters from '../src/create/presenters';
 import {
   CHANNEL_LABEL,
@@ -20,7 +20,6 @@ import type { CreateInstanceResponse } from '../src/generated/CreateInstanceResp
 import type { CreateLoaderBuildsView } from '../src/generated/CreateLoaderBuildsView';
 import type { CreateVersionRow } from '../src/generated/CreateVersionRow';
 import type { EnrichedInstance } from '../src/generated/EnrichedInstance';
-import type { InstallQueueStateResponse } from '../src/generated/InstallQueueStateResponse';
 
 function created(overrides: Partial<CreateInstanceResponse> = {}): CreateInstanceResponse {
   return {
@@ -49,17 +48,17 @@ function created(overrides: Partial<CreateInstanceResponse> = {}): CreateInstanc
   };
 }
 
-function harness(options: { response?: CreateInstanceResponse; requestError?: Error; queueError?: Error } = {}) {
+function harness(options: { requestError?: Error; late?: boolean } = {}) {
   const requests: unknown[][] = [];
-  const added: EnrichedInstance[] = [];
-  const queues: unknown[][] = [];
   const notices: unknown[][] = [];
   const navigation: unknown[] = [];
-  const instances = { value: added as EnrichedInstance[] };
+  let publish!: () => void;
+  const published = new Promise<void>((resolve) => (publish = resolve));
+  if (!options.late) publish();
   const call = async (method: string, path: string, body?: unknown) => {
     requests.push(structuredClone([method, path, body]));
     if (options.requestError) throw options.requestError;
-    return structuredClone(options.response ?? created());
+    return created();
   };
   const create = loadSource<typeof import('../src/create/create-instance')>('create/create-instance.ts', {
     'app/toast': {
@@ -68,25 +67,17 @@ function harness(options: { response?: CreateInstanceResponse; requestError?: Er
     },
     'app/route': { navigate: (value: unknown) => navigation.push(structuredClone(value)) },
     'instances/state': {
-      instances,
-      addInstance: (value: EnrichedInstance) => {
-        added.push(value);
+      libraryShows: (expected: (instances: EnrichedInstance[]) => boolean) => {
+        assert.equal(expected([]), false);
+        assert.equal(expected([enrichedInstance({ id: created().id })]), true);
+        return published;
       },
     },
-    'install/queue': {
-      async applyInstallQueueResponse(...args: unknown[]) {
-        queues.push(structuredClone(args));
-        if (options.queueError) throw options.queueError;
-      },
-      async refreshInstallQueue(...args: unknown[]) {
-        queues.push(structuredClone(args));
-        if (options.queueError) throw options.queueError;
-      },
-    },
+    'platform/transport': { isApiError },
     'create/presenters': presenters,
     'create/api': apiModule('create/api.ts', call),
   });
-  return { create, requests, added, queues, notices, navigation };
+  return { create, publish, requests, notices, navigation };
 }
 
 const args = {
@@ -123,17 +114,20 @@ test('a replaced or submitted version cannot create again through its old notice
   assert.equal(notices.toasts.value.length, 0);
 });
 
-test('a late creation updates the library without taking over a newer draft', async () => {
-  const h = harness();
+test('a created instance opens once the library shows it, and not over a newer draft', async () => {
+  const h = harness({ late: true });
   let current = true;
   const result = h.create.createInstance({ ...args, openIfCurrent: () => current });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.notices, []);
   current = false;
-  assert.equal((await result).ok, true);
-  assert.equal(h.added.length, 1);
+  h.publish();
+  assert.deepEqual(structuredClone(await result), { ok: true, id: 'instance-7' });
+  assert.equal(h.notices.length, 1);
   assert.deepEqual(h.navigation, []);
 });
 
-test('create sends effective defaults and preserves the backend-authored launch action', async () => {
+test('create sends effective defaults and opens the instance', async () => {
   const h = harness();
   const initialSettings = {
     max_memory_mb: 6144,
@@ -152,8 +146,6 @@ test('create sends effective defaults and preserves the backend-authored launch 
       { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack', ...initialSettings },
     ],
   ]);
-  assert.deepEqual(result.instance?.launch_action, created().launch_action);
-  assert.equal(h.added.length, 1);
   assert.deepEqual(h.navigation, [{ name: 'instance', id: 'instance-7' }]);
   assert.deepEqual(h.notices, [['Instance created. Download queued.', 'ok']]);
 });
@@ -169,7 +161,6 @@ test('blank identity drafts are rejected before any mutation', async () => {
     error: 'Version is required',
   });
   assert.deepEqual(h.requests, []);
-  assert.deepEqual(h.added, []);
 });
 
 test('staged setup commits the exact opaque plan and selection', async () => {
@@ -207,42 +198,19 @@ test('pack handoff keeps provider identity and exact version', async () => {
   ]);
 });
 
-test('a refused or failed create does not publish local success or retry the mutation', async () => {
-  for (const requestError of [new Error('Target is busy'), new Error('Connection lost')]) {
+test('a refused create and one with a lost answer say so and are not repeated', async () => {
+  const refused = Object.assign(new Error('Target is busy'), { name: 'ApiError', status: 409 });
+  for (const [requestError, said] of [
+    [refused, /Could not create/],
+    [new Error('Connection lost'), /Check Instances/],
+  ] as const) {
     const h = harness({ requestError });
     const result = await h.create.createInstance(args);
     assert.equal(result.ok, false);
     assert.equal(h.requests.length, 1);
-    assert.deepEqual(h.added, []);
     assert.deepEqual(h.navigation, []);
-    assert.deepEqual(h.queues, [[{ connectActive: true, requireInstalledState: true }]]);
-    assert.match(String(h.notices[0]?.[0]), /Check Instances/);
-    assert.equal(h.notices[0]?.[1], 'err');
+    assert.match(String(h.notices[0]?.[0]), said);
   }
-});
-
-test('confirmed creation passes the authoritative queue snapshot to its owner', async () => {
-  const snapshot: InstallQueueStateResponse = queueSnapshot({ revision: 4 });
-  const h = harness({ response: created({ install_queue: snapshot }) });
-  const result = await h.create.createInstance(args);
-  assert.equal(result.ok, true);
-  assert.deepEqual(h.queues, [[snapshot, { connectActive: true }]]);
-});
-
-test('queue connection failure cannot reopen an already completed creation', async () => {
-  const h = harness({
-    response: created({ install_queue: queueSnapshot() }),
-    queueError: new Error('Stream unavailable'),
-  });
-  const result = await h.create.createInstance(args);
-  assert.equal(result.ok, true);
-  assert.equal(h.requests.length, 1);
-  assert.equal(h.added.length, 1);
-  assert.deepEqual(h.navigation, [{ name: 'instance', id: 'instance-7' }]);
-  assert.deepEqual(h.notices[h.notices.length - 1], [
-    'Instance created, but download status could not be refreshed: Stream unavailable',
-    'err',
-  ]);
 });
 
 function row(id: string, channel: CreateVersionRow['channel']): CreateVersionRow {
@@ -474,12 +442,4 @@ test('manual heap choices follow the reported limit without rewriting explicit s
   assert.equal(automatic.initialMb, 1024);
   assert.equal(heapGuidance(host, { max_memory_mb: 2048 }).initialMb, 2048);
   assert.equal(heapGuidance(null, null).recommended, undefined);
-});
-
-test('creation warnings stay warnings after a successful request', async () => {
-  const response = created();
-  response.view_model.tone = 'warn';
-  const h = harness({ response });
-  await h.create.createInstance(args);
-  assert.deepEqual(h.notices, [['Instance created. Download queued.', 'warn']]);
 });

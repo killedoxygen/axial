@@ -15,7 +15,6 @@ import { RetryInstall } from '../../install/DownloadFailureNotice';
 import { errMessage } from '../../app/toast';
 import { fmtRelative } from '../../ui/format';
 import { instanceInstallStatus } from '../../install/status';
-import { refreshInstanceReadiness } from '../readiness';
 import { resumeInstanceSetup } from '../setup';
 import {
   launchActionPresentation,
@@ -90,13 +89,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
     if (!inst || (quiet && readingResources.current)) return;
     readingResources.current = true;
     const request = ++resourceRequest.current;
-    if (!quiet) {
-      setResources((current) => ({ status: 'loading', data: current.data ?? null }));
-      void refreshInstanceReadiness(inst.id, {
-        isCurrent: () => request === resourceRequest.current,
-        retry: false,
-      }).catch(() => {});
-    }
+    if (!quiet) setResources((current) => ({ status: 'loading', data: current.data ?? null }));
     const keep = readListing(inst.id, 'resources');
     void fetchInstanceResources(inst.id)
       .then((data) => {
@@ -197,7 +190,7 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const status = session ? (
     playing ? (
       <Status tone="accent">
-        {sessionLabel} <PlayClock since={session.launchedAt} />
+        {sessionLabel} <PlayClock since={session.launched_at} />
       </Status>
     ) : (
       <Status busy>{sessionLabel}</Status>
@@ -268,7 +261,13 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
         <div class="cp-instance-actions">
           {sessionActive
             ? canStop && (
-                <Button size="lg" variant="secondary" icon="stop" disabled={session?.stopping} onClick={onStop}>
+                <Button
+                  size="lg"
+                  variant="secondary"
+                  icon="stop"
+                  disabled={session?.phase === 'stopping'}
+                  onClick={onStop}
+                >
                   Stop
                 </Button>
               )

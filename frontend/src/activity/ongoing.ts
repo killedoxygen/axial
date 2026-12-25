@@ -90,7 +90,6 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
       tone: 'accent',
       look: 'info',
       mood: 'start',
-      progress: launch.determinate ? launch.pct / 100 : undefined,
       isHere: inst !== undefined && inst === here,
       open: openInstance(launch.instanceId),
     });
@@ -98,14 +97,14 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
   for (const [id, session] of Object.entries(launchSessions.value)) {
     const inst = named(id);
     if (!inst) continue;
-    const isPlaying = !session.stopping && launchSessionIsPlaying(session);
-    const label = session.stopping ? 'Stopping' : launchSessionActivityLabel(session);
+    const isPlaying = launchSessionIsPlaying(session);
+    const label = launchSessionActivityLabel(session);
     (isPlaying ? playing : starting).push({
       key: `play ${id}`,
       label,
       title: inst.name,
       line: label,
-      since: isPlaying ? session.launchedAt : undefined,
+      since: isPlaying ? session.launched_at : undefined,
       inst,
       tone: 'accent',
       look: isPlaying ? 'ok' : 'info',
