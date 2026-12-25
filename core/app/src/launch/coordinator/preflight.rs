@@ -825,11 +825,7 @@ impl LaunchCoordinator {
                     scan.as_ref()
                         .is_ok_and(|scan| !scan.admits_target(target_version))
                 }) && let Ok(ref mut preflight) = result
-                    && (preflight.launchable
-                        || preflight
-                            .error
-                            .as_ref()
-                            .is_some_and(|error| error.code == LaunchError::InstallUnavailable))
+                    && preflight.launchable
                 {
                     preflight.launchable = false;
                     preflight.error = Some(LaunchError::InstalledVersionsDegraded.into());

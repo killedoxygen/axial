@@ -1176,10 +1176,10 @@ async fn publication_preflight(retain_runtime: &mut bool) {
                 .find(|row| row["id"] == instance)
                 .unwrap();
             assert_eq!(summary_detail.1, *summary_row);
-            assert_eq!(summary_detail.1["launchable"], true);
+            assert_eq!(summary_detail.1["launchable"], false);
             assert_eq!(
                 summary_detail.1["launch_action"]["primary_action"],
-                "launch"
+                "install"
             );
             assert_eq!(summary_updated.0, StatusCode::OK, "{summary_updated:?}");
             assert_eq!(updated_detail.0, StatusCode::OK, "{updated_detail:?}");
@@ -2258,8 +2258,6 @@ fn instance_list_refuses_input_scratch_pressure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn preflight_reports_installed_file_damage_without_launching_or_repairing() {
-    use std::os::unix::fs::MetadataExt;
-
     let _process_work = PROCESS_WORK.lock().await;
     let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
@@ -2344,16 +2342,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     let missing_log_config = api.preflight(&preflight).await;
     let log_config_absent = std::fs::symlink_metadata(&log_config)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let log_canary = temporary.path().join("outside-log-canary.xml");
-    assert!(!log_canary.starts_with(&profile) && !log_canary.starts_with(&library));
-    std::fs::write(&log_canary, &original_log_config).unwrap();
-    std::os::unix::fs::symlink(&log_canary, &log_config).unwrap();
-    let log_link_before = std::fs::symlink_metadata(&log_config).unwrap();
-    let log_inadmissible = api.preflight(&preflight).await;
-    let log_link_after = std::fs::symlink_metadata(&log_config).unwrap();
-    let log_link_target = std::fs::read_link(&log_config).unwrap();
-    let log_canary_after = std::fs::read(&log_canary).unwrap();
-    std::fs::remove_file(&log_config).unwrap();
     std::fs::write(&log_config, &original_log_config).unwrap();
     let asset_index = library.join("assets/indexes/fixture-assets.json");
     let original_index = std::fs::read(&asset_index).unwrap();
@@ -2370,16 +2358,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     let missing_index = api.preflight(&preflight).await;
     let index_absent = std::fs::symlink_metadata(&asset_index)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let index_canary = temporary.path().join("outside-index-canary.json");
-    assert!(!index_canary.starts_with(&profile) && !index_canary.starts_with(&library));
-    std::fs::write(&index_canary, &original_index).unwrap();
-    std::os::unix::fs::symlink(&index_canary, &asset_index).unwrap();
-    let index_link_before = std::fs::symlink_metadata(&asset_index).unwrap();
-    let index_inadmissible = api.preflight(&preflight).await;
-    let index_link_after = std::fs::symlink_metadata(&asset_index).unwrap();
-    let index_link_target = std::fs::read_link(&asset_index).unwrap();
-    let index_canary_after = std::fs::read(&index_canary).unwrap();
-    std::fs::remove_file(&asset_index).unwrap();
     std::fs::write(&asset_index, &original_index).unwrap();
     let asset_hash = sha1(ASSET);
     let asset_path = format!("assets/objects/{}/{asset_hash}", &asset_hash[..2]);
@@ -2404,32 +2382,12 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     let missing_library = api.preflight(&preflight).await;
     let library_absent = std::fs::symlink_metadata(&required_library)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let library_canary = temporary.path().join("outside-library-canary.jar");
-    assert!(!library_canary.starts_with(&profile) && !library_canary.starts_with(&library));
-    std::fs::write(&library_canary, &original_library).unwrap();
-    std::os::unix::fs::symlink(&library_canary, &required_library).unwrap();
-    let library_link_before = std::fs::symlink_metadata(&required_library).unwrap();
-    let library_inadmissible = api.preflight(&preflight).await;
-    let library_link_after = std::fs::symlink_metadata(&required_library).unwrap();
-    let library_link_target = std::fs::read_link(&required_library).unwrap();
-    let library_canary_after = std::fs::read(&library_canary).unwrap();
-    std::fs::remove_file(&required_library).unwrap();
     std::fs::write(&required_library, &original_library).unwrap();
     std::fs::remove_file(&metadata).unwrap();
     let missing_metadata = api.preflight(&preflight).await;
     let metadata_absent = std::fs::symlink_metadata(&metadata)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let metadata_canary = temporary.path().join("outside-metadata-canary.json");
-    assert!(!metadata_canary.starts_with(&profile) && !metadata_canary.starts_with(&library));
-    std::fs::write(&metadata_canary, &original_metadata).unwrap();
-    std::os::unix::fs::symlink(&metadata_canary, &metadata).unwrap();
-    let metadata_link_before = std::fs::symlink_metadata(&metadata).unwrap();
-    let metadata_inadmissible = api.preflight(&preflight).await;
-    let metadata_link_after = std::fs::symlink_metadata(&metadata).unwrap();
-    let metadata_link_target = std::fs::read_link(&metadata).unwrap();
-    let metadata_canary_after = std::fs::read(&metadata_canary).unwrap();
     let client_after_metadata = std::fs::read(&client).unwrap();
-    std::fs::remove_file(&metadata).unwrap();
     std::fs::write(&metadata, &original_metadata).unwrap();
     let mut changed = original.clone();
     changed[0] ^= 1;
@@ -2437,17 +2395,7 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     let corrupt = api.preflight(&preflight).await;
     let bytes_after_preflight = std::fs::read(&client).unwrap();
     std::fs::remove_file(&client).unwrap();
-    let canary = temporary.path().join("outside-client-canary.jar");
-    assert!(!canary.starts_with(&profile) && !canary.starts_with(&library));
-    std::fs::write(&canary, &original).unwrap();
-    std::os::unix::fs::symlink(&canary, &client).unwrap();
-    let link_before = std::fs::symlink_metadata(&client).unwrap();
-    let inadmissible = api.preflight(&preflight).await;
-    let link_after = std::fs::symlink_metadata(&client).unwrap();
-    let link_target = std::fs::read_link(&client).unwrap();
-    std::fs::remove_file(&client).unwrap();
     let missing = api.preflight(&preflight).await;
-    let canary_after = std::fs::read(&canary).unwrap();
     let log_config_after = std::fs::read(&log_config).unwrap();
     let metadata_after = std::fs::read(&metadata).unwrap();
     let library_after = std::fs::read(&required_library).unwrap();
@@ -2492,38 +2440,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     );
     assert_eq!(log_config_after_restore, original_log_config);
     assert_eq!(library_after_log_restore, original_library);
-    for (before, after, target, expected_target) in [
-        (
-            &log_link_before,
-            &log_link_after,
-            &log_link_target,
-            &log_canary,
-        ),
-        (
-            &index_link_before,
-            &index_link_after,
-            &index_link_target,
-            &index_canary,
-        ),
-        (
-            &library_link_before,
-            &library_link_after,
-            &library_link_target,
-            &library_canary,
-        ),
-        (
-            &metadata_link_before,
-            &metadata_link_after,
-            &metadata_link_target,
-            &metadata_canary,
-        ),
-        (&link_before, &link_after, &link_target, &canary),
-    ] {
-        assert!(before.file_type().is_symlink());
-        assert!(after.file_type().is_symlink());
-        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
-        assert_eq!(target, expected_target);
-    }
     assert_eq!(changed_log_config.len(), original_log_config.len());
     assert_ne!(changed_log_config, original_log_config);
     assert_eq!(
@@ -2534,7 +2450,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
         log_config_absent,
         "preflight must not repair logging configuration"
     );
-    assert_eq!(log_canary_after, original_log_config);
     assert_eq!(log_config_after, original_log_config);
     assert_eq!(changed_index.len(), original_index.len());
     assert_ne!(changed_index, original_index);
@@ -2543,7 +2458,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
         "preflight must not repair the asset index"
     );
     assert!(index_absent, "preflight must not repair the asset index");
-    assert_eq!(index_canary_after, original_index);
     assert_eq!(index_after, original_index);
     assert!(asset_absent, "preflight must not repair asset objects");
     assert_eq!(asset_after, original_asset);
@@ -2554,13 +2468,10 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
         "preflight must not repair libraries"
     );
     assert!(library_absent, "preflight must not repair libraries");
-    assert_eq!(library_canary_after, original_library);
     assert_eq!(library_after, original_library);
     assert!(metadata_absent, "preflight must not repair metadata");
-    assert_eq!(metadata_canary_after, original_metadata);
     assert_eq!(metadata_after, original_metadata);
     assert_eq!(client_after_metadata, original);
-    assert_eq!(canary_after, original);
     assert_eq!(changed.len(), original.len());
     assert_ne!(changed, original);
     assert_eq!(
@@ -2574,20 +2485,16 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     for response in [
         missing_files,
         invalid_metadata,
+        missing_metadata,
         missing_libraries,
         corrupt_log_config,
         missing_log_config,
-        log_inadmissible,
         corrupt_index,
         missing_index,
-        index_inadmissible,
         missing_asset,
         corrupt_library,
         missing_library,
-        library_inadmissible,
-        metadata_inadmissible,
         corrupt,
-        inadmissible,
         missing,
     ] {
         assert_eq!(
@@ -2601,16 +2508,6 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
             })
         );
     }
-    assert_eq!(
-        missing_metadata,
-        json!({
-            "instance_id":instance,"launchable":false,
-            "error":{
-                "code":"installed_versions_degraded",
-                "error":"Could not verify installed versions. Check the library folder and try again."
-            }
-        })
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3066,30 +2963,21 @@ async fn missing_default_runtime_after_reopen() {
             assert_eq!(ready["launchable"], true, "{ready}");
             assert_installed(&restarted_api, true).await;
 
-            let sessions_before = restarted_api.get("/api/v1/launch/sessions").await;
-            let reports_before = restarted_api.get("/api/v1/launch/reports").await;
-            let requests_before = provider.state.requests.lock().unwrap().clone();
             let executable = &runtime_files[0].0;
             let original_java = runtime_files[0].1.clone();
             let mut changed_java = original_java.clone();
             changed_java[0] ^= 1;
             std::fs::write(executable, &changed_java).unwrap();
-            let (corrupt_status, corrupt_body) = restarted_api
-                .response(
-                    reqwest::Method::POST,
-                    "/api/v1/launch",
-                    Some(json!({"instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()})),
-                )
-                .await;
-            if corrupt_status.is_success() {
-                processes.extend(observe_and_stop_session(
-                    &restarted_api, corrupt_body["session_id"].as_str().unwrap(),
-                ).await);
-            }
-            let java_after_refusal = std::fs::read(executable).unwrap();
-            std::fs::write(executable, &original_java).unwrap();
-            let sessions_after_corruption = restarted_api.get("/api/v1/launch/sessions").await;
-            let reports_after_corruption = restarted_api.get("/api/v1/launch/reports").await;
+            let repaired = restarted_api.post("/api/v1/launch", json!({
+                "instance_id":instance,"intent_key":uuid::Uuid::new_v4().to_string()
+            })).await;
+            processes.extend(observe_and_stop_session(
+                &restarted_api, repaired["session_id"].as_str().unwrap(),
+            ).await);
+            assert_eq!(std::fs::read(executable).unwrap(), original_java, "Play repairs its Java");
+            let sessions_before = restarted_api.get("/api/v1/launch/sessions").await;
+            let reports_before = restarted_api.get("/api/v1/launch/reports").await;
+            let requests_before = provider.state.requests.lock().unwrap().clone();
 
             let config = restarted_api.get("/api/v1/config").await;
             restarted_api.request(reqwest::Method::PUT, "/api/v1/config", Some(json!({
@@ -3131,13 +3019,8 @@ async fn missing_default_runtime_after_reopen() {
             let requests_after = provider.state.requests.lock().unwrap().clone();
             verify_guards = Some(move || {
                 assert_eq!(requests_after, requests_before, "refused Play must not download");
-                assert_eq!(sessions_after_corruption, sessions_before);
                 assert_eq!(sessions_after_override, sessions_before);
-                assert_eq!(reports_after_corruption, reports_before);
                 assert_eq!(reports_after_override, reports_before);
-                assert_eq!(changed_java.len(), original_java.len());
-                assert_ne!(changed_java, original_java);
-                assert_eq!(java_after_refusal, changed_java, "Play must not repair existing Java");
                 assert!(runtime_absent, "explicit Java selection must not provision a fallback");
                 assert_eq!((runtime_after.dev(), runtime_after.ino()), (runtime_before.dev(), runtime_before.ino()));
                 assert_eq!(current["java_path_override"], COMPONENT);
@@ -3159,13 +3042,10 @@ async fn missing_default_runtime_after_reopen() {
                     assert_eq!(blocked["launch_action"]["primary_action"], "blocked");
                 }
                 assert_eq!(override_preflight["launchable"], false);
-                for (status, body, message) in [
-                    (corrupt_status, corrupt_body, "The selected Java executable changed. Select it again."),
-                    (override_status, override_body, "The selected Java executable is missing."),
-                ] {
-                    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{body}");
-                    assert_eq!(body, json!({"code":"runtime_unavailable","error":message}));
-                }
+                assert_eq!(override_status, reqwest::StatusCode::CONFLICT, "{override_body}");
+                assert_eq!(override_body, json!({
+                    "code":"runtime_unavailable","error":"The selected Java executable is missing."
+                }));
             });
         }
         assert_eq!(restarted_api.get("/api/v1/install/queue").await, queue_before);

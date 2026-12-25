@@ -10,7 +10,7 @@ use super::model::{JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, Runtime
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,6 +318,9 @@ impl ManagedRuntimeComponent {
     /// and the number of tree entries the verification walked.
     pub fn verified_manifest(&self) -> Option<([u8; 32], u64)> {
         self.validate_projection().ok()?;
+        if !self.executable_ready() {
+            return None;
+        }
         let store = self.known_file();
         if let Some(known) = std::fs::read(&store)
             .ok()
@@ -331,19 +334,12 @@ impl ManagedRuntimeComponent {
         // Before the check, so that no later change can hide behind it.
         let stamps = self.stamps();
         let prepared = self.persisted_manifest()?;
-        if !self.executable_ready() {
-            return None;
-        }
         let (_sender, cancellation) = crate::cancellation::channel();
-        let sample = prepared.tree.verify(
-            &self.root,
-            crate::managed::fs::DigestProof::Reverified,
-            &cancellation.thread(),
-        )?;
+        let entries = prepared.tree.verify(&self.root, &cancellation.thread())?;
         self.validate_projection().ok()?;
         let known = Known {
             manifest: prepared.digest,
-            entries: sample.entries as u64,
+            entries: entries as u64,
             stamps: stamps.ok()?,
         };
         // Without it, the next check reads the files again.
@@ -369,21 +365,26 @@ impl ManagedRuntimeComponent {
         }
     }
 
-    /// Of the folders, and of the files as well on a disk that does not date its folders.
+    /// Of the folders, and of the files beside the program and the list of files. On a disk
+    /// that does not date its folders, of all files.
     fn stamps(&self) -> std::io::Result<Vec<(PathBuf, axial_fs::Stamp)>> {
         let dates_folders = axial_fs::dates_folders(&self.root_path);
+        let programs = Path::new(super::layout::runtime_java_relative_path()).parent();
         let mut stamps = Vec::new();
         let mut folders = vec![PathBuf::new()];
         while let Some(folder) = folders.pop() {
             let path = self.root_path.join(&folder);
             stamps.push((folder.clone(), axial_fs::Stamp::of_folder(&path)?));
+            let is_trusted = dates_folders
+                && !folder.as_os_str().is_empty()
+                && programs.is_none_or(|programs| folder != programs);
             for entry in std::fs::read_dir(path)? {
                 let entry = entry?;
                 let kind = entry.file_type()?;
                 let name = folder.join(entry.file_name());
                 if kind.is_dir() {
                     folders.push(name);
-                } else if kind.is_file() && !dates_folders {
+                } else if kind.is_file() && !is_trusted {
                     stamps.push((name, axial_fs::Stamp::of_file(&entry.path())?));
                 }
             }

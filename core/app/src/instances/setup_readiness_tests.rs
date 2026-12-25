@@ -3157,7 +3157,7 @@ async fn scanner_ready_artifact_drift_offers_install_without_masking_transient_b
 
 #[cfg(unix)]
 #[test]
-fn list_summary_leaves_content_integrity_to_strict_preflight() {
+fn a_changed_game_file_is_seen_by_the_list_and_before_play() {
     use futures_util::FutureExt;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3194,7 +3194,7 @@ fn list_summary_leaves_content_integrity_to_strict_preflight() {
                 let rows = service.list().await;
                 let strict = service.launch.preflight(instance.id.clone()).await;
                 std::fs::write(&client, original).unwrap();
-                observations.push((case, rows, strict, change == 0));
+                observations.push((case, rows, strict));
             }
             let strict_restored = service.launch.preflight(instance.id.clone()).await;
             let healthy = healthy.unwrap();
@@ -3202,19 +3202,15 @@ fn list_summary_leaves_content_integrity_to_strict_preflight() {
             assert!(healthy.instances[0].launchable);
             assert!(strict_healthy.launchable, "{strict_healthy:?}");
             assert!(strict_restored.launchable, "{strict_restored:?}");
-            for (case, rows, strict, summary_ready) in observations {
+            for (case, rows, strict) in observations {
                 let rows = rows.unwrap();
                 assert_eq!(rows.instances.len(), 1, "{case}");
                 let row = &rows.instances[0];
                 assert_eq!(row.instance.id, instance.id, "{case}");
-                assert_eq!(row.launchable, summary_ready, "{case}: {row:?}");
+                assert!(!row.launchable, "{case}: {row:?}");
                 assert_eq!(
                     row.launch_action.primary_action,
-                    if summary_ready {
-                        LaunchPrimaryAction::Launch
-                    } else {
-                        LaunchPrimaryAction::Install
-                    },
+                    LaunchPrimaryAction::Install,
                     "{case}"
                 );
                 assert!(!strict.launchable, "{case}: {strict:?}");
@@ -3357,6 +3353,7 @@ async fn guarded_missing_install_evidence_offers_install_without_a_selected_acco
                     Ok(())
                 })
                 .unwrap();
+            service.installs.release_idle_preparations();
         }
         let preflight = service.launch.preflight(instance.id.clone()).await;
         assert_eq!(
@@ -3401,6 +3398,7 @@ async fn unavailable_install_metadata_does_not_offer_reinstall() {
             Ok(())
         })
         .unwrap();
+    service.installs.release_idle_preparations();
     let preflight = service.launch.preflight(instance.id.clone()).await;
     assert_eq!(
         preflight.error.unwrap().code,
@@ -3463,6 +3461,7 @@ async fn unavailable_setup_metadata_does_not_fabricate_resume_or_install_permiss
             Ok(())
         })
         .unwrap();
+    service.installs.release_idle_preparations();
     let preflight = service.launch.preflight(instance.id.clone()).await;
     assert_eq!(
         preflight.error.unwrap().code,

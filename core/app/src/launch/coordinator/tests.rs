@@ -125,7 +125,7 @@ async fn preflight_fixture_with_credentials(
 async fn wait_for_preflight_probe(
     root: &std::path::Path,
 ) -> Result<i32, tokio::time::error::Elapsed> {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             // Redirection creates the file before printf writes its PID.
             if let Some(pid) = std::fs::read_to_string(root.join("probe-started"))

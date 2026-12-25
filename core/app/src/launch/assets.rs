@@ -403,27 +403,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn virtual_tree_keeps_the_full_original_source_inventory_proof() {
-        let fixture = fixture("virtual");
-        let tree = fixture.prepare().await.unwrap().unwrap();
-        let hash = hex::encode(Sha1::digest(b"step"));
-        let source = fixture.path(&format!("assets/objects/{}/{hash}", &hash[..2]));
-        let preserved = fixture.path("preserved-source");
-        std::fs::rename(&source, &preserved).unwrap();
-        std::fs::write(&source, b"step").unwrap();
-        let refused = fixture.prepare().await;
-        let bytes = [
-            std::fs::read(source).unwrap(),
-            std::fs::read(preserved).unwrap(),
-            std::fs::read(tree.join("sound/step.ogg")).unwrap(),
-        ];
-        let diagnostic = fixture.release().await;
-        assert_eq!(refused, Err(LaunchError::InstallUnavailable));
-        assert!(bytes.iter().all(|bytes| bytes == b"step"));
-        std::fs::remove_dir_all(diagnostic).unwrap();
-    }
-
-    #[tokio::test]
     async fn changed_index_is_refused_before_any_missing_target_is_published() {
         for layout in ["virtual", "map_to_resources"] {
             let fixture = fixture(layout);

@@ -219,16 +219,6 @@ impl MetadataStore {
         Ok(())
     }
 
-    /// Test access for connection-level hooks, which need exclusive borrows.
-    #[cfg(test)]
-    pub(crate) fn with_connection<T>(
-        &self,
-        use_connection: impl FnOnce(&mut Connection) -> T,
-    ) -> StorageResult<T> {
-        self.lock()
-            .map(|mut connection| use_connection(&mut connection))
-    }
-
     pub fn is_mutation_closed(&self) -> bool {
         self.mutation_closed.load(Ordering::Acquire)
     }

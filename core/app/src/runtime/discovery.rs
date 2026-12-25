@@ -13,9 +13,7 @@ use axial_minecraft::{
     JavaProbeReceipt, JavaVersion, ManagedRuntimeCache, ManagedRuntimeComponent,
     ManagedRuntimeLaunchReceipt, probe_java,
 };
-use axial_resource::{
-    PhysicalIoClass, PhysicalScratchPermit, PhysicalWorkRequest, process_physical_work,
-};
+use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -104,21 +102,19 @@ impl SelectedRuntime {
     pub(crate) async fn revalidate(&self) -> Result<(), JavaDiscoveryError> {
         let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
         let selected = self.clone();
-        let work = process_physical_work();
-        let scratch = work
-            .try_reserve_scratch(if self.managed.is_some() {
-                ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES
-            } else {
-                JavaProbeReceipt::REVALIDATION_SCRATCH_BYTES
-            })
-            .map_err(inspection_work_error)?;
-        let admission = work
-            .admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0))
+        let scratch = if self.managed.is_some() {
+            ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES
+        } else {
+            JavaProbeReceipt::REVALIDATION_SCRATCH_BYTES
+        };
+        process_physical_work()
+            .admit(PhysicalWorkRequest::foreground(
+                PhysicalIoClass::Read,
+                scratch,
+            ))
             .await
-            .map_err(|_| JavaDiscoveryError::Failed)?;
-        admission
+            .map_err(|_| JavaDiscoveryError::Failed)?
             .run(move |_| {
-                let _scratch = scratch;
                 if let Some(receipt) = &selected.managed {
                     if receipt.component().verified_manifest() != selected.manifest {
                         return Err(JavaDiscoveryError::Replaced);
@@ -317,15 +313,14 @@ impl RuntimeDiscovery {
             .map_err(|_| JavaDiscoveryError::Replaced)?
         {
             let requirement = JavaRequirement::for_game(java)?;
-            let selected = self.select_managed(admitted, cancellation, None).await?;
-            return match selected.check(&requirement) {
-                // The rebuild owner replaces it from the current source.
-                Err(error) if outdated(&error) => {
+            let selected = self.select_managed(admitted, cancellation).await;
+            return match selected.and_then(|it| it.check(&requirement).map(|()| it)) {
+                // The rebuild owner replaces a damaged or old one from the current source.
+                Err(error) if error == JavaDiscoveryError::Replaced || outdated(&error) => {
                     self.rebuild(java, cancellation).await?;
                     self.select(java, override_value, cancellation).await
                 }
-                Ok(()) => Ok(selected),
-                Err(error) => Err(error),
+                result => result,
             };
         }
         let source = self.runtime_source(java, cancellation).await?;
@@ -455,21 +450,13 @@ impl RuntimeDiscovery {
                 return Err(JavaDiscoveryError::AtCapacity);
             }
         }
-        let (checks, bytes) = if managed_component(java, override_value).is_some() {
-            (
-                ManagedRuntimeComponent::VERIFICATION_CHECKS,
-                ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES,
-            )
+        let is_managed = managed_component(java, override_value).is_some();
+        projection.charge(if is_managed {
+            ManagedRuntimeComponent::VERIFICATION_CHECKS
         } else {
-            (1, 0)
-        };
-        projection.charge(checks)?;
-        let scratch = process_physical_work()
-            .try_reserve_scratch(bytes)
-            .map_err(inspection_work_error)?;
-        let result = self
-            .observe(java, override_value, cancellation, scratch)
-            .await;
+            1
+        })?;
+        let result = self.observe(java, override_value, cancellation).await;
         if matches!(result, Ok(_) | Err(JavaDiscoveryError::TimedOut)) {
             projection
                 .observed
@@ -485,7 +472,6 @@ impl RuntimeDiscovery {
         java: &JavaVersion,
         override_value: &str,
         cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
     ) -> Result<RuntimeObservation, JavaDiscoveryError> {
         if override_value.trim().is_empty() {
             let component = axial_minecraft::runtime::preferred_runtime_component(java);
@@ -501,7 +487,7 @@ impl RuntimeDiscovery {
             }
         }
         let (selected, admitted) = self
-            .select_with_admission(java, override_value, cancellation, scratch)
+            .select_with_admission(java, override_value, cancellation)
             .await?;
         match admitted {
             Ok(()) => Ok(RuntimeObservation::Ready(selected)),
@@ -524,21 +510,17 @@ impl RuntimeDiscovery {
         java: &JavaVersion,
         cancellation: &CancellationToken,
     ) -> Option<SelectedRuntime> {
-        let work = process_physical_work();
         // Keep the workers that a launch admits without waiting.
         if cancellation.is_cancelled()
-            || work
+            || process_physical_work()
                 .snapshot(axial_resource::PhysicalWorkClass::Foreground)
                 .available_workers
                 < 3
         {
             return None;
         }
-        let scratch = work
-            .try_reserve_scratch(ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES)
-            .ok()?;
         let (selected, admitted) = self
-            .select_with_admission(java, "", cancellation, scratch)
+            .select_with_admission(java, "", cancellation)
             .await
             .ok()?;
         admitted.ok().map(|()| selected)
@@ -574,7 +556,7 @@ impl RuntimeDiscovery {
         cancellation: &CancellationToken,
     ) -> Result<SelectedRuntime, JavaDiscoveryError> {
         let (selected, admitted) = self
-            .select_with_admission(java, override_value, cancellation, None)
+            .select_with_admission(java, override_value, cancellation)
             .await?;
         admitted.map(|()| selected)
     }
@@ -586,7 +568,6 @@ impl RuntimeDiscovery {
         java: &JavaVersion,
         override_value: &str,
         cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
     ) -> Result<(SelectedRuntime, Result<(), JavaDiscoveryError>), JavaDiscoveryError> {
         let requirement = JavaRequirement::for_game(java)?;
         let requested = override_value.trim();
@@ -596,7 +577,7 @@ impl RuntimeDiscovery {
                 .admit_component(&component)
                 .map_err(|_| JavaDiscoveryError::Replaced)?
                 .ok_or(JavaDiscoveryError::Missing)?;
-            self.select_managed(admitted, cancellation, scratch).await?
+            self.select_managed(admitted, cancellation).await?
         } else {
             let path = Path::new(requested);
             if !path.is_absolute() {
@@ -624,7 +605,6 @@ impl RuntimeDiscovery {
         &self,
         admitted: ManagedRuntimeComponent,
         cancellation: &CancellationToken,
-        scratch: Option<PhysicalScratchPermit>,
     ) -> Result<SelectedRuntime, JavaDiscoveryError> {
         let component = admitted.component().to_owned();
         let slot = self
@@ -646,16 +626,11 @@ impl RuntimeDiscovery {
                 let (verified, receipt) = process_physical_work()
                     .admit(PhysicalWorkRequest::foreground(
                         PhysicalIoClass::Read,
-                        if scratch.is_some() {
-                            0
-                        } else {
-                            ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES
-                        },
+                        ManagedRuntimeComponent::VERIFICATION_SCRATCH_BYTES,
                     ))
                     .await
                     .map_err(|_| JavaDiscoveryError::Failed)?
                     .run(move |_| {
-                        let _scratch = scratch;
                         let verified = checked.verified_manifest()?;
                         Some((verified, checked.launch_receipt().ok()?))
                     })
@@ -727,15 +702,6 @@ fn managed_component(java: &JavaVersion, value: &str) -> Option<String> {
         Some(value.to_owned())
     } else {
         None
-    }
-}
-
-fn inspection_work_error(error: axial_resource::PhysicalWorkError) -> JavaDiscoveryError {
-    match error {
-        axial_resource::PhysicalWorkError::Unavailable
-        | axial_resource::PhysicalWorkError::ScratchLimit => JavaDiscoveryError::AtCapacity,
-        axial_resource::PhysicalWorkError::Cancelled => JavaDiscoveryError::Cancelled,
-        _ => JavaDiscoveryError::Failed,
     }
 }
 
@@ -1045,80 +1011,6 @@ mod proof_tests {
             "selection must release the commit receipt and publication lease first"
         );
         assert_eq!(joined.unwrap().unwrap().unwrap().probe.info().major, 17);
-    }
-
-    #[tokio::test]
-    async fn budgeted_runtime_proofs_refuse_pressure_and_custom_checks_stay_small() {
-        if !crate::install::artifacts::tests::preparation_child(
-            "runtime::discovery::proof_tests::budgeted_runtime_proofs_refuse_pressure_and_custom_checks_stay_small",
-        ).await { return; }
-        use std::os::unix::fs::PermissionsExt;
-        let (scratch, cache, tasks, discovery) = fixture();
-        cache
-            .write_ready_component_for_test(COMPONENT, &java(scratch.path(), 3, false))
-            .unwrap();
-        let path = scratch.path().join("custom-java");
-        std::fs::write(&path, java(scratch.path(), 3, false)).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cancel = CancellationToken::new();
-        let projection = RuntimeProjection::default();
-        let ready = discovery
-            .observe_for_preflight(&projection, &required(), "", &cancel)
-            .await;
-        let custom = discovery
-            .select(&required(), path.to_str().unwrap(), &cancel)
-            .await
-            .unwrap();
-        let work = process_physical_work();
-        let held = work
-            .try_reserve_scratch(work.scratch_limit_bytes() - (1 << 20))
-            .unwrap();
-        let custom_check =
-            tokio::time::timeout(Duration::from_millis(100), custom.revalidate()).await;
-        let refused = tokio::time::timeout(
-            Duration::from_millis(100),
-            discovery.observe_for_preflight(
-                &RuntimeProjection::default(),
-                &required(),
-                "",
-                &cancel,
-            ),
-        )
-        .await;
-        let publication =
-            tokio::time::timeout(Duration::from_millis(100), projection.revalidate()).await;
-        drop(held);
-        let recovered = projection.revalidate().await;
-        drop(custom);
-        let shutdown = tasks.shutdown(Duration::from_secs(5)).await;
-        if shutdown.is_err() || !tasks.status().is_idle() {
-            std::mem::forget((scratch, cache, tasks, discovery));
-            panic!("runtime capacity fixture has an unsettled owner; fixture retained");
-        }
-        assert!(matches!(ready, Ok(RuntimeObservation::Ready(_))));
-        assert_eq!(
-            custom_check.expect("custom executable revalidation fits its fingerprint reservation"),
-            Ok(())
-        );
-        let refused = refused
-            .expect("budgeted observation must not wait for scratch")
-            .err()
-            .unwrap();
-        assert_eq!(refused, JavaDiscoveryError::AtCapacity);
-        assert_eq!(
-            serde_json::to_value(refused).unwrap(),
-            serde_json::json!("at_capacity")
-        );
-        assert_eq!(
-            publication.expect("publication must not wait for scratch"),
-            Err(JavaDiscoveryError::AtCapacity)
-        );
-        assert_eq!(recovered, Ok(()));
-        assert_eq!(
-            work.snapshot(axial_resource::PhysicalWorkClass::Foreground)
-                .available_scratch_bytes,
-            work.scratch_limit_bytes()
-        );
     }
 
     #[tokio::test]

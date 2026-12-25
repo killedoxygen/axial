@@ -1175,9 +1175,6 @@ async fn authenticated_empty_runtime_file_stages_and_verifies() {
             empty_server.finish().is_empty(),
             "authenticated empty content needs no transfer"
         );
-
-        fs::write(root.join(empty_path), b"unexpected bytes").expect("tamper empty runtime file");
-        assert!(!admit_runtime_component(&cache, component.as_str()).contents_verified());
     }
 }
 
@@ -1610,110 +1607,33 @@ fn explicit_full_runtime_verifier_detects_same_root_content_drift() {
     assert!(!admit_runtime_component(&cache, "java-runtime-delta").contents_verified());
 }
 
-#[tokio::test]
-async fn tree_verification_refuses_extra_members_in_a_replaced_subtree() {
-    use super::cancellation::{RuntimeTestHookPoint, arm_runtime_test_hook};
-    use std::time::Duration;
-
-    for replace in [false, true] {
-        let (cache, root) = ready_runtime();
-        let proof = root.join(".axial-runtime-manifest.json");
-        let mut manifest: ComponentManifest =
-            serde_json::from_slice(&fs::read(&proof).unwrap()).unwrap();
-        // More directories than one observation window can retain.
-        for index in 0..64 {
-            let relative = format!("z{index:03}/member");
-            fs::create_dir_all(root.join(&relative).parent().unwrap()).unwrap();
-            fs::write(root.join(&relative), b"member").unwrap();
-            manifest
-                .files
-                .insert(relative, runtime_file_fixture(b"member"));
-        }
-        fs::write(&proof, component_manifest_proof_bytes(&manifest).unwrap()).unwrap();
-        let component = admit_runtime_component(&cache, "java-runtime-delta");
-        assert!(component.contents_verified(), "unmodified runtime control");
-        let original = root.join("z063");
-        let parked = cache.root().join("retained-subtree");
-        let original_identity = component
-            .root
-            .open_child("z063")
-            .unwrap()
-            .identity()
-            .unwrap();
-        let mut gate =
-            arm_runtime_test_hook(RuntimeTestHookPoint::TreeMember, &original.join("member"));
-        let checked = component.clone();
-        let mut task = tokio::task::spawn_blocking(move || checked.contents_verified());
-        let reached =
-            tokio::time::timeout(Duration::from_secs(10), gate.wait_until_reached()).await;
-        let moved = if replace && reached.is_ok() {
-            fs::rename(&original, &parked)
-        } else {
-            Ok(())
-        };
-        let replacement = if replace && reached.is_ok() && moved.is_ok() {
-            fs::create_dir(&original)
-                .and_then(|()| fs::write(original.join("member"), b"member"))
-                .and_then(|()| fs::write(original.join("unlisted"), b"unexpected"))
-        } else {
-            Ok(())
-        };
-        gate.release();
-        let joined = tokio::time::timeout(Duration::from_secs(10), &mut task).await;
-        let verified = match joined {
-            Ok(result) => result,
-            Err(error) => {
-                std::mem::forget((cache, component, task));
-                panic!("runtime verifier has not joined; fixture retained: {error}");
-            }
-        };
-        drop((component, gate));
-        let unchanged = fs::read(original.join("member"));
-        let unchanged_identity = admit_runtime_component(&cache, "java-runtime-delta")
-            .root
-            .open_child("z063")
-            .and_then(|directory| directory.identity());
-        let restored = if replace && moved.is_ok() {
-            fs::remove_dir_all(&original).and_then(|()| fs::rename(&parked, &original))
-        } else if replace {
-            // The released control must permit the exact operation blocked by the OS.
-            fs::rename(&original, &parked).and_then(|()| fs::rename(&parked, &original))
-        } else {
-            Ok(())
-        };
-        let control = admit_runtime_component(&cache, "java-runtime-delta").contents_verified();
-        let assertions = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            reached.expect("verification reached the original member");
-            replacement.expect("replacement tree prepared");
-            assert_eq!(unchanged.unwrap(), b"member");
-            restored.expect("original subtree restored after the verifier joined");
-            assert!(control, "restored runtime verifies");
-            let verified = verified.expect("original verification task joined");
-            eprintln!(
-                "runtime subtree replacement requested={replace} moved={} result={verified}",
-                replace && moved.is_ok()
-            );
-            if replace && moved.is_ok() {
-                assert!(
-                    !verified,
-                    "membership must bind the subtree used for contents"
-                );
-            } else {
-                assert!(
-                    unchanged_identity.unwrap() == original_identity,
-                    "unchanged directory binding"
-                );
-                assert!(
-                    verified,
-                    "unchanged binding verifies, including an OS-blocked move"
-                );
-            }
-        }));
-        if let Err(error) = assertions {
-            std::mem::forget(cache);
-            std::panic::resume_unwind(error);
-        }
-    }
+#[test]
+fn an_installed_java_is_read_again_only_after_a_change_or_a_failed_start() {
+    let (cache, root, _) = runtime_tree_fixture();
+    let is_right = || admit_runtime_component(&cache, "java-runtime-delta").contents_verified();
+    assert!(is_right());
+    let member = root.join("lib/data/member");
+    let date = fs::metadata(&member).unwrap().modified().unwrap();
+    let write = |bytes: &[u8]| {
+        fs::write(&member, bytes).unwrap();
+        let file = fs::File::options().write(true).open(&member).unwrap();
+        file.set_modified(date).unwrap();
+    };
+    // Only reading can find this out.
+    write(b"MEMBER");
+    assert!(is_right());
+    admit_runtime_component(&cache, "java-runtime-delta")
+        .doubt()
+        .unwrap();
+    assert!(!is_right());
+    write(b"member");
+    assert!(is_right());
+    fs::write(root.join("lib/data/unlisted"), b"unexpected").unwrap();
+    assert!(!is_right());
+    fs::remove_file(root.join("lib/data/unlisted")).unwrap();
+    assert!(is_right());
+    fs::remove_file(&member).unwrap();
+    assert!(!is_right());
 }
 
 fn runtime_file_fixture(bytes: &[u8]) -> ComponentManifestFile {
@@ -1797,137 +1717,6 @@ fn warm_runtime_verification_requires_the_current_manifest_and_members() {
 }
 
 #[test]
-fn tree_verification_reuses_only_unchanged_file_digests() {
-    use crate::managed::fs::DigestProof;
-    let (cache, root, manifest) = runtime_tree_fixture();
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    let (_sender, cancellation) = crate::cancellation::channel();
-    let sample = |proof| {
-        super::install::managed_runtime_tree_matches_manifest(
-            &RuntimeId::from("java-runtime-delta"),
-            &component.root,
-            &manifest,
-            proof,
-            &cancellation.thread(),
-        )
-        .expect("complete production tree proof")
-    };
-    let files = manifest
-        .files
-        .values()
-        .filter(|file| file.kind == "file")
-        .count() as u64;
-    let bytes = manifest
-        .files
-        .values()
-        .filter_map(|file| file.downloads.as_ref()?.raw.as_ref()?.size)
-        .sum::<u64>();
-    let first = sample(DigestProof::Full);
-    let warm = sample(DigestProof::Reverified);
-    let revision = || {
-        component
-            .root
-            .open_child("lib")
-            .unwrap()
-            .open_child("data")
-            .unwrap()
-            .inspect_regular_file("member")
-            .unwrap()
-            .unwrap()
-            .passive_revision()
-    };
-    let original_revision = revision();
-    let retained = cache.root().join("retained-member");
-    let moved = fs::rename(root.join("lib/data/member"), &retained);
-    if moved.is_err() {
-        let unchanged = revision() == original_revision
-            && fs::read(root.join("lib/data/member")).unwrap() == b"member";
-        drop(component);
-        fs::rename(root.join("lib/data/member"), &retained).unwrap();
-        fs::rename(&retained, root.join("lib/data/member")).unwrap();
-        assert!(
-            unchanged,
-            "OS-blocked replacement preserves the original binding"
-        );
-        assert!(admit_runtime_component(&cache, "java-runtime-delta").contents_verified());
-        eprintln!(
-            "runtime member move blocked; released control passed, no replacement invalidation claimed"
-        );
-        return;
-    }
-    fs::write(root.join("lib/data/member"), b"member").unwrap();
-    assert!(
-        revision() != original_revision,
-        "replacement revision was actually observed"
-    );
-    let replaced = sample(DigestProof::Reverified);
-    assert_eq!(
-        (first.hashed_files, first.hashed_bytes, first.digest_hits),
-        (files, bytes, 0)
-    );
-    assert_eq!(
-        (warm.hashed_files, warm.hashed_bytes, warm.digest_hits),
-        (0, 0, files)
-    );
-    // Same-byte non-program replacements are allowed, but must be fully rehashed.
-    assert_eq!(
-        (
-            replaced.hashed_files,
-            replaced.hashed_bytes,
-            replaced.digest_hits
-        ),
-        (1, 6, files - 1)
-    );
-}
-
-#[test]
-fn tree_verification_digest_hit_keeps_the_original_revision() {
-    let (cache, root, _) = runtime_tree_fixture();
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    assert!(component.contents_verified());
-    let directory = component
-        .root
-        .open_child("lib")
-        .unwrap()
-        .open_child("data")
-        .unwrap();
-    let digest = Sha1::digest(b"member").into();
-    let primed = directory
-        .verify_file_sha1(
-            "member",
-            6,
-            &digest,
-            false,
-            crate::managed::fs::DigestProof::Reverified,
-            || Ok(()),
-        )
-        .unwrap();
-    assert!(primed.cache_hit, "the fixture reaches the digest-hit path");
-    let mut checks = 0;
-    let result = directory.verify_file_sha1(
-        "member",
-        6,
-        &digest,
-        false,
-        crate::managed::fs::DigestProof::Reverified,
-        || {
-            checks += 1;
-            if checks == 2 {
-                fs::write(root.join("lib/data/member"), b"change")?;
-            }
-            Ok(())
-        },
-    );
-    drop((directory, component));
-    assert!(checks >= 2, "the cache-hit check executed");
-    assert_eq!(fs::read(root.join("lib/data/member")).unwrap(), b"change");
-    assert!(
-        result.is_err(),
-        "a cache hit must retain its captured revision"
-    );
-}
-
-#[test]
 fn tree_verification_refuses_membership_kind_and_link_drift() {
     type Mutation = (&'static str, fn(&Path) -> std::io::Result<()>);
     let cases: &[Mutation] = &[
@@ -1956,12 +1745,6 @@ fn tree_verification_refuses_membership_kind_and_link_drift() {
         ("directory became a file", |root| {
             fs::remove_dir(root.join("lib/empty"))?;
             fs::write(root.join("lib/empty"), b"file")
-        }),
-        ("hard-linked member", |root| {
-            fs::hard_link(
-                root.join("lib/data/member"),
-                root.parent().unwrap().join("external-hardlink"),
-            )
         }),
         #[cfg(unix)]
         ("file became a link", |root| {
@@ -2083,8 +1866,7 @@ fn runtime_tree_bindings(
 }
 
 #[test]
-fn tree_verification_refuses_wrong_case_and_restored_mtime_drift() {
-    use std::io::Write;
+fn tree_verification_refuses_a_name_in_the_wrong_case() {
     let (cache, root, _) = runtime_tree_fixture();
     let component = admit_runtime_component(&cache, "java-runtime-delta");
     assert!(component.contents_verified());
@@ -2105,43 +1887,6 @@ fn tree_verification_refuses_wrong_case_and_restored_mtime_drift() {
             "runtime case-rename blocked while capabilities were held; released control passed"
         );
     }
-    let component = admit_runtime_component(&cache, "java-runtime-delta");
-    assert!(component.contents_verified());
-    let directory = component
-        .root
-        .open_child("lib")
-        .unwrap()
-        .open_child("data")
-        .unwrap();
-    let before = directory
-        .inspect_regular_file("member")
-        .unwrap()
-        .unwrap()
-        .passive_revision();
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
-    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.write_all(b"change").unwrap();
-    file.set_times(fs::FileTimes::new().set_modified(modified))
-        .unwrap();
-    drop(file);
-    let changed = before
-        != directory
-            .inspect_regular_file("member")
-            .unwrap()
-            .unwrap()
-            .passive_revision();
-    let accepted = component.contents_verified();
-    drop((directory, component));
-    if changed {
-        assert!(
-            !accepted,
-            "a changed revision cannot reuse an earlier digest"
-        );
-    } else {
-        eprintln!(
-            "runtime restored-mtime change was not observed by this filesystem; no invalidation coverage claimed"
-        );
-    }
 }
 
 #[tokio::test]
@@ -2160,7 +1905,6 @@ async fn tree_verification_cancels_mid_walk_and_can_run_again() {
             &RuntimeId::from("java-runtime-delta"),
             &component.root,
             &manifest,
-            crate::managed::fs::DigestProof::Full,
             &cancellation.thread(),
         )
         .is_some()

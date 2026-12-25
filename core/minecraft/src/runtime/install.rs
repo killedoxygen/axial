@@ -21,7 +21,7 @@ use super::model::{
     runtime_source_failure,
 };
 use crate::cancellation::{Cancellation, ThreadCancellation};
-use crate::managed::fs::{DigestProof, ManagedDir, ManagedDirectoryMoveFailure};
+use crate::managed::fs::{ManagedDir, ManagedDirectoryMoveFailure};
 use crate::portable_path::{PortablePathKey, PortableRelativePath};
 use axial_resource::{
     PhysicalIoClass, PhysicalWorkOwner, PhysicalWorkRequest, process_physical_work,
@@ -1195,7 +1195,6 @@ pub(super) async fn runtime_tree_matches_source_inner(
                 &component,
                 &root,
                 &source_manifest,
-                DigestProof::Full,
                 &worker_cancellation,
             )
             .is_some()
@@ -1346,39 +1345,19 @@ impl RuntimeTree {
     pub(super) fn verify(
         &self,
         root: &ManagedDir,
-        proof: DigestProof,
         cancellation: &ThreadCancellation,
-    ) -> Option<RuntimeTreeSample> {
-        let sample = root
-            .observe_validated(
-                || {
-                    Ok::<_, crate::loaders::types::LoaderError>(self.sample(
-                        root,
-                        proof,
-                        cancellation,
-                    ))
-                },
-                |error| error,
-            )
-            .ok()??;
-        tracing::debug!(
-            stage = "runtime_tree",
-            entries = sample.entries,
-            directories = sample.directories,
-            hashed_files = sample.hashed_files,
-            hashed_bytes = sample.hashed_bytes,
-            digest_hits = sample.digest_hits,
-            "Managed runtime tree verified."
-        );
-        Some(sample)
+    ) -> Option<usize> {
+        let count =
+            || Ok::<_, crate::loaders::types::LoaderError>(self.count_verified(root, cancellation));
+        root.observe_validated(count, |error| error).ok()?
     }
 
-    fn sample(
+    /// The entries of the tree, if each of them is right.
+    fn count_verified(
         &self,
         root: &ManagedDir,
-        proof: DigestProof,
         cancellation: &ThreadCancellation,
-    ) -> Option<RuntimeTreeSample> {
+    ) -> Option<usize> {
         if root
             .read_authenticated(
                 COMPONENT_MANIFEST_PROOF_FILE,
@@ -1395,7 +1374,7 @@ impl RuntimeTree {
         {
             return None;
         }
-        let mut sample = RuntimeTreeSample::default();
+        let mut count = 0;
         // Open a child only when visiting it so live handles follow the walk's depth.
         let mut directories = vec![(root.clone(), None, &self.members)];
         while let Some((parent, entry, expected)) = directories.pop() {
@@ -1420,8 +1399,7 @@ impl RuntimeTree {
                     return None;
                 }
             }
-            sample.directories += 1;
-            sample.entries += entries.len();
+            count += entries.len();
             for (entry, (name, member)) in entries.into_iter().zip(expected) {
                 #[cfg(test)]
                 if matches!(member, RuntimeMember::File { .. } | RuntimeMember::Link(_)) {
@@ -1443,8 +1421,8 @@ impl RuntimeTree {
                         sha1,
                         executable,
                     } => {
-                        let observed = directory
-                            .verify_file_sha1(name, *size, sha1, *executable, proof, || {
+                        directory
+                            .verify_file_sha1(name, *size, sha1, *executable, || {
                                 if cancellation.is_cancelled() {
                                     Err(crate::loaders::types::LoaderError::Verify(
                                         "runtime verification was cancelled".into(),
@@ -1454,9 +1432,6 @@ impl RuntimeTree {
                                 }
                             })
                             .ok()?;
-                        sample.hashed_files += u64::from(!observed.cache_hit);
-                        sample.hashed_bytes += observed.bytes_hashed;
-                        sample.digest_hits += u64::from(observed.cache_hit);
                     }
                     RuntimeMember::Link(target) => {
                         #[cfg(unix)]
@@ -1478,7 +1453,7 @@ impl RuntimeTree {
             }
         }
         root.revalidate().ok()?;
-        (!cancellation.is_cancelled()).then_some(sample)
+        (!cancellation.is_cancelled()).then_some(count)
     }
 }
 
@@ -1486,20 +1461,10 @@ pub(super) fn managed_runtime_tree_matches_manifest(
     component: &RuntimeId,
     root: &ManagedDir,
     manifest: &ComponentManifest,
-    proof: DigestProof,
     cancellation: &ThreadCancellation,
-) -> Option<RuntimeTreeSample> {
+) -> Option<usize> {
     let bytes = component_manifest_proof_bytes(manifest).ok()?;
-    RuntimeTree::new(component, manifest, bytes)?.verify(root, proof, cancellation)
-}
-
-#[derive(Default)]
-pub(super) struct RuntimeTreeSample {
-    pub(super) entries: usize,
-    pub(super) directories: u64,
-    pub(super) hashed_files: u64,
-    pub(super) hashed_bytes: u64,
-    pub(super) digest_hits: u64,
+    RuntimeTree::new(component, manifest, bytes)?.verify(root, cancellation)
 }
 
 fn insert_runtime_tree_node(

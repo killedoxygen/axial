@@ -20,13 +20,12 @@ pub mod managed_path {
     #[cfg(feature = "test-support")]
     pub use crate::managed::fs::ManagedLibraryTestAuthority;
     pub use crate::managed::fs::{
-        FileAbsence, FileHashSample, FileObservation, ManagedContentCancelReceipt,
-        ManagedContentCommitReceipt, ManagedContentCompleteTransfers,
-        ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
-        ManagedContentManifestObservationFailure, ManagedContentMutationPlan,
-        ManagedContentObservationError, ManagedContentObservedState, ManagedContentPathMutation,
-        ManagedContentPathObservation, ManagedContentPathResult, ManagedContentPayloadId,
-        ManagedContentPayloadPlan, ManagedContentPlanError,
+        FileAbsence, FileObservation, ManagedContentCancelReceipt, ManagedContentCommitReceipt,
+        ManagedContentCompleteTransfers, ManagedContentEncodedManifest,
+        ManagedContentIssuedTransfer, ManagedContentManifestObservationFailure,
+        ManagedContentMutationPlan, ManagedContentObservationError, ManagedContentObservedState,
+        ManagedContentPathMutation, ManagedContentPathObservation, ManagedContentPathResult,
+        ManagedContentPayloadId, ManagedContentPayloadPlan, ManagedContentPlanError,
         ManagedContentPlanningObservationFailure, ManagedContentPlanningSession,
         ManagedContentPreparationError, ManagedContentPreparationOutcome,
         ManagedContentPreparedTransaction, ManagedContentReadyTransaction,
