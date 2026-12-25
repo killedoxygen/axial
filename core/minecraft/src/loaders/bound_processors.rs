@@ -48,7 +48,7 @@ async fn spawn_contained(
     match OwnedProcess::spawn(command) {
         Ok(spawned) => Ok(spawned),
         Err(SpawnError::BeforeSpawn(_)) => Err(BoundProcessorError::Spawn),
-        Err(SpawnError::Unsettled(mut process, _, _)) => Err(match settle(&mut process).await {
+        Err(SpawnError::Unsettled(mut process, _)) => Err(match settle(&mut process).await {
             Ok(()) => BoundProcessorError::Containment,
             Err(error) => error,
         }),
@@ -1932,7 +1932,7 @@ async fn wait_for_contained_child(
                 }
             },
             status = process.wait() => match status {
-                Ok(status) if status.success() => Ok(()),
+                Ok(Some(status)) if status.success() => Ok(()),
                 Ok(_) | Err(_) => Err(BoundProcessorError::Unsuccessful),
             },
         };
@@ -3311,7 +3311,7 @@ esac
             .await,
             Err(BoundProcessorError::Unsuccessful)
         ));
-        assert!(nonzero.try_wait().expect("nonzero wait").is_some());
+        assert!(nonzero.has_ended().expect("nonzero wait"));
 
         let (mut cancelled, _output) = spawn_contained(containment_fixture_command("wait"))
             .await
@@ -3333,7 +3333,7 @@ esac
             .await,
             Err(BoundProcessorError::Cancelled)
         ));
-        assert!(cancelled.try_wait().expect("cancel wait").is_some());
+        assert!(cancelled.has_ended().expect("cancel wait"));
 
         let (mut flooded, _output) = spawn_contained(containment_fixture_command("wait"))
             .await
@@ -3353,7 +3353,7 @@ esac
             .await,
             Err(BoundProcessorError::OutputLimit)
         ));
-        assert!(flooded.try_wait().expect("limit wait").is_some());
+        assert!(flooded.has_ended().expect("limit wait"));
     }
 
     #[tokio::test]
@@ -3379,7 +3379,7 @@ esac
             )
             .await
             .unwrap_or_else(|error| panic!("contained success attempt {attempt}: {error:?}"));
-            assert!(child.try_wait().expect("leader wait").is_some());
+            assert!(child.has_ended().expect("leader wait"));
             assert!(child.tree_settled().expect("settled process group"));
         }
     }
@@ -3405,6 +3405,6 @@ esac
             .await,
             Err(BoundProcessorError::Timeout)
         ));
-        assert!(child.try_wait().expect("timeout wait").is_some());
+        assert!(child.has_ended().expect("timeout wait"));
     }
 }

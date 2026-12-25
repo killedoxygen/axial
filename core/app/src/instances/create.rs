@@ -1323,13 +1323,20 @@ pub(crate) mod tests {
         assert_eq!(service.registry().list().unwrap().len(), 1);
     }
 
+    impl InstanceService {
+        fn sessions_for_tests(&self) -> crate::launch::session::SessionManager {
+            let storage = self.registry().shared_storage();
+            crate::launch::session::SessionManager::new(self.tasks.clone(), storage).unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn public_updates_preserve_java_selection_without_exposing_private_settings() {
         let (root, service) = fixture();
         let instance = create(&service, "Java selection").await;
         let custom = root.path().join("private-java-canary/bin/java");
         let args = "-Dprivate.arguments.canary=retained";
-        let sessions = crate::launch::session::SessionManager::new(service.tasks.clone());
+        let sessions = service.sessions_for_tests();
         let mut observations = Vec::new();
         for (java_path, selection) in [
             (
@@ -1623,7 +1630,7 @@ pub(crate) mod tests {
             service.update(&instance.id, Default::default()),
             Err(InstanceError::Busy)
         ));
-        let sessions = crate::launch::session::SessionManager::new(service.tasks.clone());
+        let sessions = service.sessions_for_tests();
         assert!(matches!(
             service.update_record_with_sessions(&instance.id, Default::default(), &sessions),
             Err(InstanceError::Busy)

@@ -98,7 +98,7 @@ fn compose_fixture(
     let root_pin = library.admit().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
-            SavedSkinStore::new(storage),
+            SavedSkinStore::new(storage.clone()),
             root_pin.clone(),
         )),
         accounts.clone(),
@@ -116,7 +116,7 @@ fn compose_fixture(
             .with_probe_timeout_for_test(std::time::Duration::from_secs(60)),
         auth,
         skins,
-        SessionManager::new(tasks.clone()),
+        SessionManager::new(tasks.clone(), storage).unwrap(),
         tasks,
     ));
     let service = SetupService::new(

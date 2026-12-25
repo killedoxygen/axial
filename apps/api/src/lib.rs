@@ -27,11 +27,7 @@ use axial_app::{
         directory::{InstanceDirectories, Registry},
         setup::SetupService,
     },
-    launch::{
-        coordinator::{LaunchCoordinator, LaunchIntents},
-        reports::LaunchReportStore,
-        session::SessionManager,
-    },
+    launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
     music::MusicService,
     network::{ClientConfig, ProviderClient},
@@ -215,7 +211,6 @@ impl ServerHandle {
     /// The recovery obligations that refuse an update.
     pub fn recovery(&self) -> Recovery {
         Recovery {
-            library: self.library.clone(),
             instances: self.instances.clone(),
             installs: self.installs.clone(),
             content: self.content_mutations.clone(),
@@ -247,7 +242,6 @@ impl ServerHandle {
 
     /// Mutations settle before HTTP bodies are closed. A timeout never aborts
     /// application work or discards the task owner's retained obligations.
-    /// Historical interrupted launches stay fenced and preserved, not settled.
     pub async fn shutdown(&self) -> Result<(), String> {
         self.installs.close_admission();
         self.library.close_admission();
@@ -641,9 +635,11 @@ async fn start_profile_inner(
                 );
                 let reports =
                     LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
-                let intents =
-                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories, &tasks)
-                        .map_err(|error| error.to_string())?;
+                let sessions = SessionManager::new(tasks.clone(), metadata.clone())
+                    .map_err(|error| error.to_string())?;
+                sessions
+                    .take_back(&directories)
+                    .map_err(|error| error.to_string())?;
                 let runtime_cache = library
                     .runtime_cache()
                     .map_err(|error| error.to_string())?
@@ -728,7 +724,6 @@ async fn start_profile_inner(
                     root_pin,
                 )
                 .map_err(|error| error.to_string())?;
-                let sessions = SessionManager::with_reports(tasks.clone(), reports.clone());
                 let launch = Arc::new(
                     LaunchCoordinator::new(
                         directories.clone(),
@@ -741,7 +736,6 @@ async fn start_profile_inner(
                         sessions.clone(),
                         tasks.clone(),
                     )
-                    .with_intents(intents)
                     .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
                     .with_telemetry(telemetry.clone()),
                 );

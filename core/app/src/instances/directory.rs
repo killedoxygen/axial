@@ -80,6 +80,21 @@ impl InstanceDirectories {
         self.registry.update(&current.instance.id, patch)
     }
 
+    /// A game shares the library with other games, but its instance with nobody.
+    pub(crate) fn admit_to_play(&self, id: &InstanceId) -> InstanceResult<RegisteredInstance> {
+        let pin = self
+            .library
+            .admit()
+            .map_err(|_| InstanceError::LibraryUnavailable)?;
+        let library = crate::install::queue::library_artifact(&pin.library_id().to_string());
+        let exclusion = self
+            .exclusions
+            .try_acquire_read_artifacts([id.as_str()], [library])
+            .map_err(|_| InstanceError::Busy)?;
+        let record = self.registry.get_live(id)?;
+        Self::admit_record(self.registry.clone(), record, pin, exclusion)
+    }
+
     pub(crate) fn admit_content_settlement(
         &self,
         id: &InstanceId,
@@ -299,6 +314,10 @@ impl Registry {
 
     pub fn storage(&self) -> &MetadataStore {
         &self.storage
+    }
+
+    pub(crate) fn shared_storage(&self) -> Arc<MetadataStore> {
+        self.storage.clone()
     }
 
     pub fn list(&self) -> InstanceResult<Vec<InstanceRecord>> {

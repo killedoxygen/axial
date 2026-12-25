@@ -7,7 +7,6 @@ import type { SessionViewModel } from '../generated/SessionViewModel';
 /** A game this window started or adopted, and the latest status it has applied. */
 export interface LaunchSession {
   sessionId: string;
-  intentKey?: string;
   stopping?: boolean;
   launchedAt: string;
   viewModel: SessionViewModel;

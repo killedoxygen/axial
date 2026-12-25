@@ -228,12 +228,8 @@ impl DesktopLifecycle {
         let recovery = services.server.recovery();
         if !admitted {
             match intent {
-                TerminalIntent::Close => {}
-                TerminalIntent::Restart | TerminalIntent::Update => {
-                    recovery.ensure_no_interrupted_launch()?;
-                }
+                TerminalIntent::Close | TerminalIntent::Restart | TerminalIntent::Update => {}
                 TerminalIntent::Reset => {
-                    recovery.ensure_no_interrupted_launch()?;
                     // Active work is cancelled first; its durable remainder
                     // is rechecked after quiescence.
                     if self.tasks.status().is_idle() {

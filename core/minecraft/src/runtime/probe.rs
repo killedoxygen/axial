@@ -354,7 +354,7 @@ async fn run(
     let (mut process, output) = match OwnedProcess::spawn(command) {
         Ok(spawned) => spawned,
         Err(SpawnError::BeforeSpawn(_)) => return Err(JavaProbeError::Failed),
-        Err(SpawnError::Unsettled(mut process, _, _)) => {
+        Err(SpawnError::Unsettled(mut process, _)) => {
             process.settle().await;
             return Err(JavaProbeError::Failed);
         }
@@ -368,7 +368,7 @@ async fn run(
             return Err(JavaProbeError::OutputLimit);
         }
         match process.wait().await {
-            Ok(status) if status.success() => Ok(Some(format!(
+            Ok(Some(status)) if status.success() => Ok(Some(format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&stderr),
                 String::from_utf8_lossy(&stdout)

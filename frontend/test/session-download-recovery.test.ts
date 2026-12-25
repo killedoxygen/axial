@@ -393,17 +393,15 @@ test('a capacity refusal before intent reservation does not leave Play polling a
   assert.equal(h.store.launchState.value.status, 'idle');
 });
 
-test('an interrupted or unclassified conflict reads the original launch intent without replay', async () => {
-  for (const code of ['interrupted', undefined]) {
-    const h = launchHarness({ state: 'accepted', session: status() });
-    h.postLaunch(async () => {
-      throw refusal(409, { code, error: 'Launch response interrupted' });
-    });
-    await h.launch.launchGame();
-    await flush();
-    assert.deepEqual(h.calls.slice(0, 2), ['/launch', '/launch/intents/9eb6ce58-c29a-44bc-a290-aea8973e9bdb']);
-    assert.equal(h.store.launchSessions.value['instance-1']?.sessionId, status().session_id);
-  }
+test('an unclassified conflict reads the original launch intent without replay', async () => {
+  const h = launchHarness({ state: 'accepted', session: status() });
+  h.postLaunch(async () => {
+    throw refusal(409, { error: 'Launch response interrupted' });
+  });
+  await h.launch.launchGame();
+  await flush();
+  assert.deepEqual(h.calls.slice(0, 2), ['/launch', '/launch/intents/9eb6ce58-c29a-44bc-a290-aea8973e9bdb']);
+  assert.equal(h.store.launchSessions.value['instance-1']?.sessionId, status().session_id);
 });
 
 test('ordinary accepted Play retains one launch sound and accepted recency', async () => {
@@ -414,43 +412,6 @@ test('ordinary accepted Play retains one launch sound and accepted recency', asy
   h.emit(status(2), 'status');
   assert.deepEqual(h.sounds, ['launchSuccess']);
 });
-
-function settledIntent() {
-  return {
-    state: 'accepted',
-    session: {
-      session_id: '4772f752-5f75-48fb-a1f0-bb484f858ea0',
-      instance_id: 'instance-1',
-      revision: 1,
-      phase: 'exited',
-      launched_at: '2026-09-08T08:00:00.000Z',
-      started_at_ms: null,
-      pid: null,
-      process_alive: false,
-      stop_allowed: false,
-      exit_code: 0,
-      tree_settled: true,
-      output_drained: true,
-      boot_observed: true,
-      outcome: {
-        kind: 'stopped',
-        reason: 'launcher_stopped',
-        failure_class: null,
-        summary: 'The game was stopped from the launcher.',
-      },
-      notice: { message: 'The game was stopped from the launcher.', tone: 'info' },
-      view_model: {
-        state_id: 'exited',
-        label: 'Session ended',
-        progress_pct: 100,
-        terminal: true,
-        playing: false,
-        process_live: false,
-        can_stop: false,
-      },
-    },
-  };
-}
 
 test('fallback supervision slows on game focus and immediately checks again on return', async () => {
   const h = launchHarness();
@@ -540,77 +501,20 @@ test('Quick Play pins the selected version and sends only the chosen target', as
   assert.deepEqual((sent[0] as { quick_play: unknown }).quick_play, target);
 });
 
-async function acceptedPlay() {
-  const h = launchHarness(undefined, false);
-  const sessionId = '4772f752-5f75-48fb-a1f0-bb484f858ea0';
-  const intentPath = '/launch/intents/9eb6ce58-c29a-44bc-a290-aea8973e9bdb';
-  const accepted = { ...status(7), session_id: sessionId, launched_at: '2026-09-08T08:00:00.000Z' };
-  h.postLaunch(async (body) => {
-    assert.equal((body as { instance_id: string }).instance_id, 'instance-1');
-    assert.equal((body as { intent_key: string }).intent_key, '9eb6ce58-c29a-44bc-a290-aea8973e9bdb');
-    return accepted;
-  });
-  h.readStatus(async () => accepted);
-  await h.launch.launchGame();
-  await flush();
-  assert.equal(h.store.launchSessions.value['instance-1'].statusRevision, 7);
-  assert.equal(h.store.launchSessions.value['instance-1'].viewModel.playing, true);
-  h.readStatus(async () => {
-    throw refusal(404, unknownSession);
-  });
-  h.readIntent(async () => settledIntent());
-  return { ...h, sessionId, intentPath, accepted };
-}
-
-test('accepted Play settles from its original terminal intent after API reopen without replaying launch', async () => {
-  const h = await acceptedPlay();
-  h.finalLogs.reject(new Error('Historical live logs are unavailable after reopen'));
-  // Retain the rejection until the existing terminal owner requests the log tail.
-  void h.finalLogs.promise.catch(() => {});
-  h.interruptStream();
-  h.poll();
-  await flush();
-  await flush();
-
-  assert.equal(
-    h.store.launchSessions.value['instance-1'],
-    undefined,
-    'authenticated original settlement must clear stale Playing even when the cold snapshot revision is lower',
-  );
-  assert.equal(h.store.instances.value[0].launch_action.launchable, true);
-  assert.equal(h.clock.intervals.size, 0);
-  assert.equal(h.closed(), 1);
-  assert.equal(h.calls.filter((path) => path === '/launch').length, 1);
-  assert.equal(h.calls.filter((path) => path === h.intentPath).length, 1);
-  assert.equal(
-    h.calls.some((path) => path.endsWith('/kill')),
-    false,
-  );
-  assert.deepEqual(h.sounds, ['launchSuccess']);
-  assert.equal(h.lines.filter((line) => line.text === 'The game was stopped from the launcher.').length, 1);
-});
-
-test('a restored Playing session without its original intent cannot infer settlement from absence', async () => {
+test('a game that Axial no longer knows is over', async () => {
   const h = launchHarness();
   await flush();
-  const sessions = h.store.launchSessions.value;
-  const path = '/launch/session-1/status';
-  assert.ok(h.calls.includes(path));
+  h.finalLogs.reject(new Error('The log went with the session'));
+  // Retain the rejection until the end of the session asks for the log tail.
+  void h.finalLogs.promise.catch(() => {});
   h.readStatus(async () => {
     throw refusal(404, unknownSession);
   });
   h.poll();
   await flush();
-  assert.equal(h.store.launchSessions.value, sessions);
-  assert.equal(
-    h.calls.some((call) => call.startsWith('/launch/intents/')),
-    false,
-  );
-  assert.equal(
-    h.calls.some((call) => call === '/launch' || call.endsWith('/kill') || call.endsWith('/logs')),
-    false,
-  );
-  assert.equal(h.closed(), 0);
+  await flush();
+  assert.equal(h.store.launchSessions.value['instance-1'], undefined);
+  assert.equal(h.closed(), 1);
 });
 
 for (const [code, payload] of [
@@ -618,8 +522,9 @@ for (const [code, payload] of [
   [404, { error: 'Different refusal', code: 'another_error' }],
   [503, { error: 'Status unavailable', code: 'instance_not_found' }],
 ] as const) {
-  test(`unclassified or unavailable status cannot authorize an intent read: ${code} ${JSON.stringify(payload)}`, async () => {
-    const h = await acceptedPlay();
+  test(`an unclassified or unavailable status does not end a game: ${code} ${JSON.stringify(payload)}`, async () => {
+    const h = launchHarness();
+    await flush();
     const sessions = h.store.launchSessions.value;
     h.readStatus(async () => {
       throw refusal(code, payload);
@@ -627,198 +532,9 @@ for (const [code, payload] of [
     h.poll();
     await flush();
     assert.equal(h.store.launchSessions.value, sessions);
-    assert.equal(
-      h.calls.some((call) => call.startsWith('/launch/intents/')),
-      false,
-    );
-    assert.equal(h.calls.filter((call) => call === '/launch').length, 1);
     assert.equal(h.closed(), 0);
   });
 }
-
-const terminal = settledIntent();
-for (const [label, payload] of [
-  ['preparing', { state: 'preparing' }],
-  ['rejected', { state: 'rejected', error: 'The launch could not be prepared.', code: 'preparation_failed' }],
-  [
-    'interrupted',
-    {
-      state: 'interrupted',
-      session_id: terminal.session.session_id,
-      error: 'The process outcome is unknown.',
-      code: 'interrupted',
-    },
-  ],
-  ['different session', { ...terminal, session: { ...terminal.session, session_id: 'different-session' } }],
-  ['different instance', { ...terminal, session: { ...terminal.session, instance_id: 'different-instance' } }],
-  ['different launch time', { ...terminal, session: { ...terminal.session, launched_at: '2026-09-08T08:00:01.000Z' } }],
-  ['unresolved phase', { ...terminal, session: { ...terminal.session, phase: 'unresolved' } }],
-  ['unsettled tree', { ...terminal, session: { ...terminal.session, tree_settled: false } }],
-  ['undrained output', { ...terminal, session: { ...terminal.session, output_drained: false } }],
-  ['live process', { ...terminal, session: { ...terminal.session, process_alive: true } }],
-  ['stop allowed', { ...terminal, session: { ...terminal.session, stop_allowed: true } }],
-  ['missing outcome', { ...terminal, session: { ...terminal.session, outcome: null } }],
-  ['unsafe revision', { ...terminal, session: { ...terminal.session, revision: Number.MAX_SAFE_INTEGER + 1 } }],
-  ...(['playing', 'process_live', 'can_stop'] as const).map(
-    (flag) =>
-      [
-        flag,
-        {
-          ...terminal,
-          session: { ...terminal.session, view_model: { ...terminal.session.view_model, [flag]: true } },
-        },
-      ] as const,
-  ),
-] as const) {
-  test(`unverified original intent cannot clear Playing: ${label}`, async () => {
-    const h = await acceptedPlay();
-    const sessions = h.store.launchSessions.value;
-    h.readIntent(async () => structuredClone(payload));
-    h.poll();
-    await flush();
-    await flush();
-    assert.equal(h.calls.filter((path) => path === h.intentPath).length, 1);
-    assert.equal(h.store.launchSessions.value, sessions);
-    assert.equal(h.store.launchSessions.value['instance-1'].viewModel.playing, true);
-    assert.equal(
-      h.calls.some((path) => path.endsWith('/logs') || path.endsWith('/kill')),
-      false,
-    );
-    assert.equal(h.calls.filter((path) => path === '/launch').length, 1);
-    assert.equal(h.closed(), 0);
-    assert.deepEqual(h.errors, []);
-  });
-}
-
-for (const change of ['replacement session', 'same-session lifetime', 'newer revision'] as const) {
-  test(`late original settlement cannot clear ${change}`, async () => {
-    const h = await acceptedPlay();
-    const reply = deferred<unknown>();
-    h.readIntent(() => reply.promise);
-    h.poll();
-    await flush();
-    assert.equal(h.calls.filter((path) => path === h.intentPath).length, 1);
-    const current = h.store.launchSessions.value['instance-1'];
-    if (change === 'replacement session') {
-      h.actions.confirmLaunch('instance-1', { ...current, sessionId: 'session-2', intentKey: 'another-intent' });
-    } else if (change === 'same-session lifetime') {
-      h.actions.endSessionIfCurrent('instance-1', h.sessionId);
-      h.actions.confirmLaunch('instance-1', { ...current });
-    } else h.emit({ ...h.accepted, revision: 8 }, 'status');
-    const sessions = h.store.launchSessions.value;
-    reply.resolve(settledIntent());
-    await flush();
-    assert.equal(h.store.launchSessions.value, sessions);
-    assert.equal(
-      h.calls.some((path) => path.endsWith('/logs')),
-      false,
-    );
-    assert.equal(h.calls.filter((path) => path === '/launch').length, 1);
-    assert.equal(h.closed(), 0);
-  });
-}
-
-test('repeated original settlement completes once while another instance is selected and logs are pending', async () => {
-  const h = await acceptedPlay();
-  const other = { ...instance(true), id: 'instance-2', name: 'Other' };
-  h.store.instances.value = [...h.store.instances.value, other];
-  h.actions.selectInstance('instance-2');
-  h.actions.confirmLaunch('instance-2', {
-    sessionId: 'session-2',
-    launchedAt: h.accepted.launched_at,
-    statusRevision: 3,
-    viewModel: status(3).view_model,
-  });
-  const otherSession = h.store.launchSessions.value['instance-2'];
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    h.poll();
-    await flush();
-    await flush();
-  }
-  assert.equal(h.calls.filter((path) => path.endsWith('/logs')).length, 1);
-  assert.equal(h.closed(), 0);
-  const settled = h.store.launchSessions.value['instance-1'];
-  assert.equal(
-    settled.viewModel.playing,
-    false,
-    'verified terminal proof must remove Playing before final logs arrive',
-  );
-  assert.equal(settled.viewModel.can_stop, false);
-  assert.equal(settled.viewModel.process_live, false);
-  assert.equal(settled.viewModel.terminal, true);
-  assert.equal(settled.statusRevision, 7, 'cold settlement must not rebase the live revision');
-  h.finalLogs.resolve({ entries: [] });
-  await flush();
-  assert.equal(h.store.launchSessions.value['instance-1'], undefined);
-  assert.equal(h.store.launchSessions.value['instance-2'], otherSession);
-  assert.equal(h.store.selectedInstance.value?.id, other.id);
-  assert.equal(h.clock.intervals.size, 0);
-  assert.equal(h.closed(), 1);
-  assert.equal(h.calls.filter((path) => path === '/instances/instance-1').length, 1);
-  assert.equal(
-    h.calls.some((path) => path.endsWith('/kill')),
-    false,
-  );
-  assert.equal(h.calls.filter((path) => path === '/launch').length, 1);
-  assert.equal(h.lines.filter((line) => line.text === 'The game was stopped from the launcher.').length, 1);
-  assert.deepEqual(h.sounds, ['launchSuccess']);
-});
-
-test('delayed live status or Stop outcomes cannot undo verified settlement while final logs are pending', async () => {
-  for (const stale of ['live status', 'Stop response', 'Stop refused', 'Stop response lost'] as const) {
-    const h = await acceptedPlay();
-    const reply = deferred<unknown>();
-    h.postKill(() => reply.promise);
-    const stopping = stale === 'live status' ? undefined : h.launch.killGame();
-    const kills = (): number => h.calls.filter((path) => path === `/launch/${h.sessionId}/kill`).length;
-    assert.equal(kills(), stopping ? 1 : 0, stale);
-    h.poll();
-    await flush();
-    await flush();
-    const settled = h.store.launchSessions.value['instance-1'];
-    assert.equal(settled.viewModel.terminal, true, stale);
-    assert.equal(h.calls.filter((path) => path.endsWith('/logs')).length, 1, stale);
-    assert.equal(h.closed(), 0, stale);
-
-    if (stale === 'live status') h.emit({ ...h.accepted, revision: 8 }, 'status');
-    else if (stale === 'Stop response') {
-      reply.resolve({
-        ...h.accepted,
-        revision: 8,
-        phase: 'stopping',
-        process_alive: true,
-        stop_allowed: true,
-        tree_settled: false,
-        output_drained: false,
-        view_model: { ...h.accepted.view_model, state_id: 'stopping', label: 'Stopping Minecraft', playing: false },
-      });
-    } else if (stale === 'Stop refused') {
-      reply.reject(refusal(404, unknownSession));
-    } else reply.reject(new Error('Stop response lost'));
-    await stopping;
-    const current = h.store.launchSessions.value['instance-1'];
-    if (stale === 'Stop refused' || stale === 'Stop response lost') assert.equal(current, settled, stale);
-    assert.equal(
-      current.viewModel.terminal,
-      true,
-      `${stale}: a delayed reply cannot undo authenticated terminal settlement`,
-    );
-    assert.equal(current.viewModel.playing, false, stale);
-    assert.equal(current.viewModel.can_stop, false, stale);
-    assert.equal(current.viewModel.process_live, false, stale);
-    assert.equal(current.statusRevision, 7, stale);
-    assert.deepEqual(h.errors, [], stale);
-    assert.equal(kills(), stopping ? 1 : 0, stale);
-    assert.equal(h.calls.filter((path) => path.endsWith('/logs')).length, 1, stale);
-    h.finalLogs.resolve({ entries: [] });
-    await flush();
-    assert.equal(h.store.launchSessions.value['instance-1'], undefined, stale);
-    assert.equal(h.closed(), 1, stale);
-    assert.equal(h.calls.filter((path) => path.endsWith('/logs')).length, 1, stale);
-    assert.equal(h.lines.filter((line) => line.text === 'The game was stopped from the launcher.').length, 1, stale);
-    assert.deepEqual(h.sounds, ['launchSuccess'], stale);
-  }
-});
 
 test('lost or unclassified Stop responses reconcile terminal status without repeating Stop', async () => {
   for (const error of [new Error('Stop response lost'), refusal(409, { error: 'Unknown outcome' })]) {
@@ -916,55 +632,16 @@ test('the Stop owner refusal is surfaced without treating its HTTP status as an 
   assert.match(h.errors[0], /Stop request was refused/);
 });
 
-test('original final-log completion cannot clear a replacement launch or refresh its readiness', async () => {
-  const h = await acceptedPlay();
-  h.poll();
-  await flush();
-  await flush();
-  assert.equal(h.calls.filter((path) => path.endsWith('/logs')).length, 1);
-  h.actions.confirmLaunch('instance-1', {
-    sessionId: 'session-2',
-    intentKey: 'another-intent',
-    launchedAt: '2026-09-08T08:00:01.000Z',
-    statusRevision: 1,
-    viewModel: status().view_model,
+test('a launch request that never arrived gives Play back', async () => {
+  const h = launchHarness({});
+  h.readIntent(async () => {
+    throw refusal(404, unknownSession);
   });
-  const sessions = h.store.launchSessions.value;
-  const rows = h.store.instances.value;
-  h.finalLogs.resolve({ entries: [log(1)] });
+  await h.launch.launchGame();
   await flush();
-  assert.equal(h.store.launchSessions.value, sessions);
-  assert.equal(h.store.instances.value, rows);
-  assert.equal(
-    h.calls.some((path) => path.startsWith('/instances')),
-    false,
-  );
-  assert.equal(
-    h.lines.some((line) => line.text === 'The game was stopped from the launcher.'),
-    false,
-  );
-  assert.equal(
-    h.lines.some((line) => line.text === 'line-1'),
-    false,
-  );
-  assert.equal(h.closed(), 1);
-});
-
-test('an interrupted durable launch stops recovery polling and prevents a fresh launch', async () => {
-  const harness = launchHarness({
-    state: 'interrupted',
-    session_id: 'session-1',
-    error: 'Its process outcome is unknown.',
-  });
-  await harness.launch.launchGame();
-  await flush();
-  assert.equal(harness.store.launchState.value.status, 'preparing');
-  assert.match((harness.store.launchState.value as { label?: string }).label ?? '', /outcome unknown/);
-  assert.equal(Object.keys(harness.store.launchSessions.value).length, 0);
-  assert.equal(harness.clock.timeouts.size, 0);
-  assert.equal(harness.errors[harness.errors.length - 1], 'Its process outcome is unknown.');
-  await harness.launch.launchGame();
-  assert.equal(harness.calls.filter((path) => path === '/launch').length, 1);
+  assert.equal(h.store.launchState.value.status, 'idle');
+  assert.equal(h.errors[h.errors.length - 1], 'The launch request got lost. Try again.');
+  assert.equal(h.clock.timeouts.size, 0);
 });
 
 test('a terminal status without its outcome or with an unsafe revision cannot end the session', async () => {

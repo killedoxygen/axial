@@ -51,8 +51,6 @@ pub enum LibraryError {
     Closed,
     #[error("the library still has retained work or unsettled effects")]
     RetirementPending,
-    #[error("a previous game process has not been proven settled")]
-    UnsettledLaunch,
     #[error("filesystem authority check failed")]
     Files(#[from] io::Error),
 }
@@ -73,19 +71,13 @@ pub struct LibraryLifecycle {
 struct Root {
     id: LibraryId,
     path: PathBuf,
-    state: Mutex<State>,
+    closed: Mutex<bool>,
     // Dropped in this order: the session goes last.
     managed: Mutex<Option<ManagedLibraryRoot>>,
     session: Mutex<Option<RootSession>>,
     retirement: Mutex<Option<RootRevokeOutcome>>,
     /// Shared with every pin.
     pins: Arc<()>,
-}
-
-#[derive(Default)]
-struct State {
-    closed: bool,
-    interrupted_launch: bool,
 }
 
 /// Keeps the profile folder in use. Cloning retains the same root.
@@ -176,7 +168,7 @@ impl fmt::Debug for LibraryLifecycle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LibraryLifecycle")
             .field("library_id", &self.root.id)
-            .field("closed", &lock(&self.root.state).closed)
+            .field("closed", &*lock(&self.root.closed))
             .finish_non_exhaustive()
     }
 }
@@ -194,7 +186,7 @@ impl LibraryLifecycle {
                 root: Arc::new(Root {
                     id,
                     path: path.to_path_buf(),
-                    state: Mutex::default(),
+                    closed: Mutex::default(),
                     session: Mutex::new(Some(session)),
                     managed: Mutex::new(None),
                     retirement: Mutex::new(None),
@@ -211,8 +203,8 @@ impl LibraryLifecycle {
     /// Admission and pin creation linearize under the same short mutex.
     pub fn admit(&self) -> Result<GenerationPin, LibraryError> {
         let pin = {
-            let state = lock(&self.root.state);
-            if state.closed {
+            let closed = lock(&self.root.closed);
+            if *closed {
                 return Err(LibraryError::Closed);
             }
             GenerationPin {
@@ -278,7 +270,7 @@ impl LibraryLifecycle {
     /// Irreversible admission closure. Existing pins remain usable until their
     /// operations settle; an updater/reset must not force their revocation.
     pub fn close_admission(&self) {
-        lock(&self.root.state).closed = true;
+        *lock(&self.root.closed) = true;
     }
 
     #[cfg(test)]
@@ -302,8 +294,7 @@ impl LibraryLifecycle {
     /// Transfer only after every application owner drains. Any failure leaves
     /// the exact session here so the caller can retain and retry preservation.
     pub fn take_reset_session(&self) -> Result<RootSession, LibraryError> {
-        self.ensure_no_interrupted_launch()?;
-        if !lock(&self.root.state).closed {
+        if !*lock(&self.root.closed) {
             return Err(LibraryError::Closed);
         }
         if self.root.in_use() {
@@ -319,23 +310,6 @@ impl LibraryLifecycle {
 
     pub fn revoke_application_root(&self) -> Result<RootRevokeOutcome, LibraryError> {
         Ok(self.take_reset_session()?.revoke())
-    }
-
-    /// Set while a game of an earlier run may still use these files. Only
-    /// whoever knows that it ended may release it.
-    pub(crate) fn fence_interrupted_launch(&self) {
-        lock(&self.root.state).interrupted_launch = true;
-    }
-
-    pub(crate) fn release_interrupted_launch(&self) {
-        lock(&self.root.state).interrupted_launch = false;
-    }
-
-    pub fn ensure_no_interrupted_launch(&self) -> Result<(), LibraryError> {
-        if lock(&self.root.state).interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
-        Ok(())
     }
 
     /// Fence new library admission and settle its existing managed effects
@@ -354,12 +328,9 @@ impl LibraryLifecycle {
                 if let Some(managed) = lock(&self.root.managed).as_ref() {
                     managed.settle()?;
                 }
-                // An older game or a long-lived capability still uses the
-                // folder, or it was given back already.
-                if self.ensure_no_interrupted_launch().is_err()
-                    || self.root.in_use()
-                    || lock(&self.root.session).is_none()
-                {
+                // A long-lived capability still uses the folder, or it was
+                // given back already.
+                if self.root.in_use() || lock(&self.root.session).is_none() {
                     return Ok(());
                 }
                 self.revoke_application_root()?
@@ -479,38 +450,6 @@ mod tests {
         owner.try_preserve().unwrap();
         owner.try_preserve().unwrap();
         assert!(matches!(owner.admit(), Err(LibraryError::Closed)));
-        let reopened = open(application.path());
-        revoke(&reopened);
-    }
-
-    #[test]
-    fn interrupted_launch_fences_reset_and_revoke_but_allows_preservation() {
-        let application = temporary();
-        std::fs::write(application.path().join("valuable.txt"), b"preserved").unwrap();
-        let owner = open(application.path());
-        let cache = owner.runtime_cache().unwrap();
-        owner.fence_interrupted_launch();
-        cache.settle().unwrap();
-        drop(cache);
-        owner.try_preserve().unwrap();
-        owner.try_preserve().unwrap();
-        assert!(matches!(
-            owner.take_reset_session(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.revoke_application_root(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.ensure_no_interrupted_launch(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        drop(owner);
-        assert_eq!(
-            std::fs::read(application.path().join("valuable.txt")).unwrap(),
-            b"preserved"
-        );
         let reopened = open(application.path());
         revoke(&reopened);
     }

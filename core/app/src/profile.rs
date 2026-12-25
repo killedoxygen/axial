@@ -179,7 +179,6 @@ fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
 /// check reads its owner's current state.
 #[derive(Clone)]
 pub struct Recovery {
-    pub library: LibraryLifecycle,
     pub instances: Arc<InstanceService>,
     pub installs: Arc<InstallQueue>,
     pub content: Arc<ContentMutations>,
@@ -187,17 +186,9 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    /// Destructive shell actions check this before changing terminal admission.
-    pub fn ensure_no_interrupted_launch(&self) -> Result<(), &'static str> {
-        self.library.ensure_no_interrupted_launch().map_err(|_| {
-            "A previous game process has not been proven settled. The local API remains available."
-        })
-    }
-
     /// A reset deletes the records by which an interrupted change finishes or
     /// undoes itself. An update keeps them: the next start settles the change.
     pub fn ensure_reset_allowed(&self) -> Result<(), &'static str> {
-        self.ensure_no_interrupted_launch()?;
         if self.instances.has_pending_intents()
             || self.instances.has_unsettled_effects()
             || self.content.has_unsettled_effects()

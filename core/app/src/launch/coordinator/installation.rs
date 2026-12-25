@@ -225,11 +225,11 @@ impl LaunchCoordinator {
         let natives = async {
             let offer = stages
                 .time("runtime_selection", "Runtime selection", async {
-                    let (true, Some(storage)) = (optimizes, &self.intents.storage) else {
+                    if !optimizes {
                         return Ok(Offer::default());
-                    };
+                    }
                     let offer = Offer::lookup(
-                        storage,
+                        &self.storage,
                         instance,
                         mods.clone(),
                         installed,
