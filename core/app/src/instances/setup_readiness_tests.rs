@@ -3152,9 +3152,9 @@ async fn detached_setup_ready_resume(refuse_acknowledgement: bool) {
         *original
     );
     public_before(&game);
-    assert!(
-        private_removed,
-        "Ready rollback must remove its exact private directory before Content acknowledgement"
+    assert_eq!(
+        private_removed, !refuse_acknowledgement,
+        "the folder of a change goes only after its record"
     );
     assert_eq!(content_receipt(&service, id), after_receipt);
     if refuse_acknowledgement {

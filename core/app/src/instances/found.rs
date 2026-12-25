@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     content::{
+        install::clear_changes,
         model::ContentKind,
         provenance::{ContentManifest, MANIFEST_FILE, MAX_MANIFEST_BYTES},
     },
@@ -74,6 +75,16 @@ impl Folders {
     ) -> InstanceResult<Adopted> {
         let mut adopted = Adopted::default();
         for (id, instance) in self.folders {
+            let game = self.parent.join(id.as_str());
+            let is_changing: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM content_batches WHERE instance_id = ?1)",
+                params![id.as_str()],
+                |row| row.get(0),
+            )?;
+            if !is_changing {
+                // If it fails, the next change tries it again.
+                let _ = clear_changes(&game);
+            }
             let known: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)
                      OR EXISTS(SELECT 1 FROM instance_deletions WHERE instance_id = ?1)",
@@ -84,9 +95,7 @@ impl Folders {
                 continue;
             }
             let Some(mut instance) = instance else {
-                adopted
-                    .unknown
-                    .push(self.parent.join(id.as_str()).display().to_string());
+                adopted.unknown.push(game.display().to_string());
                 continue;
             };
             let mut names = tx.prepare("SELECT name FROM instances")?;

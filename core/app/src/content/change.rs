@@ -3,8 +3,9 @@
 //! The database holds what a change means before its first file moves. New files wait in
 //! a private folder inside the game folder until all of them are there. Then each old
 //! file moves into that folder, each new one to its place, and the list of managed
-//! content is written last. After an exit the next start sees from the files whether the
-//! change is complete, and otherwise undoes it.
+//! content last. After an exit the next start sees from the folder whether the change is
+//! complete, and otherwise undoes it. The folder goes after the record. Without a record
+//! it still tells whether it holds files of the player that nothing has replaced.
 
 use super::{
     install::{
@@ -40,7 +41,7 @@ const LOADING: &str = "loading";
 /// The same folder once all of them are there, so before the first file moves.
 const NEW: &str = "new";
 const OLD: &str = "old";
-/// The new list of managed content, beside the new files.
+/// The new list of managed content, beside the new files. It moves last.
 const LIST: &str = "list";
 const PARALLEL_DOWNLOADS: usize = 64;
 
@@ -50,8 +51,6 @@ pub(super) struct Receipt {
     pub(super) operation_id: uuid::Uuid,
     pub(super) instance_id: InstanceId,
     pub(super) changes: Vec<Change>,
-    /// The new list of managed content, if it changes.
-    list: Option<Proof>,
     #[serde(skip)]
     before_manifest: Option<Vec<u8>>,
     #[serde(skip)]
@@ -69,12 +68,10 @@ impl Receipt {
         changes: Vec<Change>,
         relies_on: Vec<(String, Option<Proof>)>,
     ) -> Self {
-        let changed = before_manifest.as_ref() != Some(&after_manifest);
         Self {
             operation_id: uuid::Uuid::new_v4(),
             instance_id: instance.record().instance.id.clone(),
             changes,
-            list: changed.then(|| Proof::bytes(&after_manifest)),
             before_manifest,
             after_manifest,
             relies_on,
@@ -87,7 +84,6 @@ impl Receipt {
 
     #[cfg(test)]
     pub(super) fn set_after(&mut self, manifest: Vec<u8>) {
-        self.list = Some(Proof::bytes(&manifest));
         self.after_manifest = manifest;
     }
 
@@ -171,7 +167,8 @@ pub(super) async fn apply(work: Work<'_>) -> Result<(), MutationError> {
         if swapped.is_err() {
             undo(&game, &folder, &receipt).map_err(|_| MutationError::Pending)?;
         }
-        end(&game, &folder).map_err(|_| MutationError::Pending)?;
+        // The record goes next, so nothing of the change may still wait for the disk.
+        axial_fs::flush(&game).map_err(|_| MutationError::Pending)?;
         swapped
     })
     .await
@@ -182,29 +179,49 @@ pub(super) fn settle(
     instance: &RegisteredInstance,
     receipt: &Receipt,
 ) -> Result<bool, MutationError> {
-    let files = instance.game_directory();
-    let game = files.read_projection()?;
+    let game = instance.game_directory().read_projection()?;
     let folder = private_folder(&game, receipt);
-    let mut complete = true;
-    if receipt.list.is_some() {
-        complete = observe_path(files, MANIFEST_FILE)? == receipt.list;
-    } else {
-        for change in &receipt.changes {
-            complete &= observe_path(files, &change.path)? == change.after;
-        }
-    }
+    let complete = is_complete(&folder)?;
     if !complete {
         undo(&game, &folder, receipt)?;
     }
-    end(&game, &folder)?;
+    axial_fs::flush(&game)?;
     Ok(complete)
 }
 
-/// The record goes next, so nothing of the change may still wait for the disk. A folder that
-/// cannot be removed now goes with the next change.
-fn end(game: &Path, folder: &Path) -> io::Result<()> {
-    let _ = remove_tree(folder);
-    axial_fs::flush(game)
+/// Removes what a change that has ended leaves, once its record is gone.
+pub(super) async fn forget(instance: &RegisteredInstance, receipt: &Receipt) {
+    if let Ok(game) = instance.game_directory().read_projection() {
+        let folder = private_folder(&game, receipt);
+        let _ = tokio::task::spawn_blocking(move || discard(&folder)).await;
+    }
+}
+
+/// Clears what changes without a record left. If one of them is not complete, its folder
+/// holds the only copy of the player's old files, so they go back first.
+pub(crate) fn clear(game: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(game)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(FOLDER) {
+            let folder = entry.path();
+            if !is_complete(&folder)? {
+                put_back(&folder.join(OLD), game)?;
+            }
+            discard(&folder);
+        }
+    }
+    Ok(())
+}
+
+fn is_complete(folder: &Path) -> io::Result<bool> {
+    let new = folder.join(NEW);
+    Ok(new.try_exists()? && !new.join(LIST).try_exists()?)
+}
+
+/// What cannot be removed now goes with the next change. The old files go first, because
+/// without the others a complete change looks like an unfinished one.
+fn discard(folder: &Path) {
+    let _ = remove_tree(&folder.join(OLD)).and_then(|()| remove_tree(folder));
 }
 
 fn private_folder(game: &Path, receipt: &Receipt) -> PathBuf {
@@ -262,18 +279,13 @@ async fn prepare(mut work: Work<'_>, game: &Path, folder: &Path) -> Result<(), M
         near.push((from, part, after.clone()));
     }
     let overrides = work.pack.map(PackPlan::open_overrides).transpose()?;
-    let (game, folder) = (game.to_owned(), folder.to_owned());
+    let game = game.to_owned();
     let arriving = loading.clone();
     let (cancel, counted) = (work.cancel.clone(), progress.clone());
     blocking(move || {
         // Nobody else changes this instance now, so other private folders are left over.
-        for entry in fs::read_dir(&game)?.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(FOLDER) {
-                let _ = remove_tree(&entry.path());
-            }
-        }
+        clear(&game)?;
         fs::create_dir_all(&arriving)?;
-        fs::create_dir(folder.join(OLD))?;
         if counted.files > 0 {
             counted.add(0, 0);
         }
@@ -369,14 +381,13 @@ pub(super) fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(),
 
 fn swap(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationError> {
     let (loading, new) = (folder.join(LOADING), folder.join(NEW));
-    if receipt.list.is_some() {
-        axial_fs::create(&loading.join(LIST), &receipt.after_manifest)?;
-    }
+    axial_fs::create(&loading.join(LIST), &receipt.after_manifest)?;
     move_new(&loading, &new)?;
     axial_fs::flush(folder)?;
     let changes = || receipt.changes.iter().enumerate();
-    for (index, change) in changes().filter(|(_, change)| change.before.is_some()) {
-        let old = folder.join(OLD).join(index.to_string());
+    for (_, change) in changes().filter(|(_, change)| change.before.is_some()) {
+        let old = inside(&folder.join(OLD), &change.path)?;
+        fs::create_dir_all(old.parent().unwrap_or(folder))?;
         move_new(&inside(game, &change.path)?, &old)?;
         moved();
     }
@@ -386,10 +397,8 @@ fn swap(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
         move_new(&new.join(index.to_string()), &place)?;
         moved();
     }
-    if receipt.list.is_some() {
-        axial_fs::replace(&new.join(LIST), &game.join(MANIFEST_FILE))?;
-        moved();
-    }
+    axial_fs::replace(&new.join(LIST), &game.join(MANIFEST_FILE))?;
+    moved();
     Ok(())
 }
 
@@ -397,22 +406,34 @@ fn swap(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
 /// the player's. It stays, and the old file gets a name beside it.
 fn undo(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationError> {
     let new = folder.join(NEW);
-    for (index, change) in receipt.changes.iter().enumerate().rev() {
-        let place = inside(game, &change.path)?;
-        let (new, old) = (
-            new.join(index.to_string()),
-            folder.join(OLD).join(index.to_string()),
-        );
-        // Files only move once the folder has its final name.
-        if let Some(after) = &change.after
-            && new.parent().is_some_and(Path::is_dir)
-            && !new.exists()
-            && place.is_file()
-            && Proof::bytes(&fs::read(&place)?) == *after
-        {
-            move_new(&place, &new)?;
+    // Files only move once the folder has its final name.
+    if new.try_exists()? {
+        for (index, change) in receipt.changes.iter().enumerate() {
+            let (place, new) = (inside(game, &change.path)?, new.join(index.to_string()));
+            if let Some(after) = &change.after
+                && !new.exists()
+                && place.is_file()
+                && Proof::bytes(&fs::read(&place)?) == *after
+            {
+                move_new(&place, &new)?;
+            }
         }
-        if old.exists() {
+    }
+    Ok(put_back(&folder.join(OLD), game)?)
+}
+
+fn put_back(from: &Path, to: &Path) -> io::Result<()> {
+    let files = match fs::read_dir(from) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        files => files?,
+    };
+    for file in files {
+        let file = file?;
+        let (old, place) = (file.path(), to.join(file.file_name()));
+        if file.file_type()?.is_dir() {
+            put_back(&old, &place)?;
+        } else {
+            fs::create_dir_all(to)?;
             restore(&old, &place)?;
         }
     }

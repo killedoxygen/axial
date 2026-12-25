@@ -60,6 +60,7 @@ pub fn has_pending(storage: &MetadataStore, id: &InstanceId) -> Result<bool, Sto
     })
 }
 
+pub(crate) use change::clear as clear_changes;
 #[cfg(any(test, feature = "test-support"))]
 pub use change::exit_after_moves_for_test;
 
@@ -1358,6 +1359,7 @@ impl ContentMutations {
         .await;
         if !matches!(result, Err(MutationError::Pending)) {
             self.clear_receipt(&receipt.instance_id, result.is_ok())?;
+            change::forget(&instance, &receipt).await;
         }
         result?;
         change::tell_complete(&self.progress);
@@ -1448,21 +1450,25 @@ impl ContentMutations {
                             .optional()?)
                     },
                 )?;
-                // An unreadable record names no files, so there is nothing to undo.
-                let Ok(receipt) =
-                    serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?)
-                else {
-                    owner.clear_receipt(&id, false)?;
+                let receipt = serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?);
+                let known = receipt.ok();
+                let (settling, record) = (instance.clone(), known.clone());
+                let settled = tokio::task::spawn_blocking(move || match &record {
+                    Some(receipt) => change::settle(&settling, receipt),
+                    // Another version of Axial wrote it.
+                    None => {
+                        change::clear(&settling.game_directory().read_projection()?)?;
+                        Ok(false)
+                    }
+                });
+                let complete = settled.await.unwrap_or(Err(MutationError::Pending))?;
+                owner.clear_receipt(&id, complete)?;
+                let Some(receipt) = known else {
                     return Err(MutationError::Cancelled);
                 };
-                let completed = receipt.completed();
-                let complete =
-                    tokio::task::spawn_blocking(move || change::settle(&instance, &receipt))
-                        .await
-                        .unwrap_or(Err(MutationError::Pending))?;
-                owner.clear_receipt(&id, complete)?;
+                change::forget(&instance, &receipt).await;
                 complete
-                    .then_some(completed)
+                    .then(|| receipt.completed())
                     .ok_or(MutationError::Cancelled)
             })
             .map_err(|_| MutationError::Unavailable)
@@ -3783,7 +3789,14 @@ pub(crate) mod tests {
             let library_id = crate::library::LibraryId::parse(&library_id).unwrap();
             die_during_a_change(&root, library_id, stop).await;
         }
-        for (stop, edited) in (0..=6).map(|stop| (stop, false)).chain([(4, true)]) {
+        let steps = (0..=6).map(|stop| (stop, ""));
+        let special = [
+            (4, "edited"),
+            (2, "unreadable"),
+            (4, "unreadable"),
+            (5, "unreadable"),
+        ];
+        for (stop, how) in steps.chain(special) {
             let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let library_id = crate::library::LibraryId::new();
             let child = serde_json::json!([root.path(), library_id.to_string(), stop]);
@@ -3813,8 +3826,11 @@ pub(crate) mod tests {
             let storage = owner.directories.registry().storage();
             storage
                 .transaction(|tx| {
-                    tx.execute_batch("DROP TRIGGER keep_the_record")
-                        .map_err(StorageError::from)
+                    tx.execute_batch("DROP TRIGGER keep_the_record")?;
+                    if how == "unreadable" {
+                        tx.execute_batch("UPDATE content_batches SET receipt_json = '{}'")?;
+                    }
+                    Ok::<_, StorageError>(())
                 })
                 .unwrap();
             let id = owner.directories.registry().list().unwrap()[0]
@@ -3822,38 +3838,46 @@ pub(crate) mod tests {
                 .id
                 .clone();
             let game = root.path().join("instances").join(id.as_str());
-            if edited {
+            if how == "edited" {
                 std::fs::write(game.join("resourcepacks/replaced.zip"), b"mine").unwrap();
             }
             assert!(owner.directories.admit(&id).is_err(), "step {stop}");
             owner.recover_interrupted().await.unwrap();
             let mut found = files(&game);
             found.remove(MANIFEST_FILE).unwrap();
-            let expected: &[(&str, &[u8])] = match (stop, edited) {
+            let expected: &[(&str, &[u8])] = match (stop, how) {
                 (5.., _) => &[
                     ("options.txt", b"player"),
                     ("resourcepacks/added.zip", b"added"),
                     ("resourcepacks/replaced.zip", b"new"),
                 ],
-                (_, false) => &[
+                // Nothing tells which files were new, but none of the old ones is lost.
+                (4, "unreadable") => &[
                     ("options.txt", b"player"),
+                    ("resourcepacks/added.zip", b"added"),
                     ("resourcepacks/removed.zip", b"removed"),
-                    ("resourcepacks/replaced.zip", b"old"),
+                    ("resourcepacks/replaced.zip", b"new"),
+                    ("resourcepacks/replaced.zip.old", b"old"),
                 ],
-                (_, true) => &[
+                (_, "edited") => &[
                     ("options.txt", b"player"),
                     ("resourcepacks/removed.zip", b"removed"),
                     ("resourcepacks/replaced.zip", b"mine"),
                     ("resourcepacks/replaced.zip.old", b"old"),
+                ],
+                _ => &[
+                    ("options.txt", b"player"),
+                    ("resourcepacks/removed.zip", b"removed"),
+                    ("resourcepacks/replaced.zip", b"old"),
                 ],
             };
             let expected: BTreeMap<_, _> = expected
                 .iter()
                 .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
                 .collect();
-            assert_eq!(found, expected, "step {stop}");
+            assert_eq!(found, expected, "step {stop} {how}");
             let completed = completed.load(std::sync::atomic::Ordering::Relaxed);
-            assert_eq!(completed, stop >= 5, "step {stop}");
+            assert_eq!(completed, stop >= 5 && how.is_empty(), "step {stop} {how}");
             // Play, delete and further changes are open again.
             let gone = if stop >= 5 { "added" } else { "removed" };
             owner

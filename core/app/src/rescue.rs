@@ -388,10 +388,13 @@ mod tests {
         });
         let id = InstanceId::new();
         let folder = root.join("instances").join(id.as_str());
+        let unfinished = folder.join(".axial-content-change/old/mods");
         for name in ["mods", "logs", "saves/World"] {
             fs::create_dir_all(folder.join(name)).unwrap();
         }
+        fs::create_dir_all(&unfinished).unwrap();
         fs::write(folder.join("mods/a.jar"), "a").unwrap();
+        fs::write(unfinished.join("b.jar"), "b").unwrap();
         fs::write(
             folder.join("logs/latest.log"),
             "[main/INFO]: Loading Minecraft 1.21.1 with Fabric Loader 0.16.5\n",
@@ -407,6 +410,7 @@ mod tests {
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].id, id);
             assert_eq!(found[0].name, "Fabric 1.21.1");
+            assert_eq!(fs::read(folder.join("mods/b.jar")).unwrap(), b"b");
             let accounts = records.accounts.snapshot().unwrap();
             assert_eq!(accounts.active_account().unwrap().display_name, "Player");
             assert!(records.settings.current().unwrap().onboarding_done);
