@@ -48,7 +48,7 @@ final class Configs {
     }
 
     /** Some changes of Axial need each other, so the table serves the classes of all of them or none. */
-    private static void leave(Set<String> names) {
+    static void leave(Set<String> names) {
         targets.addAll(names);
         ByteBuffer known = Found.about("together");
         if (known != null) for (String line : Found.text(known).split("\n")) {

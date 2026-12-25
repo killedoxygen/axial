@@ -33,6 +33,8 @@ public final class Table {
     /** What the loader defined while a link asked for another class. An edit happens once, so the first result counts. */
     static final Map<String, byte[]> defined = new ConcurrentHashMap<>();
     private static volatile Set<String> opening = Collections.emptySet();
+    /** Classes of the game that the loader defined before the table opened. */
+    private static final Set<String> before = ConcurrentHashMap.newKeySet();
 
     private Table() {}
 
@@ -98,6 +100,7 @@ public final class Table {
 
     /** Reports what the loader's own path returned. */
     public static byte[] put(byte[] bytes, String name) {
+        if (data != null && state < SERVING && Link.game(name)) before.add(name);
         if (state == OPENING) {
             if (linking() && bytes != null && !name.equals(first)) early.put(name, bytes);
             settle(bytes, name);
@@ -131,6 +134,8 @@ public final class Table {
     }
 
     static void serve() {
+        // What another class here expects of one of them is missing there.
+        if (!before.isEmpty()) Configs.leave(before);
         state = SERVING;
         Ahead.start();
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");
