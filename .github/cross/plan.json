@@ -1,4 +1,7 @@
-{"new": "577821bd31684be938a554a7728d368987411ca6", "from": "51716580066", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 1, "visits": 40, "main": "51696762181", "crash": 165, "stay": 6,
+{"new": "577821bd31684be938a554a7728d368987411ca6", "from": "51716580066", "rounds": 4, "seed": 22, "wait": 3, "first": 60, "travel": 150, "rest": 10, "stand": 30, "capped": 15, "parallel": 3, "visits": 40, "main": "51696762181", "crash": 165, "stay": 6,
  "jobs": [
-  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "crash", "tag": "b", "kinds": "off main new", "order": "new main new off"}
+  {"os": "ubuntu-24.04", "game": "forge-1.16.5", "mode": "picture", "tag": "f", "kinds": "off main new", "order": "off new main off:b new:b"},
+  {"os": "ubuntu-24.04", "game": "neoforge-1.21.1", "mode": "picture", "tag": "f", "kinds": "off main new", "order": "off new main off:b new:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.20.1", "mode": "picture", "tag": "f", "kinds": "off main new", "order": "off new main off:b new:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.18.2", "mode": "picture", "tag": "f", "kinds": "off main new", "order": "off new main off:b new:b"}
  ]}
