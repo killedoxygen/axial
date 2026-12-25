@@ -511,16 +511,19 @@ final class Digest extends World {
             for (Object key : maps ? ((Map<?, ?>) found).keySet() : (Collection<?>) found) {
                 order.add(key.toString());
                 count++;
-                List<?> stack = (List<?>) (maps ? G.call(manager, "ResourceManager.getResourceStack", key) : G.call(manager, "ResourceManager.getResources", key));
                 StringBuilder text = new StringBuilder();
-                List<Object> files = new ArrayList<>(stack);
-                files.add(maps ? ((Map<?, ?>) found).get(key) : G.call(manager, G.has("ResourceProvider") ? "ResourceProvider.getResource" : "ResourceManager.getResource", key));
+                List<Object> files;
+                try {
+                    files = new ArrayList<>((List<?>) (maps ? G.call(manager, "ResourceManager.getResourceStack", key) : G.call(manager, "ResourceManager.getResources", key)));
+                    files.add(maps ? ((Map<?, ?>) found).get(key) : G.call(manager, G.has("ResourceProvider") ? "ResourceProvider.getResource" : "ResourceManager.getResource", key));
+                } catch (IOException none) { line(folder + " " + key, "folder"); continue; }
                 for (Object file : files) {
                     CRC32 sum = new CRC32();
                     long size = 0;
+                    // The older lists hold folders too.
                     try (InputStream in = (InputStream) (maps ? G.call(file, "Resource.open") : G.call(file, "Resource.getInputStream"))) {
                         for (int n; (n = in.read(buffer)) > 0; size += n) sum.update(buffer, 0, n);
-                    }
+                    } catch (IOException folder_) { size = -1; }
                     text.append(maps ? G.call(file, "Resource.sourcePackId") : G.call(file, "Resource.getSourceName")).append(':').append(size).append(':').append(Long.toHexString(sum.getValue())).append(' ');
                 }
                 line(folder + " " + key, text.toString().trim());

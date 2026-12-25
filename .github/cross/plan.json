@@ -1,4 +1,6 @@
 {"new": "56af32884174068528c1cb8ac04fa9bb85ac88ef", "from": "51692160154", "rounds": 1, "seed": 7, "wait": 3, "first": 60, "travel": 60, "rest": 15, "stand": 20, "capped": 15,
  "jobs": [
-  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "look", "tag": "b", "kinds": "off main new", "order": "off main new main:b off:b"}
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "seeds", "tag": "a", "kinds": "off", "order": "24"},
+  {"os": "ubuntu-24.04", "game": "forge-1.16.5", "mode": "seeds", "tag": "a", "kinds": "off", "order": "16"},
+  {"os": "ubuntu-24.04", "game": "forge-1.18.2", "mode": "seeds", "tag": "a", "kinds": "off", "order": "24"}
  ]}
