@@ -102,6 +102,43 @@ final class TestLambdas {
         return found;
     }
 
+    /** Two listeners for texts and one for numbers in the game, and the first two of them in a mod. That one lies in another class. */
+    private static String events(Path root) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            var host = new ClassWriter(0);
+            host.visit(V17, ACC_PUBLIC, "mod/Host", null, "java/lang/Object", null);
+            host.visitNestMember("mod/Type");
+            zip.putNextEntry(new ZipEntry("mod/Host.class"));
+            zip.write(host.toByteArray());
+            for (String name : List.of("net/minecraft/Type", "mod/Type")) {
+                var type = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                type.visit(V17, ACC_PUBLIC, name, null, "java/lang/Object", null);
+                if (name.startsWith("mod")) type.visitNestHost("mod/Host");
+                var start = type.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null);
+                for (String event : name.startsWith("mod") ? List.of("String", "String") : List.of("String", "String", "Integer")) {
+                    var body = new Handle(H_INVOKESTATIC, name, "on", "(Ljava/lang/" + event + ";)V", false);
+                    start.visitInvokeDynamicInsn("accept", "()Ljava/util/function/Consumer;", new Handle(H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false),
+                        Type.getType("(Ljava/lang/Object;)V"), body, Type.getType(body.getDesc()));
+                    start.visitInsn(POP);
+                }
+                start.visitInsn(RETURN);
+                start.visitMaxs(0, 0);
+                for (String event : List.of("String", "Integer")) {
+                    var on = type.visitMethod(ACC_PRIVATE | ACC_STATIC, "on", "(Ljava/lang/" + event + ";)V", null, null);
+                    on.visitInsn(RETURN);
+                    on.visitMaxs(0, 0);
+                }
+                zip.putNextEntry(new ZipEntry(name + ".class"));
+                zip.write(type.toByteArray());
+            }
+        }
+        String digest = Inputs.digest(bytes.toByteArray());
+        Files.write(root.resolve(digest), bytes.toByteArray());
+        return digest;
+    }
+
     static void verify(Path root) throws Exception {
         for (int version : List.of(V1_8, V17)) {
             byte[] main = main(version);
@@ -116,12 +153,17 @@ final class TestLambdas {
             var lambdas = new Lambdas(inputs, Map.of(Startup.MAIN, main));
             var expected = run(Map.of(Startup.MAIN, main));
             assert run(lambdas.classes).equals(expected) : expected;
-            // Serializable ones stay. Before nests existed, a private instance method answered to its own class alone.
+            // Only the serializable ones stay.
             var left = sites(lambdas.classes.get(Startup.MAIN));
-            assert left.stream().filter("metafactory"::equals).count() == (version == V17 ? 0 : 1) : left;
+            assert left.stream().allMatch("altMetafactory"::equals) : left;
             int calls = sites(main).size() - left.size();
             // The caller and one class less than its captured conversions need.
             assert lambdas.classes.size() == calls - 1 && lambdas.order.size() == calls - 1;
+            // With mods, two conversions share a class only if both have the same types. The host can come from elsewhere, so it stays as it is.
+            assert run(new Lambdas(inputs).classes).equals(expected);
+            String events = events(root);
+            var shared = new Lambdas(new Inputs(root, new Inputs.Request(17, new Inputs.FileSpec(events, events), List.of())));
+            assert shared.classes.keySet().equals(Set.of("mod/Type", "mod/Type$axial$0", "mod/Type$axial$1", "net/minecraft/Type", "net/minecraft/Type$axial$0", "net/minecraft/Type$axial$1")) : shared.classes.keySet();
         }
     }
 }
