@@ -2238,7 +2238,6 @@ pub(crate) mod tests {
             settings: crate::settings::InstanceSettings::default(),
             java_selection: None,
             icon: String::new(),
-            accent: String::new(),
             loader_key: component.short_key().into(),
             minecraft_version: "1.21.4".into(),
             revision: 0,
@@ -2586,7 +2585,7 @@ pub(crate) mod tests {
     fn retained_flat_setup_request_deserializes_without_accepting_paths() {
         let request: InstanceSetupExecuteRequest = serde_json::from_value(serde_json::json!({
             "plan_id": "847aa4f8-e4e1-456e-9b8f-2532bd3287bb", "name": "With content",
-            "selection_id": "vanilla|1.21.4", "icon": "", "accent": "", "max_memory_mb": 4096
+            "selection_id": "vanilla|1.21.4", "icon": "", "max_memory_mb": 4096
         }))
         .unwrap();
         assert_eq!(request.create.name, "With content");

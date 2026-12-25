@@ -195,7 +195,6 @@ const createArgs = {
   name: 'Fixture pack',
   selectionId: 'minecraft|1.21.4',
   icon: 'stack',
-  accent: 'verdant',
   setupPlanId: 'plan-1',
 };
 

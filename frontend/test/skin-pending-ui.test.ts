@@ -832,7 +832,7 @@ test('onboarding keeps an existing offline look until the player explicitly choo
       setSelectedSkin: (...args: string[]) => changes.push(args),
     },
     'accounts/api': {},
-    'app/preferences/persistence': { flushNativePreferences: async () => {} },
+    'app/local-state': { flushLocalState: async () => {} },
     'settings/autosave': { saveConfigPatch: async () => {} },
     'settings/state': { config: { value: null } },
     'music/music': { Music: { applyConfig() {} } },
@@ -866,7 +866,7 @@ for (const missingTarget of [false, true]) {
     const { finishOnboarding } = loadSource<typeof import('../src/onboarding/finish')>(
       'onboarding/finish.ts',
       {
-        'app/preferences/persistence': { flushNativePreferences: () => savedPreferences.promise },
+        'app/local-state': { flushLocalState: () => savedPreferences.promise },
         'accounts/default-skins': { DEFAULT_SKINS: [{ id: 'steve' }] },
         'settings/autosave': {
           saveConfigPatch: (patch: unknown) => {

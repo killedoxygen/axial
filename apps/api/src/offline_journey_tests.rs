@@ -607,7 +607,6 @@ fn installed_files(root: &std::path::Path, extra: &[&str]) -> Vec<(PathBuf, Vec<
 }
 
 async fn configure_offline(api: &Api, mut config: Value) -> (Value, Value) {
-    config["expected_revision"] = json!(0);
     config["performance_mode"] = json!("vanilla");
     let account = api
         .post(
@@ -1426,7 +1425,6 @@ async fn publication_preflight(retain_runtime: &mut bool) {
                 reqwest::Method::PUT,
                 &detail_path,
                 Some(json!({
-                    "expected_revision":created["revision"],
                     "name":"Summary updated",
                     "java_path":COMPONENT,
                     "extra_jvm_args":private_args
@@ -1486,7 +1484,6 @@ async fn publication_preflight(retain_runtime: &mut bool) {
                 reqwest::Method::PUT,
                 &detail_path,
                 Some(json!({
-                    "expected_revision":summary_updated.1["revision"],
                     "name":"Publication updated"
                 })),
             )
@@ -2607,12 +2604,11 @@ async fn preflight_reports_installed_file_damage_without_launching_or_repairing(
     let api = Api::new(&services);
     let (created, _) = preflight_instance(&api, "Installed file preflight").await;
     let instance = created["id"].as_str().unwrap();
-    let current = api.get(&format!("/api/v1/instances/{instance}")).await;
     let private_args = "-Dpreflight.private=missing-client-secret";
     api.request(
         reqwest::Method::PUT,
         &format!("/api/v1/instances/{instance}"),
-        Some(json!({"expected_revision":current["revision"],"extra_jvm_args":private_args})),
+        Some(json!({"extra_jvm_args":private_args})),
     )
     .await;
     let preflight = instance.to_string();
@@ -3065,21 +3061,19 @@ async fn preflight_reports_missing_java_override_without_launching() {
         (path, bytes)
     })
     .collect();
-    let config = api.get("/api/v1/config").await;
     api.request(
         reqwest::Method::PUT,
         "/api/v1/config",
         Some(json!({
-            "expected_revision":config["revision"],"java_path_override":missing_java
+            "java_path_override":missing_java
         })),
     )
     .await;
-    let current = api.get(&instance_path).await;
     let selected = api
         .request(
             reqwest::Method::PUT,
             &instance_path,
-            Some(json!({"expected_revision":current["revision"],"java_path":COMPONENT})),
+            Some(json!({"java_path":COMPONENT})),
         )
         .await;
     let selected_override = api.preflight(&preflight).await;
@@ -3087,7 +3081,7 @@ async fn preflight_reports_missing_java_override_without_launching() {
         .request(
             reqwest::Method::PUT,
             &instance_path,
-            Some(json!({"expected_revision":selected["revision"],"java_path":""})),
+            Some(json!({"java_path":""})),
         )
         .await;
     let inherited_override = api.preflight(&preflight).await;
@@ -3096,12 +3090,11 @@ async fn preflight_reports_missing_java_override_without_launching() {
     let private_args = "-Dpreflight.private=java-override-secret";
     let mut responses = Vec::new();
     for java in [&missing_java, &broken_java, &non_executable_java] {
-        let current = api.get(&instance_path).await;
         api.request(
             reqwest::Method::PUT,
             &instance_path,
             Some(json!({
-                "expected_revision":current["revision"],"java_path":java,
+                "java_path":java,
                 "extra_jvm_args":private_args
             })),
         )
@@ -3356,7 +3349,6 @@ async fn missing_default_runtime_after_reopen() {
         let original_args = reopened.instances.registry()
             .get_live(&instance.parse().unwrap()).unwrap().instance.settings.extra_jvm_args;
         restarted_api.request(reqwest::Method::PUT, &instance_path, Some(json!({
-            "expected_revision":instance_before["revision"],
             "extra_jvm_args":"-javaagent:fixture-agent.jar"
         }))).await;
         let invalid_plan = restarted_api.preflight(&preflight).await;
@@ -3364,7 +3356,7 @@ async fn missing_default_runtime_after_reopen() {
         let runtime_absent_after_invalid_plan = std::fs::symlink_metadata(&runtime)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         let restored_instance = restarted_api.request(reqwest::Method::PUT, &instance_path, Some(json!({
-            "expected_revision":invalid_instance["revision"],"extra_jvm_args":original_args
+            "extra_jvm_args":original_args
         }))).await;
         let restored_args = reopened.instances.registry()
             .get_live(&instance.parse().unwrap()).unwrap().instance.settings.extra_jvm_args;
@@ -3429,7 +3421,7 @@ async fn missing_default_runtime_after_reopen() {
 
             let config = restarted_api.get("/api/v1/config").await;
             restarted_api.request(reqwest::Method::PUT, "/api/v1/config", Some(json!({
-                "expected_revision":config["revision"],"java_path_override":COMPONENT
+                "java_path_override":COMPONENT
             }))).await;
             let preserved_runtime = parent.join("preserved-runtime");
             assert!(std::fs::symlink_metadata(&preserved_runtime)
@@ -3460,7 +3452,7 @@ async fn missing_default_runtime_after_reopen() {
             let runtime_after = std::fs::symlink_metadata(&runtime).unwrap();
             let current = restarted_api.get("/api/v1/config").await;
             let restored_config = restarted_api.request(reqwest::Method::PUT, "/api/v1/config", Some(json!({
-                "expected_revision":current["revision"],"java_path_override":config["java_path_override"]
+                "java_path_override":config["java_path_override"]
             }))).await;
             let sessions_after_override = restarted_api.get("/api/v1/launch/sessions").await;
             let reports_after_override = restarted_api.get("/api/v1/launch/reports").await;
@@ -3774,9 +3766,7 @@ async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
             .response(
                 reqwest::Method::PUT,
                 &format!("/api/v1/instances/{instance}"),
-                Some(
-                    json!({"name":"Renamed while playing","expected_revision":before["revision"]}),
-                ),
+                Some(json!({"name":"Renamed while playing"})),
             )
             .await;
         if !rename_status.is_success() {
@@ -3790,25 +3780,11 @@ async fn playing_instance_edits() -> Result<(), RetainedKillJourney> {
             .request(
                 reqwest::Method::PUT,
                 &format!("/api/v1/instances/{instance}"),
-                Some(json!({"max_memory_mb":1024,"expected_revision":renamed["revision"]})),
+                Some(json!({"max_memory_mb":1024})),
             )
             .await;
         assert_eq!(edited["max_memory_mb"], 1024);
         assert_eq!(edited["last_played_at"], before["last_played_at"]);
-        for patch in [
-            json!({"max_memory_mb":2048,"expected_revision":renamed["revision"]}),
-            json!({"version_id":"another-version","expected_revision":edited["revision"]}),
-        ] {
-            let response = api
-                .client
-                .put(format!("{}/api/v1/instances/{instance}", api.base))
-                .header(transport::CAPABILITY_HEADER, &api.capability)
-                .json(&patch)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::CONFLICT);
-        }
         let deletion = api
             .client
             .delete(format!("{}/api/v1/instances/{instance}", api.base))

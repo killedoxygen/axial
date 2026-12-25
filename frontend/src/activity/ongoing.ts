@@ -1,7 +1,7 @@
 import { navigate } from '../app/route';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { Fault } from '../generated/Fault';
-import type { InterfaceRoute } from '../generated/InterfaceRoute';
+import type { InterfaceRoute } from '../app/local-state';
 import { brought, current, importing } from '../import/state';
 import { activeDownload, downloadFailures, downloadQueue } from '../install/queue';
 import { instanceInstallStatus } from '../install/status';

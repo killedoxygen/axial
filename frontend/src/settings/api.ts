@@ -1,11 +1,9 @@
+import type { LocalPreferences } from '../app/local-state';
 import { request } from '../platform/transport';
 import type { ApplicationStatus } from '../generated/ApplicationStatus';
 import type { ConfigPatch } from '../generated/ConfigPatch';
 import type { ConfigView } from '../generated/ConfigView';
 import type { FlagsResponse } from '../generated/FlagsResponse';
-import type { InterfacePreferencesReceipt } from '../generated/InterfacePreferencesReceipt';
-import type { InterfacePreferencesSnapshot } from '../generated/InterfacePreferencesSnapshot';
-import type { InterfacePreferencesUpdate } from '../generated/InterfacePreferencesUpdate';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
 
 export function getConfig(): Promise<ConfigView> {
@@ -18,12 +16,13 @@ export function updateConfig(patch: ConfigPatch): Promise<ConfigView> {
 
 const preferences = '/config/interface-preferences';
 
-export function getInterfacePreferences(): Promise<InterfacePreferencesSnapshot> {
+/** What the interface saved last, or null. */
+export function getInterfacePreferences(): Promise<Partial<LocalPreferences> | null> {
   return request('GET', preferences);
 }
 
-export function updateInterfacePreferences(update: InterfacePreferencesUpdate): Promise<InterfacePreferencesReceipt> {
-  return request('PUT', preferences, update);
+export function saveInterfacePreferences(value: LocalPreferences): Promise<void> {
+  return request('PUT', preferences, value);
 }
 
 export function getFlags(): Promise<FlagsResponse> {
@@ -31,8 +30,8 @@ export function getFlags(): Promise<FlagsResponse> {
 }
 
 /** `enabled: null` removes the override. */
-export function setFlag(key: string, enabled: boolean | null, expectedRevision: number): Promise<FlagsResponse> {
-  return request('PUT', `/flags/${encodeURIComponent(key)}`, { enabled, expected_revision: expectedRevision });
+export function setFlag(key: string, enabled: boolean | null): Promise<FlagsResponse> {
+  return request('PUT', `/flags/${encodeURIComponent(key)}`, { enabled });
 }
 
 export function applicationStatus(): Promise<ApplicationStatus> {

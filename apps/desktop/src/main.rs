@@ -184,8 +184,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             window::window_set_resize_background,
             lifecycle::window_close,
             lifecycle::app_restart,
-            lifecycle::pending_interface_preferences,
-            lifecycle::complete_interface_preferences,
+            lifecycle::edits_saved,
             #[cfg(debug_assertions)]
             reset::app_reset,
         ]);
@@ -247,31 +246,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             let handle = app.handle().clone();
-            let mut preferences = setup_lifecycle.interface_preferences_events();
             let observer = tokio::spawn(async move {
-                let waiting = setup_server.wait();
-                tokio::pin!(waiting);
-                loop {
-                    let event = preferences.borrow_and_update().clone();
-                    if let Some(event) = event {
-                        if handle
-                            .emit_to(window::MAIN_WINDOW, lifecycle::PREFERENCES_EVENT, &event)
-                            .is_err()
-                        {
-                            setup_lifecycle.interface_preferences_delivery_failed(&event);
-                        }
-                    }
-                    tokio::select! {
-                        result = &mut waiting => {
-                            if result.is_err() {
-                                tracing::error!("The embedded API stopped unexpectedly.");
-                            }
-                            break;
-                        }
-                        changed = preferences.changed() => {
-                            if changed.is_err() { break; }
-                        }
-                    }
+                if setup_server.wait().await.is_err() {
+                    tracing::error!("The embedded API stopped unexpectedly.");
                 }
                 let _ = handle.emit_to(
                     window::MAIN_WINDOW,

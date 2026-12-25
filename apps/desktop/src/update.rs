@@ -648,8 +648,7 @@ mod tests {
         let services = axial_api::start_in_profile(directory.path().join("profile"), None)
             .await
             .unwrap();
-        let lifecycle =
-            DesktopLifecycle::for_test(&services).without_interface_preferences_for_test();
+        let lifecycle = DesktopLifecycle::for_test(&services);
         (directory, lifecycle, services.tasks)
     }
 

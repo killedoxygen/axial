@@ -73,7 +73,6 @@ pub struct Instance {
     #[ts(optional)]
     pub java_selection: Option<JavaSelection>,
     pub icon: String,
-    pub accent: String,
     pub loader_key: String,
     pub minecraft_version: String,
     pub revision: u64,
@@ -171,10 +170,7 @@ pub struct InstanceRecord {
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct InstancePatch {
-    pub expected_revision: Option<u64>,
     pub name: Option<String>,
-    /// The expected existing version, never a retarget.
-    pub version_id: Option<String>,
     pub art_seed: Option<u32>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
@@ -186,21 +182,10 @@ pub struct InstancePatch {
     pub extra_jvm_args: Option<String>,
     pub auto_optimize: Option<bool>,
     pub icon: Option<String>,
-    pub accent: Option<String>,
 }
 
 impl InstancePatch {
     pub(crate) fn apply(self, instance: &mut Instance) -> InstanceResult<()> {
-        if self
-            .expected_revision
-            .is_some_and(|v| v != instance.revision)
-            || self
-                .version_id
-                .as_ref()
-                .is_some_and(|v| v != &instance.version_id)
-        {
-            return Err(InstanceError::Conflict);
-        }
         if let Some(name) = self.name {
             instance.name = validate_name(&name)?;
         }
@@ -210,10 +195,6 @@ impl InstancePatch {
         if let Some(value) = self.icon {
             validate_label(&value, 1024)?;
             instance.icon = value;
-        }
-        if let Some(value) = self.accent {
-            validate_label(&value, 64)?;
-            instance.accent = value;
         }
         macro_rules! assign { ($($field:ident),+ $(,)?) => { $(if let Some(value) = self.$field { instance.settings.$field = value; })+ }; }
         assign!(

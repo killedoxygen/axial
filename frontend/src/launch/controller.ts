@@ -6,7 +6,7 @@ import { appendLog } from '../app/log';
 import { errMessage, showError } from '../app/toast';
 import { config } from '../settings/state';
 import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
-import { canAutoSave, prepareAutoSaves } from '../settings/autosave';
+import { flushEdits } from '../settings/autosave';
 import { refreshInstanceReadiness } from '../instances/readiness';
 import {
   clearLaunchNotice,
@@ -162,14 +162,7 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
   };
 
   try {
-    if (!canAutoSave()) throw new Error('Launch is paused while the desktop operation finishes.');
-    const saves = prepareAutoSaves('flush');
-    try {
-      if (!(await saves.done)) throw new Error('Could not save settings. Check your changes before launching.');
-    } finally {
-      saves.release();
-    }
-    if (!canAutoSave()) throw new Error('Launch is paused while the desktop operation finishes.');
+    if (!(await flushEdits())) throw new Error('Could not save settings. Check your changes before launching.');
     updateLaunchPrep(inst.id, 0, 'Requesting launch');
     launchRequested = true;
     acceptLaunch(

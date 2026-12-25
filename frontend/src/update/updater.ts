@@ -1,5 +1,5 @@
 import { batch, signal } from '@preact/signals';
-import { local, saveLocalState, canEditPreferences } from '../app/local-state';
+import { local, saveLocalState } from '../app/local-state';
 import { isApiError } from '../platform/transport';
 import { applyUpdate, checkForUpdate, downloadUpdate, updateFlow as readUpdateFlow, updateSnapshot } from './api';
 import { toast, errMessage } from '../app/toast';
@@ -63,7 +63,6 @@ function updaterSurfaceAvailable(): boolean {
 }
 
 function stampUpdateCheck(): void {
-  if (!canEditPreferences()) return;
   local.lastUpdateCheckAt = new Date().toISOString();
   saveLocalState();
 }
@@ -93,7 +92,6 @@ export function canInstallUpdateInApp(): boolean {
 }
 
 export function dismissAvailableUpdate(): void {
-  if (!canEditPreferences()) return;
   const info = updateInfo.value;
   if (!info?.available) return;
   local.dismissedUpdateVersion = info.latest_version;
@@ -334,12 +332,7 @@ export async function checkForUpdates(options: { force?: boolean; silent?: boole
       const res = await checkForUpdate(force);
       if (checkSeq === pendingCheckSeq) {
         updateInfo.value = res;
-        if (
-          canEditPreferences() &&
-          res.available &&
-          local.dismissedUpdateVersion &&
-          local.dismissedUpdateVersion !== res.latest_version
-        ) {
+        if (res.available && local.dismissedUpdateVersion && local.dismissedUpdateVersion !== res.latest_version) {
           local.dismissedUpdateVersion = '';
         }
         updateCheckState.value = 'ready';

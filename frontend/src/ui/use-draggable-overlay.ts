@@ -1,7 +1,7 @@
 import type { JSX, RefObject } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { local, saveLocalState, canEditPreferences } from '../app/local-state';
-import type { OverlayPosition } from '../generated/OverlayPosition';
+import { local, saveLocalState } from '../app/local-state';
+import type { OverlayPosition } from '../app/local-state';
 
 const DRAG_IGNORE_SELECTOR = 'input, textarea, select, button, a, [data-drag-ignore="true"]';
 
@@ -140,7 +140,6 @@ function positionsMatch(a: OverlayPosition, b: OverlayPosition): boolean {
 }
 
 function persistPosition(id: string, point: OverlayPosition): void {
-  if (!canEditPreferences()) return;
   const next: OverlayPosition = {
     x: Math.round(point.x),
     y: Math.round(point.y),

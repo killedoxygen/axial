@@ -81,7 +81,6 @@ function harness() {
       '@preact/signals': { signal, batch: (action: () => unknown) => action() },
       'app/local-state': {
         local,
-        canEditPreferences: () => true,
         saveLocalState: () => {
           saved++;
         },

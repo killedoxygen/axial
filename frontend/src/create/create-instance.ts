@@ -17,7 +17,6 @@ export interface CreateInstanceArgs {
   name: string;
   selectionId: string;
   icon: string;
-  accent: string;
   initialSettings?: InitialInstanceSettings;
   setupPlanId?: string;
   modpack?: { canonicalId: string; versionId: string };
@@ -31,7 +30,7 @@ export interface CreateInstanceResult {
 }
 
 export async function createInstance(args: CreateInstanceArgs): Promise<CreateInstanceResult> {
-  const { selectionId, icon, accent } = args;
+  const { selectionId, icon } = args;
   const baseName = args.name.trim();
   if (!baseName) return { ok: false, error: 'Name is required' };
   if (!selectionId) return { ok: false, error: 'Version is required' };
@@ -44,7 +43,6 @@ export async function createInstance(args: CreateInstanceArgs): Promise<CreateIn
       name: baseName,
       selection_id: selectionId,
       icon,
-      accent,
       ...(args.initialSettings ?? {}),
     };
     res = args.modpack

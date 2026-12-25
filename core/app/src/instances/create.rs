@@ -60,8 +60,6 @@ pub struct CreateInstanceRequest {
     pub selection_id: String,
     #[serde(default)]
     pub icon: String,
-    #[serde(default)]
-    pub accent: String,
     pub art_seed: Option<u32>,
     pub max_memory_mb: Option<i32>,
     pub min_memory_mb: Option<i32>,
@@ -880,10 +878,8 @@ impl InstanceService {
         id: &InstanceId,
         patch: super::model::InstancePatch,
     ) -> InstanceResult<Instance> {
-        let admitted = self.directories.admit(id)?;
-        let record = self
-            .registry()
-            .update(id, admitted.record().revision, patch)?;
+        let _admitted = self.directories.admit(id)?;
+        let record = self.registry().update(id, patch)?;
         Ok(public_instance(record.instance))
     }
 
@@ -897,9 +893,7 @@ impl InstanceService {
         sessions: &crate::launch::session::SessionManager,
     ) -> InstanceResult<InstanceRecord> {
         match self.directories.admit(id) {
-            Ok(admitted) => self
-                .registry()
-                .update(id, admitted.record().revision, patch),
+            Ok(_admitted) => self.registry().update(id, patch),
             Err(InstanceError::Busy) => {
                 if self.tasks.status().closing {
                     return Err(InstanceError::Closed);
@@ -1206,7 +1200,6 @@ fn build_instance(
     }
     let name = validate_name(&request.name)?;
     validate_label(&request.icon, 1024)?;
-    validate_label(&request.accent, 64)?;
     let id = InstanceId::new();
     let preset = request.jvm_preset_id.unwrap_or_default();
     let settings = InstanceSettings {
@@ -1237,7 +1230,6 @@ fn build_instance(
         settings,
         java_selection: None,
         icon: request.icon,
-        accent: request.accent,
         loader_key: target.loader_key.clone(),
         minecraft_version: target.minecraft_version.clone(),
         revision: 1,
@@ -1338,7 +1330,6 @@ pub(crate) mod tests {
         let custom = root.path().join("private-java-canary/bin/java");
         let args = "-Dprivate.arguments.canary=retained";
         let sessions = crate::launch::session::SessionManager::new(service.tasks.clone());
-        let mut revision = instance.revision;
         let mut observations = Vec::new();
         for (java_path, selection) in [
             (
@@ -1355,7 +1346,6 @@ pub(crate) mod tests {
                 .update(
                     &instance.id,
                     super::super::model::InstancePatch {
-                        expected_revision: Some(revision),
                         java_path: Some(java_path.clone()),
                         extra_jvm_args: Some(args.to_string()),
                         ..Default::default()
@@ -1367,16 +1357,12 @@ pub(crate) mod tests {
                 service
                     .update_record_with_sessions(
                         &instance.id,
-                        super::super::model::InstancePatch {
-                            expected_revision: Some(response.revision),
-                            ..Default::default()
-                        },
+                        super::super::model::InstancePatch::default(),
                         &sessions,
                     )
                     .unwrap()
                     .instance,
             );
-            revision = response.revision;
             let public = serde_json::to_value(&response).unwrap();
             let repeated = serde_json::to_value(public_instance(response)).unwrap();
             let retained = service.registry().get_live(&instance.id).unwrap();
@@ -1665,7 +1651,7 @@ pub(crate) mod tests {
             .unwrap();
         let loan = captured.clone();
         drop(captured);
-        let renamed = service
+        service
             .directories
             .update_retained(
                 &loan,
@@ -1680,7 +1666,6 @@ pub(crate) mod tests {
             .update_retained(
                 &loan,
                 super::super::model::InstancePatch {
-                    expected_revision: Some(renamed.revision),
                     max_memory_mb: Some(4096),
                     ..Default::default()
                 },
@@ -1694,21 +1679,6 @@ pub(crate) mod tests {
             loan.validate_current(),
             Err(InstanceError::Conflict)
         ));
-        for patch in [
-            super::super::model::InstancePatch {
-                expected_revision: Some(renamed.revision),
-                ..Default::default()
-            },
-            super::super::model::InstancePatch {
-                version_id: Some("other-version".into()),
-                ..Default::default()
-            },
-        ] {
-            assert!(matches!(
-                service.directories.update_retained(&loan, patch),
-                Err(InstanceError::Conflict)
-            ));
-        }
         assert_eq!(service.registry().get_live(&instance.id).unwrap(), edited);
         assert!(matches!(
             service.directories.admit(&instance.id),

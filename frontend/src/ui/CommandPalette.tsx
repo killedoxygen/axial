@@ -3,17 +3,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { useLeave } from './use-leave';
 import { useDraggableOverlay } from './use-draggable-overlay';
 import { Music } from '../music/music';
-import { reloadApplication } from '../app/preferences/persistence';
+import { reloadApplication } from '../settings/autosave';
 import { comboParts, effectiveCombos, shortcutById, type ShortcutId } from '../app/shortcuts';
 import { Sound } from '../app/sound';
-import { canEditPreferences, local, saveLocalState } from '../app/local-state';
+import { local, saveLocalState } from '../app/local-state';
 import { instances } from '../instances/state';
 import { launchSessions } from '../launch/state';
 import { setThemeMode, themeModeUnavailable, type ThemeMode } from '../app/theme';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
 import type { LaunchSession } from '../launch/state';
 import { commandPaletteOpen, navigate, openAccountSwitcher, openCreate, quickCreate } from '../app/route';
-import { type InterfaceRoute } from '../generated/InterfaceRoute';
+import type { InterfaceRoute } from '../app/local-state';
 import { LOADER_LABELS, type LoaderKey } from '../create/defaults';
 import { useVersionSearch } from '../create/find';
 import { loaderKeyFromSourceId, type VersionRowModel } from '../create/versions';
@@ -161,7 +161,6 @@ function buildCommands(): Command[] {
       icon: 'headphones',
       label: local.sounds ? 'Turn UI sounds off' : 'Turn UI sounds on',
       perform: () => {
-        if (!canEditPreferences()) return;
         local.sounds = !local.sounds;
         Sound.enabled = local.sounds;
         saveLocalState();

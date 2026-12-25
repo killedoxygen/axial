@@ -593,7 +593,7 @@ mod tests {
             r##"{
             "canonical_id":"modrinth:fixture","version_id":"provider-v1",
             "name":"Weekend pack","selection_id":"vanilla|1.21.4","icon":"box",
-            "accent":"#112233","max_memory_mb":6144,"art_seed":42,
+            "max_memory_mb":6144,"art_seed":42,
             "window_width":1280,"window_height":720,"jvm_preset_id":"balanced",
             "auto_optimize":false
         }"##,

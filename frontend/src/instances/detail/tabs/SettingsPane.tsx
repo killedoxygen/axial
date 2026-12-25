@@ -7,7 +7,7 @@ import { OverrideChip, SettingRow, SettingsSection } from '../../../ui/SettingsS
 import { MemoryField } from '../../../ui/MemoryField';
 import { WindowField } from '../../../ui/WindowField';
 import { JavaPathField, JvmArgsInput } from '../../../launch/RuntimeFields';
-import { canAutoSave, useAutoSave } from '../../../settings/autosave';
+import { saveInOrder, useAutoSave } from '../../../settings/autosave';
 import { instancePresets, normalizeJvmPreset, useJvmPresets } from '../../../launch/jvm-presets';
 import { updateInstance } from '../../api';
 import { heapGuidance, isAutomaticMemory } from '../../../settings/memory';
@@ -17,6 +17,7 @@ import { instances, updateInstanceInList } from '../../state';
 import { memoryGb } from '../../../ui/format';
 import type { ConfigPerformanceMode } from '../../../generated/ConfigPerformanceMode';
 import type { EnrichedInstance } from '../../../generated/EnrichedInstance';
+import type { InstancePatch } from '../../../generated/InstancePatch';
 import type { JavaSelection } from '../../../generated/JavaSelection';
 import {
   globalPerformanceMode,
@@ -46,12 +47,9 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   const guidance = heapGuidance(systemInfo.value, cfg);
   const flushArgs = useRef<() => void>(() => {});
 
-  const { commit } = useAutoSave<EnrichedInstance>({
-    send: (patch) => updateInstance(inst.id, patch),
-    apply: (res) => updateInstanceInList(res),
+  const { commit } = useAutoSave({
+    send: async (patch: InstancePatch) => updateInstanceInList(await saveInOrder(() => updateInstance(inst.id, patch))),
     errorLabel: 'instance settings',
-    target: `/instances/${inst.id}`,
-    instance: { id: inst.id, revision: inst.revision },
     flushPending: () => flushArgs.current(),
   });
 
@@ -111,14 +109,12 @@ function InstanceSettingsPane({ inst }: { inst: EnrichedInstance }): JSX.Element
   }, [inst.id]);
 
   const commitArgs = (next: string): void => {
-    if (!canAutoSave()) return;
     pendingArgs.current = null;
     if (next === savedArgs) return;
     commit({ extra_jvm_args: next }, { label: 'JVM arguments', revert: () => setJvmArgs(savedArgs) });
   };
 
   const onArgsChange = (next: string): void => {
-    if (!canAutoSave()) return;
     setJvmArgs(next);
     pendingArgs.current = next;
     if (argsTimer.current !== null) window.clearTimeout(argsTimer.current);

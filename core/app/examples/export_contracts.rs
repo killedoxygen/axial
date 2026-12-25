@@ -39,10 +39,7 @@ use axial_app::{
         packs::InstancePackInfo,
     },
     runtime::model::JavaRuntimesResponse,
-    settings::{
-        ConfigPatch, ConfigView, FlagsResponse, InterfacePreferencesReceipt,
-        InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
-    },
+    settings::{ConfigPatch, ConfigView, FlagsResponse},
     skins::{
         library::SkinNormalizeResponse,
         lookup::UsernameProfile,
@@ -101,8 +98,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // Shared
         ErrorResponse, OperationId, StatusResponse, ApplicationStatus, Tone,
         // Settings and system
-        ConfigView, ConfigPatch, InterfacePreferencesSnapshot, InterfacePreferencesUpdate,
-        InterfacePreferencesReceipt, FlagsResponse, SystemResourceResponse, MusicStatusResponse,
+        ConfigView, ConfigPatch, FlagsResponse, SystemResourceResponse, MusicStatusResponse,
         JavaRuntimesResponse, UpdateInfo, UpdateFlow, UpdateSnapshot,
         // Instances
         ListResponse, EnrichedInstance, InstancePatch, CreateInstanceRequest, JavaSelection, CreateView, CreateLoaderBuildsView,

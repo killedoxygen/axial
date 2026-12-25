@@ -94,7 +94,7 @@ async function create(
   loader: LoaderKey,
   args: Pick<CreateInstanceArgs, 'name' | 'selectionId' | 'setupPlanId' | 'modpack'>,
 ): Promise<string | undefined> {
-  const { ok, instance, error } = await createInstance({ ...args, icon: defaultIconFor(loader), accent: '' });
+  const { ok, instance, error } = await createInstance({ ...args, icon: defaultIconFor(loader) });
   if (!ok) throw new Error(error);
   return instance?.id;
 }

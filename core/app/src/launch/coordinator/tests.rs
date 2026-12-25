@@ -76,7 +76,7 @@ async fn preflight_fixture_with_credentials(
     settings
         .update(
             serde_json::from_value(serde_json::json!({
-                "expected_revision":0, "performance_mode":"vanilla",
+                "performance_mode":"vanilla",
                 "java_path_override":java.to_str().unwrap(),
             }))
             .unwrap(),
@@ -427,12 +427,11 @@ fn an_early_runtime_serves_only_the_requirement_of_the_verified_version() {
 #[tokio::test]
 async fn early_java_search_never_provisions_and_keeps_cancellation() {
     let (_root, coordinator, id) = preflight_fixture().await;
-    let settings = coordinator.settings.current().unwrap();
     coordinator
         .settings
         .update(
             serde_json::from_value(serde_json::json!({
-                "expected_revision": settings.revision, "java_path_override": "",
+                "java_path_override": "",
             }))
             .unwrap(),
         )
@@ -1238,11 +1237,9 @@ async fn prepared_launch_does_not_refresh_a_changed_library_scan() {
 
     let (root, coordinator, id) = preflight_fixture().await;
     let registry = coordinator.instances.registry();
-    let revision = registry.get_live(&id).unwrap().revision;
     registry
         .update(
             &id,
-            revision,
             crate::instances::model::InstancePatch {
                 auto_optimize: Some(false),
                 ..Default::default()
@@ -1695,11 +1692,6 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
                             .record_successful_launch("2026-09-27T10:00:00.000Z")
                             .map_err(instance_error)?;
                     }
-                    let record = coordinator
-                        .instances
-                        .registry()
-                        .get_live(&id)
-                        .map_err(instance_error)?;
                     let patch = if change == "instance" {
                         InstancePatch {
                             max_memory_mb: Some(8192),
@@ -1714,20 +1706,15 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
                     coordinator
                         .instances
                         .registry()
-                        .update(&id, record.revision, patch)
+                        .update(&id, patch)
                         .map_err(instance_error)?;
                 }
                 "global" => {
-                    let revision = coordinator
-                        .settings
-                        .current()
-                        .map_err(|_| LaunchError::SettingsChanged)?
-                        .revision;
                     coordinator
                         .settings
                         .update(
                             serde_json::from_value(serde_json::json!({
-                                "expected_revision":revision, "max_memory_mb":8192,
+                                "max_memory_mb":8192,
                             }))
                             .unwrap(),
                         )

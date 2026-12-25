@@ -2,7 +2,7 @@ import { computed, signal } from '@preact/signals';
 import { profileSkinFileUrl, savedSkinFileUrl } from './api';
 import { DEFAULT_SKINS } from './default-skins';
 import { accountsSnapshot, activeAccount } from './snapshot';
-import { local, saveLocalState, canEditPreferences } from '../app/local-state';
+import { local, saveLocalState } from '../app/local-state';
 import { config } from '../settings/state';
 import type { AccountView } from '../generated/AccountView';
 import type { MinecraftCape } from '../generated/MinecraftCape';
@@ -74,7 +74,6 @@ export function profileCape(account: AccountView | null | undefined): MinecraftC
 }
 
 export function setSelectedSkin(value: string, accountKey?: string): void {
-  if (!canEditPreferences()) return;
   const next = validSelectedSkin(value);
   if (accountKey) {
     if (local.selectedSkinsByAccount[accountKey] !== next) {
@@ -98,7 +97,7 @@ export function resetSelectedSkin(accountKey?: string): void {
 export function moveAccountSkin(fromAccountId: string, toAccountId: string): void {
   const from = launcherSkinAccountKey(fromAccountId);
   const to = launcherSkinAccountKey(toAccountId);
-  if (from === to || !canEditPreferences()) return;
+  if (from === to) return;
   const { [from]: chosen, ...rest } = local.selectedSkinsByAccount;
   if (chosen === undefined) return;
   local.selectedSkinsByAccount = { ...rest, [to]: chosen };
@@ -109,7 +108,7 @@ export function moveAccountSkin(fromAccountId: string, toAccountId: string): voi
 /** Drops the skin chosen for an account that no longer exists. */
 export function forgetAccountSkin(accountId: string): void {
   const key = launcherSkinAccountKey(accountId);
-  if (!(key in local.selectedSkinsByAccount) || !canEditPreferences()) return;
+  if (!(key in local.selectedSkinsByAccount)) return;
   const { [key]: _removed, ...rest } = local.selectedSkinsByAccount;
   local.selectedSkinsByAccount = rest;
   saveLocalState();

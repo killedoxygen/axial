@@ -434,7 +434,6 @@ export function useCreateForm() {
         name: trimmed,
         selectionId: setupSelectionId ?? createSelectionId,
         icon: defaultIconFor(identityKey),
-        accent: config.value?.theme ?? '',
         setupPlanId,
         ...(pack ? { modpack: { canonicalId: pack.canonical_id, versionId: pack.version_id } } : {}),
         initialSettings: {

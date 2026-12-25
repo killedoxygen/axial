@@ -118,7 +118,7 @@ function instance(launchable = false): EnrichedInstance {
 }
 
 function configSnapshot(): ConfigView {
-  return configView({ performance_mode: 'vanilla', theme: 'obsidian', music_enabled: false, music_volume: 50 });
+  return configView({ performance_mode: 'vanilla', music_enabled: false, music_volume: 50 });
 }
 
 /** The state owners one window holds, shared by the launch and downloads controllers under test. */
@@ -221,7 +221,7 @@ function launchHarness(
       'app/toast': { showError: (message: string) => errors.push(message), errMessage: String },
       'settings/state': settings,
       'instances/state': instanceState,
-      'settings/autosave': { canAutoSave: () => true, prepareAutoSaves: () => ({ done: saved, release() {} }) },
+      'settings/autosave': { flushEdits: () => saved },
       'instances/readiness': readiness,
       'launch/state': launchState,
       'launch/notices': source('launch/notices.ts'),

@@ -604,7 +604,7 @@ pub(super) mod tests {
                     .settings
                     .update(
                         serde_json::from_value(serde_json::json!({
-                            "expected_revision": prepared.settings_revision, "max_memory_mb": 8192,
+                            "max_memory_mb": 8192,
                         }))
                         .unwrap(),
                     )
@@ -653,7 +653,7 @@ pub(super) mod tests {
                     .settings
                     .update(
                         serde_json::from_value(serde_json::json!({
-                            "expected_revision": prepared.settings_revision, "theme": "nether",
+                            "music_track": 1,
                         }))
                         .unwrap(),
                     )

@@ -865,7 +865,6 @@ mod tests {
             settings: Default::default(),
             java_selection: None,
             icon: String::new(),
-            accent: String::new(),
             loader_key: "vanilla".into(),
             minecraft_version: "1.21.4".into(),
             revision: 1,
@@ -1141,7 +1140,6 @@ mod tests {
             .registry()
             .update(
                 &id,
-                admitted.record().revision,
                 super::super::model::InstancePatch {
                     name: Some("User renamed setup".into()),
                     ..Default::default()

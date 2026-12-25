@@ -22,8 +22,7 @@
     "allow-window-set-resize-background",
     "allow-window-close",
     "allow-app-restart",
-    "allow-pending-interface-preferences",
-    "allow-complete-interface-preferences",
+    "allow-edits-saved",
     {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
   ]
 }

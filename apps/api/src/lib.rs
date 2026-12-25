@@ -1169,7 +1169,7 @@ mod tests {
         let updated: serde_json::Value = client
             .put(&url)
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision": 0, "theme": "nether"}))
+            .json(&serde_json::json!({"music_track": 1}))
             .send()
             .await
             .unwrap()
@@ -1179,7 +1179,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated["revision"], 1);
-        assert_eq!(updated["theme"], "nether");
+        assert_eq!(updated["music_track"], 1);
         let account: serde_json::Value = client
             .post(format!("{}/api/v1/accounts/offline", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, &bootstrap.capability)
@@ -1200,10 +1200,7 @@ mod tests {
         let reopened = start_in_profile(root, None).await.unwrap();
         assert_ne!(bootstrap.capability, reopened.server.bootstrap().capability);
         assert_eq!(reopened.settings.current().unwrap().revision, 1);
-        assert_eq!(
-            reopened.settings.current().unwrap().theme.as_str(),
-            "nether"
-        );
+        assert_eq!(reopened.settings.current().unwrap().music_track, 1);
         assert_eq!(
             reopened.accounts.capture_selected().unwrap().display_name(),
             "FixturePlayer"
@@ -1338,7 +1335,7 @@ mod tests {
         reqwest::Client::new()
             .put(format!("{}/api/v1/config", bootstrap.base_url))
             .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-            .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":true}))
+            .json(&serde_json::json!({"telemetry_enabled":true}))
             .send()
             .await
             .unwrap()
@@ -1405,7 +1402,7 @@ mod tests {
             reqwest::Client::new()
                 .put(format!("{}/api/v1/config", bootstrap.base_url))
                 .header(transport::CAPABILITY_HEADER, bootstrap.capability)
-                .json(&serde_json::json!({"expected_revision":0,"telemetry_enabled":enabled}))
+                .json(&serde_json::json!({"telemetry_enabled":enabled}))
                 .send()
                 .await
                 .unwrap()

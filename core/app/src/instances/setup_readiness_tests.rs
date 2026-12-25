@@ -27,7 +27,7 @@ pub(crate) fn fixture() -> (tempfile::TempDir, SetupService, Arc<AccountDirector
         .settings
         .update(
             serde_json::from_value(serde_json::json!({
-                "expected_revision": 0, "performance_mode": "vanilla",
+                "performance_mode": "vanilla",
                 "java_path_override": root.path().join("no-java-here").to_str().unwrap(),
             }))
             .unwrap(),
@@ -174,7 +174,6 @@ fn use_probe_java(
         .settings
         .update(
             serde_json::from_value(serde_json::json!({
-                "expected_revision": service.settings.current().unwrap().revision,
                 "java_path_override": java.to_str().unwrap(),
             }))
             .unwrap(),
@@ -3128,7 +3127,6 @@ printf 'java.version = %s.0.3\nos.arch = {}\njava.vendor = Eclipse Adoptium\n' "
             .settings
             .update(
                 serde_json::from_value(serde_json::json!({
-                    "expected_revision":service.settings.current().unwrap().revision,
                     "java_path_override":java.to_str().unwrap(),
                 }))
                 .unwrap(),

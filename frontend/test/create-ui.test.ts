@@ -93,7 +93,6 @@ const args = {
   name: '  My instance  ',
   selectionId: 'minecraft|1.21.1',
   icon: 'stack',
-  accent: 'verdant',
   openIfCurrent: () => true,
 };
 
@@ -150,7 +149,7 @@ test('create sends effective defaults and preserves the backend-authored launch 
     [
       'POST',
       '/instances',
-      { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack', accent: 'verdant', ...initialSettings },
+      { name: 'My instance', selection_id: 'minecraft|1.21.1', icon: 'stack', ...initialSettings },
     ],
   ]);
   assert.deepEqual(result.instance?.launch_action, created().launch_action);
@@ -185,7 +184,6 @@ test('staged setup commits the exact opaque plan and selection', async () => {
         name: 'My instance',
         selection_id: 'resolved|build+opaque',
         icon: 'stack',
-        accent: 'verdant',
       },
     ],
   ]);
@@ -204,7 +202,6 @@ test('pack handoff keeps provider identity and exact version', async () => {
         name: 'My instance',
         selection_id: 'minecraft|1.21.1',
         icon: 'stack',
-        accent: 'verdant',
       },
     ],
   ]);

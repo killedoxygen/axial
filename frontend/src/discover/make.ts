@@ -1,6 +1,5 @@
 import { plural } from '../ui/format';
 import { createInstance } from '../create/create-instance';
-import { config } from '../settings/state';
 import type { ModpackTarget } from '../generated/ModpackTarget';
 import { navigate, openCreateDraft, openCreateModpack } from '../app/route';
 import { defaultIconFor, type LoaderKey } from '../create/defaults';
@@ -47,7 +46,6 @@ export async function createEach(packs: StagedPack[], extras: TrayItem[]): Promi
       name: target.name,
       selectionId: target.selection_id,
       icon: defaultIconFor((target.loader ?? 'vanilla') as LoaderKey),
-      accent: config.value?.theme ?? '',
       modpack: { canonicalId: target.canonical_id, versionId: target.version_id },
     });
     if (!result.ok || !result.instance) continue;

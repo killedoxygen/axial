@@ -30,7 +30,7 @@ import { useLeave } from '../ui/use-leave';
 import { useShortcuts } from './use-shortcuts';
 import { leaveView } from '../ui/motion';
 import { reportRenderError } from './error-reporting';
-import { reloadApplication } from './preferences/persistence';
+import { reloadApplication } from '../settings/autosave';
 
 type DevLabViewComponent = (typeof import('../dev-lab/DevLabView'))['DevLabView'];
 
@@ -205,35 +205,23 @@ function RoutePage(): JSX.Element {
 }
 
 function AppErrorBoundary({ children }: { children: ComponentChildren }): JSX.Element {
-  const [reloadFailed, setReloadFailed] = useState(false);
   const [error] = useErrorBoundary((caughtError) => {
     reportRenderError(caughtError);
   });
 
   if (error) {
-    const reload = (): void => {
-      void (async () => {
-        try {
-          setReloadFailed(!(await reloadApplication()));
-        } catch {
-          setReloadFailed(true);
-        }
-      })();
-    };
     return (
       <div class="cp-crash">
         <Empty
           tone="err"
           title="Axial hit a render error"
           actions={
-            <Button variant="secondary" icon="refresh" onClick={reload}>
+            <Button variant="secondary" icon="refresh" onClick={() => void reloadApplication()}>
               Reload
             </Button>
           }
         >
-          {reloadFailed
-            ? 'Interface preferences could not be confirmed. Keep this window open and retry Reload.'
-            : 'Reloading usually gets the launcher back in sync with the backend.'}
+          Reloading usually gets the launcher back in sync with the backend.
         </Empty>
       </div>
     );

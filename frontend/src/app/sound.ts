@@ -55,7 +55,8 @@ function explicitButtonSound(value: string | undefined): SoundKind | null {
 
 export const Sound = {
   ctx: null as AudioContext | null,
-  enabled: true,
+  /** Until the saved choice is known. */
+  enabled: false,
   preloadPromise: null as Promise<void> | null,
   spriteBuffer: null as AudioBuffer | null,
   spriteMap: null as SpriteMap | null,

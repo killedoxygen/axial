@@ -11,4 +11,4 @@ export type CreateInstanceResponse = { install_queue?: InstallQueueStateResponse
 /**
  * Derived presentation only. The registry encoder excludes this field.
  */
-java_selection?: JavaSelection, icon: string, accent: string, loader_key: string, minecraft_version: string, revision: number, max_memory_mb: number, min_memory_mb: number, java_path: string, window_width: number, window_height: number, jvm_preset: string, performance_mode: string, extra_jvm_args: string, auto_optimize: boolean, };
+java_selection?: JavaSelection, icon: string, loader_key: string, minecraft_version: string, revision: number, max_memory_mb: number, min_memory_mb: number, java_path: string, window_width: number, window_height: number, jvm_preset: string, performance_mode: string, extra_jvm_args: string, auto_optimize: boolean, };

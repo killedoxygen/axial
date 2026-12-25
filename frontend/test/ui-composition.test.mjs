@@ -5,9 +5,6 @@ import { enrichedInstance, queueSnapshot } from './wire';
 
 /**
  * @typedef {import('../src/generated/ConfigView').ConfigView} Config
- * @typedef {Partial<Config> & { expected_revision: number, expected_account_selection_revision?: number }} ConfigPatch
- * @typedef {(method: string, path: string, patch?: ConfigPatch) => Promise<unknown>} ConfigApi
- * @typedef {[string, string, number | undefined]} RevisionCall
  */
 
 const signals = /** @type {typeof import('@preact/signals')} */ (requireDependency('@preact/signals'));
@@ -29,36 +26,6 @@ function loadSource(path, stubs = {}, globals = {}) {
   );
 }
 
-/** @param {Array<[string, string]>} [entries] */
-function storage(entries = []) {
-  const values = new Map(entries);
-  return {
-    /** @param {string} key */
-    getItem(key) {
-      return values.get(key) ?? null;
-    },
-    /** @param {string} key @param {string} value */
-    setItem(key, value) {
-      values.set(key, value);
-    },
-    values,
-  };
-}
-
-/** @param {Pick<Storage, 'getItem'>} localStorage @param {string} key */
-function storedValue(localStorage, key) {
-  const value = localStorage.getItem(key);
-  assert.ok(value !== null, `Missing stored value: ${key}`);
-  return value;
-}
-
-const preferences = loadSource('src/app/preferences/local.ts');
-const browserPreferenceImports = {
-  'app/preferences/local': preferences,
-  'platform/native': { hasNativeDesktopRuntime: () => false },
-  'app/preferences/persistence': { canEditPreferences: () => true },
-};
-
 /** @param {Partial<Config>} [patch] @returns {Config} */
 function configSnapshot(patch = {}) {
   return {
@@ -73,10 +40,6 @@ function configSnapshot(patch = {}) {
     window_height: 0,
     jvm_preset: '',
     performance_mode: 'managed',
-    theme: '',
-    custom_hue: null,
-    custom_vibrancy: null,
-    lightness: null,
     onboarding_done: false,
     telemetry_enabled: false,
     discord_rpc_enabled: true,
@@ -87,130 +50,6 @@ function configSnapshot(patch = {}) {
     ...patch,
   };
 }
-
-/** @param {ConfigApi} api @param {Config} [initial] */
-function configWriterHarness(api, initial = configSnapshot()) {
-  const settings = /** @type {typeof import('../src/settings/state')} */ (loadSource('src/settings/state.ts'));
-  settings.config.value = initial;
-  const writer = loadSource('src/settings/autosave.ts', {
-    'preact/hooks': {},
-    'settings/state': settings,
-    'settings/api': apiModule('settings/api.ts', /** @type {any} */ (api)),
-    'app/toast': { toast() {}, errMessage: /** @param {Error} error */ (error) => error.message },
-  });
-  return { ...writer, config: settings.config, setConfig: settings.setConfig };
-}
-
-function gate() {
-  let resolve = () => {};
-  const promise = /** @type {Promise<void>} */ (
-    new Promise((done) => {
-      resolve = done;
-    })
-  );
-  return { promise, resolve };
-}
-
-test('simultaneous settings edits preserve both fields and use successive committed revisions', async () => {
-  let backend = configSnapshot();
-  /** @type {RevisionCall[]} */
-  const calls = [];
-  const writer = configWriterHarness(async (method, path, patch) => {
-    assert.ok(patch);
-    calls.push([method, path, patch.expected_revision]);
-    assert.equal(patch.expected_revision, backend.revision);
-    assert.equal('expected_account_selection_revision' in patch, false);
-    const { expected_revision, ...fields } = patch;
-    backend = { ...backend, ...fields, revision: expected_revision + 1 };
-    return backend;
-  });
-  await Promise.all([
-    writer.saveConfigPatch({ performance_mode: 'vanilla' }),
-    writer.saveConfigPatch({ telemetry_enabled: true }),
-  ]);
-  assert.deepEqual(calls, [
-    ['PUT', '/config', 7],
-    ['PUT', '/config', 8],
-  ]);
-  assert.equal(writer.config.value.performance_mode, 'vanilla');
-  assert.equal(writer.config.value.telemetry_enabled, true);
-});
-
-test('an uncertain config response is reconciled with a read before the next independent save', async () => {
-  let backend = configSnapshot();
-  /** @type {RevisionCall[]} */
-  const calls = [];
-  const writer = configWriterHarness(async (method, path, patch) => {
-    calls.push([method, path, patch?.expected_revision]);
-    if (method === 'GET') return backend;
-    assert.ok(patch);
-    assert.equal(patch.expected_revision, backend.revision);
-    const { expected_revision, ...fields } = patch;
-    backend = { ...backend, ...fields, revision: expected_revision + 1 };
-    if (expected_revision === 7) throw new Error('Reply lost after save');
-    return backend;
-  });
-  await assert.rejects(writer.saveConfigPatch({ theme: 'end' }), /Reply lost/);
-  await writer.saveConfigPatch({ music_volume: 15 });
-  assert.deepEqual(calls, [
-    ['PUT', '/config', 7],
-    ['GET', '/config', undefined],
-    ['PUT', '/config', 8],
-  ]);
-  assert.equal(writer.config.value.theme, 'end');
-  assert.equal(writer.config.value.music_volume, 15);
-});
-
-test('a delayed successful save acknowledges its commit without replacing newer settings or selection', async () => {
-  for (const newer of [
-    configSnapshot({ revision: 9, theme: 'end' }),
-    configSnapshot({ revision: 8, account_selection_revision: 5, username: 'Different' }),
-  ]) {
-    const entered = gate();
-    const release = gate();
-    const acknowledgement = configSnapshot({ revision: 8, performance_mode: 'vanilla' });
-    const writer = configWriterHarness(async (method, path, patch) => {
-      assert.equal(method, 'PUT');
-      assert.equal(path, '/config');
-      assert.equal(patch?.expected_revision, 7);
-      entered.resolve();
-      await release.promise;
-      return acknowledgement;
-    });
-    const pending = writer.saveConfigPatch({ performance_mode: 'vanilla' });
-    await entered.promise;
-    assert.equal(writer.setConfig(newer), true);
-    release.resolve();
-    assert.equal(JSON.stringify(await pending), JSON.stringify(acknowledgement));
-    assert.equal(writer.config.value, newer);
-  }
-});
-
-test('a delayed failed-save reconciliation cannot replace newer settings or selection and never replays the write', async () => {
-  for (const newer of [
-    configSnapshot({ revision: 9, theme: 'end' }),
-    configSnapshot({ revision: 8, account_selection_revision: 5, username: 'Different' }),
-  ]) {
-    const entered = gate();
-    const release = gate();
-    /** @type {string[]} */
-    const calls = [];
-    const writer = configWriterHarness(async (method) => {
-      calls.push(method);
-      if (method === 'PUT') throw new Error('Reply lost after save');
-      entered.resolve();
-      await release.promise;
-      return configSnapshot({ revision: 8, performance_mode: 'vanilla' });
-    });
-    const pending = writer.saveConfigPatch({ performance_mode: 'vanilla' });
-    await entered.promise;
-    assert.equal(writer.setConfig(newer), true);
-    release.resolve();
-    await assert.rejects(pending, /Reply lost after save/);
-    assert.equal(writer.config.value, newer);
-    assert.deepEqual(calls, ['PUT', 'GET']);
-  }
-});
 
 /** @param {{ lostReply?: boolean, nativeInvoke?: (command: string) => Promise<unknown> }} [options] */
 function accountRenameHarness({ lostReply = false, nativeInvoke } = {}) {
@@ -751,46 +590,6 @@ test('native sign-in cancellation releases busy for retry without weakening DTO 
   assert.deepEqual(toasts, []);
 });
 
-test('browser preferences persist edits and return independent preference maps', () => {
-  const localStorage = storage();
-  const state = loadSource('src/app/local-state.ts', browserPreferenceImports, { localStorage });
-  assert.equal(state.local.theme, 'obsidian');
-  state.local.theme = 'birch';
-  state.saveLocalState();
-  assert.equal(JSON.parse(storedValue(localStorage, state.STORAGE_KEY)).theme, 'birch');
-  const first = state.loadLocalState();
-  first.selectedSkinsByAccount.a = 'skin';
-  assert.equal(state.loadLocalState().selectedSkinsByAccount.a, undefined);
-});
-
-test('stored browser preferences validate values and recover with fresh defaults', () => {
-  const localStorage = storage([['axial_ui', JSON.stringify({ theme: 'end', sounds: false })]]);
-  const state = loadSource('src/app/local-state.ts', browserPreferenceImports, { localStorage });
-  assert.equal(state.local.theme, 'end');
-  assert.equal(state.local.sounds, false);
-  localStorage.setItem(state.STORAGE_KEY, JSON.stringify({ theme: 'unknown', customHue: 'red' }));
-  assert.equal(state.loadLocalState().theme, 'obsidian');
-  const first = state.loadLocalState();
-  first.shortcuts.play = { key: 'p' };
-  assert.equal(state.loadLocalState().shortcuts.play, undefined);
-});
-
-test('route restoration reads saved routes and rejects incomplete route identities', () => {
-  const localStorage = storage();
-  const ui = loadSource('src/app/route.ts', browserPreferenceImports, { localStorage });
-  ui.restoreRoute();
-  const initialRoute = ui.route.value;
-  assert.equal(initialRoute.name, 'home');
-  localStorage.setItem(ui.ROUTE_STORAGE_KEY, JSON.stringify({ name: 'content', id: 'pack', target: 'new' }));
-  ui.restoreRoute();
-  const restoredRoute = ui.route.value;
-  assert.ok(restoredRoute.name === 'content');
-  assert.equal(restoredRoute.target, 'new');
-  localStorage.setItem(ui.ROUTE_STORAGE_KEY, JSON.stringify({ name: 'instance', id: '' }));
-  ui.restoreRoute();
-  assert.equal(ui.route.value.name, 'content');
-});
-
 /** @param {Partial<import('../src/generated/SessionSnapshot').SessionSnapshot>} [overrides] @returns {import('../src/generated/SessionSnapshot').SessionSnapshot} */
 function session(overrides = {}) {
   return {
@@ -953,16 +752,14 @@ function bootstrapHarness({
         },
       },
       'music/music': { Music: { setFileCount() {}, applyConfig() {}, enabled: false } },
-      'platform/native': { hasNativeDesktopRuntime: () => false },
-      'app/preferences/persistence': {},
-      'app/sound': {},
+      'app/sound': { Sound: { warmup: async () => {} }, bindButtonSounds() {} },
       'accounts/state': { refreshAccountsData: async () => {} },
-      'app/local-state': { local: { theme: 'obsidian' } },
+      'app/local-state': { local: { route: { name: 'home' } }, loadLocalState: async () => {} },
       'app/store': appStore,
       'settings/state': settings,
       'instances/state': instanceState,
       'launch/state': launch,
-      'app/theme': { applyConfigTheme() {} },
+      'app/theme': { applyTheme() {} },
       'app/toast': toast,
       'app/route': { route: signal({ name: 'home' }), showOnboardingOverlay: signal(false) },
       'update/updater': { scheduleAutoUpdateCheck() {} },

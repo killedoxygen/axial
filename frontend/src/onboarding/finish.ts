@@ -1,6 +1,6 @@
 import { DEFAULT_SKINS } from '../accounts/default-skins';
 import { saveConfigPatch } from '../settings/autosave';
-import { flushNativePreferences } from '../app/preferences/persistence';
+import { flushLocalState } from '../app/local-state';
 import {
   accountsNotice,
   accountsSnapshot,
@@ -62,7 +62,7 @@ async function activateOfflineAccount({ name, look, lookChosen }: Extract<Choice
 export async function finishOnboarding(choice: Choice, preferences: Preferences): Promise<void> {
   const seed = choice.kind === 'microsoft' ? profileSeedQuery() : null;
   if (choice.kind === 'offline') await activateOfflineAccount(choice);
-  await flushNativePreferences();
+  await flushLocalState();
   const patch = {
     onboarding_done: true,
     music_enabled: preferences.music,

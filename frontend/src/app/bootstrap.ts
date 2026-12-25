@@ -8,16 +8,14 @@ import { refreshAccountsData } from '../accounts/state';
 import { refreshInstallQueue } from '../install/queue';
 import { reconnectLaunchSession } from '../launch/controller';
 import { Music } from '../music/music';
-import { hasNativeDesktopRuntime } from '../platform/native';
-import { initializeNativePreferences, nativePreferencesHydrated } from './preferences/persistence';
-import { local } from './local-state';
+import { loadLocalState, local } from './local-state';
 import { Sound, bindButtonSounds } from './sound';
 import { appVersion, bootstrapError, bootstrapFailure, bootstrapState, devMode } from './store';
 import { isApiError, isRepeatableRefusal } from '../platform/transport';
 import { config, systemInfo } from '../settings/state';
 import { instances } from '../instances/state';
 import { launchSessions, liveSessions } from '../launch/state';
-import { applyConfigTheme, applyTheme } from './theme';
+import { applyTheme } from './theme';
 import { errMessage } from './toast';
 import { route, showOnboardingOverlay } from './route';
 import { scheduleAutoUpdateCheck } from '../update/updater';
@@ -25,7 +23,7 @@ import { warmHome } from '../home/HomeView';
 
 let apiInitialized = false;
 let activeAttempt: Promise<void> | null = null;
-let nativeInterfaceReady = false;
+let interfaceReady = false;
 
 /** Startup attempts made automatically while an owner reports its state busy with other work. */
 const BUSY_RETRIES = 8;
@@ -82,16 +80,13 @@ async function runApplicationBootstrap(): Promise<void> {
     applicationStatus(),
     systemResources().catch(() => null),
     musicStatus().catch(() => null),
+    loadLocalState(),
   ]);
   appVersion.value = statusRes.version;
 
   config.value = configRes;
-  if (hasNativeDesktopRuntime() && !nativeInterfaceReady) {
-    if (!nativePreferencesHydrated()) {
-      const saved = await initializeNativePreferences(configRes);
-      Object.assign(local, saved.preferences);
-      route.value = saved.route ?? { name: 'home' };
-    }
+  if (!interfaceReady) {
+    route.value = local.route;
     applyTheme(local.theme, local.customHue, {
       silent: true,
       vibrancy: local.customVibrancy,
@@ -100,7 +95,7 @@ async function runApplicationBootstrap(): Promise<void> {
     Sound.enabled = local.sounds;
     void Sound.warmup();
     bindButtonSounds();
-    nativeInterfaceReady = true;
+    interfaceReady = true;
   }
   systemInfo.value = systemRes;
   devMode.value = statusRes.dev_mode;
@@ -120,8 +115,6 @@ async function runApplicationBootstrap(): Promise<void> {
       instances.value.find((instance) => instance.id === instanceId)?.name ?? instanceId,
     );
   }
-
-  applyConfigTheme(configRes);
 
   // Home's picture belongs to its first frame.
   if (route.value.name === 'home') await warmHome();

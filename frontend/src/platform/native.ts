@@ -128,33 +128,10 @@ export async function loadDesktopChrome(): Promise<void> {
 }
 
 export const nativeDesktopCloseBlockedEventName = 'axial:desktop:close-blocked';
-export const nativePreferencesEventName = 'axial:desktop:preferences';
+export const saveEditsEventName = 'axial:desktop:save-edits';
 
-export interface NativePreferencesRequest {
-  request_id: string;
-  phase: 'flush' | 'discard' | 'release';
-}
-
-export function nativePreferencesRequest(value: unknown): NativePreferencesRequest {
-  const record = nativeRecord(value, 'Desktop preference request');
-  const request_id = nativeString(record.request_id, 'Desktop preference request id');
-  if (!request_id || !['flush', 'discard', 'release'].includes(String(record.phase))) {
-    throw new Error('Invalid desktop preference request.');
-  }
-  return { request_id, phase: record.phase as NativePreferencesRequest['phase'] };
-}
-
-export async function pendingNativePreferences(): Promise<NativePreferencesRequest | null> {
-  const core = nativeCommands();
-  if (!core) throw new Error('Desktop preference coordination is unavailable.');
-  const value = await core.invoke('pending_interface_preferences');
-  return value === null ? null : nativePreferencesRequest(value);
-}
-
-export async function completeNativePreferences(requestId: string, saved: boolean): Promise<void> {
-  const core = nativeCommands();
-  if (!core) throw new Error('Desktop preference coordination is unavailable.');
-  await core.invoke('complete_interface_preferences', { requestId, saved });
+export async function nativeEditsSaved(): Promise<void> {
+  await nativeCommands()?.invoke('edits_saved');
 }
 
 export async function onNativeEvent(

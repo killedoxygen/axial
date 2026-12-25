@@ -4,8 +4,8 @@ import { selectedInstance, selectInstance } from '../instances/state';
 import { launchSessions, launchState } from '../launch/state';
 import { launchGame } from '../launch/controller';
 import { Sound } from './sound';
-import { local, saveLocalState, canEditPreferences } from './local-state';
-import type { ShortcutBinding } from '../generated/ShortcutBinding';
+import { local, saveLocalState } from './local-state';
+import type { ShortcutBinding } from './local-state';
 import { desktopPlatform, isMacPlatform } from '../platform/native';
 
 export type ShortcutId = 'open-settings' | 'new-instance' | 'command-palette' | 'launch-selected' | 'dismiss';
@@ -90,7 +90,6 @@ export function shortcutOverride(id: ShortcutId): ShortcutBinding | null {
 }
 
 export function setShortcutOverride(id: ShortcutId, combo: ShortcutBinding | null): void {
-  if (!canEditPreferences()) return;
   const overrides = { ...local.shortcuts };
   if (combo) overrides[id] = combo;
   else delete overrides[id];

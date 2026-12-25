@@ -105,10 +105,6 @@ let configFixture: ConfigView = {
   window_height: 720,
   jvm_preset: '',
   performance_mode: 'managed',
-  theme: 'obsidian',
-  custom_hue: 140,
-  custom_vibrancy: 100,
-  lightness: 0,
   // `?onboarding` opens first-run onboarding in the mock.
   onboarding_done: !onboarding,
   telemetry_enabled: false,
@@ -1209,6 +1205,11 @@ const handlers: Record<string, Handler> = {
     }
     return configFixture;
   },
+  'GET /config/interface-preferences': () => JSON.parse(localStorage.getItem('axial_ui') ?? 'null') as unknown,
+  'PUT /config/interface-preferences': (body) => {
+    localStorage.setItem('axial_ui', JSON.stringify(body));
+    return null;
+  },
   'GET /status': (): ApplicationStatus => ({
     version: 'mock-dev',
     dev_mode: true,
@@ -1514,7 +1515,6 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-07-01T10:00:00.000Z',
     last_played_at: '2026-07-06T20:15:00.000Z',
     art_seed: 12814,
-    accent: 'emerald',
     saves_count: 1,
     resource_count: 2,
   }),
@@ -1525,7 +1525,6 @@ const instanceFixtures: InstanceFixture[] = [
     created_at: '2026-06-20T14:30:00.000Z',
     last_played_at: '2026-07-05T18:05:00.000Z',
     art_seed: 84291,
-    accent: 'amethyst',
     mods_count: 12,
     resource_count: 4,
     shader_count: 1,
@@ -1545,7 +1544,6 @@ const instanceFixtures: InstanceFixture[] = [
     version_id: '1.20.1',
     created_at: '2026-05-11T09:00:00.000Z',
     art_seed: 3975,
-    accent: 'gold',
   }),
 ];
 
@@ -1634,9 +1632,6 @@ function findInstance(id: string): InstanceFixture {
 function updateInstance(id: string, body: unknown): EnrichedInstance {
   const instance = findInstance(id);
   if (isRecord(body)) {
-    if (body.expected_revision !== undefined && body.expected_revision !== instance.revision) {
-      throw apiError(409, 'Conflict', { error: 'The instance changed. Refresh and try again.' });
-    }
     if (typeof body.name === 'string' && body.name.trim()) instance.name = body.name.trim();
     for (const key of ['max_memory_mb', 'min_memory_mb', 'window_width', 'window_height', 'art_seed'] as const) {
       const value = finiteNumber(body[key]);
@@ -1758,7 +1753,6 @@ function createInstance(body: unknown): CreateInstanceResponse {
     jvm_preset: typeof body.jvm_preset_id === 'string' ? body.jvm_preset_id : '',
     auto_optimize: body.auto_optimize !== false,
     icon: typeof body.icon === 'string' ? body.icon : '',
-    accent: typeof body.accent === 'string' ? body.accent : '',
     version_display: selection.versionDisplay,
     mods_count: selection.supportsMods ? 0 : undefined,
   });
@@ -1926,7 +1920,6 @@ function versionDisplay(
 
 function flagsResponse(): FlagsResponse {
   return {
-    revision: configFixture.revision,
     flags: flagRegistry.map((flag): FlagViewModel => {
       const override = flagOverrides.get(flag.key);
       return {
@@ -2034,7 +2027,6 @@ function instanceFixture(
     performance_mode: input.performance_mode ?? '',
     extra_jvm_args: input.extra_jvm_args ?? '',
     icon: input.icon ?? '',
-    accent: input.accent ?? '',
     version_display:
       input.version_display ?? versionDisplay('vanilla', 'Vanilla', input.version_id, '', 'Vanilla', false),
     launchable: input.launchable ?? true,
