@@ -102,24 +102,11 @@ fn instance_error(error: InstanceError) -> FolderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instances::create::{CreateInstanceRequest, CreateTarget, tests::fixture};
+    use crate::instances::create::tests::{create, fixture};
 
     async fn created() -> (tempfile::TempDir, InstanceService, InstanceId, PathBuf) {
         let (root, instances) = fixture();
-        let target = CreateTarget {
-            selection_id: "vanilla|1.21.4".into(),
-            version_id: "1.21.4".into(),
-            minecraft_version: "1.21.4".into(),
-            loader_key: "vanilla".into(),
-        };
-        let request = CreateInstanceRequest {
-            name: "Folder fixture".into(),
-            selection_id: target.selection_id.clone(),
-            ..Default::default()
-        };
-        let admission = instances.creation_admission_for_tests().await.unwrap();
-        let task = instances.create(request, target, admission).unwrap();
-        let id = task.join().await.unwrap().unwrap().id;
+        let id = create(&instances, "Folder fixture").await.id;
         let game = folder(&instances, &id, None).unwrap();
         (root, instances, id, game)
     }
