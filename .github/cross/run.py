@@ -241,6 +241,9 @@ def play(label,world=False,change=False):
         if not pid and s.get('pid'):
             pid=s['pid']
             seen['spawn']=elapsed()
+            if label=='first':
+                try:replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=1)
+                except Exception as e:emit('no_replay',message=str(e)[:200])
         if pid and len(early)<600 and elapsed()>=warnings_at and elapsed()<9000:
             try:early=[e['text'] for e in call(session+'/logs')['entries']]
             except RuntimeError:pass
@@ -265,7 +268,6 @@ def play(label,world=False,change=False):
         if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(150000 if world else 120000)):
             if pid:
                 observe(pid,label)
-                if label=='second':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
                 try:emit('screenshot',label=label,size=host.shot(pid,out/(label+'.png')))
                 except Exception as e:emit('capture_error',message=str(e)[:160])
             if change:

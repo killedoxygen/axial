@@ -16,9 +16,10 @@ jobs:
       matrix:
         os: [windows-2025]
         game: [forge-1.18.2]
-        part: [debug, debug2, kinds, kinds2]
+        part: [debug, debug2, kinds]
         include:
           - {os: windows-2025, game: fabric-1.21.1, part: debug}
+          - {os: windows-2025, game: fabric-1.21.1, part: debug2}
           - {os: windows-2025, game: fabric-1.21.1, part: kinds}
     runs-on: ${{ matrix.os }}
     env:

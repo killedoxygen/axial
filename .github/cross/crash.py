@@ -24,7 +24,8 @@ def without(main):
         i=a.index('axial.start.Main'); del a[i]; c=a.index('-cp') if '-cp' in a else a.index('-classpath'); a[c+1]=a[c+1].rsplit(';',1)[0]
     return a
 image=[a for a in args if not a.startswith('-XX:SharedArchiveFile')]
-kinds=dict(full=args,nostart=without(True),noimage=image) if part=='kinds' else dict(debug=args)
+few=args[:1]+['-XX:ActiveProcessorCount=3']+args[1:]
+kinds=dict(full=args,nostart=without(True),noimage=image,few=few) if part=='kinds' else dict(debug=args)
 script='.echo AXIAL-DEAD;.lastevent;r;.symopt+0x40;.reload /f jvm.dll;kn 80;ub @rip L12;u @rip L8;dps @rsp L120;!address @rip;~*kn 50;lmf;q'
 end=time.monotonic()+float(os.environ.get('MINUTES','30'))*60; n=0; dead=dict.fromkeys(kinds,0); ran=dict.fromkeys(kinds,0)
 while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
