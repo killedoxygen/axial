@@ -15,6 +15,7 @@ use super::{
 use crate::{
     content::{catalog::ContentService, install::ContentMutations},
     guard::{Guard, Threat, site_of},
+    install::queue::InstallQueue,
     instances::{
         directory::{InstanceDirectories, ReadInstance},
         model::InstanceId,
@@ -102,6 +103,7 @@ impl Record {
 pub struct Finder {
     pub(super) instances: InstanceDirectories,
     pub(super) launch: LaunchCoordinator,
+    installs: InstallQueue,
     pub(super) content: ContentService,
     pub(super) mutations: ContentMutations,
     sessions: SessionManager,
@@ -115,6 +117,7 @@ impl Finder {
     pub fn new(
         instances: InstanceDirectories,
         launch: LaunchCoordinator,
+        installs: InstallQueue,
         content: ContentService,
         mutations: ContentMutations,
         sessions: SessionManager,
@@ -124,6 +127,7 @@ impl Finder {
         Self {
             instances,
             launch,
+            installs,
             content,
             mutations,
             sessions,
@@ -235,32 +239,81 @@ impl Finder {
             }
         } else if known.insert(session.session_id.clone()) && !is_searched {
             let this = self.clone();
-            let read = move |_| async move {
-                let read = move || {
-                    let record = this.read(&session);
-                    this.put(&session.instance_id, record);
-                    Ok(())
-                };
-                let _ = blocking(read).await;
+            let explain = move |cancel: CancellationToken| async move {
+                cancel.run(this.explain(session)).await;
             };
-            let _ = self.tasks.try_observe((), read);
+            let _ = self.tasks.try_observe((), explain);
         }
     }
 
-    /// The player can also change the mods in the folder itself.
+    async fn explain(self, session: SessionSnapshot) {
+        let (id, ended) = (session.instance_id.clone(), session.session_id.clone());
+        let this = self.clone();
+        let read = blocking(move || Ok(this.read(&session))).await;
+        let mut record = read.ok().flatten();
+        if let Some(record) = &mut record
+            && record.view.state.is_guess()
+            && self.is_damaged(&id).await
+        {
+            record.view.state = FaultState::Damaged;
+            record.view.search = None;
+        }
+        // The new start answers better than the old one.
+        let newest = self.sessions.snapshot(&id);
+        if newest.is_none_or(|session| session.session_id == ended) {
+            self.put(&id, record);
+        }
+    }
+
+    /// Has the files of the game itself checked. A failed start has them read again, and gives
+    /// the instance back once it has noted that.
+    async fn is_damaged(&self, id: &InstanceId) -> bool {
+        let exclusions = self.instances.exclusions();
+        let mut released = exclusions.released();
+        if exclusions.observe_target(id.as_str()).is_err() {
+            while let Ok(other) = released.recv().await {
+                if other == id.as_str() {
+                    break;
+                }
+            }
+        }
+        if let Ok(admitted) = self.instances.admit_read(id) {
+            let version = &admitted.record().instance.version_id;
+            let pin = admitted.game_directory().pin();
+            let _ = self.installs.ready_version(pin, version).await;
+        }
+        !self.is_ready(id)
+    }
+
+    /// Whether the last check found every file of the game, as its page shows it.
+    fn is_ready(&self, id: &InstanceId) -> bool {
+        let record = self.instances.registry().get_live(id);
+        let (Ok(record), Ok(ready)) = (record, self.installs.ready_versions()) else {
+            return true;
+        };
+        ready.contains_key(&record.instance.version_id)
+    }
+
+    /// The player can also change the mods in the folder itself, or install the game again.
     async fn forget_changed(&self) {
         let sets: Vec<_> = self
             .records()
             .iter()
             .filter(|(_, record)| record.search.is_none())
-            .filter_map(|(id, record)| Some((id.clone(), record.mods.clone()?)))
+            .filter_map(|(id, record)| {
+                let is_damaged = record.view.state == FaultState::Damaged;
+                Some((id.clone(), record.mods.clone()?, is_damaged))
+            })
             .collect();
         if sets.is_empty() {
             return;
         }
+        let this = self.clone();
         let changed = blocking(move || {
-            let changed = sets.into_iter().filter(|(_, mods)| !mods.valid());
-            Ok(changed.map(|(id, _)| id).collect::<Vec<_>>())
+            let changed = sets
+                .into_iter()
+                .filter(|(id, mods, is_damaged)| !mods.valid() || *is_damaged && this.is_ready(id));
+            Ok(changed.map(|(id, ..)| id).collect::<Vec<_>>())
         });
         for id in changed.await.unwrap_or_default() {
             self.records().remove(&id);

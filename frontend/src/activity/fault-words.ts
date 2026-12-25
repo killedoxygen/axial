@@ -320,6 +320,10 @@ export function faultWords(fault: Fault, versionOf: (raw: string) => string): Fa
         'The Java that this instance uses is too old for it.',
       ]);
     }
+    case 'damaged':
+      return broken('Some of the game’s files are damaged', [
+        'Install puts them back. Your mods, settings and worlds stay as they are.',
+      ]);
     case 'unclear':
       return broken(
         place.kind === 'start' ? 'The game didn’t reach the title screen' : `The game closed ${where(place)}`,

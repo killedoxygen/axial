@@ -698,6 +698,7 @@ async fn start_profile_inner(
                 let finder = Finder::new(
                     directories,
                     launch.as_ref().clone(),
+                    installs.as_ref().clone(),
                     content.as_ref().clone(),
                     content_mutations.as_ref().clone(),
                     sessions.clone(),

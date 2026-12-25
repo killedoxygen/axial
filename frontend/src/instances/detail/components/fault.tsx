@@ -222,6 +222,8 @@ function FaultActions({
 
   switch (state.kind) {
     case 'reading':
+    // The page itself offers to install them again.
+    case 'damaged':
       return null;
     case 'dangerous':
       return (
