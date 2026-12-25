@@ -2,14 +2,8 @@ import { request } from '../platform/transport';
 import type { InstallAccepted } from '../generated/InstallAccepted';
 import type { InstallQueueRequest } from '../generated/InstallQueueRequest';
 
-export function enqueueInstall(
-  body: InstallQueueRequest,
-  options: { retry?: boolean; expectedInstallId?: string } = {},
-): Promise<InstallAccepted> {
-  const query = options.expectedInstallId
-    ? `?expected_install_id=${encodeURIComponent(options.expectedInstallId)}`
-    : '';
-  return request('POST', `${options.retry ? '/install/queue/retry' : '/install/queue'}${query}`, body);
+export function enqueueInstall(body: InstallQueueRequest, options: { retry?: boolean } = {}): Promise<InstallAccepted> {
+  return request('POST', options.retry ? '/install/queue/retry' : '/install/queue', body);
 }
 
 export function removeQueued(queueId: string): Promise<InstallAccepted> {

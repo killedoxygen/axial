@@ -22,7 +22,6 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::{Duration, Instant};
 
 mod content_transaction;
 mod workspace;
@@ -105,7 +104,6 @@ struct ManagedRoot {
     directory_revalidations: std::sync::atomic::AtomicUsize,
     publication_locks: Mutex<HashMap<PublicationLockKey, Weak<PublicationLock>>>,
     publication_mutex: Arc<tokio::sync::Mutex<()>>,
-    install_flights: Mutex<HashMap<PortablePathKey, Weak<tokio::sync::Mutex<()>>>>,
     _session: Option<ManagedRootSession>,
     // Application admission outlives every descendant and native effect owner.
     _retained: Option<Arc<dyn Send + Sync>>,
@@ -187,15 +185,6 @@ struct ManagedFileProof {
     capability: Mutex<Option<FileCapability>>,
 }
 
-/// How a manifest file digest is established.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DigestProof {
-    /// Rehash every byte: publication and mutation admission.
-    Full,
-    /// Reuse this process's full hash of the exact unchanged revision.
-    Reverified,
-}
-
 /// Bounds retained digests; clearing only forces later full hashes.
 const MAX_VERIFIED_SHA1_REVISIONS: usize = 1 << 16;
 
@@ -269,11 +258,7 @@ impl ManagedChildNames {
     }
 }
 
-impl ManagedDirectoryIdentity {
-    pub(crate) fn hash_filesystem_binding(&self, hasher: &mut impl Hasher) {
-        self.0.filesystem_identity().hash(hasher);
-    }
-}
+impl ManagedDirectoryIdentity {}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ManagedLibraryBinding(axial_fs::DirectoryFilesystemIdentity);
@@ -792,7 +777,6 @@ impl ManagedRoot {
             directory_revalidations: std::sync::atomic::AtomicUsize::new(0),
             publication_locks: Mutex::new(HashMap::new()),
             publication_mutex: Arc::new(tokio::sync::Mutex::new(())),
-            install_flights: Mutex::new(HashMap::new()),
             // RootSession remains last so owner/capability fields are released first.
             _session: session,
             _retained: None,
@@ -935,15 +919,11 @@ impl ManagedRoot {
         revision: &axial_fs::FileRevision,
         reverify: bool,
         check: impl FnMut() -> Result<(), LoaderError>,
-        sample: Option<&mut FileHashSample>,
     ) -> Result<([u8; 20], bool), LoaderError> {
         if reverify && let Some(digest) = self.verified_sha1(revision) {
-            if let Some(sample) = sample {
-                sample.cache_hit = true;
-            }
             return Ok((digest, true));
         }
-        hash_file(file, revision, check, sample).map(|digest| (digest, false))
+        hash_file(file, revision, check).map(|digest| (digest, false))
     }
 
     fn record_verified_sha1(&self, revision: &axial_fs::FileRevision, digest: [u8; 20]) {
@@ -1405,7 +1385,6 @@ fn hash_file(
     file: &FileCapability,
     revision: &axial_fs::FileRevision,
     mut check: impl FnMut() -> Result<(), LoaderError>,
-    mut sample: Option<&mut FileHashSample>,
 ) -> Result<[u8; 20], LoaderError> {
     let mut reader = file.reader(revision.size())?;
     let mut observed = 0_u64;
@@ -1413,22 +1392,14 @@ fn hash_file(
     let mut chunk = vec![0_u8; revision.size().clamp(1, 64 * 1024) as usize];
     while observed < revision.size() {
         check()?;
-        let started = sample.as_ref().map(|_| Instant::now());
         let read = reader.read(&mut chunk)?;
-        if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-            sample.read_time += started.elapsed();
-        }
         if read == 0 {
             break;
         }
         observed = observed.checked_add(read as u64).ok_or_else(|| {
             LoaderError::Verify("managed guarded hash size overflowed".to_string())
         })?;
-        let started = sample.as_ref().map(|_| Instant::now());
         hasher.update(&chunk[..read]);
-        if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-            sample.hash_time += started.elapsed();
-        }
     }
     check()?;
     reader.finish()?;
@@ -1438,13 +1409,7 @@ fn hash_file(
             "managed guarded hash source changed size".to_string(),
         ));
     }
-    let started = sample.as_ref().map(|_| Instant::now());
-    let digest = <[u8; 20]>::from(hasher.finalize());
-    if let (Some(sample), Some(started)) = (sample.as_deref_mut(), started) {
-        sample.hash_time += started.elapsed();
-        sample.bytes_hashed = observed;
-    }
-    Ok(digest)
+    Ok(hasher.finalize().into())
 }
 
 impl ManagedDir {
@@ -1777,31 +1742,6 @@ impl ManagedDir {
         Ok(Arc::clone(&self.inner.root.publication_mutex))
     }
 
-    pub(crate) fn install_flight(
-        &self,
-        version_id: PortablePathKey,
-        max_live: usize,
-    ) -> Result<Arc<tokio::sync::Mutex<()>>, LoaderError> {
-        let mut flights = self
-            .inner
-            .root
-            .install_flights
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        flights.retain(|_, flight| flight.strong_count() > 0);
-        if let Some(flight) = flights.get(&version_id).and_then(Weak::upgrade) {
-            return Ok(flight);
-        }
-        if max_live == 0 || flights.len() >= max_live {
-            return Err(LoaderError::InstallExecutionFailed(
-                "loader install flight capacity is exhausted".to_string(),
-            ));
-        }
-        let flight = Arc::new(tokio::sync::Mutex::new(()));
-        flights.insert(version_id, Arc::downgrade(&flight));
-        Ok(flight)
-    }
-
     fn revalidate_locked(
         &self,
         transition: &ManagedEffectTransition<'_>,
@@ -2084,14 +2024,11 @@ impl ManagedDir {
         expected_size: u64,
         expected_sha1: &[u8; 20],
         executable: bool,
-        proof: DigestProof,
         mut check: impl FnMut() -> Result<(), LoaderError>,
-    ) -> Result<FileHashSample, LoaderError> {
+    ) -> Result<(), LoaderError> {
         self.observe(|| {
             check()?;
             self.revalidate()?;
-            // No guard escapes this observation. Use the same open for the
-            // digest, executable bit and closing revision on hits and misses.
             let file = self.inner.directory.open_file(&leaf(name)?)?;
             let revision = file.revision()?;
             if revision.size() != expected_size {
@@ -2099,15 +2036,7 @@ impl ManagedDir {
                     "managed runtime file has the wrong size".into(),
                 ));
             }
-            let mut sample = FileHashSample::default();
-            let (digest, cached) = self.inner.root.hash_revision(
-                &file,
-                &revision,
-                proof == DigestProof::Reverified,
-                &mut check,
-                Some(&mut sample),
-            )?;
-            if digest != *expected_sha1 {
+            if hash_file(&file, &revision, &mut check)? != *expected_sha1 {
                 return Err(LoaderError::Verify(
                     "managed runtime file failed integrity verification".into(),
                 ));
@@ -2123,10 +2052,7 @@ impl ManagedDir {
             check()?;
             self.revalidate()?;
             file.validate_revision(&revision)?;
-            if !cached {
-                self.inner.root.record_verified_sha1(&revision, digest);
-            }
-            Ok(sample)
+            Ok(())
         })
     }
 
@@ -2510,7 +2436,7 @@ impl ManagedDir {
                 }
                 self.inner
                     .root
-                    .hash_revision(file, revision, reverify, || Ok(()), None)
+                    .hash_revision(file, revision, reverify, || Ok(()))
             })?;
             Ok(hashed.map(|(guard, (digest, cached))| {
                 if !cached {
@@ -2703,7 +2629,6 @@ impl ManagedDir {
                 &guard.revision,
                 reuse_verified,
                 &mut check,
-                None,
             )?;
             check()?;
             self.revalidate()?;
@@ -4173,7 +4098,7 @@ impl ManagedDir {
             let file = self.finish_stage(staged.finish_in_place())?;
             let revision = file.revision()?;
             if revision.size() != expected_size
-                || hash_file(&file, &revision, || Ok(()), None)? != expected_sha1
+                || hash_file(&file, &revision, || Ok(()))? != expected_sha1
             {
                 return Err(LoaderError::Verify("staged file failed readback".into()));
             }
@@ -5376,15 +5301,6 @@ pub struct ManagedLibraryFile {
     guard: ManagedFileGuard,
 }
 
-/// Timings of a successfully guarded digest, excluding namespace/open checks.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct FileHashSample {
-    pub bytes_hashed: u64,
-    pub read_time: Duration,
-    pub hash_time: Duration,
-    pub cache_hit: bool,
-}
-
 /// A per-call observation cursor, not a readiness cache. Only the most recent
 /// parent chain is retained; portable path bounds limit its depth independently
 /// of the number of files. Namespace drift refreshes its exact-name proofs
@@ -5410,19 +5326,6 @@ pub struct FileAbsence {
 }
 
 impl FileAbsence {
-    /// Owned observation storage, excluding shared filesystem authority.
-    pub fn retained_storage_bytes(&self) -> io::Result<u64> {
-        self.parent
-            .revisions
-            .capacity()
-            .checked_mul(std::mem::size_of::<(ManagedDir, DirectoryRevision)>())
-            .and_then(|bytes| bytes.checked_add(self.parent.relative.capacity()))
-            .and_then(|bytes| bytes.checked_add(self.name.capacity()))
-            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Self>()))
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| io::Error::other("absence storage exceeds capacity"))
-    }
-
     pub fn revalidate(&self) -> io::Result<()> {
         self.operation.revalidate()?;
         // Cursor refreshes authenticate the retained children, never replace
@@ -5718,7 +5621,7 @@ impl ManagedLibraryFileBatch {
         &mut self,
         relative: &PortableRelativePath,
     ) -> io::Result<FileObservation> {
-        self.observe_file_sha1(relative, None, false, None)
+        self.observe_file_sha1(relative, None)
             .map(|(observation, _)| observation)
     }
 
@@ -5728,10 +5631,8 @@ impl ManagedLibraryFileBatch {
         &mut self,
         relative: &PortableRelativePath,
         hash_size: Option<u64>,
-        reuse_verified: bool,
-        sample: Option<&mut FileHashSample>,
     ) -> io::Result<(FileObservation, Option<[u8; 20]>)> {
-        let result = self.observe(relative, hash_size, reuse_verified, sample);
+        let result = self.observe(relative, hash_size);
         if result.is_err() {
             self.parent = None;
         }
@@ -5742,8 +5643,6 @@ impl ManagedLibraryFileBatch {
         &mut self,
         relative: &PortableRelativePath,
         hash_size: Option<u64>,
-        reuse_verified: bool,
-        sample: Option<&mut FileHashSample>,
     ) -> io::Result<(FileObservation, Option<[u8; 20]>)> {
         let (parent_path, name) = relative
             .as_str()
@@ -5755,22 +5654,14 @@ impl ManagedLibraryFileBatch {
         let parent = self.parent.as_mut().expect("observed parent chain");
         parent.revalidate()?;
         let revision = parent.directory.inner.directory.revision()?;
-        let root = &self.operation.authority.root.inner.root;
-        let mut measured = FileHashSample::default();
         let observed = parent
             .directory
             .inspect_file(name, |file, revision| {
                 if hash_size != Some(revision.size()) {
                     return Ok(None);
                 }
-                root.hash_revision(
-                    file,
-                    revision,
-                    reuse_verified,
-                    || self.operation.revalidate().map_err(LoaderError::Io),
-                    sample.as_ref().map(|_| &mut measured),
-                )
-                .map(Some)
+                let check = || self.operation.revalidate().map_err(LoaderError::Io);
+                hash_file(file, revision, check).map(Some)
             })
             .map_err(loader_io)?;
         let check = observed
@@ -5778,7 +5669,7 @@ impl ManagedLibraryFileBatch {
             .map_or(FileCheck::Missing, |(guard, _)| FileCheck::Guard(guard));
         parent.finish_observation(&revision, [(name, check)])?;
         self.operation.revalidate()?;
-        let Some((guard, hash)) = observed else {
+        let Some((guard, digest)) = observed else {
             let absence = FileAbsence {
                 operation: self.operation.clone(),
                 parent: parent.clone(),
@@ -5788,15 +5679,6 @@ impl ManagedLibraryFileBatch {
             absence.revalidate()?;
             return Ok((FileObservation::Missing(absence), None));
         };
-        let digest = hash.map(|(digest, cached)| {
-            if !cached {
-                root.record_verified_sha1(&guard.revision, digest);
-            }
-            if let Some(sample) = sample {
-                *sample = measured;
-            }
-            digest
-        });
         let file = ManagedLibraryFile {
             operation: self.operation.clone(),
             directory: parent.directory.clone(),
@@ -8321,43 +8203,25 @@ mod library_lifecycle_tests {
     fn batch_hashes_require_exact_size_revision_and_live_root() {
         let (temporary, root, operation) = file_batch_fixture();
         let path = batch_path("first");
-        let inspect = |batch: &mut ManagedLibraryFileBatch, size, reuse| {
-            let mut sample = FileHashSample::default();
-            let (observed, digest) = batch
-                .observe_file_sha1(&path, Some(size), reuse, Some(&mut sample))
-                .unwrap();
+        let inspect = |batch: &mut ManagedLibraryFileBatch, size| {
+            let (observed, digest) = batch.observe_file_sha1(&path, Some(size)).unwrap();
             let FileObservation::Present(file) = observed else {
                 panic!("expected fixture file")
             };
-            (file.revision_observation(), digest, sample)
+            (file.revision_observation(), digest)
         };
         let mut batch = operation.file_batch();
-        for size in [12, 14] {
-            let (_, digest, sample) = inspect(&mut batch, size, true);
-            assert!(digest.is_none() && !sample.cache_hit && sample.bytes_hashed == 0);
-        }
-        let (revision, digest, first) = inspect(&mut batch, 13, true);
-        let (_, cached, hit) = inspect(&mut batch, 13, true);
-        let (_, strict, full) = inspect(&mut batch, 13, false);
+        assert!([12, 14].map(|size| inspect(&mut batch, size).1) == [None, None]);
+        let (revision, digest) = inspect(&mut batch, 13);
         assert_eq!(digest, Some(Sha1::digest(b"first payload").into()));
-        assert_eq!(digest, cached);
-        assert_eq!(digest, strict);
-        assert!(hit.cache_hit && hit.bytes_hashed == 0);
-        assert_eq!((first.bytes_hashed, full.bytes_hashed), (13, 13));
 
         let source = temporary.path().join(path.as_str());
         std::fs::rename(&source, temporary.path().join("original")).unwrap();
         std::fs::write(&source, b"other payload").unwrap();
         assert!(batch.validate_revision(&path, &revision).is_err());
-        let (_, changed, new) = inspect(&mut batch, 13, true);
+        let (_, changed) = inspect(&mut batch, 13);
         assert_eq!(changed, Some(Sha1::digest(b"other payload").into()));
-        assert_eq!(new.bytes_hashed, 13);
         drop((batch, operation, root));
-
-        let root = ManagedLibraryRoot::open_for_test(temporary.path()).unwrap();
-        let (_, reopened, cold) = inspect(&mut root.try_acquire().unwrap().file_batch(), 13, true);
-        assert_eq!(changed, reopened);
-        assert_eq!(cold.bytes_hashed, 13);
     }
 
     #[test]

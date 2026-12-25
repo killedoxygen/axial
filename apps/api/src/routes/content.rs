@@ -237,7 +237,7 @@ async fn modpack_files(
 struct PackInstall {
     instance_id: String,
     canonical_id: String,
-    version_id: Option<String>,
+    version_id: String,
     #[serde(default)]
     selected_file_ids: Vec<String>,
     #[serde(default = "default_true")]
@@ -258,15 +258,10 @@ async fn modpack_install(
         ));
     }
     let instance = id(&request.instance_id)?;
-    let any = LoaderGameFilter::default();
-    let version = request
-        .version_id
-        .as_deref()
-        .map_or(PackVersion::Newest(&any), PackVersion::Exact);
     let (content, version) = axial_app::content::packs::resolve_pack_version(
         &state.service,
         &CanonicalId(request.canonical_id),
-        version,
+        PackVersion::Exact(&request.version_id),
     )
     .await
     .map_err(MutationError::from)?;

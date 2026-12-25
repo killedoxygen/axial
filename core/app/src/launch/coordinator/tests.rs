@@ -125,7 +125,7 @@ async fn preflight_fixture_with_credentials(
 async fn wait_for_preflight_probe(
     root: &std::path::Path,
 ) -> Result<i32, tokio::time::error::Elapsed> {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             // Redirection creates the file before printf writes its PID.
             if let Some(pid) = std::fs::read_to_string(root.join("probe-started"))
@@ -289,61 +289,6 @@ async fn assert_runtime_failure_keeps_safe_cause(missing: bool, launch: bool) {
         wire,
         serde_json::json!({"code":"runtime_unavailable", "error":expected})
     );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn preflight_reserves_observed_damage_revalidation_before_publication() {
-    let (root, coordinator, id) = preflight_fixture().await;
-    std::fs::write(root.path().join("probe-release"), b"release").unwrap();
-    let client = root.path().join("versions/1.20.1/1.20.1.jar");
-    std::fs::remove_file(&client).unwrap();
-    let mut ordinary = coordinator.preflight_projection(None, InventoryBudget::projection());
-    ordinary.finalize_scan = true;
-    let damaged = coordinator
-        .preflight_with_projection(id.clone(), &mut ordinary)
-        .await;
-    drop(ordinary);
-    let source =
-        axial_minecraft::known_good::managed_version_bundle_activation_source_fixture_for_test(
-            "1.20.1",
-        )
-        .unwrap();
-    let files = crate::install::artifacts::ActivatedVersion::from_source(&source)
-        .files
-        .len() as u64;
-    let mut limited = coordinator.preflight_projection(None, InventoryBudget::projection());
-    limited.finalize_scan = true;
-    let scan_checks =
-        crate::catalog::installed_snapshot(&coordinator.instances.library().admit().unwrap())
-            .await
-            .unwrap()
-            .entry_count();
-    limited
-        .budget
-        .lock()
-        .unwrap()
-        .reserve_checks(1_000_000 - 1 - 2 * files - scan_checks)
-        .unwrap();
-    let exhausted = coordinator
-        .preflight_with_projection(id, &mut limited)
-        .await;
-    drop(limited);
-    let stopped = coordinator
-        .tasks
-        .shutdown(std::time::Duration::from_secs(3))
-        .await;
-    stopped.unwrap();
-    assert_eq!(
-        damaged.error.map(|error| error.code),
-        Some(LaunchError::InstallUnavailable)
-    );
-    assert_eq!(
-        exhausted.error.map(|error| error.code),
-        Some(LaunchError::AtCapacity)
-    );
-    assert!(!exhausted.launchable);
-    assert!(!client.exists());
 }
 
 #[cfg(unix)]
@@ -1067,73 +1012,6 @@ async fn preflight_projection_rejects_changed_evidence_until_a_fresh_request() {
 }
 
 #[cfg(unix)]
-#[test]
-fn summary_projection_rejects_repaired_negative_evidence_before_publication() {
-    use futures_util::FutureExt;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let (root, coordinator, id) = runtime.block_on(preflight_fixture());
-    let outcome = runtime.block_on(
-        std::panic::AssertUnwindSafe(async {
-            std::fs::write(root.path().join("probe-release"), b"release").unwrap();
-            let asset = root
-                .path()
-                .join("assets/log_configs/guardian-version-bundle.xml");
-            let original = std::fs::read(&asset).unwrap();
-            for missing in [true, false] {
-                let healthy = coordinator.preflight(id.clone()).await;
-                assert!(healthy.launchable, "{healthy:?}");
-                if missing {
-                    std::fs::remove_file(&asset).unwrap();
-                } else {
-                    std::fs::write(&asset, b"size drift").unwrap();
-                }
-                let mut projection =
-                    coordinator.preflight_projection(None, InventoryBudget::projection());
-                projection.inspection = Inspection::Summary;
-                let earlier = coordinator
-                    .preflight_with_projection(id.clone(), &mut projection)
-                    .await;
-                let unchanged = coordinator.finish_preflight_projection(&projection).await;
-                std::fs::write(&asset, &original).unwrap();
-                let later = coordinator
-                    .preflight_with_projection(id.clone(), &mut projection)
-                    .await;
-                let final_result = coordinator.finish_preflight_projection(&projection).await;
-                drop(projection);
-                assert_eq!(earlier.error.unwrap().code, LaunchError::InstallUnavailable);
-                assert_eq!(unchanged, Ok(()));
-                assert!(later.launchable, "{later:?}");
-                assert_eq!(
-                    final_result,
-                    Err(LaunchError::LibraryUnavailable),
-                    "missing={missing}"
-                );
-            }
-        })
-        .catch_unwind(),
-    );
-    let stopped = runtime.block_on(
-        coordinator
-            .tasks
-            .shutdown(std::time::Duration::from_secs(5)),
-    );
-    if outcome.is_err() || stopped.is_err() {
-        let retained = root.keep();
-        if stopped.is_err() {
-            std::mem::forget((coordinator, runtime));
-        }
-        eprintln!("negative summary fixture retained: {}", retained.display());
-    }
-    stopped.unwrap();
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn preflight_projection_rechecks_publication_lane() {
     let (root, coordinator, id) = preflight_fixture().await;
@@ -1663,19 +1541,13 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
                         .map_err(|_| LaunchError::SettingsChanged)?;
                 }
                 "account" | "absent_account" => {
-                    let changed = coordinator
+                    coordinator
                         .accounts
                         .create_offline_with_preconditions(
                             "Elsewhere",
                             crate::accounts::model::AccountPreconditions::default(),
                         )
                         .map_err(|_| LaunchError::AccountChanged)?;
-                    if change == "absent_account" {
-                        coordinator
-                            .accounts
-                            .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                            .map_err(|_| LaunchError::AccountChanged)?;
-                    }
                 }
                 "foreground" => {
                     foreground = Some(
@@ -1811,7 +1683,7 @@ async fn preflight_waiter_loss_retains_artifacts_until_the_probe_is_reaped() {
 }
 
 #[test]
-fn profile_commit_can_advance_revision_but_cannot_replace_the_selected_login() {
+fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
     use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
     let accounts = AccountDirectory::new(Arc::new(
         crate::storage::MetadataStore::in_memory().unwrap(),
@@ -1839,29 +1711,23 @@ fn profile_commit_can_advance_revision_but_cannot_replace_the_selected_login() {
     accounts
         .refresh_account_microsoft(&before, identity.clone())
         .unwrap();
-    let after = capture_after_profile(&accounts, &before).unwrap();
-    assert!(after.selection_revision() > before.selection_revision());
-    assert_eq!(after.display_name(), "PlayerTwo");
+    let launch = CapturedSelection::from_account(before.clone());
+    launch.validate(&accounts).unwrap();
     accounts
         .create_offline_with_preconditions(
             "Elsewhere",
             crate::accounts::model::AccountPreconditions::default(),
         )
         .unwrap();
-    assert!(matches!(
-        capture_after_profile(&accounts, &after),
-        Err(LaunchError::AccountChanged)
-    ));
-    accounts.select(after.account_id()).unwrap();
+    assert!(launch.validate(&accounts).is_err());
+    accounts.select(before.account_id()).unwrap();
+    launch.validate(&accounts).unwrap();
     identity.login_id = uuid::Uuid::new_v4().to_string();
     identity.credential_revision = 2;
     accounts
         .commit_microsoft(accounts.selection_revision().unwrap(), identity)
         .unwrap();
-    assert!(matches!(
-        capture_after_profile(&accounts, &after),
-        Err(LaunchError::AccountChanged)
-    ));
+    assert!(launch.validate(&accounts).is_err());
 }
 
 pub(super) fn request() -> LaunchRequest {

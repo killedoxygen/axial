@@ -325,18 +325,13 @@ final class TestPasses {
         assert client.count(engine, "spoken") == 1 && client.count(engine, "opened") == 1;
     }
 
+    /** Each rule compiles on first use, and nothing compiles them all, not even later. */
     private static void fixers(Client client) throws Exception {
         String rules = "com.mojang.datafixers.DataFixerBuilder";
         client.loadClass("game.Schemas").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
-        assert client.count(rules, "compiled") == 0;
         var transition = client.loadClass("axial.runtime.Presentation").getMethod("complete", boolean.class);
-        assert !(boolean) transition.invoke(null, true) && client.count(rules, "compiled") == 0;
-        assert (boolean) transition.invoke(null, false);
-        for (int i = 0; i < 1000 && client.count(rules, "compiled") < 2; i++) Thread.sleep(5);
-        assert client.count(rules, "compiled") == 2;
-        client.loadClass("game.Schemas").getMethod("create", Executor.class).invoke(null, (Executor) Runnable::run);
-        for (int i = 0; i < 1000 && client.count(rules, "compiled") < 3; i++) Thread.sleep(5);
-        assert client.count(rules, "compiled") == 3;
+        assert !(boolean) transition.invoke(null, true) && (boolean) transition.invoke(null, false);
+        assert client.count(rules, "started") > 0 && client.count(rules, "compiled") == 0;
     }
 
     private static void audio(Client client) throws Exception {
@@ -401,8 +396,8 @@ final class TestPasses {
         var written = (List<?>) client.loadClass("game.Reports").getField("written").get(null);
         assert written.isEmpty();
         client.loadClass("axial.runtime.Fixers").getMethod("resume").invoke(null);
-        for (int i = 0; i < 1000 && client.count(rules, "compiled") == 0; i++) Thread.sleep(5);
-        assert written.size() == 1 && written.get(0) != entry && client.count(rules, "started") == 1;
+        for (int i = 0; i < 1000 && written.isEmpty(); i++) Thread.sleep(5);
+        assert written.size() == 1 && written.get(0) != entry && client.count(rules, "started") == 1 && client.count(rules, "compiled") == 0;
         var optimized = client.loadClass("game.Schemas").getField("optimized").get(null);
         assert optimized != entry && (optimized != null) == later;
         assert client.plans.get("startup").ownedClasses().containsAll(Set.of(Startup.MAIN, "game/Icon"));
@@ -423,7 +418,7 @@ final class TestPasses {
                     assert Double.compare(Gamma.pow(value, power), Math.pow(value, power)) == 0;
         }
         var client = new Client(root, Speaker.class);
-        assert client.refusal("multipart_predicates") == null;
+        assert client.refusal("model_roots") == null;
         var selector = client.loadClass("game.Selector").getConstructor().newInstance();
         assert (boolean) selector.getClass().getMethod("matches").invoke(selector);
         speech(client, true);

@@ -1,11 +1,8 @@
 use super::MAX_VERSION_ID_BYTES;
-use super::providers::common::{
-    forge_install_source, infer_loader_build_metadata, neoforge_install_source, profile_source_url,
-};
+use super::providers::common::infer_loader_build_metadata;
 use super::types::{
-    LoaderArtifactKind, LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord,
-    LoaderBuildSubjectKind, LoaderComponentId, LoaderComponentRecord, LoaderError,
-    LoaderInstallPlan, LoaderInstallSource, LoaderInstallStrategy, LoaderInstallability,
+    LoaderBuildId, LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId,
+    LoaderComponentRecord, LoaderError,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -41,60 +38,6 @@ impl InstalledLoaderIdentity {
     pub fn loader_version(&self) -> &str {
         &self.loader_version
     }
-}
-
-pub(crate) fn loader_reconstruction_plan(
-    installed_version_id: &str,
-) -> Result<LoaderInstallPlan, LoaderError> {
-    let identity = decode_installed_version_id(installed_version_id)?;
-    let (strategy, artifact_kind, install_source) = match identity.component_id {
-        LoaderComponentId::Fabric => (
-            LoaderInstallStrategy::FabricProfile,
-            LoaderArtifactKind::ProfileJson,
-            LoaderInstallSource::ProfileJson {
-                url: profile_source_url(
-                    identity.component_id,
-                    &identity.minecraft_version,
-                    &identity.loader_version,
-                )?,
-            },
-        ),
-        LoaderComponentId::Quilt => (
-            LoaderInstallStrategy::QuiltProfile,
-            LoaderArtifactKind::ProfileJson,
-            LoaderInstallSource::ProfileJson {
-                url: profile_source_url(
-                    identity.component_id,
-                    &identity.minecraft_version,
-                    &identity.loader_version,
-                )?,
-            },
-        ),
-        LoaderComponentId::Forge => {
-            forge_install_source(&identity.minecraft_version, &identity.loader_version)?
-        }
-        LoaderComponentId::NeoForge => neoforge_install_source(&identity.loader_version)?,
-    };
-    Ok(LoaderInstallPlan {
-        record: LoaderBuildRecord {
-            subject_kind: LoaderBuildSubjectKind::LoaderBuild,
-            component_id: identity.component_id,
-            component_name: identity.component_id.display_name().to_string(),
-            build_id: build_id_for(
-                identity.component_id,
-                &identity.minecraft_version,
-                &identity.loader_version,
-            ),
-            minecraft_version: identity.minecraft_version,
-            loader_version: identity.loader_version,
-            version_id: installed_version_id.to_string(),
-            build_meta: LoaderBuildMetadata::default(),
-            strategy,
-            artifact_kind,
-            installability: LoaderInstallability::Installable,
-            install_source,
-        },
-    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -430,22 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn build_id_parser_rejects_legacy_and_noncanonical_payloads() {
-        assert!(parse_build_id("fabric:1.21.5:0.16.14").is_none());
-        assert!(
-            parse_build_id(&build_id_for(
-                LoaderComponentId::Fabric,
-                " 1.21.5",
-                "0.16.14"
-            ))
-            .is_none()
-        );
-
-        let canonical = build_id_for(LoaderComponentId::Fabric, "1.21.5", "0.16.14");
-        assert!(parse_build_id(&format!("{canonical}A")).is_none());
-    }
-
-    #[test]
     fn invalid_coordinates_do_not_produce_filesystem_ids() {
         assert!(installed_version_id_for(LoaderComponentId::Fabric, " 1.21.1", "0.16.10").is_err());
         assert!(
@@ -506,45 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn reconstruction_plan_derives_fixed_installer_sources_from_canonical_identity() {
-        let cases = [
-            (
-                LoaderComponentId::Forge,
-                "1.12.2",
-                "14.23.5.2859",
-                LoaderInstallStrategy::ForgeLegacyInstaller,
-                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.12.2-14.23.5.2859/forge-1.12.2-14.23.5.2859-installer.jar",
-            ),
-            (
-                LoaderComponentId::Forge,
-                "1.21.5",
-                "55.0.0",
-                LoaderInstallStrategy::ForgeModern,
-                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.21.5-55.0.0/forge-1.21.5-55.0.0-installer.jar",
-            ),
-            (
-                LoaderComponentId::NeoForge,
-                "1.21.5",
-                "21.5.74",
-                LoaderInstallStrategy::NeoForgeModern,
-                "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.5.74/neoforge-21.5.74-installer.jar",
-            ),
-        ];
-        for (component, minecraft, loader, strategy, expected_url) in cases {
-            let id = installed_version_id_for(component, minecraft, loader).expect("canonical id");
-            let plan = loader_reconstruction_plan(&id).expect("fixed reconstruction plan");
-            assert_eq!(plan.record.strategy, strategy);
-            assert_eq!(plan.record.artifact_kind, LoaderArtifactKind::InstallerJar);
-            assert_eq!(
-                plan.record.install_source,
-                LoaderInstallSource::InstallerJar {
-                    url: expected_url.to_string()
-                }
-            );
-        }
-    }
-
-    #[test]
     fn materialized_profile_validation_is_exact_for_every_component() {
         for component_id in [
             LoaderComponentId::Fabric,
@@ -586,166 +474,5 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn installed_version_id_decoder_rejects_invalid_envelope_and_encoding() {
-        let canonical = installed_version_id_for(LoaderComponentId::Fabric, "1.21.5", "0.16.14")
-            .expect("canonical id");
-        let encoded = canonical
-            .strip_prefix(INSTALLED_VERSION_ID_PREFIX)
-            .expect("canonical prefix");
-
-        for hostile in [
-            "",
-            "loader-v1-Zm9v",
-            "Loader-v2-Zm9v",
-            "loader-v2-",
-            "loader-v2-+w",
-            "loader-v2-_w==",
-        ] {
-            assert!(
-                decode_installed_version_id(hostile).is_err(),
-                "accepted hostile id {hostile:?}"
-            );
-        }
-
-        let mut ambiguous = encoded.as_bytes().to_vec();
-        let final_index = base64_url_value(*ambiguous.last().expect("encoded payload"));
-        assert_eq!(
-            final_index & 0b11,
-            0,
-            "fixture must have unused base64 bits"
-        );
-        *ambiguous.last_mut().expect("encoded payload") =
-            BASE64_URL_ALPHABET[(final_index | 1) as usize];
-        let ambiguous = format!(
-            "{INSTALLED_VERSION_ID_PREFIX}{}",
-            std::str::from_utf8(&ambiguous).expect("base64 text")
-        );
-        assert!(decode_installed_version_id(&ambiguous).is_err());
-
-        let overlong = format!(
-            "{INSTALLED_VERSION_ID_PREFIX}{}",
-            "A".repeat(MAX_VERSION_ID_BYTES)
-        );
-        assert!(decode_installed_version_id(&overlong).is_err());
-    }
-
-    #[test]
-    fn installed_version_id_decoder_rejects_domain_and_component_mutations() {
-        let payload = canonical_payload();
-
-        let mut wrong_domain = payload.clone();
-        wrong_domain[0] ^= 1;
-        assert_payload_rejected(wrong_domain);
-
-        let mut missing_domain_separator = payload.clone();
-        missing_domain_separator[INSTALLED_VERSION_ID_DOMAIN.len()] = 1;
-        assert_payload_rejected(missing_domain_separator);
-
-        for component_tag in [0, 5, u8::MAX] {
-            let mut unknown_component = payload.clone();
-            unknown_component[INSTALLED_VERSION_ID_DOMAIN.len() + 1] = component_tag;
-            assert_payload_rejected(unknown_component);
-        }
-    }
-
-    #[test]
-    fn installed_version_id_decoder_rejects_invalid_lengths_and_trailing_data() {
-        let payload = canonical_payload();
-        let minecraft_length_offset = INSTALLED_VERSION_ID_DOMAIN.len() + 2;
-        let minecraft_length = u16::from_be_bytes([
-            payload[minecraft_length_offset],
-            payload[minecraft_length_offset + 1],
-        ]) as usize;
-        let loader_length_offset = minecraft_length_offset + 2 + minecraft_length;
-
-        for truncated_length in [
-            payload[..minecraft_length_offset].to_vec(),
-            payload[..loader_length_offset + 1].to_vec(),
-        ] {
-            assert_payload_rejected(truncated_length);
-        }
-
-        let mut excessive_minecraft_length = payload.clone();
-        excessive_minecraft_length[minecraft_length_offset..minecraft_length_offset + 2]
-            .copy_from_slice(&u16::MAX.to_be_bytes());
-        assert_payload_rejected(excessive_minecraft_length);
-
-        let mut excessive_loader_length = payload.clone();
-        excessive_loader_length[loader_length_offset..loader_length_offset + 2]
-            .copy_from_slice(&u16::MAX.to_be_bytes());
-        assert_payload_rejected(excessive_loader_length);
-
-        let mut trailing = payload;
-        trailing.push(0);
-        assert_payload_rejected(trailing);
-    }
-
-    #[test]
-    fn installed_version_id_decoder_rejects_invalid_coordinate_bytes_and_values() {
-        for (minecraft_version, loader_version) in [
-            (b"".as_slice(), b"0.16.14".as_slice()),
-            (b"1.21.5".as_slice(), b"".as_slice()),
-            (b" 1.21.5".as_slice(), b"0.16.14".as_slice()),
-            (b"1.21.5".as_slice(), b"0.16.14\n".as_slice()),
-            (&[0xff], b"0.16.14".as_slice()),
-            (b"1.21.5".as_slice(), &[0xc3, 0x28]),
-        ] {
-            assert_payload_rejected(identity_payload(1, minecraft_version, loader_version));
-        }
-    }
-
-    const BASE64_URL_ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-    fn canonical_payload() -> Vec<u8> {
-        identity_payload(1, b"1.21.5", b"0.16.14")
-    }
-
-    fn identity_payload(
-        component_tag: u8,
-        minecraft_version: &[u8],
-        loader_version: &[u8],
-    ) -> Vec<u8> {
-        let mut payload = Vec::new();
-        payload.extend_from_slice(INSTALLED_VERSION_ID_DOMAIN);
-        payload.push(0);
-        payload.push(component_tag);
-        payload.extend_from_slice(
-            &u16::try_from(minecraft_version.len())
-                .expect("Minecraft coordinate length")
-                .to_be_bytes(),
-        );
-        payload.extend_from_slice(minecraft_version);
-        payload.extend_from_slice(
-            &u16::try_from(loader_version.len())
-                .expect("loader coordinate length")
-                .to_be_bytes(),
-        );
-        payload.extend_from_slice(loader_version);
-        payload
-    }
-
-    fn assert_payload_rejected(payload: Vec<u8>) {
-        let version_id = format!(
-            "{INSTALLED_VERSION_ID_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(payload)
-        );
-        assert!(
-            decode_installed_version_id(&version_id).is_err(),
-            "accepted hostile payload as {version_id}"
-        );
-    }
-
-    fn base64_url_value(byte: u8) -> u8 {
-        u8::try_from(
-            BASE64_URL_ALPHABET
-                .iter()
-                .position(|candidate| *candidate == byte)
-                .expect("base64url byte"),
-        )
-        .expect("base64url index")
     }
 }

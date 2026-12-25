@@ -496,7 +496,7 @@ async fn stale_virtual_assets(
                     let stale = files.iter().filter(|(path, _, size, sha1)| {
                         !cancelled.is_cancelled()
                             && !matches!(
-                                batch.observe_file_sha1(path, Some(*size), true, None),
+                                batch.observe_file_sha1(path, Some(*size)),
                                 Ok((_, Some(digest))) if digest == *sha1
                             )
                     });

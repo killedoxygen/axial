@@ -1110,7 +1110,7 @@ impl SetupService {
         let scan = self.installed_snapshot().await.ok().map(Arc::new);
         let scan_elapsed = started.map(|start| start.elapsed());
         let mut projection = self.launch.preflight_projection(scan, budget);
-        projection.inspection = crate::install::artifacts::Inspection::Summary;
+        projection.inspection = crate::install::artifacts::Inspection::Code;
         let mut pending = instances.into_iter().enumerate().collect::<Vec<_>>();
         // Registry version strings only schedule adjacent work. Launch admission
         // checks the actual generation, library and version before sharing proof.

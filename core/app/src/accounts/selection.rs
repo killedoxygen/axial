@@ -10,7 +10,6 @@ use super::{
 #[derive(Clone, Debug)]
 pub(crate) struct CapturedSelection {
     account: Option<CapturedAccount>,
-    revision: u64,
 }
 
 impl CapturedSelection {
@@ -24,10 +23,7 @@ impl CapturedSelection {
         if account.is_none() && snapshot.launch_auth_mode != LaunchAuthMode::Offline {
             return Err(AccountError::NoSelection);
         }
-        Ok(Self {
-            account,
-            revision: snapshot.selection_revision,
-        })
+        Ok(Self { account })
     }
 
     pub(crate) fn account(&self) -> Option<&CapturedAccount> {
@@ -36,23 +32,19 @@ impl CapturedSelection {
 
     pub(crate) fn from_account(account: CapturedAccount) -> Self {
         Self {
-            revision: account.selection_revision(),
             account: Some(account),
         }
     }
 
+    /// A launch goes on while the same account is selected with the same
+    /// sign-in. A new skin or player name changes neither.
     pub(crate) fn validate(&self, directory: &AccountDirectory) -> Result<(), AccountError> {
-        let snapshot = directory.snapshot()?;
-        if let Some(account) = &self.account {
-            return account.validate(&snapshot);
-        }
-        if snapshot.selection_revision != self.revision
-            || snapshot.active_account_id.is_some()
-            || snapshot.launch_auth_mode != LaunchAuthMode::Offline
-        {
-            return Err(AccountError::StaleCapture);
-        }
-        Ok(())
+        let same = match (&self.account, Self::capture(directory)?.account) {
+            (None, None) => true,
+            (Some(before), Some(now)) => before.same_sign_in(&now),
+            _ => false,
+        };
+        same.then_some(()).ok_or(AccountError::StaleCapture)
     }
 }
 
@@ -120,6 +112,14 @@ impl CapturedAccount {
     }
     pub fn credential_revision(&self) -> u64 {
         self.record.credential_revision
+    }
+
+    fn same_sign_in(&self, other: &Self) -> bool {
+        self.account_id() == other.account_id()
+            && self.mode == other.mode
+            && self.login_id() == other.login_id()
+            && self.credential_revision() == other.credential_revision()
+            && self.owns_minecraft_java() == other.owns_minecraft_java()
     }
 
     pub(super) fn validate(&self, snapshot: &AccountSnapshot) -> Result<(), AccountError> {

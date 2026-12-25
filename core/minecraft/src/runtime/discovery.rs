@@ -10,7 +10,7 @@ use super::model::{JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, Runtime
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -292,10 +292,8 @@ impl ManagedRuntimeComponent {
         Some(prepared)
     }
 
-    /// Verifies exact tree membership, kinds, links, executable bits and every
-    /// file digest against the persisted manifest proof. A file this process
-    /// already hashed in full at its exact unchanged revision is not reread;
-    /// the first verification after a restart hashes every byte.
+    /// Whether every file is there and right. They are read once, and again only when the
+    /// disk says something new about one of the folders.
     pub fn contents_verified(&self) -> bool {
         self.verified_manifest().is_some()
     }
@@ -319,19 +317,88 @@ impl ManagedRuntimeComponent {
     /// proof (the identity of the exact runtime build these contents are)
     /// and the number of tree entries the verification walked.
     pub fn verified_manifest(&self) -> Option<([u8; 32], u64)> {
-        let prepared = self.persisted_manifest()?;
+        self.validate_projection().ok()?;
         if !self.executable_ready() {
             return None;
         }
+        let store = self.known_file();
+        if let Some(known) = std::fs::read(&store)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<Known>(&json).ok())
+            && known.stamps.iter().all(|(path, stamp)| {
+                axial_fs::Stamp::of(&self.root_path.join(path)).is_ok_and(|now| now == *stamp)
+            })
+        {
+            return Some((known.manifest, known.entries));
+        }
+        // Before the check, so that no later change can hide behind it.
+        let stamps = self.stamps();
+        let prepared = self.persisted_manifest()?;
         let (_sender, cancellation) = crate::cancellation::channel();
-        let sample = prepared.tree.verify(
-            &self.root,
-            crate::managed::fs::DigestProof::Reverified,
-            &cancellation.thread(),
-        )?;
+        let entries = prepared.tree.verify(&self.root, &cancellation.thread())?;
         self.validate_projection().ok()?;
-        Some((prepared.digest, sample.entries as u64))
+        let known = Known {
+            manifest: prepared.digest,
+            entries: entries as u64,
+            stamps: stamps.ok()?,
+        };
+        // Without it, the next check reads the files again.
+        if let Err(error) = serde_json::to_vec(&known)
+            .map_err(std::io::Error::from)
+            .and_then(|json| std::fs::write(store, json))
+        {
+            tracing::debug!(kind = ?error.kind(), "What the disk says about Java could not be stored");
+        }
+        Some((known.manifest, known.entries))
     }
+
+    fn known_file(&self) -> PathBuf {
+        let name = format!(".{}.stamps.json", self.component);
+        self.cache.root().join(name)
+    }
+
+    /// Has the next check read every file, after a game with this Java did not come up.
+    pub fn doubt(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.known_file()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Of the folders, and of the files beside the program and the list of files. On a disk
+    /// that does not date its folders, of all files.
+    fn stamps(&self) -> std::io::Result<Vec<(PathBuf, axial_fs::Stamp)>> {
+        let dates_folders = axial_fs::dates_folders(&self.root_path);
+        let programs = Path::new(super::layout::runtime_java_relative_path()).parent();
+        let mut stamps = Vec::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            let path = self.root_path.join(&folder);
+            stamps.push((folder.clone(), axial_fs::Stamp::of_folder(&path)?));
+            let is_trusted = dates_folders
+                && !folder.as_os_str().is_empty()
+                && programs.is_none_or(|programs| folder != programs);
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                let name = folder.join(entry.file_name());
+                if kind.is_dir() {
+                    folders.push(name);
+                } else if kind.is_file() && !is_trusted {
+                    stamps.push((name, axial_fs::Stamp::of_file(&entry.path())?));
+                }
+            }
+        }
+        Ok(stamps)
+    }
+}
+
+/// What the disk said about a runtime before all of its files turned out right.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Known {
+    manifest: [u8; 32],
+    entries: u64,
+    stamps: Vec<(PathBuf, axial_fs::Stamp)>,
 }
 
 pub(super) fn require_ready(

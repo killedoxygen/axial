@@ -11,24 +11,27 @@ import java.util.*;
  * What a loader found out about archives in the run that linked them. Play has the same archives, so it gets the same
  * answers. This class stands alone: other modules of a loader get their own copy.
  */
-final class Found {
+public final class Found {
+    static final int HEADER = 32, FACTS = 24;
+    /** Whether every archive is one that was linked. */
+    static final String SAME = "same";
     private static final Map<String, ByteBuffer> facts = read(System.getProperty("axial.table"));
 
     private Found() {}
 
     /** The answer to a question about an archive, or null. Everyone gets their own position. */
-    static ByteBuffer about(String question) {
+    public static ByteBuffer about(String question) {
         ByteBuffer fact = facts.get(question);
         return fact == null ? null : fact.duplicate();
     }
 
-    static String text(ByteBuffer from) {
+    public static String text(ByteBuffer from) {
         byte[] text = new byte[from.getInt()];
         from.get(text);
         return new String(text, StandardCharsets.UTF_8);
     }
 
-    static void text(DataOutputStream to, String text) throws IOException {
+    public static void text(DataOutputStream to, String text) throws IOException {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         to.writeInt(bytes.length);
         to.write(bytes);
@@ -38,10 +41,10 @@ final class Found {
         if (file == null) return Collections.emptyMap();
         Map<String, ByteBuffer> facts = new HashMap<>();
         try (FileChannel source = FileChannel.open(Paths.get(file), StandardOpenOption.READ)) {
-            ByteBuffer header = source.map(FileChannel.MapMode.READ_ONLY, 0, Table.HEADER);
+            ByteBuffer header = source.map(FileChannel.MapMode.READ_ONLY, 0, HEADER);
             long at = header.getInt(8);
-            for (int part = 12; part < Table.FACTS; part += 4) at += header.getInt(part);
-            ByteBuffer all = source.map(FileChannel.MapMode.READ_ONLY, at, header.getInt(Table.FACTS));
+            for (int part = 12; part < FACTS; part += 4) at += header.getInt(part);
+            ByteBuffer all = source.map(FileChannel.MapMode.READ_ONLY, at, header.getInt(FACTS));
             while (all.hasRemaining()) {
                 String question = text(all);
                 int length = all.getInt();
@@ -52,7 +55,11 @@ final class Found {
             }
             // Of the archives that this game has in another version, nobody knows anything.
             String others = System.getProperty("axial.others");
-            if (others != null) for (String other : Files.readAllLines(Paths.get(others))) if (other.endsWith(".jar")) facts.keySet().removeIf(question -> question.contains(" " + other));
+            if (others != null) {
+                facts.keySet().removeAll(Arrays.asList(SAME, "files", "scripts"));
+                facts.keySet().removeIf(question -> question.startsWith("resource "));
+                for (String other : Files.readAllLines(Paths.get(others))) if (other.endsWith(".jar")) facts.keySet().removeIf(question -> question.contains(" " + other));
+            }
         } catch (IOException | RuntimeException unavailable) {
             return Collections.emptyMap();
         }

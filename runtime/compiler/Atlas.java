@@ -29,6 +29,58 @@ final class Atlas {
             new JumpInsnNode(IFEQ, stock), new VarInsnNode(ALOAD, 0), e.call(site.symbols().get(0)), new InsnNode(RETURN), stock);
     });
 
+    /**
+     * A region that is full asks all of its parts for room again for every further sprite. One that had no room for a
+     * size never gets any, for that size or a larger one. Points: the question to a part. Symbols: how a sprite tells its size.
+     */
+    static final Pass SLOTS = new Edges("atlas_slots", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (String owner : p.facts().users("java/lang/Math", "max")) for (var method : p.code(owner).methods) {
+            if ((method.access & ACC_STATIC) != 0 || !method.desc.matches("\\(L[^;]+;\\)Z")) continue;
+            var code = Flow.code(method);
+            var again = code.stream().filter(node -> Facts.is(node, owner, method.name, method.desc)).toList();
+            var size = new LinkedHashSet<Symbol>();
+            for (int i = 1; i < code.size(); i++) if (code.get(i - 1) instanceof VarInsnNode load && load.var == 1 && number(code.get(i)) != null) size.add(number(code.get(i)));
+            if (again.size() == 1 && size.size() == 2 && code.stream().filter(node -> Facts.is(node, "java/lang/Math", "max", "(II)I")).count() == 2)
+                sites.add(new Pass.Site(owner, List.of(new Program.Point(owner, method, again.get(0))), List.copyOf(size)));
+        }
+        return sites;
+    }, (site, e) -> {
+        var question = site.points().get(0);
+        String own = "axial$add";
+        e.replace(question, new MethodInsnNode(INVOKESPECIAL, site.owner(), own, question.method().desc, false));
+        var sizes = List.of(e.field("axial$width", "I"), e.field("axial$height", "I"));
+        var ask = new LabelNode();
+        var full = new LabelNode();
+        var body = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, own, question.method().desc, null, null);
+        for (int i = 0; i < 2; i++) {
+            body.instructions.add(new VarInsnNode(ALOAD, 1));
+            body.instructions.add(read(e, site.symbols().get(i)));
+            body.instructions.add(new VarInsnNode(ISTORE, 2 + i));
+        }
+        // No sprite is empty, so nothing had no room yet while both are zero.
+        for (var node : List.of(new VarInsnNode(ALOAD, 0), e.get(sizes.get(0)), new JumpInsnNode(IFEQ, ask))) body.instructions.add(node);
+        for (int i = 0; i < 2; i++)
+            for (var node : List.of(new VarInsnNode(ILOAD, 2 + i), new VarInsnNode(ALOAD, 0), e.get(sizes.get(i)), new JumpInsnNode(IF_ICMPLT, ask))) body.instructions.add(node);
+        for (var node : List.of(new InsnNode(ICONST_0), new InsnNode(IRETURN), ask, new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, 1),
+            new MethodInsnNode(INVOKEVIRTUAL, site.owner(), question.method().name, question.method().desc, false), new JumpInsnNode(IFEQ, full),
+            new InsnNode(ICONST_1), new InsnNode(IRETURN), full)) body.instructions.add(node);
+        for (int i = 0; i < 2; i++)
+            for (var node : List.of(new VarInsnNode(ALOAD, 0), new VarInsnNode(ILOAD, 2 + i), e.put(sizes.get(i)))) body.instructions.add(node);
+        body.instructions.add(new InsnNode(ICONST_0));
+        body.instructions.add(new InsnNode(IRETURN));
+        body.maxLocals = 4;
+        body.maxStack = 2;
+        e.type.methods.add(body);
+    });
+
+    private static Symbol number(AbstractInsnNode node) {
+        return node instanceof FieldInsnNode field && field.desc.equals("I") ? Symbol.of(field)
+            : node instanceof MethodInsnNode call && call.desc.equals("()I") ? Symbol.of(call) : null;
+    }
+
+    private static AbstractInsnNode read(Edit e, Symbol number) { return number.descriptor().equals("I") ? e.get(number) : e.call(number); }
+
     private static Pass.Site site(Program p, String owner, MethodNode method) {
         var flow = p.flow(owner, method);
         var describe = call(method, "\\(Ljava/nio/ByteBuffer;IIIII\\)V");

@@ -136,8 +136,8 @@ final class Members {
 
     /**
      * Repeat compiled changes in a method that a mod changed elsewhere. Each change needs the exact code of its
-     * operands and call, as often as before, and no new write to a variable that this code reads. Only the code
-     * that a change adds needs what it calls here intact: what it repeats already runs in the live method.
+     * operands and call, as often as before. Only the code that it adds needs more: what this calls here must be intact,
+     * and a variable that only this reads can have no new write.
      */
     private static MethodNode move(MethodNode source, MethodNode live, MethodNode compiled, int[][] spans, List<AbstractInsnNode> moved) {
         MethodNode result = new MethodNode(ASM9, live.access, live.name, live.desc, null, null);
@@ -156,9 +156,9 @@ final class Members {
                 if (!known.contains(from) || known.size() != found.size()) return null;
                 at = found.get(known.indexOf(from));
             }
-            for (List<AbstractInsnNode> code : Arrays.asList(replaced, added))
-                for (AbstractInsnNode node : code)
-                    if (variable(node) >= 0 && writes(source, variable(node)) != writes(live, variable(node))) return null;
+            for (AbstractInsnNode node : added)
+                if (variable(node) >= 0 && replaced.stream().noneMatch(own -> variable(own) == variable(node))
+                    && writes(source, variable(node)) != writes(live, variable(node))) return null;
             for (AbstractInsnNode node : added) result.instructions.insertBefore(after.get(at), node.clone(Collections.emptyMap()));
             for (AbstractInsnNode node : after.subList(at, at + size)) result.instructions.remove(node);
             List<List<Object>> repeated = new ArrayList<>();

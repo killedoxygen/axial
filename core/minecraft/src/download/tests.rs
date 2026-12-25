@@ -1,13 +1,6 @@
 use super::assets::unique_asset_object_jobs;
 use super::facts::execution_download_fact;
-use super::install::{
-    observe_managed_install_lease_wait_for_test,
-    panic_managed_install_active_retry_owner_once_for_test,
-    panic_managed_install_owner_after_effect_once_for_test,
-    panic_managed_install_owner_after_lease_once_for_test,
-    panic_managed_install_recover_owner_once_for_test,
-    roll_back_managed_install_component_after_first_row_for_test,
-};
+use super::install::observe_managed_install_lease_wait_for_test;
 use super::libraries::{library_jobs_for, library_verification_plans_for};
 use super::path_safety::safe_download_target_label;
 use super::runtime::{
@@ -21,24 +14,16 @@ use crate::known_good::{
     MAX_TIER2_ARTIFACT_BYTES,
 };
 use crate::launch::{JavaVersion, Library, LibraryArtifact, LibraryDownload, maven_to_path};
-use crate::loaders::{
-    LoaderArtifactKind, LoaderBuildMetadata, LoaderBuildRecord, LoaderComponentId,
-    LoaderInstallBaseCommit, LoaderInstallContinuation, LoaderInstallPlan, LoaderInstallSource,
-    LoaderInstallStrategy, LoaderInstallability,
-};
 use crate::managed::blocking::{ManagedBlockingCheckpoint, ManagedBlockingWorkers};
 use crate::managed::fault::{self, Fault};
 use crate::managed::fs::{ManagedLibraryOperation, ManagedLibraryTestAuthority};
 use crate::managed::publication::ManagedRootPublicationLease;
 use crate::manifest::VersionManifest;
 use crate::rules::Environment;
-use crate::runtime::{
-    RuntimeEnsureEvent, RuntimeId, RuntimeSourceReceipt, TestRuntimeSourceDescriptor,
-    authenticated_test_runtime_source,
-};
+use crate::runtime::{RuntimeEnsureEvent, RuntimeSourceReceipt, authenticated_test_runtime_source};
 use crate::test_fs::snapshot_tree;
 use sha1::{Digest as _, Sha1};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,33 +34,6 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 
 const DURABLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
-
-fn loader_base_commit_for_test(
-    receipt: crate::known_good::KnownGoodInstallReceipt,
-    suffix: &str,
-) -> LoaderInstallBaseCommit {
-    let base_version_id = receipt.version_id().to_string();
-    let record = LoaderBuildRecord {
-        subject_kind: crate::loaders::LoaderBuildSubjectKind::LoaderBuild,
-        component_id: LoaderComponentId::Fabric,
-        component_name: "Fabric".to_string(),
-        build_id: format!("loader-base-{suffix}"),
-        minecraft_version: base_version_id.clone(),
-        loader_version: suffix.to_string(),
-        version_id: format!("{base_version_id}-loader-{suffix}"),
-        build_meta: LoaderBuildMetadata::default(),
-        strategy: LoaderInstallStrategy::FabricProfile,
-        artifact_kind: LoaderArtifactKind::ProfileJson,
-        installability: LoaderInstallability::Installable,
-        install_source: LoaderInstallSource::ProfileJson {
-            url: "https://example.invalid/loader-base-profile".to_string(),
-        },
-    };
-    LoaderInstallBaseCommit::new(
-        receipt,
-        LoaderInstallContinuation::new(LoaderInstallPlan { record }),
-    )
-}
 
 #[tokio::test]
 async fn install_version_emits_terminal_error_when_setup_fails() {
@@ -425,211 +383,6 @@ async fn assert_required_lane_failure_cancels_blocked_sibling(
 }
 
 #[tokio::test]
-async fn behavior_contract_reconstruction_matches_install_without_touching_seeded_destinations() {
-    let root = temp_dir("reconstruction-parity");
-    let (version_url, version_sha1, mut requests) =
-        spawn_reconstruction_parity_server("reconstruction").await;
-    let seeded = [
-        root.join("versions/reconstruction/reconstruction.json"),
-        root.join("versions/reconstruction/reconstruction.jar"),
-        root.join("versions/reconstruction/untouched.sentinel"),
-        root.join("libraries/org/example/exact/1.0.0/exact-1.0.0.jar"),
-        root.join("libraries/org/example/observed/1.0.0/observed-1.0.0.jar"),
-        root.join("libraries/org/example/observed-two/1.0.0/observed-two-1.0.0.jar"),
-        root.join("assets/indexes/reconstruction-assets.json"),
-        root.join("assets/log_configs/reconstruction-log.xml"),
-        root.join("launcher_profiles.json"),
-        root.join("cache/version_manifest_v2.json"),
-        root.join("state/known-good/reconstruction.json"),
-    ];
-    for path in &seeded {
-        fs::create_dir_all(path.parent().expect("seed parent")).expect("seed parent");
-        fs::write(path, format!("sentinel:{}", path.display())).expect("seed sentinel");
-    }
-    let authority =
-        ManagedLibraryTestAuthority::open(&root).expect("open retained reconstruction authority");
-    let downloader = test_manifest_downloader_from_operation(
-        authority.operation(),
-        "reconstruction",
-        &version_url,
-        &version_sha1,
-    );
-    let before = snapshot_tree(&root);
-
-    let reconstruction = timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.reconstruct_version("reconstruction"),
-    )
-    .await
-    .expect("reconstruction must not deadlock the scratch pool")
-    .expect("reconstruct authenticated sources");
-
-    assert_eq!(reconstruction.version_id(), "reconstruction");
-    assert_eq!(snapshot_tree(&root), before);
-    let reconstruction_requests =
-        std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
-    assert_eq!(
-        reconstruction_requests
-            .iter()
-            .cloned()
-            .collect::<HashSet<_>>(),
-        HashSet::from([
-            "/version.json".to_string(),
-            "/libraries/observed.jar".to_string(),
-            "/libraries/observed-two.jar".to_string(),
-            "/asset-index.json".to_string(),
-        ])
-    );
-    for path in [
-        "/version.json",
-        "/libraries/observed.jar",
-        "/libraries/observed-two.jar",
-        "/asset-index.json",
-    ] {
-        assert_eq!(
-            reconstruction_requests
-                .iter()
-                .filter(|request| request.as_str() == path)
-                .count(),
-            1,
-            "{path} must be fetched exactly once"
-        );
-    }
-    let reconstructed = reconstruction.into_activation_source().into_parts();
-
-    let installed = timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts("reconstruction", |_| {}, |_| {}),
-    )
-    .await
-    .expect("install must not deadlock the scratch pool")
-    .expect("install identical authenticated sources")
-    .into_activation_source()
-    .into_parts();
-
-    assert_eq!(installed, reconstructed);
-    let [exact, observed, observed_two] = reconstruction_parity_library_bodies();
-    let installed_libraries = [
-        ("org/example/exact/1.0.0/exact-1.0.0.jar", exact),
-        ("org/example/observed/1.0.0/observed-1.0.0.jar", observed),
-        (
-            "org/example/observed-two/1.0.0/observed-two-1.0.0.jar",
-            observed_two,
-        ),
-    ];
-    for (relative_path, expected_bytes) in &installed_libraries {
-        assert_eq!(
-            fs::read(root.join("libraries").join(relative_path))
-                .expect("read replaced canonical library"),
-            *expected_bytes,
-            "install must replace the seeded corrupt {relative_path}"
-        );
-        let expected_sha1 = sha1_hex(expected_bytes);
-        let entry = installed
-            .1
-            .entries()
-            .iter()
-            .find(|entry| entry.path().as_str() == *relative_path)
-            .expect("installed library inventory entry");
-        assert!(matches!(
-            entry.integrity(),
-            KnownGoodIntegrity::Sha1 { digest, size }
-                if digest.as_str() == expected_sha1 && *size == expected_bytes.len() as u64
-        ));
-    }
-    let install_requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
-    for path in [
-        "/version.json",
-        "/client.jar",
-        "/libraries/observed.jar",
-        "/libraries/observed-two.jar",
-        "/asset-index.json",
-        "/log-config.xml",
-    ] {
-        assert_eq!(
-            install_requests
-                .iter()
-                .filter(|request| request.as_str() == path)
-                .count(),
-            1,
-            "{path} must be fetched exactly once"
-        );
-    }
-    assert_eq!(
-        install_requests
-            .iter()
-            .filter(|request| request.as_str() == "/libraries/exact.jar")
-            .count(),
-        1,
-        "the corrupt exact declaration must be retained once for replacement"
-    );
-    assert_settled_libraries_lane(&root);
-    assert_settled_assets_lane(&root);
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), "reconstruction")
-        .await;
-    assert_settled_version_bundle_lane(&root);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn behavior_contract_reconstruction_derives_runtime_inventory_without_runtime_effects() {
-    let root = temp_dir("reconstruction-runtime");
-    let (version_url, version_sha1, runtime_source, mut requests) =
-        spawn_runtime_reconstruction_server("runtime-reconstruction").await;
-    let downloader =
-        test_manifest_downloader(&root, "runtime-reconstruction", &version_url, &version_sha1)
-            .with_test_runtime_source(runtime_source);
-    let sentinels = [
-        root.join("versions/runtime-reconstruction/runtime-reconstruction.json"),
-        root.join("versions/runtime-reconstruction/runtime-reconstruction.jar"),
-        root.join("versions/runtime-reconstruction/untouched.sentinel"),
-        root.join("runtime/jre-legacy/.axial-runtime-manifest.json"),
-        root.join("runtime/jre-legacy/.axial-ready"),
-        root.join("runtime/jre-legacy")
-            .join(crate::runtime::runtime_java_relative_path()),
-        root.join("runtime/jre-legacy/lib/data"),
-        root.join("runtime/jre-legacy/java-link"),
-    ];
-    for path in &sentinels {
-        fs::create_dir_all(path.parent().expect("runtime sentinel parent"))
-            .expect("runtime sentinel parent");
-        fs::write(path, b"runtime-sentinel").expect("runtime sentinel");
-    }
-    let before = snapshot_tree(&root);
-
-    let (_, inventory, _) = downloader
-        .reconstruct_version("runtime-reconstruction")
-        .await
-        .expect("runtime reconstruction")
-        .into_activation_source()
-        .into_parts();
-
-    assert_eq!(snapshot_tree(&root), before);
-    let kinds = inventory
-        .entries()
-        .iter()
-        .map(|entry| entry.kind())
-        .collect::<Vec<_>>();
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeManifestProof));
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeReadyMarker));
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeDirectory));
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeExecutable));
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeFile));
-    assert!(kinds.contains(&KnownGoodArtifactKind::RuntimeLink));
-    let requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
-    assert_eq!(
-        requests.iter().cloned().collect::<HashSet<_>>(),
-        HashSet::from([
-            "/version.json".to_string(),
-            "/runtime-manifest.json".to_string(),
-        ])
-    );
-    assert!(!requests.iter().any(|path| path == "/runtime-file"));
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
 async fn normal_install_publishes_and_settles_three_member_version_bundle() {
     let version_id = "normal-three-member-success";
     let root = temp_dir(version_id);
@@ -649,7 +402,6 @@ async fn normal_install_publishes_and_settles_three_member_version_bundle() {
     assert_normal_bundle_contents(&root, version_id, true);
     assert_settled_libraries_lane(&root);
     assert_settled_assets_lane(&root);
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     assert_settled_version_bundle_lane(&root);
     let requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
     for path in ["/version.json", "/client.jar", "/log-config.xml"] {
@@ -663,296 +415,6 @@ async fn normal_install_publishes_and_settles_three_member_version_bundle() {
         );
     }
 
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn managed_install_fixture_leaves_exact_committed_witness_for_app_recovery() {
-    let version_id = "managed-install-committed-fixture";
-    let root = temp_dir(version_id);
-    let authority =
-        ManagedLibraryTestAuthority::open(&root).expect("open managed install fixture authority");
-
-    let receipt =
-        publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
-            .await
-            .expect("publish managed install fixture");
-    assert_eq!(receipt.version_id(), version_id);
-    let expected_contract = receipt
-        .activation_contract_id()
-        .expect("derive install activation contract");
-    assert!(version_bundle_lane_has_durable_witness(&root));
-
-    let evidence = match classify_managed_install_publication(
-        authority.operation().clone(),
-        version_id.to_string(),
-    )
-    .await
-    {
-        ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-        _ => panic!("managed install fixture must classify as committed"),
-    };
-    assert_eq!(evidence.version_id(), version_id);
-    assert_eq!(
-        evidence.committed_activation_contract_id(),
-        Some(&expected_contract)
-    );
-    let verified = evidence
-        .verify_install_receipt(receipt)
-        .expect("committed evidence must bind its originating install receipt");
-    assert_eq!(verified.activation_contract_id(), &expected_contract);
-    let acknowledgement = verified
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), version_id);
-            assert_eq!(source.activation_contract_id(), &expected_contract);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("activation callback succeeds");
-
-    let mut acknowledgement = acknowledgement.acknowledge().await;
-    loop {
-        match acknowledgement {
-            ManagedInstallAcknowledgementOutcome::Acknowledged => break,
-            ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                acknowledgement = recovery.retry().await;
-            }
-        }
-    }
-    assert_settled_version_bundle_lane(&root);
-    let _ = fs::remove_dir_all(root);
-}
-
-fn fixture_bundle_files(root: &Path, version_id: &str) -> [PathBuf; 3] {
-    [
-        root.join("versions")
-            .join(version_id)
-            .join(format!("{version_id}.json")),
-        root.join("versions")
-            .join(version_id)
-            .join(format!("{version_id}.jar")),
-        root.join("assets")
-            .join("log_configs/guardian-version-bundle.xml"),
-    ]
-}
-
-async fn acknowledge_committed_fixture(
-    evidence: ManagedInstallCommittedEvidence,
-    version_id: &str,
-) -> ManagedInstallAcknowledgementOutcome {
-    let receipt =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(version_id)
-            .expect("reconstruction receipt");
-    evidence
-        .verify_reconstruction_receipt(receipt)
-        .expect("committed evidence binds its activation contract")
-        .activate_with(|_| async { Ok::<_, KnownGoodActivationRejected>(()) })
-        .await
-        .expect("activation callback succeeds")
-        .acknowledge()
-        .await
-}
-
-async fn classify_committed(
-    operation: &ManagedLibraryOperation,
-    version_id: &str,
-) -> ManagedInstallCommittedEvidence {
-    match classify_managed_install_publication(operation.clone(), version_id.to_string()).await {
-        ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-        _ => panic!("{version_id} must classify as committed"),
-    }
-}
-
-#[tokio::test]
-async fn version_bundle_settlement_frontier_failures_retry_to_a_retained_witness() {
-    for (index, frontier) in [
-        Fault::BeforeSettlementPromotion,
-        Fault::AfterSettlementPromotion,
-        Fault::AfterStagingBucket,
-        Fault::AfterQuarantineBucket,
-        Fault::AfterTableShard,
-        Fault::AfterOutcomeRemoval,
-        Fault::AfterIntentRemoval,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let version_id = format!("bundle-settlement-frontier-{index}");
-        let root = temp_dir(&version_id);
-        let authority = ManagedLibraryTestAuthority::open(&root).expect("open frontier root");
-        fault::arm(&version_bundle_lane(&root), frontier, None);
-
-        publish_managed_install_fixture_for_test(authority.operation().clone(), &version_id)
-            .await
-            .unwrap_or_else(|error| panic!("{frontier:?} retry must commit: {error}"));
-
-        assert!(!fault::pending(&version_bundle_lane(&root)), "{frontier:?}");
-        assert!(
-            version_bundle_lane_has_durable_witness(&root),
-            "{frontier:?}"
-        );
-        assert_eq!(
-            checkpoint_and_ack_managed_install_for_test(authority.operation().clone(), &version_id)
-                .await,
-            Ok(ManagedInstallSettlementForTest::Committed)
-        );
-        assert_settled_version_bundle_lane(&root);
-        drop(authority);
-        let _ = fs::remove_dir_all(root);
-    }
-}
-
-const SETTLEMENT_FRONTIERS: [Fault; 9] = [
-    Fault::BeforeSettlementPromotion,
-    Fault::AfterSettlementPromotion,
-    Fault::AfterAncestorBucket,
-    Fault::AfterAncestorRecord,
-    Fault::AfterStagingBucket,
-    Fault::AfterQuarantineBucket,
-    Fault::AfterTableShard,
-    Fault::AfterOutcomeRemoval,
-    Fault::AfterIntentRemoval,
-];
-
-#[tokio::test]
-#[ignore = "subprocess helper exiting at a durable settlement frontier"]
-async fn version_bundle_settlement_crash_helper() {
-    let root = PathBuf::from(std::env::var_os("AXIAL_SETTLEMENT_CRASH_ROOT").unwrap());
-    let index: usize = std::env::var("AXIAL_SETTLEMENT_CRASH_FRONTIER")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let version_id = format!("bundle-released-settlement-{index}");
-    let authority = ManagedLibraryTestAuthority::open(&root).expect("open crash root");
-    fault::arm(
-        &version_bundle_lane(&root),
-        SETTLEMENT_FRONTIERS[index],
-        Some(Box::new(|| std::process::exit(74))),
-    );
-    let _ =
-        publish_managed_install_fixture_for_test(authority.operation().clone(), &version_id).await;
-    panic!("settlement crash frontier did not fire");
-}
-
-#[tokio::test]
-async fn released_unsettled_version_bundle_settles_through_durable_classification() {
-    for (index, frontier) in SETTLEMENT_FRONTIERS.into_iter().enumerate() {
-        let version_id = format!("bundle-released-settlement-{index}");
-        let root = temp_dir(&version_id);
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "download::tests::version_bundle_settlement_crash_helper",
-            ])
-            .env("AXIAL_SETTLEMENT_CRASH_ROOT", &root)
-            .env("AXIAL_SETTLEMENT_CRASH_FRONTIER", index.to_string())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("start settlement crash helper");
-        let status = match timeout(DURABLE_OPERATION_TIMEOUT, child.wait()).await {
-            Ok(status) => status.expect("join settlement crash helper"),
-            Err(_) => {
-                child.kill().await.expect("kill timed out crash helper");
-                child.wait().await.expect("reap timed out crash helper");
-                panic!("{frontier:?} crash helper hung");
-            }
-        };
-        assert_eq!(
-            status.code(),
-            Some(74),
-            "{frontier:?} must crash at its frontier"
-        );
-        let authority = ManagedLibraryTestAuthority::open(&root).expect("reopen crashed root");
-        assert!(matches!(
-            classify_managed_install_publication(authority.operation().clone(), "another-version")
-                .await,
-            ManagedInstallDurableOutcome::Mismatch
-        ));
-        let evidence = classify_committed(authority.operation(), &version_id).await;
-        assert!(
-            version_bundle_lane_has_durable_witness(&root),
-            "{frontier:?}"
-        );
-        assert!(matches!(
-            acknowledge_committed_fixture(evidence, &version_id).await,
-            ManagedInstallAcknowledgementOutcome::Acknowledged
-        ));
-        assert_settled_version_bundle_lane(&root);
-        for file in fixture_bundle_files(&root, &version_id) {
-            assert!(file.is_file(), "{frontier:?} must keep {}", file.display());
-        }
-        drop(authority);
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[tokio::test]
-async fn exhausted_version_bundle_settlement_handle_retries_with_a_fresh_budget() {
-    let version_id = "bundle-exhausted-handle";
-    let root = temp_dir(version_id);
-    let authority = ManagedLibraryTestAuthority::open(&root).expect("open retry root");
-    for _ in 0..8 {
-        fault::arm(
-            &version_bundle_lane(&root),
-            Fault::BeforeSettlementPromotion,
-            None,
-        );
-    }
-    let result =
-        publish_managed_install_fixture_for_test(authority.operation().clone(), version_id).await;
-    let Err(DownloadError::PublicationIndeterminate(recovery)) = result else {
-        panic!("eight failed attempts must retain a retry handle");
-    };
-    let pending = fault::pending(&version_bundle_lane(&root));
-    let retried = recovery.retry().await;
-    assert!(!pending, "all eight attempts must have run");
-    assert_eq!(
-        retried.expect("retry retained settlement").version_id(),
-        version_id
-    );
-    assert_eq!(
-        checkpoint_and_ack_managed_install_for_test(authority.operation().clone(), version_id)
-            .await,
-        Ok(ManagedInstallSettlementForTest::Committed)
-    );
-    drop(authority);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[tokio::test]
-async fn unsettled_version_bundle_move_reconciles_to_a_rolled_back_witness() {
-    let version_id = "bundle-unsettled-move";
-    let root = temp_dir(version_id);
-    let authority = ManagedLibraryTestAuthority::open(&root).expect("open unsettled move root");
-    fault::arm(&version_bundle_lane(&root), Fault::RowUnsettled, None);
-
-    let error = publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
-        .await
-        .expect_err("an unsettled move must reconcile to rollback");
-
-    assert!(error.to_string().contains("rolled back"), "{error}");
-    for file in fixture_bundle_files(&root, version_id) {
-        assert!(!file.exists(), "rollback retained {}", file.display());
-    }
-    assert!(!root.join("versions").join(version_id).exists());
-    match classify_managed_install_publication(
-        authority.operation().clone(),
-        version_id.to_string(),
-    )
-    .await
-    {
-        ManagedInstallDurableOutcome::RolledBack { evidence, effect } => {
-            assert_eq!(effect, ManagedInstallRollbackEffect::Rollback);
-            assert!(matches!(
-                evidence.acknowledge().await,
-                ManagedInstallAcknowledgementOutcome::Acknowledged
-            ));
-        }
-        _ => panic!("unsettled move must classify as rolled back"),
-    }
-    assert_settled_version_bundle_lane(&root);
-    drop(authority);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -971,19 +433,9 @@ async fn version_bundle_ancestors_roll_back_and_later_share_the_assets_root() {
             .expect_err("unsettled log config must roll back");
         assert_eq!(root.join("assets").exists(), existing_assets);
         assert!(!root.join("assets/log_configs").exists());
-        assert_eq!(
-            checkpoint_and_ack_managed_install_for_test(authority.operation().clone(), version_id)
-                .await,
-            Ok(ManagedInstallSettlementForTest::RolledBack)
-        );
         publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
             .await
             .expect("bundle creates assets ancestors");
-        assert_eq!(
-            checkpoint_and_ack_managed_install_for_test(authority.operation().clone(), version_id)
-                .await,
-            Ok(ManagedInstallSettlementForTest::Committed)
-        );
         drop(authority);
         let next = "assets-after-bundle";
         let fixture = spawn_nonempty_asset_install_server(next).await;
@@ -998,319 +450,13 @@ async fn version_bundle_ancestors_roll_back_and_later_share_the_assets_root() {
             root.join("assets/log_configs/guardian-version-bundle.xml")
                 .is_file()
         );
-        checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), next).await;
         drop(downloader);
         fs::remove_dir_all(root).unwrap();
     }
 }
 
 #[tokio::test]
-async fn retained_version_bundle_witness_refuses_another_publication_until_acknowledged() {
-    let first = "bundle-retained-first";
-    let second = "bundle-retained-second";
-    let root = temp_dir(first);
-    let authority = ManagedLibraryTestAuthority::open(&root).expect("open retained root");
-    publish_managed_install_fixture_for_test(authority.operation().clone(), first)
-        .await
-        .expect("publish first bundle");
-
-    publish_managed_install_fixture_for_test(authority.operation().clone(), second)
-        .await
-        .expect_err("an unacknowledged witness must refuse another bundle");
-    assert!(version_bundle_lane_has_durable_witness(&root));
-    assert!(!root.join("versions").join(second).exists());
-    assert!(matches!(
-        classify_managed_install_publication(authority.operation().clone(), second.to_string())
-            .await,
-        ManagedInstallDurableOutcome::Mismatch
-    ));
-    assert!(matches!(
-        classify_managed_install_publication_candidates(
-            authority.operation().clone(),
-            ManagedInstallPublicationCandidates::pair(second, first).expect("candidates"),
-        )
-        .await,
-        ManagedInstallDurableOutcome::Committed(_)
-    ));
-
-    let evidence = classify_committed(authority.operation(), first).await;
-    assert!(matches!(
-        acknowledge_committed_fixture(evidence, first).await,
-        ManagedInstallAcknowledgementOutcome::Acknowledged
-    ));
-    publish_managed_install_fixture_for_test(authority.operation().clone(), second)
-        .await
-        .expect("an acknowledged witness admits the next bundle");
-    assert_eq!(
-        checkpoint_and_ack_managed_install_for_test(authority.operation().clone(), second).await,
-        Ok(ManagedInstallSettlementForTest::Committed)
-    );
-    drop(authority);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn retained_evidence_refuses_metadata_drift_and_settlement_replacement() {
-    let version_id = "bundle-retained-drift";
-    let root = temp_dir(version_id);
-    let authority = ManagedLibraryTestAuthority::open(&root).expect("open drift root");
-    publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
-        .await
-        .expect("publish drift bundle");
-    let [metadata, _, _] = fixture_bundle_files(&root, version_id);
-    let committed = fs::read(&metadata).expect("read committed metadata");
-
-    let evidence = classify_committed(authority.operation(), version_id).await;
-    let recorded = evidence
-        .read_recorded_metadata()
-        .await
-        .expect("read recorded metadata");
-    assert!(
-        recorded.matches(
-            version_id,
-            evidence
-                .committed_activation_contract_id()
-                .expect("contract")
-        )
-    );
-    fs::write(&metadata, b"drifted metadata").expect("drift metadata");
-    assert!(evidence.read_recorded_metadata().await.is_err());
-    let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) =
-        acknowledge_committed_fixture(evidence, version_id).await
-    else {
-        panic!("drifted canonical metadata must not acknowledge");
-    };
-    assert!(version_bundle_lane_has_durable_witness(&root));
-    fs::write(&metadata, &committed).expect("restore metadata");
-    assert!(matches!(
-        recovery.retry().await,
-        ManagedInstallAcknowledgementOutcome::Acknowledged
-    ));
-    assert_settled_version_bundle_lane(&root);
-
-    let version_id = "bundle-retained-replacement";
-    publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
-        .await
-        .expect("publish replacement bundle");
-    let evidence = classify_committed(authority.operation(), version_id).await;
-    let settlement = version_bundle_lane(&root).join("settlement.bin");
-    let bytes = fs::read(&settlement).expect("read retained settlement");
-    fs::remove_file(&settlement).expect("remove retained settlement");
-    fs::write(&settlement, &bytes).expect("replace retained settlement");
-    let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) =
-        acknowledge_committed_fixture(evidence, version_id).await
-    else {
-        panic!("a replaced settlement must not acknowledge stale evidence");
-    };
-    assert!(matches!(
-        recovery.retry().await,
-        ManagedInstallAcknowledgementOutcome::Indeterminate(_)
-    ));
-    assert!(version_bundle_lane_has_durable_witness(&root));
-    let evidence = classify_committed(authority.operation(), version_id).await;
-    assert!(matches!(
-        acknowledge_committed_fixture(evidence, version_id).await,
-        ManagedInstallAcknowledgementOutcome::Acknowledged
-    ));
-    assert_settled_version_bundle_lane(&root);
-    drop(authority);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn committed_evidence_and_checkpoint_bind_matching_reconstruction_receipt() {
-    let version_id = "managed-install-reconstruction-contract";
-    let root = temp_dir(version_id);
-    let authority =
-        ManagedLibraryTestAuthority::open(&root).expect("open reconstruction fixture authority");
-    let install_receipt =
-        publish_managed_install_fixture_for_test(authority.operation().clone(), version_id)
-            .await
-            .expect("publish reconstruction fixture");
-    drop(install_receipt);
-    let evidence = match classify_managed_install_publication(
-        authority.operation().clone(),
-        version_id.to_string(),
-    )
-    .await
-    {
-        ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-        _ => panic!("reconstruction fixture must classify as committed"),
-    };
-    let reconstruction =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(version_id)
-            .expect("matching reconstruction receipt");
-    let verified = evidence
-        .verify_reconstruction_receipt(reconstruction)
-        .expect("durable evidence must bind matching reconstruction");
-    let contract = verified.activation_contract_id().clone();
-    let acknowledgement = verified
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), version_id);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("reconstruction activation callback succeeds");
-
-    let checkpoint_reconstruction =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(version_id)
-            .expect("matching checkpoint reconstruction");
-    let checkpoint =
-        verify_managed_install_reconstruction_checkpoint(&contract, checkpoint_reconstruction)
-            .expect("checkpoint must bind matching reconstruction");
-    assert_eq!(checkpoint.activation_contract_id(), &contract);
-    checkpoint
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), version_id);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("checkpoint activation callback succeeds");
-
-    let wrong_contract = ManagedInstallActivationContractId::from_digest([99; 32]);
-    let mismatched =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(version_id)
-            .expect("mismatched checkpoint reconstruction");
-    let failure = verify_managed_install_reconstruction_checkpoint(&wrong_contract, mismatched)
-        .expect_err("wrong checkpoint contract must reject reconstruction");
-    assert_eq!(failure.into_receipt().version_id(), version_id);
-
-    let mut acknowledgement = acknowledgement.acknowledge().await;
-    loop {
-        match acknowledgement {
-            ManagedInstallAcknowledgementOutcome::Acknowledged => break,
-            ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                acknowledgement = recovery.retry().await;
-            }
-        }
-    }
-    assert_settled_version_bundle_lane(&root);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn loader_base_verification_retains_mismatch_and_releases_only_after_activation() {
-    let first_version = "managed-loader-base-first";
-    let second_version = "managed-loader-base-second";
-    let first_root = temp_dir(first_version);
-    let second_root = temp_dir(second_version);
-    let first_authority =
-        ManagedLibraryTestAuthority::open(&first_root).expect("open first loader base authority");
-    let second_authority =
-        ManagedLibraryTestAuthority::open(&second_root).expect("open second loader base authority");
-    let first_receipt = publish_managed_install_fixture_for_test(
-        first_authority.operation().clone(),
-        first_version,
-    )
-    .await
-    .expect("publish first loader base fixture");
-    let second_receipt = publish_managed_install_fixture_for_test(
-        second_authority.operation().clone(),
-        second_version,
-    )
-    .await
-    .expect("publish second loader base fixture");
-    let first_evidence = match classify_managed_install_publication(
-        first_authority.operation().clone(),
-        first_version.to_string(),
-    )
-    .await
-    {
-        ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-        _ => panic!("first loader base fixture must classify as committed"),
-    };
-    let second_evidence = match classify_managed_install_publication(
-        second_authority.operation().clone(),
-        second_version.to_string(),
-    )
-    .await
-    {
-        ManagedInstallDurableOutcome::Committed(evidence) => evidence,
-        _ => panic!("second loader base fixture must classify as committed"),
-    };
-    let first_contract = first_evidence
-        .committed_activation_contract_id()
-        .expect("first loader base contract")
-        .clone();
-
-    let mismatch = first_evidence
-        .verify_loader_base_commit(loader_base_commit_for_test(second_receipt, "second"))
-        .expect_err("foreign loader base commit must be rejected");
-    let (first_evidence, second_commit) = mismatch.into_parts();
-    assert_eq!(second_commit.base_version_id(), second_version);
-
-    let verified_second = second_evidence
-        .verify_loader_base_commit(second_commit)
-        .expect("retained loader base commit must match its own evidence");
-    let (second_continuation, second_acknowledgement) = verified_second
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), second_version);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("second loader base activation");
-    assert_eq!(second_continuation.base_version_id(), second_version);
-
-    let verified_first = first_evidence
-        .verify_loader_base_commit(loader_base_commit_for_test(first_receipt, "first"))
-        .expect("first loader base commit must match retained evidence");
-    let (first_continuation, first_acknowledgement) = verified_first
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), first_version);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("first loader base activation");
-    assert_eq!(first_continuation.base_version_id(), first_version);
-
-    for acknowledgement in [first_acknowledgement, second_acknowledgement] {
-        let mut outcome = acknowledgement.acknowledge().await;
-        loop {
-            match outcome {
-                ManagedInstallAcknowledgementOutcome::Acknowledged => break,
-                ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                    outcome = recovery.retry().await;
-                }
-            }
-        }
-    }
-
-    let checkpoint_receipt =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(first_version)
-            .expect("loader base checkpoint receipt")
-            .into_loader_install_receipt();
-    let checkpoint = verify_managed_install_loader_base_checkpoint(
-        &first_contract,
-        loader_base_commit_for_test(checkpoint_receipt, "checkpoint"),
-    )
-    .expect("matching loader base checkpoint");
-    let checkpoint_continuation = checkpoint
-        .activate_with(|source| async move {
-            assert_eq!(source.version_id(), first_version);
-            Ok::<_, KnownGoodActivationRejected>(())
-        })
-        .await
-        .expect("loader base checkpoint activation");
-    assert_eq!(checkpoint_continuation.base_version_id(), first_version);
-
-    let wrong_contract = ManagedInstallActivationContractId::from_digest([0x44; 32]);
-    let mismatched_checkpoint_receipt =
-        crate::known_good::managed_install_reconstruction_receipt_fixture_for_test(first_version)
-            .expect("mismatched loader base checkpoint receipt")
-            .into_loader_install_receipt();
-    let failure = verify_managed_install_loader_base_checkpoint(
-        &wrong_contract,
-        loader_base_commit_for_test(mismatched_checkpoint_receipt, "mismatch"),
-    )
-    .expect_err("mismatched loader base checkpoint must retain commit");
-    assert_eq!(failure.into_commit().base_version_id(), first_version);
-
-    let _ = fs::remove_dir_all(first_root);
-    let _ = fs::remove_dir_all(second_root);
-}
-
-#[tokio::test]
-async fn behavior_contract_nonempty_assets_publish_once_and_match_reconstruction() {
+async fn behavior_contract_nonempty_assets_publish_once() {
     let version_id = "normal-nonempty-assets";
     let root = temp_dir(version_id);
     let mut fixture = spawn_nonempty_asset_install_server(version_id).await;
@@ -1321,35 +467,6 @@ async fn behavior_contract_nonempty_assets_publish_once_and_match_reconstruction
         &fixture.version_sha1,
     )
     .with_test_asset_object_base_url(fixture.object_base_url.clone());
-    let before = snapshot_tree(&root);
-
-    let reconstructed = downloader
-        .reconstruct_version(version_id)
-        .await
-        .expect("reconstruct nonempty asset authority")
-        .into_activation_source()
-        .into_parts();
-    assert_eq!(snapshot_tree(&root), before);
-    let reconstruction_requests = drain_request_paths(&mut fixture.requests);
-    assert_eq!(request_count(&reconstruction_requests, "/version.json"), 1);
-    assert_eq!(
-        request_count(&reconstruction_requests, "/asset-index.json"),
-        1
-    );
-    assert_eq!(request_count(&reconstruction_requests, "/client.jar"), 0);
-    assert_eq!(
-        request_count(&reconstruction_requests, &fixture.object_path),
-        0
-    );
-    assert_eq!(
-        request_count(&reconstruction_requests, &fixture.distinct_path),
-        0
-    );
-    assert_eq!(
-        request_count(&reconstruction_requests, &fixture.empty_path),
-        0
-    );
-
     let mut progress_events = Vec::new();
     let installed = downloader
         .install_version_with_facts(
@@ -1358,10 +475,7 @@ async fn behavior_contract_nonempty_assets_publish_once_and_match_reconstruction
             |_| {},
         )
         .await
-        .expect("install nonempty assets")
-        .into_activation_source()
-        .into_parts();
-    assert_eq!(installed, reconstructed);
+        .expect("install nonempty assets");
     let version_progress = progress_events
         .iter()
         .filter(|progress| progress.phase == "version_json")
@@ -1428,7 +542,7 @@ async fn behavior_contract_nonempty_assets_publish_once_and_match_reconstruction
             .is_some_and(|completed| completed <= *total)
     }));
     let asset_entries = installed
-        .1
+        .inventory()
         .entries()
         .iter()
         .filter(|entry| entry.root() == &KnownGoodRoot::Assets)
@@ -1521,105 +635,7 @@ async fn behavior_contract_nonempty_assets_publish_once_and_match_reconstruction
     assert_eq!(request_count(&install_requests, &fixture.empty_path), 1);
     assert_settled_assets_lane(&root);
     assert_component_lane_absent(&root, "libraries");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     assert_settled_version_bundle_lane(&root);
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn behavior_contract_normal_install_settles_assets_rollback() {
-    let version_id = "normal-assets-first-row-rollback";
-    let root = temp_dir(version_id);
-    let fixture = spawn_nonempty_asset_install_server(version_id).await;
-    let downloader = test_manifest_downloader(
-        &root,
-        version_id,
-        &fixture.version_url,
-        &fixture.version_sha1,
-    )
-    .with_test_asset_object_base_url(fixture.object_base_url.clone());
-    roll_back_managed_install_component_after_first_row_for_test(
-        version_id,
-        crate::managed::component::table::ManagedComponentKind::Assets,
-    );
-
-    let mut progress_events = Vec::new();
-    let error = timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts(
-            version_id,
-            |event| progress_events.push(event),
-            |_| {},
-        ),
-    )
-    .await
-    .expect("Assets rollback install should settle")
-    .expect_err("Assets rollback install should fail");
-
-    assert_eq!(
-        progress_events
-            .iter()
-            .filter(|event| event.phase == "game_publish")
-            .map(|event| (event.current, event.total, event.done))
-            .collect::<Vec<_>>(),
-        [(0, 1, false)]
-    );
-    assert_eq!(progress_events.last().unwrap().phase, "error");
-    assert!(
-        error
-            .to_string()
-            .contains("managed Assets publication rolled back"),
-        "unexpected Assets rollback error: {error}"
-    );
-    assert_settled_assets_lane(&root);
-    assert_component_lane_absent(&root, "libraries");
-    assert_component_lane_absent(&root, "version-bundle");
-    assert!(!root.join("versions").join(version_id).exists());
-    assert!(!asset_index_path(&root, &fixture.asset_index_id).exists());
-    assert!(!asset_object_path(&root, &fixture.object_hash).exists());
-    assert!(!asset_object_path(&root, &fixture.distinct_hash).exists());
-    assert!(!asset_object_path(&root, &fixture.empty_hash).exists());
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn behavior_contract_normal_install_settles_libraries_rollback() {
-    let version_id = "normal-libraries-first-row-rollback";
-    let root = temp_dir(version_id);
-    let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
-    let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
-    roll_back_managed_install_component_after_first_row_for_test(
-        version_id,
-        crate::managed::component::table::ManagedComponentKind::Libraries,
-    );
-
-    let error = timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts(version_id, |_| {}, |_| {}),
-    )
-    .await
-    .expect("Libraries rollback install should settle")
-    .expect_err("Libraries rollback install should fail");
-
-    assert!(
-        error
-            .to_string()
-            .contains("managed Libraries publication rolled back"),
-        "unexpected Libraries rollback error: {error}"
-    );
-    assert_settled_assets_lane(&root);
-    assert_settled_libraries_lane(&root);
-    assert_component_lane_absent(&root, "version-bundle");
-    assert!(!root.join("versions").join(version_id).exists());
-    for library in [
-        "org/example/exact/1.0.0/exact-1.0.0.jar",
-        "org/example/observed/1.0.0/observed-1.0.0.jar",
-        "org/example/observed-two/1.0.0/observed-two-1.0.0.jar",
-    ] {
-        assert!(!root.join("libraries").join(library).exists());
-    }
 
     let _ = fs::remove_dir_all(root);
 }
@@ -1641,13 +657,11 @@ async fn asset_cache_omits_exact_objects_and_replaces_same_size_corruption() {
         .install_version_with_facts(version_id, |_| {}, |_| {})
         .await
         .expect("initial asset install");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     drain_request_paths(&mut fixture.requests);
     downloader
         .install_version_with_facts(version_id, |_| {}, |_| {})
         .await
         .expect("exact-cache asset reinstall");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     let exact_requests = drain_request_paths(&mut fixture.requests);
     assert_eq!(request_count(&exact_requests, &fixture.object_path), 0);
     assert_eq!(request_count(&exact_requests, &fixture.distinct_path), 0);
@@ -1661,7 +675,6 @@ async fn asset_cache_omits_exact_objects_and_replaces_same_size_corruption() {
         .install_version_with_facts(version_id, |_| {}, |_| {})
         .await
         .expect("corrupt-cache asset reinstall");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     let corrupt_requests = drain_request_paths(&mut fixture.requests);
     assert_eq!(request_count(&corrupt_requests, &fixture.object_path), 1);
     assert_eq!(request_count(&corrupt_requests, &fixture.distinct_path), 0);
@@ -1738,7 +751,7 @@ async fn asset_sources_do_not_prewrite_while_the_shared_lease_is_held() {
                 && asset_object_path(&root, &fixture.empty_hash).is_file()
                 && assets_lane_is_settled(&root)
                 && !root.join(".axial-publication/libraries").exists()
-                && version_bundle_lane_has_durable_witness(&root)
+                && version_bundle_lane_is_settled(&root)
             {
                 break;
             }
@@ -1747,7 +760,6 @@ async fn asset_sources_do_not_prewrite_while_the_shared_lease_is_held() {
     })
     .await
     .expect("detached nonempty asset publication should settle");
-    checkpoint_and_ack_version_bundle(authority.operation(), version_id).await;
     assert_settled_version_bundle_lane(&root);
 
     let _ = fs::remove_dir_all(root);
@@ -1805,7 +817,7 @@ async fn asset_cache_drift_at_lease_admission_fails_before_install_effects() {
         .expect("asset cache-drift install task")
         .expect_err("cache drift without a retained source must fail");
 
-    assert!(error.to_string().contains("Assets"));
+    assert!(error.to_string().contains("asset files"));
     assert_eq!(
         fs::read(&object_path).expect("drifted asset remains"),
         corrupt
@@ -1878,14 +890,12 @@ async fn normal_reinstall_omits_exact_cached_library_source() {
         .install_version_with_facts(version_id, |_| {}, |_| {})
         .await
         .expect("initial normal install");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     while requests.try_recv().is_ok() {}
 
     downloader
         .install_version_with_facts(version_id, |_| {}, |_| {})
         .await
         .expect("exact-cache reinstall");
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     let reinstall_requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
     assert!(
         !reinstall_requests
@@ -1931,7 +941,6 @@ async fn normal_install_accepts_effect_failure_that_settles_committed() {
 
     assert_eq!(receipt.version_id(), version_id);
     assert_normal_bundle_contents(&root, version_id, true);
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     assert_settled_version_bundle_lane(&root);
 
     let _ = fs::remove_dir_all(root);
@@ -1961,7 +970,7 @@ async fn normal_install_settles_crash_after_artifact_promotion_before_returning(
     .expect("crashed publication settlement should terminate")
     .expect_err("partially promoted bundle should settle rolled back");
 
-    assert!(error.to_string().contains("rolled back"));
+    assert!(error.to_string().contains("could not be put in place"));
     let version_root = root.join("versions").join(version_id);
     assert!(!version_root.join(format!("{version_id}.json")).exists());
     assert!(!version_root.join(format!("{version_id}.jar")).exists());
@@ -1971,7 +980,6 @@ async fn normal_install_settles_crash_after_artifact_promotion_before_returning(
             .join("log_configs/reconstruction-log.xml")
             .exists()
     );
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     assert_settled_version_bundle_lane(&root);
 
     let _ = fs::remove_dir_all(root);
@@ -2013,7 +1021,7 @@ async fn normal_install_rolls_back_bundle_replacements_before_returning_error() 
     .expect("rollback settlement should terminate")
     .expect_err("rolled-back publication must not return a receipt");
 
-    assert!(error.to_string().contains("rolled back"));
+    assert!(error.to_string().contains("could not be put in place"));
     assert_eq!(
         fs::read(version_root.join(format!("{version_id}.json"))).expect("restored version json"),
         previous_json
@@ -2026,7 +1034,6 @@ async fn normal_install_rolls_back_bundle_replacements_before_returning_error() 
         fs::read(log_path).expect("restored log config"),
         previous_log
     );
-    checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id).await;
     assert_settled_version_bundle_lane(&root);
 
     let _ = fs::remove_dir_all(root);
@@ -2039,7 +1046,6 @@ async fn cancelling_normal_install_does_not_cancel_started_bundle_publication() 
     let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
     let (reached, release) = fault::pause_after(&version_bundle_lane(&root), Fault::AfterRow, 0);
     let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
-    let checkpoint_operation = downloader.managed_operation_for_test().clone();
 
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
     let install = tokio::spawn(async move {
@@ -2084,7 +1090,7 @@ async fn cancelling_normal_install_does_not_cancel_started_bundle_publication() 
             if normal_bundle_contents_match(&root, version_id, true)
                 && assets_lane_is_settled(&root)
                 && libraries_lane_is_settled(&root)
-                && version_bundle_lane_has_durable_witness(&root)
+                && version_bundle_lane_is_settled(&root)
             {
                 break;
             }
@@ -2093,158 +1099,7 @@ async fn cancelling_normal_install_does_not_cancel_started_bundle_publication() 
     })
     .await
     .expect("detached normal publication should settle");
-    checkpoint_and_ack_version_bundle(&checkpoint_operation, version_id).await;
     assert_settled_version_bundle_lane(&root);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn managed_install_owner_panic_retains_recovery_across_retry_cancellation() {
-    let version_id = "normal-owner-panic-recovery-cancellation";
-    let root = temp_dir(version_id);
-    let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
-    let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
-    let checkpoint_operation = downloader.managed_operation_for_test().clone();
-    panic_managed_install_owner_after_lease_once_for_test(version_id);
-
-    let mut progress_events = Vec::new();
-    let recovery = match timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts(
-            version_id,
-            |event| progress_events.push(event),
-            |_| {},
-        ),
-    )
-    .await
-    .expect("panicked publication owner should return")
-    .expect_err("panicked publication owner must not return a receipt")
-    {
-        DownloadError::PublicationIndeterminate(recovery) => recovery,
-        error => panic!("owner panic dropped its recovery carrier: {error}"),
-    };
-    assert_eq!(
-        progress_events
-            .iter()
-            .filter(|event| event.phase == "game_publish")
-            .map(|event| (event.current, event.total, event.done))
-            .collect::<Vec<_>>(),
-        [(0, 1, false)]
-    );
-    assert!(progress_events.iter().all(|event| !event.done));
-
-    let (reached, release) = fault::pause_after(&version_bundle_lane(&root), Fault::AfterRow, 0);
-    let retry = tokio::spawn(recovery.retry());
-    timeout(DURABLE_OPERATION_TIMEOUT, reached)
-        .await
-        .expect("recovery should reach its first promotion")
-        .expect("recovery publication pause signal");
-    retry.abort();
-    assert!(
-        retry
-            .await
-            .expect_err("outer recovery task should be cancelled")
-            .is_cancelled()
-    );
-    release.send(()).expect("release detached recovery");
-
-    timeout(DURABLE_OPERATION_TIMEOUT, async {
-        loop {
-            if normal_bundle_contents_match(&root, version_id, true)
-                && assets_lane_is_settled(&root)
-                && libraries_lane_is_settled(&root)
-                && version_bundle_lane_has_durable_witness(&root)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("detached recovery should publish and settle");
-    checkpoint_and_ack_version_bundle(&checkpoint_operation, version_id).await;
-    assert_settled_version_bundle_lane(&root);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn managed_install_post_effect_owner_panic_recovers_by_durable_classification() {
-    let version_id = "normal-owner-post-effect-panic-recovery";
-    let root = temp_dir(version_id);
-    let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
-    let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
-    panic_managed_install_owner_after_effect_once_for_test(version_id);
-
-    let recovery = match timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts(version_id, |_| {}, |_| {}),
-    )
-    .await
-    .expect("post-effect owner panic should return")
-    .expect_err("post-effect owner panic must retain recovery")
-    {
-        DownloadError::PublicationIndeterminate(recovery) => recovery,
-        error => panic!("post-effect owner panic lost recovery: {error}"),
-    };
-    panic_managed_install_recover_owner_once_for_test(version_id);
-    let recovery = match timeout(DURABLE_OPERATION_TIMEOUT, recovery.retry())
-        .await
-        .expect("panicked durable recovery owner should return")
-        .expect_err("panicked durable recovery owner must remain indeterminate")
-    {
-        DownloadError::PublicationIndeterminate(recovery) => recovery,
-        error => panic!("durable recovery owner panic lost recovery: {error}"),
-    };
-    let receipt = timeout(DURABLE_OPERATION_TIMEOUT, recovery.retry())
-        .await
-        .expect("post-effect durable classification should finish")
-        .expect("durable committed settlement should recover");
-    assert_eq!(receipt.version_id(), version_id);
-    assert!(normal_bundle_contents_match(&root, version_id, true));
-    let _ = fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn managed_install_active_retry_owner_panic_falls_back_to_durable_recovery() {
-    let version_id = "normal-active-retry-owner-panic-recovery";
-    let root = temp_dir(version_id);
-    let (version_url, version_sha1, _) = spawn_reconstruction_parity_server(version_id).await;
-    let downloader = test_manifest_downloader(&root, version_id, &version_url, &version_sha1);
-    // Every bounded in-process settlement attempt fails.
-    for _ in 0..8 {
-        fault::arm(
-            &version_bundle_lane(&root),
-            Fault::BeforeSettlementPromotion,
-            None,
-        );
-    }
-
-    let recovery = match timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        downloader.install_version_with_facts(version_id, |_| {}, |_| {}),
-    )
-    .await
-    .expect("permanently unsettled publication should return")
-    .expect_err("permanently unsettled publication must retain recovery")
-    {
-        DownloadError::PublicationIndeterminate(recovery) => recovery,
-        error => panic!("unsettled publication lost active recovery: {error}"),
-    };
-    panic_managed_install_active_retry_owner_once_for_test(version_id);
-    let recovery = match timeout(DURABLE_OPERATION_TIMEOUT, recovery.retry())
-        .await
-        .expect("panicked active retry owner should return")
-        .expect_err("panicked active retry owner must remain indeterminate")
-    {
-        DownloadError::PublicationIndeterminate(recovery) => recovery,
-        error => panic!("active retry owner panic lost recovery: {error}"),
-    };
-    let receipt = timeout(DURABLE_OPERATION_TIMEOUT, recovery.retry())
-        .await
-        .expect("durable fallback should finish")
-        .expect("durable fallback should classify committed publication");
-    assert_eq!(receipt.version_id(), version_id);
-    assert!(normal_bundle_contents_match(&root, version_id, true));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -2310,7 +1165,7 @@ async fn cancelling_normal_install_while_waiting_for_lease_detaches_publication_
             if normal_bundle_contents_match(&root, version_id, true)
                 && assets_lane_is_settled(&root)
                 && libraries_lane_is_settled(&root)
-                && version_bundle_lane_has_durable_witness(&root)
+                && version_bundle_lane_is_settled(&root)
             {
                 break;
             }
@@ -2319,7 +1174,6 @@ async fn cancelling_normal_install_while_waiting_for_lease_detaches_publication_
     })
     .await
     .expect("detached lease waiter should publish and settle");
-    checkpoint_and_ack_version_bundle(authority.operation(), version_id).await;
     assert_settled_version_bundle_lane(&root);
     let _ = fs::remove_dir_all(root);
 }
@@ -2350,8 +1204,6 @@ async fn normal_install_retries_local_version_bundle_settlement() {
 
         assert_eq!(receipt.version_id(), version_id);
         assert_normal_bundle_contents(&root, version_id, true);
-        checkpoint_and_ack_version_bundle(downloader.managed_operation_for_test(), version_id)
-            .await;
         assert_settled_version_bundle_lane(&root);
         let _ = fs::remove_dir_all(root);
     }
@@ -3341,16 +2193,6 @@ fn normal_bundle_contents_match(root: &Path, version_id: &str, with_log_config: 
     version_matches && client_matches && log_matches
 }
 
-async fn checkpoint_and_ack_version_bundle(operation: &ManagedLibraryOperation, version_id: &str) {
-    timeout(
-        DURABLE_OPERATION_TIMEOUT,
-        checkpoint_and_ack_managed_install_for_test(operation.clone(), version_id),
-    )
-    .await
-    .expect("checkpointed publication acknowledgement should settle")
-    .expect("checkpointed publication should retain a durable witness");
-}
-
 fn assert_settled_version_bundle_lane(root: &Path) {
     assert!(
         version_bundle_lane_is_settled(root),
@@ -3423,10 +2265,6 @@ fn version_bundle_lane_is_settled(root: &Path) -> bool {
 
 fn version_bundle_lane(root: &Path) -> PathBuf {
     root.join(".axial-publication/version-bundle")
-}
-
-fn version_bundle_lane_has_durable_witness(root: &Path) -> bool {
-    lane_holds_empty_scaffold(&version_bundle_lane(root), &["settlement.bin"])
 }
 
 async fn spawn_download_response_server(
@@ -4092,100 +2930,6 @@ fn reconstruction_parity_library_bodies() -> [Vec<u8>; 3] {
         checksumless_test_jar(),
         checksumless_test_jar(),
     ]
-}
-
-async fn spawn_runtime_reconstruction_server(
-    version_id: &str,
-) -> (
-    String,
-    String,
-    TestRuntimeSourceDescriptor,
-    mpsc::UnboundedReceiver<String>,
-) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind runtime reconstruction server");
-    let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-    let (request_tx, request_rx) = mpsc::unbounded_channel();
-    let client = b"runtime-reconstruction-client".to_vec();
-    let runtime_file = b"java".to_vec();
-    let java_path = crate::runtime::runtime_java_relative_path();
-    let runtime_manifest = serde_json::json!({
-        "files": {
-            "bin": { "type": "directory" },
-            (java_path): {
-                "type": "file",
-                "executable": true,
-                "downloads": { "raw": {
-                    "url": format!("{base_url}/runtime-file"),
-                    "sha1": sha1_hex(&runtime_file),
-                    "size": runtime_file.len()
-                }}
-            },
-            "lib": { "type": "directory" },
-            "lib/data": {
-                "type": "file",
-                "downloads": { "raw": {
-                    "url": format!("{base_url}/runtime-file"),
-                    "sha1": sha1_hex(&runtime_file),
-                    "size": runtime_file.len()
-                }}
-            },
-            "java-link": { "type": "link", "target": java_path }
-        }
-    })
-    .to_string()
-    .into_bytes();
-    let version = serde_json::json!({
-        "id": version_id,
-        "downloads": { "client": {
-            "url": format!("{base_url}/client.jar"),
-            "sha1": sha1_hex(&client),
-            "size": client.len()
-        }},
-        "javaVersion": { "component": "jre-legacy", "majorVersion": 8 }
-    })
-    .to_string()
-    .into_bytes();
-    let version_sha1 = sha1_hex(&version);
-    let runtime_source = TestRuntimeSourceDescriptor {
-        component: RuntimeId::from("jre-legacy"),
-        url: format!("{base_url}/runtime-manifest.json"),
-        sha1: sha1_hex(&runtime_manifest),
-        size: runtime_manifest.len() as u64,
-    };
-    let responses = Arc::new(HashMap::from([
-        ("/version.json".to_string(), version),
-        ("/client.jar".to_string(), client),
-        ("/runtime-manifest.json".to_string(), runtime_manifest),
-        ("/runtime-file".to_string(), runtime_file),
-    ]));
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let responses = Arc::clone(&responses);
-            let request_tx = request_tx.clone();
-            tokio::spawn(async move {
-                let Some(path) = read_request_path(&mut socket).await else {
-                    return;
-                };
-                let _ = request_tx.send(path.clone());
-                match responses.get(&path) {
-                    Some(body) => write_raw_response(&mut socket, "200 OK", body).await,
-                    None => write_raw_response(&mut socket, "404 Not Found", b"not found").await,
-                }
-            });
-        }
-    });
-
-    (
-        format!("{base_url}/version.json"),
-        version_sha1,
-        runtime_source,
-        request_rx,
-    )
 }
 
 async fn spawn_preflight_failure_server() -> (String, String, mpsc::UnboundedReceiver<String>) {

@@ -14,6 +14,15 @@ public final class Glyphs {
     /** The value of an upper-case hexadecimal digit, or a negative number. */
     public static int digit(byte value) { return DIGITS[value & 255]; }
 
+    /** The name of the page that holds a character, or null as long as nobody asked for it. */
+    public static Object page(Object[] pages, int character) { return pages == null || character < 0 || character >> 8 >= pages.length ? null : pages[character >> 8]; }
+
+    public static Object[] keep(Object name, Object[] pages, int character) {
+        if (pages == null) pages = new Object[256];
+        if (character >= 0 && character >> 8 < pages.length) pages[character >> 8] = name;
+        return pages;
+    }
+
     /** Whether each provider already holds its glyphs, so that asking for all of them prepares nothing. */
     public static boolean loaded(List<?> entries, MethodHandle unwrap, Class<?>... lookups) throws Throwable {
         for (Object entry : entries) {

@@ -4,13 +4,12 @@
 //! reopen different bytes. Publication belongs to the content mutation owner.
 
 use super::catalog::ContentService;
+use super::install::{MutationError, PlannedFile};
 use super::model::{
     CanonicalContent, CanonicalId, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProviderId, VersionIdentity,
 };
-use super::resolve::{
-    ContentResolution, ResolutionSelection, ResolutionTarget, pick_filtered_version, pick_version,
-};
+use super::resolve::{ResolutionTarget, pick_filtered_version, pick_version};
 use crate::network::{
     Checksum, DownloadError, DownloadRequest, HashAlgorithm, IntegrityPolicy, OriginPolicy,
     ProviderClient, ResponseLimits,
@@ -61,7 +60,7 @@ pub enum PackError {
     TooLarge,
     #[error("the selected modpack files changed; review the pack again")]
     SelectionChanged,
-    #[error("no version of this modpack matches the selected Minecraft version and loader")]
+    #[error("This modpack has no version for this Minecraft version and loader.")]
     NoMatchingVersion,
     #[error("modpack destinations conflict: {0}")]
     Conflict(String),
@@ -490,7 +489,6 @@ pub struct ModpackFileOption {
     #[ts(optional)]
     pub size: Option<u64>,
     pub title: String,
-    pub identified: bool,
     pub compatible: bool,
     /// The destination is occupied, or this exact project version is managed.
     pub installed: bool,
@@ -513,11 +511,50 @@ pub struct ModpackFilesPlan {
     pub files: Vec<ModpackFileOption>,
 }
 
+/// One file of a pack that an instance can hold on its own.
 #[derive(Clone, Debug)]
-struct PreviewFile {
+pub(crate) struct PreviewFile {
     option: ModpackFileOption,
     file: PackFile,
     identity: Option<VersionIdentity>,
+}
+
+impl PreviewFile {
+    fn can_be_added(&self) -> bool {
+        self.option.compatible && !self.option.installed
+    }
+
+    fn needs(&self, other: &Self) -> bool {
+        let (Some(identity), Some(other)) = (&self.identity, &other.identity) else {
+            return false;
+        };
+        identity.dependencies.iter().any(|dependency| {
+            dependency.kind == DependencyKind::Required
+                && match &dependency.project_id {
+                    Some(project) => *project == other.project_id,
+                    None => dependency.version_id.as_ref() == Some(&other.version_id),
+                }
+        })
+    }
+
+    /// The file exactly as the pack names it.
+    pub(crate) async fn planned(
+        self,
+        client: &ProviderClient,
+        cancellation: &CancellationToken,
+    ) -> Result<PlannedFile, MutationError> {
+        let identity = self.identity.ok_or(PackError::SelectionChanged)?;
+        Ok(PlannedFile::new(
+            CanonicalId::for_project(identity.provider, &identity.project_id),
+            identity.provider,
+            identity.project_id,
+            identity.version_id,
+            self.option.kind,
+            self.file.authenticated_file(client, cancellation).await?,
+            identity.dependencies,
+            Some(self.option.title),
+        )?)
+    }
 }
 
 /// Eligibility and file identity are retained privately; a wire request cannot
@@ -544,144 +581,40 @@ impl PackFilePreview {
         }
     }
 
-    pub fn select(&self, selection_ids: &[String]) -> PackResult<PackFileSelection> {
+    /// The chosen files, and the files of the pack that they need and the
+    /// instance does not have. As in a new instance, the pack decides what
+    /// belongs together: a need that it does not meet itself stops nothing.
+    pub(crate) fn select(&self, selection_ids: &[String]) -> PackResult<Vec<PreviewFile>> {
         validate_selection_ids(selection_ids)?;
         if selection_ids.is_empty() {
             return Err(PackError::SelectionChanged);
         }
-        let mut files = Vec::with_capacity(selection_ids.len());
-        let mut selections = Vec::with_capacity(selection_ids.len());
-        let mut identities = HashSet::new();
-        for selection in selection_ids {
-            let file = self
-                .files
-                .iter()
-                .find(|f| &f.option.selection_id == selection)
-                .ok_or(PackError::SelectionChanged)?;
-            if !file.option.identified || !file.option.compatible || file.option.installed {
-                return Err(PackError::SelectionChanged);
-            }
-            let identity = file.identity.as_ref().ok_or(PackError::SelectionChanged)?;
-            let canonical_id = CanonicalId::for_project(identity.provider, &identity.project_id);
-            if !identities.insert((canonical_id.clone(), identity.version_id.clone())) {
-                return Err(PackError::SelectionChanged);
-            }
-            selections.push(ResolutionSelection {
-                canonical_id: canonical_id.as_str().to_string(),
-                version_id: Some(identity.version_id.clone()),
-                kind: file.option.kind,
-            });
-            files.push(file.file.clone());
-        }
-        Ok(PackFileSelection {
-            plan: self.pack.archive.plan(files, false)?,
-            selections,
-        })
-    }
-}
-
-/// Requires the actual dependency resolver result before exposing an executable
-/// selected-files plan. Missing dependencies are a conflict, never skipped.
-pub struct PackFileSelection {
-    plan: PackPlan,
-    selections: Vec<ResolutionSelection>,
-}
-
-impl PackFileSelection {
-    pub fn selections(&self) -> &[ResolutionSelection] {
-        &self.selections
-    }
-
-    pub(crate) fn artifact_for(
-        &self,
-        canonical_id: &CanonicalId,
-        kind: ContentKind,
-        version: &ContentVersion,
-    ) -> PackResult<Option<FileRef>> {
-        let Some((selection, file)) = self
-            .selections
+        let mut chosen = selection_ids
             .iter()
-            .zip(&self.plan.files)
-            .find(|(selection, _)| selection.canonical_id == canonical_id.as_str())
-        else {
-            return Ok(None);
-        };
-        if selection.version_id.as_deref() != Some(version.id.as_str())
-            || selection.kind != kind
-            || file.kind() != Some(kind)
-        {
-            return Err(PackError::SelectionChanged);
-        }
-        let hash = file.sha512.as_ref().ok_or(PackError::SelectionChanged)?;
-        let published = version
-            .files
-            .iter()
-            .find(|published| published.sha512.as_ref() == Some(hash))
-            .ok_or(PackError::SelectionChanged)?;
-        if file
-            .size
-            .zip(published.size)
-            .is_some_and(|(declared, published)| declared != published)
-        {
-            return Err(PackError::SelectionChanged);
-        }
-        Ok(Some(FileRef {
-            filename: file.filename().into(),
-            url: file.url.clone(),
-            size: file.size.or(published.size),
-            sha512: file.sha512.clone(),
-            sha1: file.sha1.clone(),
-            primary: true,
-        }))
-    }
-
-    pub fn finish(self, resolution: &ContentResolution) -> PackResult<PackPlan> {
-        if !resolution.conflicts.is_empty() {
-            return Err(PackError::SelectionChanged);
-        }
-        let expected = self
-            .selections
-            .iter()
-            .map(|s| {
-                (
-                    s.canonical_id.as_str(),
-                    s.version_id.as_deref().expect("selected version is exact"),
-                )
-            })
-            .collect::<HashSet<_>>();
-        let mut matched = HashSet::new();
-        for item in &resolution.items {
-            let identity = (item.canonical_id.as_str(), item.version_id.as_str());
-            if expected.contains(&identity) {
-                // The hash lookup identifies this exact archive member, not an
-                // arbitrary primary file from the same provider version.
-                let selected = self
-                    .selections
+            .map(|id| {
+                self.files
                     .iter()
-                    .zip(&self.plan.files)
-                    .find(|(selection, _)| {
-                        selection.canonical_id == item.canonical_id.as_str()
-                            && selection.version_id.as_deref() == Some(item.version_id.as_str())
-                    })
-                    .map(|(_, file)| file);
-                if !selected.is_some_and(|file| {
-                    file.kind() == Some(item.kind)
-                        && file.filename() == item.file.filename
-                        && file.sha512.is_some()
-                        && file.sha512 == item.file.sha512
-                        && file.size.is_none_or(|size| item.file.size == Some(size))
-                }) {
-                    return Err(PackError::SelectionChanged);
+                    .position(|file| &file.option.selection_id == id && file.can_be_added())
+                    .ok_or(PackError::SelectionChanged)
+            })
+            .collect::<PackResult<Vec<_>>>()?;
+        let mut next = 0;
+        while let Some(&index) = chosen.get(next) {
+            next += 1;
+            for (other, file) in self.files.iter().enumerate() {
+                if file.can_be_added()
+                    && file.option.installed_version_id.is_none()
+                    && self.files[index].needs(file)
+                    && !chosen.contains(&other)
+                {
+                    chosen.push(other);
                 }
-                matched.insert(identity);
-            } else if !item.already_installed || item.update {
-                return Err(PackError::SelectionChanged);
             }
         }
-        if matched != expected {
-            return Err(PackError::SelectionChanged);
-        }
-        Ok(self.plan)
+        Ok(chosen
+            .into_iter()
+            .map(|index| self.files[index].clone())
+            .collect())
     }
 }
 
@@ -731,6 +664,12 @@ pub async fn preview_files(
             Ok(key.strip_suffix(".disabled").unwrap_or(&key).to_string())
         })
         .collect::<PackResult<HashSet<_>>>()?;
+    let made_for_target = index.minecraft == target.game_version
+        && target.loader
+            == index
+                .loader
+                .as_ref()
+                .map_or("", |loader| loader.component_id.short_key());
     let mut files = Vec::new();
     for file in &index.files {
         let Some(kind) = file.kind() else { continue };
@@ -738,12 +677,14 @@ pub async fn preview_files(
         let project = identity
             .map(|identity| CanonicalId::for_project(identity.provider, &identity.project_id));
         let metadata = project.as_ref().and_then(|project| metadata.get(project));
-        let compatible = identity.is_some_and(|identity| {
-            identity.game_versions.contains(&target.game_version)
-                && (kind != ContentKind::Mod
-                    || (target.supports_mods && identity.loaders.contains(&target.loader)))
-                && metadata.is_some_and(|metadata| metadata.kind == kind)
-        });
+        // A pack for this very game knows better than the labels of its files.
+        let compatible = (kind != ContentKind::Mod || target.supports_mods)
+            && identity.is_some_and(|identity| {
+                made_for_target
+                    || (identity.game_versions.contains(&target.game_version)
+                        && (kind != ContentKind::Mod || identity.loaders.contains(&target.loader))
+                        && metadata.is_some_and(|metadata| metadata.kind == kind))
+            });
         let filename = bounded_text(file.filename(), "Pack file");
         let title = metadata
             .map(|metadata| metadata.title.as_str())
@@ -765,7 +706,6 @@ pub async fn preview_files(
                 kind,
                 size: file.size,
                 title: bounded_text(title, "Pack file"),
-                identified: identity.is_some(),
                 compatible,
                 installed: same_version || occupied.contains(&path_key(&file.path)),
                 installed_version_id: managed_version.filter(|_| !same_version).cloned(),
@@ -1248,10 +1188,7 @@ mod dto {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        model::{FileRef, ProviderId},
-        resolve::{ResolutionReason, ResolvedContentItem},
-    };
+    use super::super::model::ProviderId;
     use super::*;
     use std::io::Write;
 
@@ -1383,86 +1320,59 @@ mod tests {
     }
 
     #[test]
-    fn selected_archive_member_cannot_be_replaced_by_another_primary_file() {
-        let hash = hex::encode(Sha512::digest(b"member"));
-        let archive = archive(
-            serde_json::json!({"dependencies":{"minecraft":"1.21.4"},"files":[{
-                "path":"resourcepacks/member.zip", "hashes":{"sha512":hash}, "fileSize":6,
-                "downloads":["https://cdn.example.com/member.zip"]
-            }]}),
-            &[],
-        )
-        .unwrap();
-        let selected = || PackFileSelection {
-            plan: archive.plan_all(false).unwrap(),
-            selections: vec![ResolutionSelection {
-                canonical_id: "modrinth:member".into(),
-                version_id: Some("exact".into()),
-                kind: ContentKind::ResourcePack,
-            }],
+    fn chosen_files_bring_what_they_need_from_the_pack_and_nothing_else() {
+        let file = |name: &str, needs: &[&str]| PreviewFile {
+            option: ModpackFileOption {
+                selection_id: format!("mpf1-{}", hex::encode(Sha256::digest(name))),
+                filename: format!("{name}.jar"),
+                kind: ContentKind::Mod,
+                size: Some(1),
+                title: name.into(),
+                compatible: true,
+                installed: false,
+                installed_version_id: None,
+            },
+            file: PackFile {
+                path: format!("mods/{name}.jar"),
+                url: format!("https://cdn.example.com/{name}.jar"),
+                sha1: None,
+                sha512: None,
+                size: Some(1),
+            },
+            identity: serde_json::from_value(serde_json::json!({
+                "provider":"modrinth", "project_id":name, "version_id":format!("{name}-1"),
+                "dependencies": needs.iter().map(|need| serde_json::json!({
+                    "project_id":need, "version_id":"another", "kind":"required",
+                })).collect::<Vec<_>>(),
+            }))
+            .unwrap(),
         };
-        let mut resolution = ContentResolution {
-            conflicts: vec![],
-            items: vec![ResolvedContentItem {
-                canonical_id: CanonicalId("modrinth:member".into()),
-                provider: ProviderId::Modrinth,
-                project_id: "member".into(),
-                kind: ContentKind::ResourcePack,
-                version_id: "exact".into(),
-                version_number: "exact".into(),
-                title: "Member".into(),
-                dependencies: vec![],
-                reason: ResolutionReason::Selected,
-                already_installed: false,
-                update: false,
-                file: FileRef {
-                    url: "https://cdn.example.com/member.zip".into(),
-                    filename: "member.zip".into(),
-                    sha512: Some(hash),
-                    sha1: None,
-                    size: Some(6),
-                    primary: true,
-                },
-            }],
-        };
-        assert!(selected().finish(&resolution).is_ok());
-        let mut version: ContentVersion = serde_json::from_value(serde_json::json!({
-            "id":"exact", "name":"Member", "version_number":"exact", "channel":"release",
-            "files":[resolution.items[0].file.clone()],
-        }))
-        .unwrap();
-        version.files[0].primary = false;
-        let mut primary = version.files[0].clone();
-        primary.filename = "primary.zip".into();
-        primary.sha512 = Some("a".repeat(128));
-        primary.primary = true;
-        version.files.insert(0, primary);
-        assert_eq!(
-            selected()
-                .artifact_for(
-                    &CanonicalId("modrinth:member".into()),
-                    ContentKind::ResourcePack,
-                    &version
+        let mut present = file("present", &[]);
+        present.option.installed_version_id = Some("present-0".into());
+        let preview = PackFilePreview {
+            pack: ResolvedPack {
+                canonical_id: CanonicalId("modrinth:pack".into()),
+                version_id: "1".into(),
+                name: "Pack".into(),
+                archive: archive(
+                    serde_json::json!({"dependencies":{"minecraft":"1.21.4"},"files":[]}),
+                    &[],
                 )
-                .unwrap()
-                .unwrap()
-                .sha512,
-            resolution.items[0].file.sha512
-        );
-        version.files.pop();
-        assert!(matches!(
-            selected().artifact_for(
-                &CanonicalId("modrinth:member".into()),
-                ContentKind::ResourcePack,
-                &version
-            ),
-            Err(PackError::SelectionChanged)
-        ));
-        resolution.items[0].file.sha512 = Some("a".repeat(128));
-        assert!(matches!(
-            selected().finish(&resolution),
-            Err(PackError::SelectionChanged)
-        ));
+                .unwrap(),
+            },
+            files: vec![
+                file("library", &["core"]),
+                file("core", &["library", "not-in-the-pack"]),
+                file("mod", &["library", "present"]),
+                file("other", &[]),
+                present,
+            ],
+        };
+        let chosen = preview
+            .select(&[preview.files[2].option.selection_id.clone()])
+            .unwrap();
+        let titles = chosen.iter().map(|file| file.option.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["mod", "library", "core"]);
     }
 
     fn local(files: serde_json::Value) -> PackResult<ResolvedPack> {

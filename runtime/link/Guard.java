@@ -79,7 +79,7 @@ final class Guard {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[16384];
             int budget = 32 << 20;
-            for (String name : types) try (InputStream source = loader.getResourceAsStream(name + ".class")) {
+            for (String name : types) try (InputStream source = open(loader, name)) {
                 if (source == null) return false;
                 for (int n; (n = source.read(buffer)) != -1;) {
                     if ((budget -= n) < 0) return false;
@@ -281,8 +281,24 @@ final class Guard {
         shared.keySet().removeIf(name -> !pending(name, null));
     }
 
+    /**
+     * The class that a loader would define. That of Forge up to 1.16.5 defines its own but asks its parent first for a
+     * resource, and there the original game has some classes with the same names.
+     */
+    private static InputStream open(ClassLoader loader, String name) throws IOException {
+        java.net.URL own = null;
+        try {
+            java.lang.reflect.Method find = loader.getClass().getDeclaredMethod("findResource", String.class);
+            find.setAccessible(true);
+            own = (java.net.URL) find.invoke(loader, name + ".class");
+        } catch (ReflectiveOperationException | RuntimeException absent) {
+            // Every other loader starts with its own.
+        }
+        return own == null ? loader.getResourceAsStream(name + ".class") : own.openStream();
+    }
+
     private Input input(Group group, String name, String expected, ClassLoader loader) throws Exception {
-        try (InputStream source = loader.getResourceAsStream(name + ".class")) {
+        try (InputStream source = open(loader, name)) {
             if (source == null) return null;
             Input prior = shared.get(name);
             // A loader can serve different bytes at the next definition boundary.
@@ -344,7 +360,7 @@ final class Guard {
             pending.setAccessible(true);
             for (Object value : (Set<?>) pending.get(info)) mixins.add((IMixinInfo) value);
         }
-        mixins.removeIf(m -> m.getClassName().equals("axial.boundary.Bindings"));
+        mixins.removeIf(m -> m.getClassName().startsWith("axial.boundary."));
         return mixins;
     }
 

@@ -55,13 +55,57 @@ final class Startup {
     static final Pass REPORT = Edges.movable("crash_report", ONE, Startup::reports,
         (site, e) -> e.wrap(site.points().get(0), "Startup", "report"));
 
+    private static final String HARDWARE = "oshi/SystemInfo";
+
+    /**
+     * The game names the processor on its debug screen and in crash reports. Some systems take long to tell it, so
+     * the main thread goes on and the first reader waits. Points: the question, from its first instruction to the
+     * one that keeps the answer, then every reader.
+     */
+    static final Pass PROCESSOR = new Edges("processor_name", ONE, Startup::processors, (site, e) -> {
+        var points = site.points();
+        e.extract(points.get(0), points.get(1), "axial$processor", "Startup", "processor");
+        for (var reader : points.subList(2, points.size())) e.before(reader, Edit.helper("Startup", "processor", "()V"));
+    });
+
+    private static List<Pass.Site> processors(Program p) {
+        var sites = new ArrayList<Pass.Site>();
+        for (var question : p.facts().calls(HARDWARE, "<init>", "()V")) for (var block : question.method().tryCatchBlocks) {
+            var first = real(block.start);
+            if (!"java/lang/Throwable".equals(block.type) || !(first instanceof TypeInsnNode made) || made.getOpcode() != NEW || !made.desc.equals(HARDWARE)) continue;
+            // One straight line that needs nothing from before and leaves nothing but its answer.
+            var known = new HashSet<Integer>();
+            var last = first;
+            boolean closed = true;
+            for (; last != null && last.getOpcode() != PUTSTATIC; last = real(last.getNext()))
+                if (last instanceof VarInsnNode local) closed &= local.getOpcode() >= ISTORE ? known.add(local.var) || true : known.contains(local.var);
+                else closed &= !(last instanceof JumpInsnNode || last instanceof IincInsnNode || last instanceof LookupSwitchInsnNode || last instanceof TableSwitchInsnNode || last.getOpcode() >= IRETURN && last.getOpcode() <= RETURN);
+            if (!closed || !(last instanceof FieldInsnNode answer) || !answer.owner.equals(question.owner()) || !answer.desc.equals("Ljava/lang/String;")
+                    || !(real(last.getNext()) instanceof JumpInsnNode leave) || leave.getOpcode() != GOTO) continue;
+            // An error is dropped.
+            var caught = real(block.handler);
+            if (caught.getOpcode() != ASTORE || real(caught.getNext()) != real(leave.label)) continue;
+            if (p.facts().users(answer.owner + "." + answer.name).stream().anyMatch(user -> !user.equals(answer.owner))) continue;
+            var points = new ArrayList<>(List.of(new Program.Point(question.owner(), question.method(), first), new Program.Point(question.owner(), question.method(), last)));
+            for (var method : p.code(answer.owner).methods) for (var node : method.instructions)
+                if (node instanceof FieldInsnNode read && read != answer && read.owner.equals(answer.owner) && read.name.equals(answer.name)) points.add(new Program.Point(answer.owner, method, read));
+            sites.add(new Pass.Site(question.owner(), points, List.of()));
+        }
+        return sites;
+    }
+
+    private static AbstractInsnNode real(AbstractInsnNode node) {
+        while (node != null && node.getOpcode() < 0) node = node.getNext();
+        return node;
+    }
+
     private static final String AUTHENTICATION = "com/mojang/authlib/yggdrasil/YggdrasilAuthenticationService";
 
     /** Some releases ask Mojang what the account may do and wait for the answer before they load anything. Its first reader waits instead. */
     static final Pass ACCOUNT = Edges.movable("account", ONE, Startup::accounts,
         (site, e) -> e.wrap(site.points().get(0), "Startup", "account", Type.getReturnType(((MethodInsnNode) site.points().get(0).at()).desc)));
 
-    /** The fixers warm up in idle time. A client that loads its resources in place is idle as soon as its start returns. */
+    /** The fixers are built in idle time. A client that loads its resources in place is idle as soon as its start returns. */
     static final Pass IDLE = new Edges("idle", ONE, p -> Fixers.RULES.match(p).isEmpty() || Reload.asynchronous(p) ? List.of() : started(p),
         (site, e) -> e.after(site.points().get(0), Edit.helper("Fixers", "resume", "()V")));
 

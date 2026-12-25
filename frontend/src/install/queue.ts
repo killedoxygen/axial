@@ -6,7 +6,6 @@ import { markContentChanged } from '../content/activity';
 import { installQueueRequest } from './item';
 import { installQueueNoticePresentation } from './presenters';
 import type { InstallAccepted } from '../generated/InstallAccepted';
-import type { InstallActionViewModel } from '../generated/InstallActionViewModel';
 import type { InstallFailureViewModel } from '../generated/InstallFailureViewModel';
 import type { InstallItem } from '../generated/InstallItem';
 import type { InstallProgressStepViewModel } from '../generated/InstallProgressStepViewModel';
@@ -17,7 +16,6 @@ import type { InstallQueuedItemViewModel } from '../generated/InstallQueuedItemV
 
 export type ActiveDownload = {
   queueId: string;
-  installId?: string;
   operationId?: string;
   kind: 'vanilla' | 'loader' | 'content';
   item: InstallItem;
@@ -28,7 +26,6 @@ export type ActiveDownload = {
   phase: string;
   activeStep: InstallProgressStepViewModel | null;
   startedAt: number | null;
-  retryAction?: InstallActionViewModel;
 };
 
 export type DownloadFailure = {
@@ -64,7 +61,6 @@ export const emptyDownloadQueue: DownloadQueue = {
 };
 
 const queueSnapshot = signal<InstallQueueStateResponse | null>(null);
-export const activeInstallRetryPending = signal(false);
 
 export function receiveInstalls(next: InstallQueueStateResponse): void {
   const previous = queueSnapshot.value;
@@ -144,7 +140,6 @@ function updateOverallProgress(snapshot: InstallQueueStateResponse): void {
 function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDownload {
   return {
     queueId: active.queue_id,
-    installId: active.install_id ?? undefined,
     operationId: active.operation_id ?? undefined,
     kind: active.kind,
     item: active.install_item,
@@ -154,7 +149,6 @@ function activeDownloadFromQueue(active: InstallQueueActiveViewModel): ActiveDow
     phase: active.progress.phase_id,
     activeStep: active.progress.active_step ?? null,
     startedAt: active.install_started_at_ms ?? null,
-    retryAction: active.retry_action,
   };
 }
 
@@ -172,27 +166,6 @@ export function retryFailedInstall(failure: DownloadFailure): void {
   const action = failure.viewModel.retry_action;
   if (action?.action !== 'retry' || action.enabled !== true) return;
   void enqueue(failure.item, { retry: true }).catch(showInstallQueueError);
-}
-
-export async function retryActiveInstall(expectedInstallId: string | undefined): Promise<void> {
-  const active = activeDownload.value;
-  const action = active?.retryAction;
-  if (
-    !expectedInstallId ||
-    active?.installId !== expectedInstallId ||
-    activeInstallRetryPending.value ||
-    action?.action !== 'retry' ||
-    action.enabled !== true
-  )
-    return;
-  activeInstallRetryPending.value = true;
-  try {
-    await enqueue(active.item, { retry: true, expectedInstallId });
-  } catch (error: unknown) {
-    showInstallQueueError(error);
-  } finally {
-    activeInstallRetryPending.value = false;
-  }
 }
 
 export async function removeQueuedInstall(queueId: string): Promise<void> {

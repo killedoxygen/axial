@@ -1001,6 +1001,7 @@ async fn guarded_missing_install_evidence_offers_install_without_a_selected_acco
                     Ok(())
                 })
                 .unwrap();
+            service.installs.release_idle_preparations();
         }
         let preflight = service.launch.preflight(instance.id.clone()).await;
         assert_eq!(

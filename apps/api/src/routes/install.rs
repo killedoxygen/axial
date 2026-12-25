@@ -8,19 +8,10 @@ use axial_app::{
 };
 use axum::{
     Json, Router,
-    extract::{
-        DefaultBodyLimit, Path, Query, State,
-        rejection::{JsonRejection, QueryRejection},
-    },
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     routing::{delete, post},
 };
 use std::sync::Arc;
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RetryQuery {
-    expected_install_id: Option<String>,
-}
 
 /// Mount beneath the composition owner's capability and stream-ticket checks.
 pub fn router(queue: Arc<InstallQueue>, setup: Arc<SetupService>) -> Router {
@@ -59,17 +50,9 @@ async fn enqueue(
 }
 async fn retry(
     State((queue, setup)): State<(Arc<InstallQueue>, Arc<SetupService>)>,
-    query: Result<Query<RetryQuery>, QueryRejection>,
     request: Result<Json<InstallQueueRequest>, JsonRejection>,
 ) -> ApiResult<InstallAccepted> {
-    let query = query.or_refuse(|| InstallError::InvalidRequest)?;
     let request = request.or_refuse(|| InstallError::InvalidRequest)?;
-    if let Some(id) = query.expected_install_id {
-        if !uuid::Uuid::parse_str(&id).is_ok_and(|parsed| parsed.to_string() == id) {
-            return Err(InstallError::InvalidRequest.into());
-        }
-        return Ok(Json(queue.retry_retained(&id, &request).await?.into()));
-    }
     if setup.retry_queued_setup(&request).await? {
         return Ok(Json(InstallAccepted::default()));
     }

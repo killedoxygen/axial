@@ -152,13 +152,14 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
             path: path.into(),
             sha1: hex::encode(Sha1::digest(bytes)),
             size: bytes.len() as u64,
+            stamp: None,
         });
     }
     let version = ActivatedVersion {
         object_index: None,
         version_id: "1.20.1".into(),
-        contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
         files,
+        folders: Default::default(),
     };
     let installed =
         admitted(|workers| version.verify(instance.generation().clone(), workers)).unwrap();
@@ -192,7 +193,7 @@ async fn real_java_loads_verified_classpath_from_canonical_windows_capabilities(
         prepared_natives: None,
         game_assets: None,
     };
-    let command = admitted(|workers| super::build(request, workers)).unwrap();
+    let command = super::build(request).unwrap();
     let classpath_index = command
         .args()
         .iter()

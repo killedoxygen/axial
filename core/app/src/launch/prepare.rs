@@ -71,8 +71,7 @@ impl PreparedSession {
             stages,
             activity,
         };
-        // Command construction just validated its retained file evidence.
-        // The process actor repeats that proof at the actual spawn boundary.
+        // The process actor checks the files of the command at the actual spawn boundary.
         prepared.validate_context()?;
         Ok(prepared)
     }
@@ -355,13 +354,14 @@ pub(super) mod tests {
                 path,
                 sha1: hex::encode(Sha1::digest(bytes)),
                 size: bytes.len() as u64,
+                stamp: None,
             });
         }
         let activated = ActivatedVersion {
             object_index: None,
             version_id: version_id.into(),
-            contract_id: format!("managed-install-activation-v1.{}", "A".repeat(43)),
             files,
+            folders: Default::default(),
         };
         let pin = instance.generation().clone();
         let installed = axial_resource::process_physical_work()
@@ -623,25 +623,13 @@ pub(super) mod tests {
             validate_before_spawn(&prepared).await.unwrap();
 
             let expected = if change_account {
-                let changed = prepared
+                prepared
                     .accounts
                     .create_offline_with_preconditions(
                         "Elsewhere",
                         crate::accounts::model::AccountPreconditions::default(),
                     )
                     .unwrap();
-                prepared
-                    .accounts
-                    .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                    .unwrap();
-                assert!(
-                    prepared
-                        .accounts
-                        .snapshot()
-                        .unwrap()
-                        .active_account_id
-                        .is_none()
-                );
                 LaunchError::AccountChanged
             } else {
                 prepared

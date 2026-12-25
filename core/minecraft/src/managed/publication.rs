@@ -9,16 +9,6 @@ const PUBLICATION_LOCK_FILE: &str = "publication.lock";
 const CROSS_PROCESS_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, thiserror::Error)]
-#[error("managed publication data is invalid")]
-pub(crate) struct ManagedPublicationDataError;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ManagedTargetPathError {
-    PortableAlias,
-    Access,
-}
-
-#[derive(Debug, thiserror::Error)]
 pub(crate) enum ManagedPublicationError {
     #[error("managed publication root admission failed: {0}")]
     Admission(#[from] LoaderError),
@@ -29,12 +19,6 @@ pub(crate) enum ManagedPublicationError {
 }
 
 pub(crate) struct ManagedRootPublicationLease {
-    root: ManagedDir,
-    publication_directory: ManagedDir,
-    ownership: Arc<ManagedRootPublicationOwnership>,
-}
-
-pub(crate) struct ManagedRootPublicationLeaseRecovery {
     root: ManagedDir,
     publication_directory: ManagedDir,
     ownership: Arc<ManagedRootPublicationOwnership>,
@@ -155,29 +139,11 @@ impl ManagedRootPublicationLease {
         }
     }
 
-    pub(crate) fn retain_recovery(&self) -> ManagedRootPublicationLeaseRecovery {
-        ManagedRootPublicationLeaseRecovery {
-            root: self.root.clone(),
-            publication_directory: self.publication_directory.clone(),
-            ownership: Arc::clone(&self.ownership),
-        }
-    }
-
     pub(crate) fn revalidate(&self) -> Result<(), ManagedPublicationError> {
         self.root.revalidate()?;
         self.publication_directory.revalidate()?;
         self.ownership.lock_file.revalidate()?;
         Ok(())
-    }
-}
-
-impl ManagedRootPublicationLeaseRecovery {
-    pub(crate) fn restore(self) -> ManagedRootPublicationLease {
-        ManagedRootPublicationLease {
-            root: self.root,
-            publication_directory: self.publication_directory,
-            ownership: self.ownership,
-        }
     }
 }
 
@@ -296,93 +262,11 @@ impl Drop for ManagedRootPublicationReadLease {
     }
 }
 
-pub(crate) fn valid_publication_sha1(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-pub(crate) fn valid_publication_nonce(value: &str) -> bool {
-    value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-pub(crate) fn validate_existing_managed_target_path(
-    root: &ManagedDir,
-    root_name: &str,
-    relative_path: &str,
-) -> Result<(), ManagedTargetPathError> {
-    if !root
-        .has_portably_exact_child_name(root_name)
-        .map_err(|_| ManagedTargetPathError::PortableAlias)?
-    {
-        return Ok(());
-    }
-    let mut directory = root
-        .open_child(root_name)
-        .map_err(|_| ManagedTargetPathError::Access)?;
-    let mut segments = relative_path.split('/').peekable();
-    while let Some(segment) = segments.next() {
-        let exists = directory
-            .has_portably_exact_child_name(segment)
-            .map_err(|_| ManagedTargetPathError::PortableAlias)?;
-        if !exists {
-            break;
-        }
-        if segments.peek().is_some() {
-            directory = directory
-                .open_child(segment)
-                .map_err(|_| ManagedTargetPathError::Access)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn open_managed_target_parent(
-    root: &ManagedDir,
-    root_name: &str,
-    relative_path: &str,
-) -> Result<Option<(ManagedDir, String)>, ManagedPublicationDataError> {
-    if !root
-        .has_portably_exact_child_name(root_name)
-        .map_err(|_| ManagedPublicationDataError)?
-    {
-        return Ok(None);
-    }
-    let mut directory = root
-        .open_child(root_name)
-        .map_err(|_| ManagedPublicationDataError)?;
-    let mut segments = relative_path.split('/').peekable();
-    while let Some(segment) = segments.next() {
-        if segments.peek().is_none() {
-            directory
-                .has_portably_exact_child_name(segment)
-                .map_err(|_| ManagedPublicationDataError)?;
-            return Ok(Some((directory, segment.to_string())));
-        }
-        if !directory
-            .has_portably_exact_child_name(segment)
-            .map_err(|_| ManagedPublicationDataError)?
-        {
-            return Ok(None);
-        }
-        directory = directory
-            .open_child(segment)
-            .map_err(|_| ManagedPublicationDataError)?;
-    }
-    Err(ManagedPublicationDataError)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         ManagedPublicationError, ManagedRootPublicationLease, ManagedRootPublicationReadLease,
-        ManagedTargetPathError, PUBLICATION_DIRECTORY, PUBLICATION_LOCK_FILE,
-        open_managed_target_parent, valid_publication_nonce, valid_publication_sha1,
-        validate_existing_managed_target_path,
+        PUBLICATION_DIRECTORY, PUBLICATION_LOCK_FILE,
     };
     use crate::managed::fs::ManagedDir;
     use std::ffi::OsString;
@@ -391,43 +275,6 @@ mod tests {
     use tempfile::TempDir;
 
     const PUBLICATION_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(60);
-
-    #[test]
-    fn publication_identifiers_are_strict_lowercase_hex() {
-        assert!(valid_publication_sha1(&"a".repeat(40)));
-        assert!(!valid_publication_sha1(&"A".repeat(40)));
-        assert!(!valid_publication_sha1(&"a".repeat(39)));
-        assert!(valid_publication_nonce(&"0".repeat(32)));
-        assert!(!valid_publication_nonce(&"g".repeat(32)));
-    }
-
-    #[test]
-    fn managed_target_traversal_rejects_portable_aliases() {
-        let temporary = library_root("target-traversal");
-        let root_path = temporary.path().join("library");
-        fs::create_dir(root_path.join("libraries")).expect("libraries root");
-        fs::create_dir(root_path.join("libraries/com")).expect("group root");
-        fs::create_dir(root_path.join("libraries/com/example")).expect("artifact parent");
-        let root = ManagedDir::open_root(&root_path).expect("managed root");
-
-        validate_existing_managed_target_path(&root, "libraries", "com/example/library.jar")
-            .expect("exact target path");
-        let (parent, name) =
-            open_managed_target_parent(&root, "libraries", "com/example/library.jar")
-                .expect("target traversal")
-                .expect("existing parent");
-        assert_eq!(parent.path(), root_path.join("libraries/com/example"));
-        assert_eq!(name, "library.jar");
-
-        let alias_temporary = library_root("target-alias");
-        let alias_root_path = alias_temporary.path().join("library");
-        fs::create_dir(alias_root_path.join("Libraries")).expect("aliased libraries root");
-        let alias_root = ManagedDir::open_root(&alias_root_path).expect("aliased managed root");
-        assert_eq!(
-            validate_existing_managed_target_path(&alias_root, "libraries", "library.jar"),
-            Err(ManagedTargetPathError::PortableAlias)
-        );
-    }
 
     #[tokio::test]
     async fn same_root_aliases_share_in_process_exclusion() {

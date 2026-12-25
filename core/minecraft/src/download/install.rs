@@ -13,22 +13,10 @@ use super::libraries::{
     ExactLibraryCacheAdmission, RetainedClassifiedLibraryAcquisition,
     acquire_retained_classified_library, library_jobs_for,
 };
-#[cfg(test)]
-use super::library_source::AuthenticatedLocalLibraryBytes;
-use super::library_source::{
-    LIBRARY_SOURCE_MAX_BYTES, LibraryComponentSourceKind, LibrarySourcePool, LibrarySourceRequest,
-    RetainedLibraryComponentSource, acquire_retained_library_component_source,
-};
+use super::library_source::{LibrarySourcePool, RetainedLibraryComponentSource};
 use super::model::{
-    DownloadError, DownloadProgress, ExactLibraryDownloadProof, ExecutionDownloadFact,
-    ExpectedIntegrity, KnownGoodActivationRejected, ManagedInstallAcknowledgementOutcome,
-    ManagedInstallAcknowledgementRecovery, ManagedInstallCheckpointVerificationFailure,
-    ManagedInstallCommittedEvidence, ManagedInstallDurableOutcome, ManagedInstallDurableRecovery,
-    ManagedInstallPostActivationAcknowledgement, ManagedInstallPublicationCandidates,
-    ManagedInstallPublicationEvidenceId, ManagedInstallPublicationRecovery,
-    ManagedInstallPublicationRecoveryState, ManagedInstallReceiptVerificationFailure,
-    ManagedInstallRollbackEffect, ManagedInstallRolledBackEvidence, SelectedDownloadArtifactKind,
-    VerifiedManagedInstallCheckpointReceipt, VerifiedManagedInstallReceipt, progress,
+    DownloadError, DownloadProgress, ExecutionDownloadFact, ExpectedIntegrity,
+    SelectedDownloadArtifactKind, progress,
 };
 use super::plan::{TransferPlan, TransferPlanContribution};
 #[cfg(test)]
@@ -42,41 +30,24 @@ use super::transfer::{
     SelectedArtifactSourceRequest, acquire_authenticated_selected_artifact_source,
 };
 use crate::known_good::{
-    KnownGoodActivationSource, KnownGoodArtifactKind, KnownGoodInstallReceipt, KnownGoodIntegrity,
-    KnownGoodReconstructionReceipt, KnownGoodRoot, MAX_KNOWN_GOOD_ASSET_INDEX_BYTES,
-    MAX_KNOWN_GOOD_VERSION_JSON_BYTES, MAX_TIER2_ARTIFACT_BYTES, ManagedComponentProjection,
-    ManagedKnownGoodComponent, PendingKnownGoodInstallAuthority,
-    authenticate_pending_known_good_install, seal_reconstructed_vanilla,
+    KnownGoodArtifactKind, KnownGoodInstallReceipt, KnownGoodIntegrity, KnownGoodRoot,
+    MAX_KNOWN_GOOD_ASSET_INDEX_BYTES, MAX_KNOWN_GOOD_VERSION_JSON_BYTES, MAX_TIER2_ARTIFACT_BYTES,
+    ManagedComponentProjection, ManagedKnownGoodComponent, PendingKnownGoodInstallAuthority,
+    authenticate_pending_known_good_install,
 };
 use crate::known_good_libraries::{
-    ClassifiedLibraryDownload, LibraryAcquisition, PendingExactLibraryDeclarations,
-    PendingStreamedLibraryDeclarations, SealedExactLibraryDeclarations,
+    ClassifiedLibraryDownload, PendingStreamedLibraryDeclarations,
     seal_vanilla_exact_library_declarations,
 };
 use crate::launch::VersionJson;
-use crate::loaders::{
-    LoaderInstallBaseCheckpointVerificationFailure, LoaderInstallBaseCommit,
-    LoaderInstallBaseCommitVerificationFailure, VerifiedLoaderInstallBaseCheckpoint,
-    VerifiedLoaderInstallBaseCommit,
-};
 use crate::managed::blocking::ManagedBlockingWorkers;
-use crate::managed::component::effects::{
-    ComponentSettlementEvidence, acknowledge_retained_settlement, read_committed_version_metadata,
-    settlement_root_binding,
-};
 use crate::managed::component::lifecycle::{
-    ComponentClassification, ComponentClassificationRecovery, ComponentLifecycleError,
-    ComponentPublicationRecovery, ManagedComponentLifecycleOutcome,
-    RetainedComponentPublicationSource, classify_component_settlement, lifecycle_outcome,
-    publish_managed_component_effect, publish_version_bundle_component,
+    ComponentLifecycleError, ManagedComponentLifecycleOutcome, RetainedComponentPublicationSource,
+    publish_managed_component_effect,
 };
-use crate::managed::component::publication::ComponentRollbackEffect;
 use crate::managed::component::table::{ManagedComponentArtifactKind, ManagedComponentKind};
-use crate::managed::fs::{ManagedDir, ManagedLibraryOperation};
-use crate::managed::publication::{
-    ManagedRootPublicationLease, open_managed_target_parent, run_publication_blocking,
-    validate_existing_managed_target_path,
-};
+use crate::managed::fs::ManagedLibraryOperation;
+use crate::managed::publication::{ManagedRootPublicationLease, run_publication_blocking};
 use crate::manifest::{ManifestEntry, VersionManifest, fetch_fresh_install_version_manifest};
 use crate::portable_path::{PortableFileName, PortableRelativePath};
 use crate::rules::{Environment, default_environment};
@@ -91,7 +62,7 @@ use sha1::{Digest as _, Sha1};
 use std::io;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 pub struct Downloader {
@@ -104,8 +75,6 @@ pub struct Downloader {
     install_manifest: Option<VersionManifest>,
     #[cfg(test)]
     runtime_source: Option<TestRuntimeSourceDescriptor>,
-    #[cfg(test)]
-    processor_mappings_transport: Option<super::TestProcessorMappingsTransport>,
     #[cfg(test)]
     acquisition_workers: Option<ManagedBlockingWorkers>,
     #[cfg(test)]
@@ -241,77 +210,6 @@ impl Drop for SelectedSourcePipeline {
 pub(crate) struct AuthenticatedVersionBundleSource {
     version_id: String,
     members: Vec<AuthenticatedVersionBundleMemberSource>,
-}
-
-/// Exact recorded bytes are reconstruction inputs, never publication authority.
-#[derive(Clone)]
-pub struct RecordedVersionMetadata {
-    version_id: String,
-    expected: super::model::ManagedInstallActivationContractId,
-    bytes: Bytes,
-}
-
-impl RecordedVersionMetadata {
-    pub async fn read_registered(
-        root: ManagedLibraryOperation,
-        version_id: &str,
-        expected: &super::model::ManagedInstallActivationContractId,
-        sha1: &str,
-        size: u64,
-    ) -> Result<Option<Self>, DownloadError> {
-        validate_install_version_id(version_id)?;
-        if size == 0
-            || size > MAX_KNOWN_GOOD_VERSION_JSON_BYTES as u64
-            || !crate::managed::publication::valid_publication_sha1(sha1)
-        {
-            return Err(version_bundle_install_error(
-                "invalid recorded metadata descriptor",
-            ));
-        }
-        let contract = VersionBundleMemberContract {
-            kind: KnownGoodArtifactKind::VersionMetadata,
-            root_name: "versions",
-            relative_path: format!("{version_id}/{version_id}.json"),
-            logical_identity: version_id.to_owned(),
-            digest: sha1.to_owned(),
-            size,
-        };
-        let source = run_publication_blocking(move || {
-            let managed_root = root.managed_directory().map_err(|_| {
-                version_bundle_install_error("recorded metadata root is unavailable")
-            })?;
-            let source = read_exact_local_version_bundle_member(&managed_root, &contract)?;
-            managed_root
-                .revalidate()
-                .map_err(|_| version_bundle_install_error("recorded metadata root changed"))?;
-            Ok::<_, DownloadError>(source)
-        })
-        .await
-        .map_err(|_| version_bundle_install_error("recorded metadata read did not settle"))??;
-        Ok(source.map(|source| Self {
-            version_id: version_id.to_owned(),
-            expected: expected.clone(),
-            bytes: source.bytes,
-        }))
-    }
-
-    pub(crate) fn matches(
-        &self,
-        version_id: &str,
-        expected: &super::model::ManagedInstallActivationContractId,
-    ) -> bool {
-        self.version_id == version_id && self.expected == *expected
-    }
-}
-
-#[derive(Clone)]
-struct VersionBundleMemberContract {
-    kind: KnownGoodArtifactKind,
-    root_name: &'static str,
-    relative_path: String,
-    logical_identity: String,
-    digest: String,
-    size: u64,
 }
 
 #[derive(Clone)]
@@ -574,174 +472,6 @@ impl AuthenticatedVersionBundleMemberSource {
     }
 }
 
-pub(crate) struct ReconstructedVanillaClientAuthority {
-    reconstruction: KnownGoodReconstructionReceipt,
-    client_source: AuthenticatedSelectedArtifactSource,
-}
-
-#[derive(Clone)]
-pub(crate) struct ManagedReconstructionContext {
-    recorded_metadata: Option<RecordedVersionMetadata>,
-    workers: ManagedBlockingWorkers,
-    blocking_operation: Arc<tokio::sync::Mutex<()>>,
-}
-
-struct ManagedReconstructionAttempt {
-    operation: Option<tokio::sync::OwnedMutexGuard<()>>,
-    workers: ManagedBlockingWorkers,
-    runtime: tokio::runtime::Handle,
-}
-
-struct ManagedReconstructionDrainMonitor {
-    operation: tokio::sync::OwnedMutexGuard<()>,
-    workers: ManagedBlockingWorkers,
-}
-
-impl ManagedReconstructionContext {
-    pub(crate) fn new() -> Self {
-        Self {
-            recorded_metadata: None,
-            workers: ManagedBlockingWorkers::new(),
-            blocking_operation: Arc::new(tokio::sync::Mutex::new(())),
-        }
-    }
-
-    pub(crate) fn with_recorded_metadata(
-        mut self,
-        recorded: Option<RecordedVersionMetadata>,
-    ) -> Self {
-        self.recorded_metadata = recorded;
-        self
-    }
-
-    pub(crate) fn recorded_version_bytes(
-        &self,
-        version_id: &str,
-        expected: Option<&super::model::ManagedInstallActivationContractId>,
-    ) -> Result<Option<&[u8]>, DownloadError> {
-        self.recorded_metadata
-            .as_ref()
-            .map(|metadata| {
-                if !expected.is_some_and(|expected| metadata.matches(version_id, expected)) {
-                    return Err(version_bundle_install_error(
-                        "recorded metadata contract differs",
-                    ));
-                }
-                Ok(metadata.bytes.as_ref())
-            })
-            .transpose()
-    }
-
-    async fn blocking_attempt(&self) -> ManagedReconstructionAttempt {
-        let operation = Arc::clone(&self.blocking_operation).lock_owned().await;
-        ManagedReconstructionAttempt {
-            operation: Some(operation),
-            workers: self.workers.clone(),
-            runtime: tokio::runtime::Handle::current(),
-        }
-    }
-
-    async fn settle_blocking_attempt<T>(
-        &self,
-        mut attempt: ManagedReconstructionAttempt,
-        result: Result<T, DownloadError>,
-    ) -> Result<T, DownloadError> {
-        if result.is_err() {
-            attempt.workers.cancel();
-        }
-        attempt.workers.drain().await;
-        drop(attempt.operation.take());
-        result
-    }
-
-    fn library_source_pool(&self) -> Result<LibrarySourcePool, DownloadError> {
-        LibrarySourcePool::new_with_workers(self.workers.clone())
-    }
-}
-
-impl ManagedReconstructionDrainMonitor {
-    async fn drain(self) {
-        self.workers.drain().await;
-        drop(self.operation);
-    }
-}
-
-impl Drop for ManagedReconstructionAttempt {
-    fn drop(&mut self) {
-        let Some(operation) = self.operation.take() else {
-            return;
-        };
-        self.workers.cancel();
-        drop(
-            self.runtime.spawn(
-                ManagedReconstructionDrainMonitor {
-                    operation,
-                    workers: self.workers.clone(),
-                }
-                .drain(),
-            ),
-        );
-    }
-}
-
-pub(crate) struct ReconstructedVanillaProcessorAuthority {
-    pending: PendingReconstructedVanillaProcessorAuthority,
-    client_source: AuthenticatedSelectedArtifactSource,
-    runtime_source: RuntimeSourceReceipt,
-}
-
-pub(crate) struct PendingReconstructedVanillaProcessorAuthority {
-    parts: VanillaAuthorityParts,
-}
-
-impl ReconstructedVanillaClientAuthority {
-    pub(crate) fn consume_for_overlay(
-        self,
-    ) -> (
-        KnownGoodReconstructionReceipt,
-        AuthenticatedSelectedArtifactSource,
-    ) {
-        (self.reconstruction, self.client_source)
-    }
-}
-
-impl ReconstructedVanillaProcessorAuthority {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        PendingReconstructedVanillaProcessorAuthority,
-        AuthenticatedSelectedArtifactSource,
-        RuntimeSourceReceipt,
-    ) {
-        (self.pending, self.client_source, self.runtime_source)
-    }
-}
-
-impl PendingReconstructedVanillaProcessorAuthority {
-    pub(crate) fn version(&self) -> &VersionJson {
-        &self.parts.version
-    }
-
-    pub(crate) fn complete(
-        mut self,
-        runtime_source: RuntimeSourceReceipt,
-    ) -> Result<KnownGoodReconstructionReceipt, DownloadError> {
-        if self.parts.runtime_source.is_some() {
-            return Err(DownloadError::ResolveManifest(
-                "processor runtime authority was already completed".to_string(),
-            ));
-        }
-        self.parts.runtime_source = Some(runtime_source);
-        seal_reconstructed_vanilla(ReconstructedVanillaAuthority { parts: self.parts }).map_err(
-            |error| {
-                DownloadError::ResolveManifest(format!(
-                    "reconstructed source inventory could not be derived: {error:?}"
-                ))
-            },
-        )
-    }
-}
-
 struct AuthenticatedVanillaPlan {
     version: VersionJson,
     environment: Environment,
@@ -767,249 +497,11 @@ struct VanillaAuthorityParts {
     runtime_source: Option<RuntimeSourceReceipt>,
 }
 
-pub(crate) struct ReconstructedVanillaAuthority {
-    parts: VanillaAuthorityParts,
-}
-
-pub(crate) struct ReconstructedVanillaAuthorityParts {
-    pub(crate) version: VersionJson,
-    pub(crate) environment: Environment,
-    pub(crate) libraries: crate::known_good_libraries::SealedExactLibraryDeclarations,
-    pub(crate) version_source: AuthenticatedSelectedArtifactSource,
-    pub(crate) asset_source: Option<AuthenticatedSelectedArtifactSource>,
-    pub(crate) runtime_source: Option<RuntimeSourceReceipt>,
-}
-
 pub(crate) struct PreparedManagedInstall {
     authority: PendingKnownGoodInstallAuthority,
     version_bundle_source: AuthenticatedVersionBundleSource,
     asset_sources: RetainedAssetSourceSet,
     library_sources: Vec<RetainedLibraryComponentSource>,
-}
-
-pub(crate) struct ManagedInstallPublicationSeed {
-    managed_root: ManagedLibraryOperation,
-    authority: PendingKnownGoodInstallAuthority,
-    version_bundle_source: AuthenticatedVersionBundleSource,
-    asset_sources: RetainedAssetSourceSet,
-    library_sources: Vec<RetainedLibraryComponentSource>,
-}
-
-pub(crate) struct ManagedInstallDurableEvidenceState {
-    lease: ManagedRootPublicationLease,
-    evidence: ComponentSettlementEvidence,
-    id: ManagedInstallPublicationEvidenceId,
-    committed_activation_contract_id: Option<super::model::ManagedInstallActivationContractId>,
-}
-
-pub(crate) enum ManagedInstallDurableRecoveryState {
-    Acquire {
-        managed_root: ManagedLibraryOperation,
-        candidates: ManagedInstallPublicationCandidates,
-    },
-    Classify {
-        managed_root: ManagedLibraryOperation,
-        recovery: ComponentClassificationRecovery,
-        candidates: ManagedInstallPublicationCandidates,
-    },
-    #[cfg(any(test, feature = "test-support"))]
-    Fixture {
-        remaining_indeterminate_retries: Option<usize>,
-    },
-}
-
-pub(crate) enum ManagedInstallAcknowledgementRecoveryState {
-    Active {
-        lease: ManagedRootPublicationLease,
-        evidence: ComponentSettlementEvidence,
-    },
-    #[cfg(any(test, feature = "test-support"))]
-    Fixture {
-        remaining_indeterminate_retries: Option<usize>,
-    },
-}
-
-struct ManagedInstallPublicationSeedGuard {
-    holder: Arc<Mutex<Option<ManagedInstallPublicationSeed>>>,
-    seed: Option<ManagedInstallPublicationSeed>,
-}
-
-struct ManagedInstallPublicationRetryOwner {
-    seed: ManagedInstallPublicationSeed,
-    publication: Option<ComponentPublicationRecovery>,
-}
-
-struct ManagedInstallPublicationRetryGuard {
-    holder: Arc<Mutex<Option<ManagedInstallPublicationRetryOwner>>>,
-    owner: Option<ManagedInstallPublicationRetryOwner>,
-}
-
-struct ManagedInstallPublicationRecoverOwner {
-    seed: ManagedInstallPublicationSeed,
-    classification: Option<ManagedInstallDurableRecovery>,
-}
-
-struct ManagedInstallPublicationRecoverGuard {
-    holder: Arc<Mutex<Option<ManagedInstallPublicationRecoverOwner>>>,
-    owner: Option<ManagedInstallPublicationRecoverOwner>,
-}
-
-impl ManagedInstallPublicationRecoverGuard {
-    fn take(
-        holder: Arc<Mutex<Option<ManagedInstallPublicationRecoverOwner>>>,
-    ) -> Result<Self, DownloadError> {
-        let owner = holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| {
-                version_bundle_install_error(
-                    "managed install durable recovery owner is unavailable",
-                )
-            })?;
-        Ok(Self {
-            holder,
-            owner: Some(owner),
-        })
-    }
-
-    fn owner_mut(&mut self) -> Result<&mut ManagedInstallPublicationRecoverOwner, DownloadError> {
-        self.owner.as_mut().ok_or_else(|| {
-            version_bundle_install_error("managed install durable recovery owner is unavailable")
-        })
-    }
-
-    fn take_owner(&mut self) -> Result<ManagedInstallPublicationRecoverOwner, DownloadError> {
-        self.owner.take().ok_or_else(|| {
-            version_bundle_install_error("managed install durable recovery owner is unavailable")
-        })
-    }
-
-    fn discard(&mut self) {
-        self.owner = None;
-    }
-}
-
-impl Drop for ManagedInstallPublicationRecoverGuard {
-    fn drop(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        let mut holder = self
-            .holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if holder.is_none() {
-            *holder = Some(owner);
-        }
-    }
-}
-
-impl ManagedInstallPublicationRetryGuard {
-    fn take(
-        holder: Arc<Mutex<Option<ManagedInstallPublicationRetryOwner>>>,
-    ) -> Result<Self, DownloadError> {
-        let owner = holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| {
-                version_bundle_install_error(
-                    "managed install publication retry owner is unavailable",
-                )
-            })?;
-        Ok(Self {
-            holder,
-            owner: Some(owner),
-        })
-    }
-
-    fn owner_mut(&mut self) -> Result<&mut ManagedInstallPublicationRetryOwner, DownloadError> {
-        self.owner.as_mut().ok_or_else(|| {
-            version_bundle_install_error("managed install publication retry owner is unavailable")
-        })
-    }
-
-    fn take_owner(&mut self) -> Result<ManagedInstallPublicationRetryOwner, DownloadError> {
-        self.owner.take().ok_or_else(|| {
-            version_bundle_install_error("managed install publication retry owner is unavailable")
-        })
-    }
-
-    fn discard(&mut self) {
-        self.owner = None;
-    }
-}
-
-impl Drop for ManagedInstallPublicationRetryGuard {
-    fn drop(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        let mut holder = self
-            .holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if holder.is_none() {
-            *holder = Some(owner);
-        }
-    }
-}
-
-impl ManagedInstallPublicationSeed {
-    fn new(managed_root: ManagedLibraryOperation, prepared: PreparedManagedInstall) -> Self {
-        let PreparedManagedInstall {
-            authority,
-            version_bundle_source,
-            asset_sources,
-            library_sources,
-        } = prepared;
-        Self {
-            managed_root,
-            authority,
-            version_bundle_source,
-            asset_sources,
-            library_sources,
-        }
-    }
-}
-
-impl ManagedInstallPublicationSeedGuard {
-    fn take(
-        holder: Arc<Mutex<Option<ManagedInstallPublicationSeed>>>,
-    ) -> Result<Self, DownloadError> {
-        let seed = holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| {
-                version_bundle_install_error("managed install publication seed is unavailable")
-            })?;
-        Ok(Self {
-            holder,
-            seed: Some(seed),
-        })
-    }
-
-    fn seed(&self) -> &ManagedInstallPublicationSeed {
-        self.seed.as_ref().expect("live managed install seed")
-    }
-
-    fn take_seed(&mut self) -> ManagedInstallPublicationSeed {
-        self.seed.take().expect("live managed install seed")
-    }
-}
-
-impl Drop for ManagedInstallPublicationSeedGuard {
-    fn drop(&mut self) {
-        let Some(seed) = self.seed.take() else {
-            return;
-        };
-        *self
-            .holder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seed);
-    }
 }
 
 #[cfg(test)]
@@ -1027,21 +519,6 @@ pub(crate) struct AuthenticatedVanillaInstallSources {
     parts: VanillaAuthorityParts,
     client_source: AuthenticatedSelectedArtifactSource,
     log_config_source: Option<AuthenticatedSelectedArtifactSource>,
-}
-
-impl ReconstructedVanillaAuthority {
-    pub(crate) fn into_parts(self) -> ReconstructedVanillaAuthorityParts {
-        let (version, environment, libraries, version_source, asset_index_source, runtime_source) =
-            self.parts.into_parts();
-        ReconstructedVanillaAuthorityParts {
-            version,
-            environment,
-            libraries,
-            version_source,
-            asset_source: asset_index_source,
-            runtime_source,
-        }
-    }
 }
 
 impl AuthenticatedVanillaInstallSources {
@@ -1083,28 +560,6 @@ impl AuthenticatedVanillaInstallSources {
             self.parts.version_source,
             self.client_source,
             self.log_config_source,
-        )
-    }
-}
-
-impl VanillaAuthorityParts {
-    fn into_parts(
-        self,
-    ) -> (
-        VersionJson,
-        Environment,
-        crate::known_good_libraries::SealedExactLibraryDeclarations,
-        AuthenticatedSelectedArtifactSource,
-        Option<AuthenticatedSelectedArtifactSource>,
-        Option<RuntimeSourceReceipt>,
-    ) {
-        (
-            self.version,
-            self.environment,
-            self.libraries,
-            self.version_source,
-            self.asset_index_source,
-            self.runtime_source,
         )
     }
 }
@@ -1243,8 +698,6 @@ impl Downloader {
             #[cfg(test)]
             runtime_source: None,
             #[cfg(test)]
-            processor_mappings_transport: None,
-            #[cfg(test)]
             acquisition_workers: None,
             #[cfg(test)]
             wait_for_concurrent_terminals: false,
@@ -1293,22 +746,6 @@ impl Downloader {
         self
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn with_test_processor_mappings_transport(
-        mut self,
-        transport: super::TestProcessorMappingsTransport,
-    ) -> Self {
-        self.processor_mappings_transport = Some(transport);
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_processor_mappings_transport(
-        &self,
-    ) -> Option<super::TestProcessorMappingsTransport> {
-        self.processor_mappings_transport.clone()
-    }
-
     #[cfg(test)]
     pub(crate) fn with_test_asset_object_base_url(mut self, base_url: impl Into<Arc<str>>) -> Self {
         self.asset_object_base_url = base_url.into();
@@ -1337,223 +774,11 @@ impl Downloader {
         library_operation
     }
 
-    #[cfg(test)]
-    pub(crate) fn managed_operation_for_test(&self) -> &ManagedLibraryOperation {
-        self.managed_operation()
-    }
-
     fn managed_runtime_cache(&self) -> &ManagedRuntimeCache {
         let DownloaderRoot::Managed { runtime_cache, .. } = &self.root else {
             unreachable!("source-only downloader cannot materialize a runtime");
         };
         runtime_cache
-    }
-
-    pub(crate) async fn reconstruct_version(
-        &self,
-        version_id: &str,
-    ) -> Result<KnownGoodReconstructionReceipt, DownloadError> {
-        self.reconstruct_version_with_context(version_id, &ManagedReconstructionContext::new())
-            .await
-    }
-
-    pub(crate) async fn reconstruct_version_with_context(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<KnownGoodReconstructionReceipt, DownloadError> {
-        validate_install_version_id(version_id)?;
-        let version_manifest_entry = self.resolve_manifest_entry(version_id).await?;
-        let attempt = context.blocking_attempt().await;
-        let result = self
-            .reconstruct_version_unsettled(version_id, version_manifest_entry, context)
-            .await;
-        context.settle_blocking_attempt(attempt, result).await
-    }
-
-    async fn reconstruct_version_unsettled(
-        &self,
-        version_id: &str,
-        version_manifest_entry: ManifestEntry,
-        context: &ManagedReconstructionContext,
-    ) -> Result<KnownGoodReconstructionReceipt, DownloadError> {
-        let parts = self
-            .reconstruct_vanilla_authority(version_id, &version_manifest_entry, context)
-            .await?;
-        seal_reconstructed_vanilla(ReconstructedVanillaAuthority { parts }).map_err(|error| {
-            DownloadError::ResolveManifest(format!(
-                "reconstructed source inventory could not be derived: {error:?}"
-            ))
-        })
-    }
-
-    pub(crate) async fn reconstruct_version_with_client_source(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<ReconstructedVanillaClientAuthority, DownloadError> {
-        let attempt = context.blocking_attempt().await;
-        let result = self
-            .reconstruct_version_with_client_source_unsettled(version_id, context)
-            .await;
-        context.settle_blocking_attempt(attempt, result).await
-    }
-
-    async fn reconstruct_version_with_client_source_unsettled(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<ReconstructedVanillaClientAuthority, DownloadError> {
-        let (parts, client_source) = self
-            .reconstruct_version_with_client_authority(version_id, context)
-            .await?;
-        let reconstruction = seal_reconstructed_vanilla(ReconstructedVanillaAuthority { parts })
-            .map_err(|error| {
-                DownloadError::ResolveManifest(format!(
-                    "reconstructed source inventory could not be derived: {error:?}"
-                ))
-            })?;
-        Ok(ReconstructedVanillaClientAuthority {
-            reconstruction,
-            client_source,
-        })
-    }
-
-    pub(crate) async fn reconstruct_version_for_processor(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<ReconstructedVanillaProcessorAuthority, DownloadError> {
-        let attempt = context.blocking_attempt().await;
-        let result = self
-            .reconstruct_version_for_processor_unsettled(version_id, context)
-            .await;
-        context.settle_blocking_attempt(attempt, result).await
-    }
-
-    async fn reconstruct_version_for_processor_unsettled(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<ReconstructedVanillaProcessorAuthority, DownloadError> {
-        let (mut parts, client_source) = self
-            .reconstruct_version_with_client_authority(version_id, context)
-            .await?;
-        let runtime_source = parts.runtime_source.take().ok_or_else(|| {
-            DownloadError::ResolveManifest(
-                "authenticated base version has no processor runtime source".to_string(),
-            )
-        })?;
-        Ok(ReconstructedVanillaProcessorAuthority {
-            pending: PendingReconstructedVanillaProcessorAuthority { parts },
-            client_source,
-            runtime_source,
-        })
-    }
-
-    async fn acquire_version_bundle_client_source(
-        &self,
-        version_id: &str,
-        version: &VersionJson,
-    ) -> Result<AuthenticatedSelectedArtifactSource, DownloadError> {
-        let client = version.downloads.client.as_ref().ok_or_else(|| {
-            DownloadError::ResolveManifest(
-                "authenticated version has no exact client artifact".to_string(),
-            )
-        })?;
-        let expected = ExpectedIntegrity::from_mojang(client.size, &client.sha1);
-        let max_bytes = exact_version_bundle_source_limit(client.size, "client")?;
-        let target =
-            selected_download_source_label(SelectedDownloadArtifactKind::ClientJar, version_id);
-        acquire_authenticated_selected_artifact_source(SelectedArtifactSourceRequest {
-            client: &self.client,
-            kind: SelectedDownloadArtifactKind::ClientJar,
-            url: &client.url,
-            logical_identity: version_id,
-            expected: &expected,
-            max_bytes,
-            target: &target,
-            fact_tx: None,
-        })
-        .await
-    }
-
-    async fn reconstruct_version_with_client_authority(
-        &self,
-        version_id: &str,
-        context: &ManagedReconstructionContext,
-    ) -> Result<(VanillaAuthorityParts, AuthenticatedSelectedArtifactSource), DownloadError> {
-        validate_install_version_id(version_id)?;
-        let version_manifest_entry = self.resolve_manifest_entry(version_id).await?;
-        let parts = self
-            .reconstruct_vanilla_authority(version_id, &version_manifest_entry, context)
-            .await?;
-        let client_source = self
-            .acquire_version_bundle_client_source(version_id, &parts.version)
-            .await?;
-        Ok((parts, client_source))
-    }
-
-    async fn reconstruct_vanilla_authority(
-        &self,
-        version_id: &str,
-        version_manifest_entry: &ManifestEntry,
-        context: &ManagedReconstructionContext,
-    ) -> Result<VanillaAuthorityParts, DownloadError> {
-        let AuthenticatedVanillaPlan {
-            version,
-            environment,
-            pending_library_declarations,
-            library_jobs,
-            version_json_source,
-            asset_index_source,
-            runtime_source,
-        } = self
-            .acquire_vanilla_plan(version_id, version_manifest_entry, None)
-            .await?;
-        let mut library_proofs = Vec::new();
-        let source_pool = context.library_source_pool()?;
-        for classified in library_jobs {
-            let (job, acquisition) = classified.into_parts();
-            if acquisition == LibraryAcquisition::ExactDeclaration {
-                continue;
-            }
-            let target = selected_download_source_label(
-                SelectedDownloadArtifactKind::Library,
-                job.relative_path.as_str(),
-            );
-            let source = acquire_retained_library_component_source(
-                LibrarySourceRequest {
-                    client: &self.client,
-                    url: &job.url,
-                    expected: &job.expected,
-                    relative_path: &job.relative_path,
-                    max_bytes: LIBRARY_SOURCE_MAX_BYTES,
-                    target: &target,
-                    pool: &source_pool,
-                    fact_tx: None,
-                },
-                component_source_kind(job.is_native),
-            )
-            .await?;
-            library_proofs.push(reconstruction_download_proof(&source)?);
-        }
-        let library_declarations = pending_library_declarations
-            .seal_streamed(library_proofs)
-            .map_err(|error| {
-                DownloadError::ResolveManifest(format!(
-                    "reconstructed library declarations could not be completed: {error:?}"
-                ))
-            })?;
-
-        Ok(VanillaAuthorityParts {
-            version,
-            environment,
-            libraries: library_declarations,
-            version_source: version_json_source,
-            asset_index_source,
-            runtime_source,
-        })
     }
 
     pub async fn install_version_with_facts<F, G>(
@@ -1619,7 +844,7 @@ impl Downloader {
             send(progress)
         };
 
-        let install_result = async {
+        let install_result: Result<_, DownloadError> = async {
             validate_install_version_id(version_id)?;
             send(progress(
                 "version_json",
@@ -1671,7 +896,6 @@ impl Downloader {
                 });
                 Ok(receipt)
             }
-            Err(error @ DownloadError::PublicationIndeterminate(_)) => Err(error),
             Err(error) => {
                 send(DownloadProgress {
                     phase: "error".to_string(),
@@ -2402,262 +1626,6 @@ impl Downloader {
     }
 }
 
-pub(crate) async fn reconstruct_profile_library_declarations(
-    declarations: PendingExactLibraryDeclarations,
-    context: &ManagedReconstructionContext,
-) -> Result<SealedExactLibraryDeclarations, DownloadError> {
-    let attempt = context.blocking_attempt().await;
-    let result = reconstruct_profile_library_declarations_unsettled(declarations, context).await;
-    context.settle_blocking_attempt(attempt, result).await
-}
-
-async fn reconstruct_profile_library_declarations_unsettled(
-    declarations: PendingExactLibraryDeclarations,
-    context: &ManagedReconstructionContext,
-) -> Result<SealedExactLibraryDeclarations, DownloadError> {
-    let jobs = {
-        let (libraries, environment) = declarations.profile_plan_inputs().ok_or_else(|| {
-            DownloadError::ResolveManifest(
-                "profile library reconstruction contract is missing".to_string(),
-            )
-        })?;
-        library_jobs_for(libraries, environment)?
-    };
-    let (pending, classified) = declarations.classify_jobs(jobs).map_err(|error| {
-        DownloadError::ResolveManifest(format!(
-            "profile library reconstruction classification failed: {error:?}"
-        ))
-    })?;
-    let client = crate::http::artifact_client().clone();
-    let mut proofs = Vec::new();
-    let source_pool = context.library_source_pool()?;
-    for classified in classified {
-        let (job, acquisition) = classified.into_parts();
-        if acquisition == LibraryAcquisition::ExactDeclaration {
-            continue;
-        }
-        let target = selected_download_source_label(
-            SelectedDownloadArtifactKind::Library,
-            job.relative_path.as_str(),
-        );
-        let source = acquire_retained_library_component_source(
-            LibrarySourceRequest {
-                client: &client,
-                url: &job.url,
-                expected: &job.expected,
-                relative_path: &job.relative_path,
-                max_bytes: LIBRARY_SOURCE_MAX_BYTES,
-                target: &target,
-                pool: &source_pool,
-                fact_tx: None,
-            },
-            component_source_kind(job.is_native),
-        )
-        .await?;
-        proofs.push(reconstruction_download_proof(&source)?);
-    }
-    pending.seal_streamed(proofs).map_err(|error| {
-        DownloadError::ResolveManifest(format!(
-            "profile library reconstruction could not be completed: {error:?}"
-        ))
-    })
-}
-
-pub(crate) async fn reconstruct_installer_library_declarations(
-    sources: crate::loaders::PendingForgeReconstructionSources,
-    context: &ManagedReconstructionContext,
-) -> Result<crate::loaders::BoundForgeInstallExecution, DownloadError> {
-    reconstruct_installer_library_declarations_inner(sources, None, context).await
-}
-
-pub(crate) async fn reconstruct_installer_processor_sources(
-    sources: crate::loaders::PendingForgeReconstructionSources,
-    workspace: &crate::loaders::workspace::cleanup::ProcessorWorkspace,
-    context: &ManagedReconstructionContext,
-) -> Result<crate::loaders::BoundForgeInstallExecution, DownloadError> {
-    reconstruct_installer_library_declarations_inner(sources, Some(workspace), context).await
-}
-
-async fn reconstruct_installer_library_declarations_inner(
-    sources: crate::loaders::PendingForgeReconstructionSources,
-    workspace: Option<&crate::loaders::workspace::cleanup::ProcessorWorkspace>,
-    context: &ManagedReconstructionContext,
-) -> Result<crate::loaders::BoundForgeInstallExecution, DownloadError> {
-    let attempt = context.blocking_attempt().await;
-    let result =
-        reconstruct_installer_library_declarations_unsettled(sources, workspace, context).await;
-    context.settle_blocking_attempt(attempt, result).await
-}
-
-async fn reconstruct_installer_library_declarations_unsettled(
-    sources: crate::loaders::PendingForgeReconstructionSources,
-    workspace: Option<&crate::loaders::workspace::cleanup::ProcessorWorkspace>,
-    context: &ManagedReconstructionContext,
-) -> Result<crate::loaders::BoundForgeInstallExecution, DownloadError> {
-    let (pending, jobs, mut required_execution_inputs) = sources.into_parts();
-    if workspace.is_none() && !required_execution_inputs.is_empty() {
-        return Err(DownloadError::ResolveManifest(
-            "processor reconstruction sources require an ephemeral workspace".to_string(),
-        ));
-    }
-    let client = crate::http::artifact_client().clone();
-    let mut proofs = Vec::new();
-    let source_pool = context.library_source_pool()?;
-    for classified in jobs {
-        let (plan, acquisition) = classified.into_parts();
-        let stage_in_workspace = required_execution_inputs.remove(&plan.relative_path);
-        let kind = component_source_kind(plan.is_native);
-        if acquisition == LibraryAcquisition::ExactDeclaration {
-            if plan.source_url.is_none() {
-                return Err(DownloadError::ResolveManifest(
-                    "installer reconstruction library source is missing".to_string(),
-                ));
-            }
-            if !stage_in_workspace {
-                continue;
-            }
-            if plan.expected.size.is_none_or(|size| size > 128 << 20) {
-                return Err(DownloadError::Integrity(
-                    "processor library input exceeds its admitted size bound".to_string(),
-                ));
-            }
-        }
-        let target = selected_download_source_label(
-            SelectedDownloadArtifactKind::Library,
-            plan.relative_path.as_str(),
-        );
-        let max_bytes = if stage_in_workspace {
-            128 << 20
-        } else {
-            LIBRARY_SOURCE_MAX_BYTES
-        };
-        let source = acquire_retained_library_component_source(
-            LibrarySourceRequest {
-                client: &client,
-                url: plan.source_url.as_deref().ok_or_else(|| {
-                    DownloadError::ResolveManifest(
-                        "installer reconstruction library source is missing".to_string(),
-                    )
-                })?,
-                expected: &plan.expected,
-                relative_path: &plan.relative_path,
-                max_bytes,
-                target: &target,
-                pool: &source_pool,
-                fact_tx: None,
-            },
-            kind,
-        )
-        .await?;
-        if stage_in_workspace {
-            let path = source.relative_path().clone();
-            let (reader, size, sha1) = source
-                .replay()
-                .map_err(|error| DownloadError::FileOperation(io::Error::other(error.to_string())))?
-                .into_parts();
-            workspace
-                .ok_or_else(|| {
-                    DownloadError::ResolveManifest(
-                        "processor reconstruction workspace is missing".to_string(),
-                    )
-                })?
-                .import_library_authenticated(&path, reader, size, sha1)
-                .await
-                .map_err(|error| {
-                    DownloadError::FileOperation(io::Error::other(error.to_string()))
-                })?;
-        }
-        if acquisition == LibraryAcquisition::FreshStream {
-            proofs.push(reconstruction_download_proof(&source)?);
-        }
-    }
-    if !required_execution_inputs.is_empty() {
-        return Err(DownloadError::ResolveManifest(
-            "processor reconstruction input source is missing".to_string(),
-        ));
-    }
-    pending.complete_sources(proofs).map_err(|error| {
-        DownloadError::ResolveManifest(format!(
-            "installer library reconstruction could not be completed: {error}"
-        ))
-    })
-}
-
-fn component_source_kind(is_native: bool) -> LibraryComponentSourceKind {
-    if is_native {
-        LibraryComponentSourceKind::NativeLibrary
-    } else {
-        LibraryComponentSourceKind::Library
-    }
-}
-
-fn reconstruction_download_proof(
-    source: &RetainedLibraryComponentSource,
-) -> Result<ExactLibraryDownloadProof, DownloadError> {
-    source.exact_download_proof().ok_or_else(|| {
-        DownloadError::Integrity(
-            "reconstruction source lost its authenticated network origin".to_string(),
-        )
-    })
-}
-
-fn read_exact_local_version_bundle_member(
-    managed_root: &ManagedDir,
-    contract: &VersionBundleMemberContract,
-) -> Result<Option<AuthenticatedVersionBundleMemberSource>, DownloadError> {
-    validate_existing_managed_target_path(
-        managed_root,
-        contract.root_name,
-        &contract.relative_path,
-    )
-    .map_err(|_| {
-        DownloadError::FileOperation(io::Error::other(
-            "registered VersionBundle local source path is ambiguous",
-        ))
-    })?;
-    let Some((parent, name)) =
-        open_managed_target_parent(managed_root, contract.root_name, &contract.relative_path)
-            .map_err(|_| {
-                DownloadError::FileOperation(io::Error::other(
-                    "registered VersionBundle local source parent is unavailable",
-                ))
-            })?
-    else {
-        return Ok(None);
-    };
-    let Some(guard) = parent.inspect_regular_file(&name).map_err(|_| {
-        DownloadError::FileOperation(io::Error::other(
-            "registered VersionBundle local source is not a stable regular file",
-        ))
-    })?
-    else {
-        return Ok(None);
-    };
-    if guard.size() != contract.size {
-        return Ok(None);
-    }
-    let bytes = parent
-        .read_guarded_file_bounded(&name, &guard, contract.size)
-        .map_err(|_| {
-            DownloadError::FileOperation(io::Error::other(
-                "registered VersionBundle local source read failed",
-            ))
-        })?;
-    let source = AuthenticatedVersionBundleMemberSource::from_local(
-        contract.kind,
-        contract.logical_identity.clone(),
-        bytes,
-    )?;
-    if source.observed_size() != contract.size
-        || !source
-            .observed_sha1()
-            .eq_ignore_ascii_case(&contract.digest)
-    {
-        return Ok(None);
-    }
-    Ok(Some(source))
-}
-
 fn exact_version_bundle_source_limit(size: i64, label: &str) -> Result<usize, DownloadError> {
     u64::try_from(size)
         .ok()
@@ -2951,12 +1919,110 @@ pub(crate) fn prepare_local_managed_install(
     })
 }
 
+/// Puts the downloaded files in place. An interrupted publication is settled by the
+/// next one, which skips every file that is already right.
 pub(crate) async fn publish_prepared_managed_install(
     managed_root: ManagedLibraryOperation,
     prepared: PreparedManagedInstall,
 ) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    run_managed_install_publication_seed(ManagedInstallPublicationSeed::new(managed_root, prepared))
+    // A started publication ends even when its caller goes away.
+    tokio::spawn(publish_managed_install(managed_root, prepared))
         .await
+        .unwrap_or_else(|_| Err(publication_file_error("game file publication stopped")))
+}
+
+async fn publish_managed_install(
+    managed_root: ManagedLibraryOperation,
+    prepared: PreparedManagedInstall,
+) -> Result<KnownGoodInstallReceipt, DownloadError> {
+    let PreparedManagedInstall {
+        authority,
+        version_bundle_source,
+        asset_sources,
+        library_sources,
+    } = prepared;
+    let root = run_publication_blocking(move || managed_root.managed_directory())
+        .await
+        .map_err(|_| publication_file_error("version bundle root task stopped"))?
+        .map_err(|_| publication_file_error("version bundle root is unavailable"))?;
+    #[cfg(test)]
+    notify_managed_install_lease_wait_for_test(authority.version_id());
+    let lease = ManagedRootPublicationLease::acquire(root)
+        .await
+        .map_err(|_| publication_file_error("version bundle publication lock failed"))?;
+    let projection = |component| {
+        authority
+            .component_projection(component)
+            .map_err(|_| component_publication_error(component))
+    };
+
+    let component = ManagedKnownGoodComponent::Assets;
+    let assets = projection(component)?;
+    let published = if let Some(stage) = &asset_sources.stage {
+        stage.clone().publish(lease, assets).await
+    } else {
+        publish_managed_component_effect(
+            lease,
+            assets,
+            ManagedComponentKind::Assets,
+            asset_sources.retained_replay(),
+        )
+        .await
+    };
+    let lease = published_component(component, published)?;
+
+    let component = ManagedKnownGoodComponent::Libraries;
+    let published = publish_managed_component_effect(
+        lease,
+        projection(component)?,
+        ManagedComponentKind::Libraries,
+        library_sources,
+    )
+    .await;
+    let lease = published_component(component, published)?;
+
+    let component = ManagedKnownGoodComponent::VersionBundle;
+    let bundle = projection(component)?;
+    if !version_bundle_source.matches_projection(&bundle) {
+        return Err(component_publication_error(component));
+    }
+    let sources = version_bundle_source
+        .into_component_sources()
+        .map_err(|_| component_publication_error(component))?;
+    let published = publish_managed_component_effect(
+        lease,
+        bundle,
+        ManagedComponentKind::VersionBundle,
+        sources,
+    )
+    .await;
+    drop(published_component(component, published)?);
+    Ok(authority.seal_after_version_bundle_commit())
+}
+
+fn published_component(
+    component: ManagedKnownGoodComponent,
+    published: Result<ManagedComponentLifecycleOutcome, ComponentLifecycleError>,
+) -> Result<ManagedRootPublicationLease, DownloadError> {
+    use crate::managed::component::lifecycle::PrepareComponentIntentError;
+    match published {
+        Ok(ManagedComponentLifecycleOutcome::Committed(receipt)) => Ok(receipt.into_lease()),
+        Err(ComponentLifecycleError::Prepare(PrepareComponentIntentError::Filesystem(
+            crate::loaders::LoaderError::Io(error),
+        ))) => Err(error.into()),
+        Ok(ManagedComponentLifecycleOutcome::RolledBack) | Err(_) => {
+            Err(component_publication_error(component))
+        }
+    }
+}
+
+fn component_publication_error(component: ManagedKnownGoodComponent) -> DownloadError {
+    let component = match component {
+        ManagedKnownGoodComponent::VersionBundle => "version",
+        ManagedKnownGoodComponent::Libraries => "library",
+        ManagedKnownGoodComponent::Assets => "asset",
+    };
+    publication_file_error(format!("{component} files could not be put in place"))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2987,1146 +2053,10 @@ pub async fn publish_managed_install_fixture_with_client_for_test(
     publish_prepared_managed_install(managed_root, prepared).await
 }
 
-pub async fn classify_managed_install_publication(
-    managed_root: ManagedLibraryOperation,
-    expected_version_id: impl Into<String>,
-) -> ManagedInstallDurableOutcome {
-    classify_managed_install_publication_candidates(
-        managed_root,
-        ManagedInstallPublicationCandidates::one_unchecked(expected_version_id.into()),
-    )
-    .await
-}
-
-pub async fn classify_managed_install_publication_candidates(
-    managed_root: ManagedLibraryOperation,
-    candidates: ManagedInstallPublicationCandidates,
-) -> ManagedInstallDurableOutcome {
-    classify_managed_install_publication_state(ManagedInstallDurableRecoveryState::Acquire {
-        managed_root,
-        candidates,
-    })
-    .await
-}
-
-async fn acquire_managed_install_publication_classification(
-    managed_root: ManagedLibraryOperation,
-    candidates: ManagedInstallPublicationCandidates,
-) -> Result<
-    (
-        ManagedRootPublicationLease,
-        ManagedInstallPublicationCandidates,
-    ),
-    ManagedInstallDurableOutcome,
-> {
-    let root = match managed_root.managed_directory() {
-        Ok(root) => root,
-        Err(_) => {
-            return Err(ManagedInstallDurableOutcome::Indeterminate(
-                ManagedInstallDurableRecovery {
-                    state: ManagedInstallDurableRecoveryState::Acquire {
-                        managed_root,
-                        candidates,
-                    },
-                },
-            ));
-        }
-    };
-    let lease = match ManagedRootPublicationLease::acquire(root).await {
-        Ok(lease) => lease,
-        Err(_) => {
-            return Err(ManagedInstallDurableOutcome::Indeterminate(
-                ManagedInstallDurableRecovery {
-                    state: ManagedInstallDurableRecoveryState::Acquire {
-                        managed_root,
-                        candidates,
-                    },
-                },
-            ));
-        }
-    };
-    Ok((lease, candidates))
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ManagedInstallSettlementForTest {
-    Committed,
-    RolledBack,
-}
-
-#[cfg(test)]
-pub(crate) async fn checkpoint_and_ack_managed_install_for_test(
-    managed_root: ManagedLibraryOperation,
-    version_id: &str,
-) -> Result<ManagedInstallSettlementForTest, &'static str> {
-    let mut outcome =
-        classify_managed_install_publication(managed_root, version_id.to_string()).await;
-    let (settlement, mut acknowledgement) = loop {
-        match outcome {
-            ManagedInstallDurableOutcome::Committed(evidence) => {
-                break (
-                    ManagedInstallSettlementForTest::Committed,
-                    acknowledge_managed_install_publication(evidence.state).await,
-                );
-            }
-            ManagedInstallDurableOutcome::RolledBack { evidence, .. } => {
-                break (
-                    ManagedInstallSettlementForTest::RolledBack,
-                    evidence.acknowledge().await,
-                );
-            }
-            ManagedInstallDurableOutcome::Indeterminate(recovery) => {
-                outcome = recovery.retry().await;
-            }
-            ManagedInstallDurableOutcome::NoEffect => {
-                return Err("checkpointed publication has no durable witness");
-            }
-            ManagedInstallDurableOutcome::Mismatch => {
-                return Err("checkpointed publication belongs to another operation");
-            }
-        }
-    };
-    loop {
-        match acknowledgement {
-            ManagedInstallAcknowledgementOutcome::Acknowledged => return Ok(settlement),
-            ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) => {
-                acknowledgement = recovery.retry().await;
-            }
-        }
-    }
-}
-
-pub fn verify_managed_install_publication_evidence_root(
-    managed_root: &ManagedLibraryOperation,
-    evidence_id: &ManagedInstallPublicationEvidenceId,
-) -> bool {
-    let Ok(root) = managed_root.managed_directory() else {
-        return false;
-    };
-    let (transaction_nonce, settlement_generation, expected_root_binding) =
-        evidence_id.binding_parts();
-    settlement_root_binding(&root, transaction_nonce, settlement_generation)
-        .is_some_and(|observed| observed == expected_root_binding)
-}
-
-async fn classify_managed_install_publication_state(
-    state: ManagedInstallDurableRecoveryState,
-) -> ManagedInstallDurableOutcome {
-    let classified = match state {
-        ManagedInstallDurableRecoveryState::Acquire {
-            managed_root,
-            candidates,
-        } => {
-            let (lease, candidates) = match acquire_managed_install_publication_classification(
-                managed_root.clone(),
-                candidates,
-            )
-            .await
-            {
-                Ok(acquired) => acquired,
-                Err(outcome) => return outcome,
-            };
-            classify_managed_install_publication_lease(lease, managed_root, candidates).await
-        }
-        ManagedInstallDurableRecoveryState::Classify {
-            managed_root,
-            recovery,
-            candidates,
-        } => {
-            let classification = recovery
-                .retry(
-                    ManagedComponentKind::VersionBundle,
-                    publication_candidate_filter(&candidates),
-                )
-                .await;
-            managed_install_durable_classification(classification, managed_root, candidates)
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        ManagedInstallDurableRecoveryState::Fixture {
-            remaining_indeterminate_retries,
-        } => {
-            return match remaining_indeterminate_retries {
-                Some(0) => ManagedInstallDurableOutcome::NoEffect,
-                Some(remaining) => {
-                    ManagedInstallDurableOutcome::Indeterminate(ManagedInstallDurableRecovery {
-                        state: ManagedInstallDurableRecoveryState::Fixture {
-                            remaining_indeterminate_retries: Some(remaining - 1),
-                        },
-                    })
-                }
-                None => {
-                    ManagedInstallDurableOutcome::Indeterminate(ManagedInstallDurableRecovery {
-                        state: ManagedInstallDurableRecoveryState::Fixture {
-                            remaining_indeterminate_retries: None,
-                        },
-                    })
-                }
-            };
-        }
-    };
-    match classified {
-        Ok(lease) => {
-            drop(lease);
-            ManagedInstallDurableOutcome::NoEffect
-        }
-        Err(outcome) => outcome,
-    }
-}
-
-async fn classify_managed_install_publication_lease(
-    lease: ManagedRootPublicationLease,
-    managed_root: ManagedLibraryOperation,
-    candidates: ManagedInstallPublicationCandidates,
-) -> Result<ManagedRootPublicationLease, ManagedInstallDurableOutcome> {
-    let classification = classify_component_settlement(
-        lease,
-        ManagedComponentKind::VersionBundle,
-        publication_candidate_filter(&candidates),
-    )
-    .await;
-    managed_install_durable_classification(classification, managed_root, candidates)
-}
-
-fn publication_candidate_filter(
-    candidates: &ManagedInstallPublicationCandidates,
-) -> impl Fn(&str) -> bool + Send + 'static {
-    let candidates = candidates.clone();
-    move |version_id| candidates.contains(version_id)
-}
-
-fn managed_install_durable_classification(
-    classification: ComponentClassification,
-    managed_root: ManagedLibraryOperation,
-    candidates: ManagedInstallPublicationCandidates,
-) -> Result<ManagedRootPublicationLease, ManagedInstallDurableOutcome> {
-    match classification {
-        ComponentClassification::NoEffect(lease) => Ok(lease),
-        ComponentClassification::Settled { lease, evidence } => {
-            Err(match evidence.rollback_effect() {
-                None => ManagedInstallDurableOutcome::Committed(ManagedInstallCommittedEvidence {
-                    state: managed_install_durable_evidence_state(lease, evidence),
-                }),
-                Some(effect) => ManagedInstallDurableOutcome::RolledBack {
-                    evidence: ManagedInstallRolledBackEvidence {
-                        state: managed_install_durable_evidence_state(lease, evidence),
-                    },
-                    effect: managed_install_rollback_effect(effect),
-                },
-            })
-        }
-        ComponentClassification::Mismatch(lease) => {
-            drop(lease);
-            drop(candidates);
-            Err(ManagedInstallDurableOutcome::Mismatch)
-        }
-        ComponentClassification::Indeterminate(recovery) => Err(
-            ManagedInstallDurableOutcome::Indeterminate(ManagedInstallDurableRecovery {
-                state: ManagedInstallDurableRecoveryState::Classify {
-                    managed_root,
-                    recovery,
-                    candidates,
-                },
-            }),
-        ),
-        ComponentClassification::Released => Err(ManagedInstallDurableOutcome::Indeterminate(
-            ManagedInstallDurableRecovery {
-                state: ManagedInstallDurableRecoveryState::Acquire {
-                    managed_root,
-                    candidates,
-                },
-            },
-        )),
-    }
-}
-
-fn managed_install_durable_evidence_state(
-    lease: ManagedRootPublicationLease,
-    evidence: ComponentSettlementEvidence,
-) -> ManagedInstallDurableEvidenceState {
-    let id = ManagedInstallPublicationEvidenceId::from_parts(
-        evidence.version_id(),
-        &evidence.transaction_nonce(),
-        &evidence.settlement_generation(),
-        evidence.root_binding(),
-        evidence.fingerprint(),
-    );
-    let committed_activation_contract_id = evidence
-        .committed_activation_contract()
-        .map(super::model::ManagedInstallActivationContractId::from_digest);
-    ManagedInstallDurableEvidenceState {
-        lease,
-        evidence,
-        id,
-        committed_activation_contract_id,
-    }
-}
-
-fn managed_install_rollback_effect(
-    effect: ComponentRollbackEffect,
-) -> ManagedInstallRollbackEffect {
-    match effect {
-        ComponentRollbackEffect::Execution => ManagedInstallRollbackEffect::Promotion,
-        ComponentRollbackEffect::None | ComponentRollbackEffect::Reconciliation => {
-            ManagedInstallRollbackEffect::Rollback
-        }
-    }
-}
-
-impl ManagedInstallCommittedEvidence {
-    pub async fn read_recorded_metadata(&self) -> Result<RecordedVersionMetadata, DownloadError> {
-        let expected = self
-            .committed_activation_contract_id()
-            .cloned()
-            .ok_or_else(|| {
-                version_bundle_install_error("committed metadata contract is unavailable")
-            })?;
-        let bytes = read_committed_version_metadata(&self.state.lease, &self.state.evidence)
-            .await
-            .map_err(|_| version_bundle_install_error("committed metadata proof is unavailable"))?;
-        Ok(RecordedVersionMetadata {
-            version_id: self.version_id().to_owned(),
-            expected,
-            bytes: bytes.into(),
-        })
-    }
-
-    pub fn version_id(&self) -> &str {
-        self.state.evidence.version_id()
-    }
-
-    pub fn fingerprint(&self) -> &str {
-        self.state.evidence.fingerprint()
-    }
-
-    pub fn id(&self) -> &ManagedInstallPublicationEvidenceId {
-        &self.state.id
-    }
-
-    pub fn committed_activation_contract_id(
-        &self,
-    ) -> Option<&super::model::ManagedInstallActivationContractId> {
-        self.state.committed_activation_contract_id.as_ref()
-    }
-
-    pub fn verify_install_receipt(
-        self,
-        receipt: KnownGoodInstallReceipt,
-    ) -> Result<
-        VerifiedManagedInstallReceipt<KnownGoodInstallReceipt>,
-        ManagedInstallReceiptVerificationFailure<KnownGoodInstallReceipt>,
-    > {
-        let observed = receipt.activation_contract_id().ok();
-        verify_managed_install_receipt_contract(self, receipt, observed)
-    }
-
-    pub fn verify_reconstruction_receipt(
-        self,
-        receipt: KnownGoodReconstructionReceipt,
-    ) -> Result<
-        VerifiedManagedInstallReceipt<KnownGoodReconstructionReceipt>,
-        ManagedInstallReceiptVerificationFailure<KnownGoodReconstructionReceipt>,
-    > {
-        let observed = receipt.activation_contract_id().ok();
-        verify_managed_install_receipt_contract(self, receipt, observed)
-    }
-
-    pub fn verify_loader_base_commit(
-        self,
-        commit: LoaderInstallBaseCommit,
-    ) -> Result<VerifiedLoaderInstallBaseCommit, LoaderInstallBaseCommitVerificationFailure> {
-        let expected = self.state.committed_activation_contract_id.clone();
-        let observed = commit.activation_contract_id().ok();
-        match (expected, observed) {
-            (Some(activation_contract_id), Some(observed))
-                if activation_contract_id == observed =>
-            {
-                Ok(VerifiedLoaderInstallBaseCommit {
-                    evidence: self,
-                    commit,
-                    activation_contract_id,
-                })
-            }
-            _ => Err(LoaderInstallBaseCommitVerificationFailure {
-                evidence: self,
-                commit,
-            }),
-        }
-    }
-}
-
-fn verify_managed_install_receipt_contract<R>(
-    evidence: ManagedInstallCommittedEvidence,
-    receipt: R,
-    observed: Option<super::model::ManagedInstallActivationContractId>,
-) -> Result<VerifiedManagedInstallReceipt<R>, ManagedInstallReceiptVerificationFailure<R>> {
-    let expected = evidence.state.committed_activation_contract_id.clone();
-    match (expected, observed) {
-        (Some(activation_contract_id), Some(observed)) if activation_contract_id == observed => {
-            Ok(VerifiedManagedInstallReceipt {
-                evidence,
-                receipt,
-                activation_contract_id,
-            })
-        }
-        _ => Err(ManagedInstallReceiptVerificationFailure { evidence, receipt }),
-    }
-}
-
-impl VerifiedManagedInstallReceipt<KnownGoodInstallReceipt> {
-    pub async fn activate_with<F, Fut>(
-        self,
-        activate: F,
-    ) -> Result<ManagedInstallPostActivationAcknowledgement, KnownGoodActivationRejected>
-    where
-        F: FnOnce(KnownGoodActivationSource) -> Fut,
-        Fut: std::future::Future<Output = Result<(), KnownGoodActivationRejected>>,
-    {
-        let Self {
-            evidence,
-            receipt,
-            activation_contract_id,
-        } = self;
-        activate(receipt.into_activation_source_with_contract(activation_contract_id)).await?;
-        Ok(ManagedInstallPostActivationAcknowledgement {
-            state: evidence.state,
-        })
-    }
-}
-
-impl VerifiedManagedInstallReceipt<KnownGoodReconstructionReceipt> {
-    pub async fn activate_with<F, Fut>(
-        self,
-        activate: F,
-    ) -> Result<ManagedInstallPostActivationAcknowledgement, KnownGoodActivationRejected>
-    where
-        F: FnOnce(KnownGoodActivationSource) -> Fut,
-        Fut: std::future::Future<Output = Result<(), KnownGoodActivationRejected>>,
-    {
-        let Self {
-            evidence,
-            receipt,
-            activation_contract_id,
-        } = self;
-        activate(receipt.into_activation_source_with_contract(activation_contract_id)).await?;
-        Ok(ManagedInstallPostActivationAcknowledgement {
-            state: evidence.state,
-        })
-    }
-}
-
-pub fn verify_managed_install_reconstruction_checkpoint(
-    expected: &super::model::ManagedInstallActivationContractId,
-    receipt: KnownGoodReconstructionReceipt,
-) -> Result<
-    VerifiedManagedInstallCheckpointReceipt<KnownGoodReconstructionReceipt>,
-    ManagedInstallCheckpointVerificationFailure<KnownGoodReconstructionReceipt>,
-> {
-    match receipt.activation_contract_id() {
-        Ok(observed) if observed == *expected => Ok(VerifiedManagedInstallCheckpointReceipt {
-            receipt,
-            activation_contract_id: observed,
-        }),
-        _ => Err(ManagedInstallCheckpointVerificationFailure { receipt }),
-    }
-}
-
-pub fn verify_managed_install_loader_base_checkpoint(
-    expected: &super::model::ManagedInstallActivationContractId,
-    commit: LoaderInstallBaseCommit,
-) -> Result<VerifiedLoaderInstallBaseCheckpoint, LoaderInstallBaseCheckpointVerificationFailure> {
-    match commit.activation_contract_id() {
-        Ok(observed) if observed == *expected => Ok(VerifiedLoaderInstallBaseCheckpoint {
-            commit,
-            activation_contract_id: observed,
-        }),
-        _ => Err(LoaderInstallBaseCheckpointVerificationFailure { commit }),
-    }
-}
-
-impl VerifiedManagedInstallCheckpointReceipt<KnownGoodReconstructionReceipt> {
-    pub async fn activate_with<F, Fut>(self, activate: F) -> Result<(), KnownGoodActivationRejected>
-    where
-        F: FnOnce(KnownGoodActivationSource) -> Fut,
-        Fut: std::future::Future<Output = Result<(), KnownGoodActivationRejected>>,
-    {
-        activate(
-            self.receipt
-                .into_activation_source_with_contract(self.activation_contract_id),
-        )
-        .await
-    }
-}
-
-impl ManagedInstallRolledBackEvidence {
-    pub fn version_id(&self) -> &str {
-        self.state.evidence.version_id()
-    }
-
-    pub fn fingerprint(&self) -> &str {
-        self.state.evidence.fingerprint()
-    }
-
-    pub fn id(&self) -> &ManagedInstallPublicationEvidenceId {
-        &self.state.id
-    }
-
-    pub async fn acknowledge(self) -> ManagedInstallAcknowledgementOutcome {
-        acknowledge_managed_install_publication(self.state).await
-    }
-}
-
-impl ManagedInstallPostActivationAcknowledgement {
-    pub async fn acknowledge(self) -> ManagedInstallAcknowledgementOutcome {
-        acknowledge_managed_install_publication(self.state).await
-    }
-}
-
-impl ManagedInstallDurableRecovery {
-    pub async fn retry(self) -> ManagedInstallDurableOutcome {
-        classify_managed_install_publication_state(self.state).await
-    }
-}
-
-async fn acknowledge_managed_install_publication(
-    state: ManagedInstallDurableEvidenceState,
-) -> ManagedInstallAcknowledgementOutcome {
-    let ManagedInstallDurableEvidenceState {
-        lease, evidence, ..
-    } = state;
-    match acknowledge_retained_settlement(lease, evidence).await {
-        Ok(lease) => {
-            drop(lease);
-            ManagedInstallAcknowledgementOutcome::Acknowledged
-        }
-        Err((lease, evidence)) => ManagedInstallAcknowledgementOutcome::Indeterminate(
-            ManagedInstallAcknowledgementRecovery {
-                state: ManagedInstallAcknowledgementRecoveryState::Active { lease, evidence },
-            },
-        ),
-    }
-}
-
-impl ManagedInstallAcknowledgementRecovery {
-    pub async fn retry(self) -> ManagedInstallAcknowledgementOutcome {
-        let (lease, evidence) = match self.state {
-            ManagedInstallAcknowledgementRecoveryState::Active { lease, evidence } => {
-                (lease, evidence)
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            ManagedInstallAcknowledgementRecoveryState::Fixture {
-                remaining_indeterminate_retries,
-            } => {
-                return match remaining_indeterminate_retries {
-                    Some(0) => ManagedInstallAcknowledgementOutcome::Acknowledged,
-                    Some(remaining) => ManagedInstallAcknowledgementOutcome::Indeterminate(Self {
-                        state: ManagedInstallAcknowledgementRecoveryState::Fixture {
-                            remaining_indeterminate_retries: Some(remaining - 1),
-                        },
-                    }),
-                    None => ManagedInstallAcknowledgementOutcome::Indeterminate(Self {
-                        state: ManagedInstallAcknowledgementRecoveryState::Fixture {
-                            remaining_indeterminate_retries: None,
-                        },
-                    }),
-                };
-            }
-        };
-        match acknowledge_retained_settlement(lease, evidence).await {
-            Ok(lease) => {
-                drop(lease);
-                ManagedInstallAcknowledgementOutcome::Acknowledged
-            }
-            Err((lease, evidence)) => ManagedInstallAcknowledgementOutcome::Indeterminate(Self {
-                state: ManagedInstallAcknowledgementRecoveryState::Active { lease, evidence },
-            }),
-        }
-    }
-}
-
-async fn run_managed_install_publication_seed(
-    seed: ManagedInstallPublicationSeed,
-) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    let holder = Arc::new(Mutex::new(Some(seed)));
-    let worker_holder = Arc::clone(&holder);
-    match tokio::spawn(async move {
-        let mut guard = ManagedInstallPublicationSeedGuard::take(worker_holder)?;
-        publish_managed_install_publication_seed_owned(&mut guard).await
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            let seed = holder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .ok_or_else(|| {
-                    version_bundle_install_error(
-                        "managed install publication recovery seed is unavailable",
-                    )
-                })?;
-            Err(DownloadError::PublicationIndeterminate(
-                ManagedInstallPublicationRecovery {
-                    state: Box::new(ManagedInstallPublicationRecoveryState::Recover {
-                        seed,
-                        classification: None,
-                    }),
-                },
-            ))
-        }
-    }
-}
-
-async fn publish_managed_install_publication_seed_owned(
-    guard: &mut ManagedInstallPublicationSeedGuard,
-) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    let observer_key = guard.seed().authority.version_id().to_string();
-    let lease =
-        acquire_managed_install_publication_lease(guard.seed().managed_root.clone(), &observer_key)
-            .await?;
-    #[cfg(test)]
-    maybe_panic_managed_install_owner_after_lease_for_test(&observer_key);
-    #[cfg(test)]
-    if let Some(component) =
-        take_managed_install_component_rollback_after_first_row_for_test(&observer_key)
-    {
-        crate::managed::fault::arm(
-            &lease.publication_directory().path().join(
-                crate::managed::component::publication::component_lane_name(component),
-            ),
-            crate::managed::fault::Fault::RowFailure,
-            None,
-        );
-    }
-    let outcome = {
-        let seed = guard.seed();
-        publish_managed_projection_sequence(
-            lease,
-            &seed.authority,
-            &seed.asset_sources,
-            seed.library_sources
-                .iter()
-                .map(RetainedLibraryComponentSource::retained_replay)
-                .collect(),
-            seed.version_bundle_source.clone(),
-        )
-        .await
-    };
-    #[cfg(test)]
-    maybe_panic_managed_install_owner_after_effect_for_test(&observer_key);
-    let seed = guard.take_seed();
-    match outcome {
-        Ok(ManagedProjectionSequenceOutcome::Committed(_lease)) => {
-            Ok(seed.authority.seal_after_version_bundle_commit())
-        }
-        Ok(ManagedProjectionSequenceOutcome::RolledBack(component)) => Err(
-            managed_projection_sequence_rolled_back_install_error(component),
-        ),
-        Err(ManagedProjectionSequenceError::Indeterminate(publication)) => {
-            Err(DownloadError::PublicationIndeterminate(
-                ManagedInstallPublicationRecovery::new(seed, publication),
-            ))
-        }
-        Err(ManagedProjectionSequenceError::Failed(error)) => Err(error),
-    }
-}
-
-enum ManagedProjectionSequenceOutcome {
-    Committed(ManagedRootPublicationLease),
-    RolledBack(ManagedKnownGoodComponent),
-}
-
-enum ManagedProjectionSequenceError {
-    Failed(DownloadError),
-    Indeterminate(ComponentPublicationRecovery),
-}
-
-impl ManagedProjectionSequenceError {
-    fn failed(component: ManagedKnownGoodComponent) -> Self {
-        Self::Failed(managed_projection_sequence_install_error(component))
-    }
-
-    fn publication(component: ManagedKnownGoodComponent, error: ComponentLifecycleError) -> Self {
-        use crate::managed::component::lifecycle::PrepareComponentIntentError;
-        match error {
-            ComponentLifecycleError::Prepare(PrepareComponentIntentError::Filesystem(
-                crate::loaders::LoaderError::Io(error),
-            )) => Self::Failed(error.into()),
-            _ => Self::failed(component),
-        }
-    }
-}
-
-async fn publish_managed_projection_sequence(
-    lease: ManagedRootPublicationLease,
-    authority: &PendingKnownGoodInstallAuthority,
-    asset_sources: &RetainedAssetSourceSet,
-    library_sources: Vec<RetainedLibraryComponentSource>,
-    version_bundle_source: AuthenticatedVersionBundleSource,
-) -> Result<ManagedProjectionSequenceOutcome, ManagedProjectionSequenceError> {
-    let assets = authority
-        .component_projection(ManagedKnownGoodComponent::Assets)
-        .map_err(|_| ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::Assets))?;
-    let assets = if let Some(stage) = &asset_sources.stage {
-        stage.clone().publish(lease, assets).await
-    } else {
-        publish_managed_component_effect(
-            lease,
-            assets,
-            ManagedComponentKind::Assets,
-            asset_sources.retained_replay(),
-        )
-        .await
-    };
-    let lease = match assets.map_err(|error| {
-        ManagedProjectionSequenceError::publication(ManagedKnownGoodComponent::Assets, error)
-    })? {
-        ManagedComponentLifecycleOutcome::Committed(receipt) => receipt.into_lease(),
-        ManagedComponentLifecycleOutcome::RolledBack => {
-            return Ok(ManagedProjectionSequenceOutcome::RolledBack(
-                ManagedKnownGoodComponent::Assets,
-            ));
-        }
-    };
-    let libraries = authority
-        .component_projection(ManagedKnownGoodComponent::Libraries)
-        .map_err(|_| {
-            ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::Libraries)
-        })?;
-    let libraries = publish_managed_component_effect(
-        lease,
-        libraries,
-        ManagedComponentKind::Libraries,
-        library_sources,
-    )
-    .await;
-    let lease = match libraries.map_err(|error| {
-        ManagedProjectionSequenceError::publication(ManagedKnownGoodComponent::Libraries, error)
-    })? {
-        ManagedComponentLifecycleOutcome::Committed(receipt) => receipt.into_lease(),
-        ManagedComponentLifecycleOutcome::RolledBack => {
-            return Ok(ManagedProjectionSequenceOutcome::RolledBack(
-                ManagedKnownGoodComponent::Libraries,
-            ));
-        }
-    };
-    let projection_error =
-        || ManagedProjectionSequenceError::failed(ManagedKnownGoodComponent::VersionBundle);
-    let activation_contract = authority
-        .activation_contract_id()
-        .map_err(|_| projection_error())?
-        .digest();
-    let projection = authority
-        .component_projection(ManagedKnownGoodComponent::VersionBundle)
-        .map_err(|_| projection_error())?;
-    if !version_bundle_source.matches_projection(&projection) {
-        return Err(projection_error());
-    }
-    let sources = version_bundle_source
-        .into_component_sources()
-        .map_err(|_| projection_error())?;
-    match publish_version_bundle_component(lease, projection, activation_contract, sources).await {
-        Ok(ManagedComponentLifecycleOutcome::Committed(receipt)) => Ok(
-            ManagedProjectionSequenceOutcome::Committed(receipt.into_lease()),
-        ),
-        Ok(ManagedComponentLifecycleOutcome::RolledBack) => Ok(
-            ManagedProjectionSequenceOutcome::RolledBack(ManagedKnownGoodComponent::VersionBundle),
-        ),
-        Err(ComponentLifecycleError::Indeterminate(recovery)) => {
-            Err(ManagedProjectionSequenceError::Indeterminate(recovery))
-        }
-        Err(error) => Err(ManagedProjectionSequenceError::publication(
-            ManagedKnownGoodComponent::VersionBundle,
-            error,
-        )),
-    }
-}
-
-impl ManagedInstallPublicationRecovery {
-    pub async fn retry(self) -> Result<KnownGoodInstallReceipt, DownloadError> {
-        match *self.state {
-            ManagedInstallPublicationRecoveryState::Active { seed, publication } => {
-                retry_active_managed_install_publication(seed, publication).await
-            }
-            ManagedInstallPublicationRecoveryState::Recover {
-                seed,
-                classification,
-            } => retry_recovered_managed_install_publication(seed, classification).await,
-            #[cfg(any(test, feature = "test-support"))]
-            ManagedInstallPublicationRecoveryState::Fixture {
-                remaining_indeterminate_retries,
-            } => {
-                if remaining_indeterminate_retries > 0 {
-                    Err(DownloadError::PublicationIndeterminate(
-                        Self::fixture_with_indeterminate_retries_for_test(
-                            remaining_indeterminate_retries - 1,
-                        ),
-                    ))
-                } else {
-                    Err(DownloadError::Integrity(
-                        "managed install publication recovery fixture has no effect".to_string(),
-                    ))
-                }
-            }
-        }
-    }
-}
-
-async fn retry_active_managed_install_publication(
-    seed: ManagedInstallPublicationSeed,
-    publication: ComponentPublicationRecovery,
-) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    let holder = Arc::new(Mutex::new(Some(ManagedInstallPublicationRetryOwner {
-        seed,
-        publication: Some(publication),
-    })));
-    let worker_holder = Arc::clone(&holder);
-    match tokio::spawn(async move {
-        let mut guard = ManagedInstallPublicationRetryGuard::take(worker_holder)?;
-        let publication = guard.owner_mut()?.publication.take().ok_or_else(|| {
-            version_bundle_install_error("managed install publication retry state is unavailable")
-        })?;
-        #[cfg(test)]
-        maybe_panic_managed_install_active_retry_owner_for_test(
-            guard.owner_mut()?.seed.authority.version_id(),
-        );
-        let outcome = publication.retry().await.map(lifecycle_outcome);
-        match outcome {
-            Ok(ManagedComponentLifecycleOutcome::Committed(_)) => {
-                let owner = guard.take_owner()?;
-                Ok(owner.seed.authority.seal_after_version_bundle_commit())
-            }
-            Ok(ManagedComponentLifecycleOutcome::RolledBack) => {
-                guard.discard();
-                Err(managed_projection_sequence_rolled_back_install_error(
-                    ManagedKnownGoodComponent::VersionBundle,
-                ))
-            }
-            Err(ComponentLifecycleError::Indeterminate(publication)) => {
-                guard.owner_mut()?.publication = Some(publication);
-                let mut owner = guard.take_owner()?;
-                Err(DownloadError::PublicationIndeterminate(
-                    ManagedInstallPublicationRecovery::new(
-                        owner.seed,
-                        owner.publication.take().ok_or_else(|| {
-                            version_bundle_install_error(
-                                "managed install publication retry state is unavailable",
-                            )
-                        })?,
-                    ),
-                ))
-            }
-            Err(_) => {
-                guard.discard();
-                Err(managed_projection_sequence_install_error(
-                    ManagedKnownGoodComponent::VersionBundle,
-                ))
-            }
-        }
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            let owner = holder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .ok_or_else(|| {
-                    version_bundle_install_error(
-                        "managed install publication retry owner is unavailable",
-                    )
-                })?;
-            Err(DownloadError::PublicationIndeterminate(
-                ManagedInstallPublicationRecovery {
-                    state: Box::new(ManagedInstallPublicationRecoveryState::Recover {
-                        seed: owner.seed,
-                        classification: None,
-                    }),
-                },
-            ))
-        }
-    }
-}
-
-async fn retry_recovered_managed_install_publication(
-    seed: ManagedInstallPublicationSeed,
-    classification: Option<ManagedInstallDurableRecovery>,
-) -> Result<KnownGoodInstallReceipt, DownloadError> {
-    let holder = Arc::new(Mutex::new(Some(ManagedInstallPublicationRecoverOwner {
-        seed,
-        classification,
-    })));
-    let worker_holder = Arc::clone(&holder);
-    match tokio::spawn(async move {
-        let mut guard = ManagedInstallPublicationRecoverGuard::take(worker_holder)?;
-        let classification = guard.owner_mut()?.classification.take();
-        #[cfg(test)]
-        maybe_panic_managed_install_recover_owner_for_test(
-            guard.owner_mut()?.seed.authority.version_id(),
-        );
-        let outcome = match classification {
-            Some(classification) => classification.retry().await,
-            None => {
-                let owner = guard.owner_mut()?;
-                classify_managed_install_publication(
-                    owner.seed.managed_root.clone(),
-                    owner.seed.authority.version_id().to_string(),
-                )
-                .await
-            }
-        };
-        match outcome {
-            ManagedInstallDurableOutcome::NoEffect => {
-                let owner = guard.take_owner()?;
-                run_managed_install_publication_seed(owner.seed).await
-            }
-            ManagedInstallDurableOutcome::Mismatch => {
-                guard.discard();
-                Err(version_bundle_install_error(
-                    "managed install publication belongs to another operation",
-                ))
-            }
-            ManagedInstallDurableOutcome::Committed(evidence) => {
-                drop(evidence);
-                let owner = guard.take_owner()?;
-                Ok(owner.seed.authority.seal_after_version_bundle_commit())
-            }
-            ManagedInstallDurableOutcome::RolledBack { evidence, .. } => {
-                drop(evidence);
-                guard.discard();
-                Err(managed_projection_sequence_rolled_back_install_error(
-                    ManagedKnownGoodComponent::VersionBundle,
-                ))
-            }
-            ManagedInstallDurableOutcome::Indeterminate(classification) => {
-                guard.owner_mut()?.classification = Some(classification);
-                let owner = guard.take_owner()?;
-                Err(DownloadError::PublicationIndeterminate(
-                    ManagedInstallPublicationRecovery {
-                        state: Box::new(ManagedInstallPublicationRecoveryState::Recover {
-                            seed: owner.seed,
-                            classification: owner.classification,
-                        }),
-                    },
-                ))
-            }
-        }
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            let owner = holder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .ok_or_else(|| {
-                    version_bundle_install_error(
-                        "managed install durable recovery owner is unavailable",
-                    )
-                })?;
-            Err(DownloadError::PublicationIndeterminate(
-                ManagedInstallPublicationRecovery {
-                    state: Box::new(ManagedInstallPublicationRecoveryState::Recover {
-                        seed: owner.seed,
-                        classification: owner.classification,
-                    }),
-                },
-            ))
-        }
-    }
-}
-
-fn managed_projection_sequence_install_error(
-    component: ManagedKnownGoodComponent,
-) -> DownloadError {
-    publication_file_error(format!(
-        "managed {} publication failed",
-        managed_projection_sequence_component_name(component)
-    ))
-}
-
-fn managed_projection_sequence_rolled_back_install_error(
-    component: ManagedKnownGoodComponent,
-) -> DownloadError {
-    publication_file_error(format!(
-        "managed {} publication rolled back",
-        managed_projection_sequence_component_name(component)
-    ))
-}
-
-fn managed_projection_sequence_component_name(
-    component: ManagedKnownGoodComponent,
-) -> &'static str {
-    match component {
-        ManagedKnownGoodComponent::VersionBundle => "VersionBundle",
-        ManagedKnownGoodComponent::Libraries => "Libraries",
-        ManagedKnownGoodComponent::Assets => "Assets",
-    }
-}
-
-async fn acquire_managed_install_publication_lease(
-    managed_root: ManagedLibraryOperation,
-    _version_id: &str,
-) -> Result<ManagedRootPublicationLease, DownloadError> {
-    let root = run_publication_blocking(move || managed_root.managed_directory())
-        .await
-        .map_err(|_| publication_file_error("version bundle root task stopped"))?
-        .map_err(|_| publication_file_error("version bundle root is unavailable"))?;
-    #[cfg(test)]
-    notify_managed_install_lease_wait_for_test(_version_id);
-    ManagedRootPublicationLease::acquire(root)
-        .await
-        .map_err(|_| publication_file_error("version bundle publication lock failed"))
-}
-
 #[cfg(test)]
 static MANAGED_INSTALL_LEASE_WAIT_OBSERVERS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
 > = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static MANAGED_INSTALL_COMPONENT_ROLLBACKS_AFTER_FIRST_ROW: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, ManagedComponentKind>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static MANAGED_INSTALL_OWNER_PANICS_AFTER_LEASE: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static MANAGED_INSTALL_OWNER_PANICS_AFTER_EFFECT: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static MANAGED_INSTALL_RECOVER_OWNER_PANICS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static MANAGED_INSTALL_ACTIVE_RETRY_OWNER_PANICS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(super) fn panic_managed_install_owner_after_lease_once_for_test(version_id: &str) {
-    let inserted = MANAGED_INSTALL_OWNER_PANICS_AFTER_LEASE
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(version_id.to_string());
-    assert!(inserted, "install owner panic hook must be unique");
-}
-
-#[cfg(test)]
-fn maybe_panic_managed_install_owner_after_lease_for_test(version_id: &str) {
-    let armed = MANAGED_INSTALL_OWNER_PANICS_AFTER_LEASE
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(version_id);
-    assert!(!armed, "injected managed install publication owner panic");
-}
-
-#[cfg(test)]
-pub(super) fn panic_managed_install_owner_after_effect_once_for_test(version_id: &str) {
-    let inserted = MANAGED_INSTALL_OWNER_PANICS_AFTER_EFFECT
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(version_id.to_string());
-    assert!(
-        inserted,
-        "post-effect install owner panic hook must be unique"
-    );
-}
-
-#[cfg(test)]
-fn maybe_panic_managed_install_owner_after_effect_for_test(version_id: &str) {
-    let armed = MANAGED_INSTALL_OWNER_PANICS_AFTER_EFFECT
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(version_id);
-    assert!(
-        !armed,
-        "injected managed install publication owner post-effect panic"
-    );
-}
-
-#[cfg(test)]
-pub(super) fn panic_managed_install_recover_owner_once_for_test(version_id: &str) {
-    let inserted = MANAGED_INSTALL_RECOVER_OWNER_PANICS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(version_id.to_string());
-    assert!(inserted, "install recover owner panic hook must be unique");
-}
-
-#[cfg(test)]
-fn maybe_panic_managed_install_recover_owner_for_test(version_id: &str) {
-    let armed = MANAGED_INSTALL_RECOVER_OWNER_PANICS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(version_id);
-    assert!(
-        !armed,
-        "injected managed install durable recovery owner panic"
-    );
-}
-
-#[cfg(test)]
-pub(super) fn panic_managed_install_active_retry_owner_once_for_test(version_id: &str) {
-    let inserted = MANAGED_INSTALL_ACTIVE_RETRY_OWNER_PANICS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(version_id.to_string());
-    assert!(inserted, "active install retry panic hook must be unique");
-}
-
-#[cfg(test)]
-fn maybe_panic_managed_install_active_retry_owner_for_test(version_id: &str) {
-    let armed = MANAGED_INSTALL_ACTIVE_RETRY_OWNER_PANICS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(version_id);
-    assert!(
-        !armed,
-        "injected managed install active publication retry owner panic"
-    );
-}
-
-#[cfg(test)]
-pub(super) fn roll_back_managed_install_component_after_first_row_for_test(
-    version_id: &str,
-    component: ManagedComponentKind,
-) {
-    let replaced = MANAGED_INSTALL_COMPONENT_ROLLBACKS_AFTER_FIRST_ROW
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(version_id.to_string(), component);
-    assert!(replaced.is_none(), "install rollback hook must be unique");
-}
-
-#[cfg(test)]
-fn take_managed_install_component_rollback_after_first_row_for_test(
-    version_id: &str,
-) -> Option<ManagedComponentKind> {
-    MANAGED_INSTALL_COMPONENT_ROLLBACKS_AFTER_FIRST_ROW
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(version_id)
-}
 
 #[cfg(test)]
 pub(super) fn observe_managed_install_lease_wait_for_test(
@@ -4177,34 +2107,6 @@ fn selected_source_task_error(error: tokio::task::JoinError, label: &str) -> Dow
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct BlockingWorkerGate {
-        state: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    }
-
-    impl BlockingWorkerGate {
-        fn new() -> Self {
-            Self {
-                state: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
-            }
-        }
-
-        fn shared(&self) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
-            Arc::clone(&self.state)
-        }
-
-        fn release(&self) {
-            let (lock, condition) = &*self.state;
-            *lock.lock().expect("worker release lock") = true;
-            condition.notify_all();
-        }
-    }
-
-    impl Drop for BlockingWorkerGate {
-        fn drop(&mut self) {
-            self.release();
-        }
-    }
 
     fn exact_contract_version() -> serde_json::Value {
         serde_json::json!({
@@ -4393,267 +2295,6 @@ mod tests {
         assert!(matches!(
             DownloadError::from(CacheError::TaskStopped),
             DownloadError::FileOperation(error) if error.kind() == std::io::ErrorKind::Other
-        ));
-    }
-
-    #[test]
-    fn publication_recovery_carriers_are_send_and_static() {
-        fn assert_send_static<T: Send + 'static>() {}
-
-        assert_send_static::<ComponentPublicationRecovery>();
-        assert_send_static::<ManagedInstallPublicationRecovery>();
-        assert_send_static::<crate::loaders::LoaderInstallPublicationRecovery>();
-        assert_send_static::<crate::loaders::LoaderInstallPublicationOutcome>();
-    }
-
-    #[tokio::test]
-    async fn durable_classification_test_fixtures_have_exact_retry_semantics() {
-        let ManagedInstallDurableOutcome::Indeterminate(first) =
-            ManagedInstallDurableOutcome::indeterminate_fixture_with_retries_for_test(2)
-        else {
-            panic!("finite durable fixture must begin indeterminate");
-        };
-        let ManagedInstallDurableOutcome::Indeterminate(second) = first.retry().await else {
-            panic!("first finite durable retry must remain indeterminate");
-        };
-        let ManagedInstallDurableOutcome::Indeterminate(third) = second.retry().await else {
-            panic!("second finite durable retry must remain indeterminate");
-        };
-        assert!(matches!(
-            third.retry().await,
-            ManagedInstallDurableOutcome::NoEffect
-        ));
-
-        let mut outcome =
-            ManagedInstallDurableOutcome::permanently_indeterminate_fixture_for_test();
-        for _ in 0..3 {
-            let ManagedInstallDurableOutcome::Indeterminate(recovery) = outcome else {
-                panic!("permanent durable fixture settled");
-            };
-            outcome = recovery.retry().await;
-        }
-        assert!(matches!(
-            outcome,
-            ManagedInstallDurableOutcome::Indeterminate(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn durable_acknowledgement_test_fixtures_have_exact_retry_semantics() {
-        let ManagedInstallAcknowledgementOutcome::Indeterminate(first) =
-            ManagedInstallAcknowledgementOutcome::indeterminate_fixture_with_retries_for_test(1)
-        else {
-            panic!("finite acknowledgement fixture must begin indeterminate");
-        };
-        let ManagedInstallAcknowledgementOutcome::Indeterminate(second) = first.retry().await
-        else {
-            panic!("finite acknowledgement retry must remain indeterminate");
-        };
-        assert!(matches!(
-            second.retry().await,
-            ManagedInstallAcknowledgementOutcome::Acknowledged
-        ));
-
-        let mut outcome =
-            ManagedInstallAcknowledgementOutcome::permanently_indeterminate_fixture_for_test();
-        for _ in 0..3 {
-            let ManagedInstallAcknowledgementOutcome::Indeterminate(recovery) = outcome else {
-                panic!("permanent acknowledgement fixture settled");
-            };
-            outcome = recovery.retry().await;
-        }
-        assert!(matches!(
-            outcome,
-            ManagedInstallAcknowledgementOutcome::Indeterminate(_)
-        ));
-    }
-
-    #[test]
-    fn durable_evidence_id_is_bound_to_exact_root_and_generation() {
-        const TRANSACTION: &str = "0123456789abcdef0123456789abcdef";
-        const GENERATION: &str = "fedcba9876543210fedcba9876543210";
-        const OTHER_GENERATION: &str = "11111111111111111111111111111111";
-        const FINGERPRINT: &str =
-            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-
-        let first = tempfile::tempdir_in(crate::test_temp_root()).expect("first evidence root");
-        let second = tempfile::tempdir_in(crate::test_temp_root()).expect("second evidence root");
-        let first_authority = crate::managed::fs::ManagedLibraryRoot::open_for_test(first.path())
-            .expect("open first managed root");
-        let second_authority = crate::managed::fs::ManagedLibraryRoot::open_for_test(second.path())
-            .expect("open second managed root");
-        let first_operation = first_authority
-            .try_acquire()
-            .expect("acquire first managed root");
-        let second_operation = second_authority
-            .try_acquire()
-            .expect("acquire second managed root");
-        let first_directory = first_operation
-            .managed_directory()
-            .expect("bind first managed directory");
-        let binding = settlement_root_binding(&first_directory, TRANSACTION, GENERATION)
-            .expect("derive first root binding");
-        let id = ManagedInstallPublicationEvidenceId::from_parts(
-            "1.21.5",
-            TRANSACTION,
-            GENERATION,
-            &binding,
-            FINGERPRINT,
-        );
-
-        assert!(verify_managed_install_publication_evidence_root(
-            &first_operation,
-            &id
-        ));
-        assert!(!verify_managed_install_publication_evidence_root(
-            &second_operation,
-            &id
-        ));
-        assert!(
-            !id.as_str()
-                .contains(&first.path().to_string_lossy().to_string())
-        );
-
-        let stale_generation = ManagedInstallPublicationEvidenceId::from_parts(
-            "1.21.5",
-            TRANSACTION,
-            OTHER_GENERATION,
-            &binding,
-            FINGERPRINT,
-        );
-        assert!(!verify_managed_install_publication_evidence_root(
-            &first_operation,
-            &stale_generation
-        ));
-    }
-
-    async fn retain_in_attempt(
-        context: &ManagedReconstructionContext,
-        source_pool: &LibrarySourcePool,
-        sources: Vec<AuthenticatedLocalLibraryBytes>,
-    ) -> Result<(), DownloadError> {
-        let attempt = context.blocking_attempt().await;
-        let result = async {
-            for source in sources {
-                source_pool
-                    .retain_authenticated_local_source(source)
-                    .await?;
-            }
-            Ok(())
-        }
-        .await;
-        context.settle_blocking_attempt(attempt, result).await
-    }
-
-    #[tokio::test]
-    async fn dropped_reconstruction_attempt_holds_serialization_until_workers_drain() {
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
-        let release = BlockingWorkerGate::new();
-        let hook_release = release.shared();
-        let workers =
-            ManagedBlockingWorkers::new_with_checkpoint_hook(Arc::new(move |checkpoint| {
-                if checkpoint != crate::managed::blocking::ManagedBlockingCheckpoint::SourceSpool {
-                    return;
-                }
-                let Some(entered) = entered_tx
-                    .lock()
-                    .expect("reconstruction checkpoint lock")
-                    .take()
-                else {
-                    return;
-                };
-                let _ = entered.send(());
-                let (lock, condition) = &*hook_release;
-                let released = lock.lock().expect("reconstruction release lock");
-                drop(
-                    condition
-                        .wait_while(released, |released| !*released)
-                        .expect("reconstruction release wait"),
-                );
-            }));
-        let setup_attempt = workers.attempt_guard();
-        let source_pool =
-            LibrarySourcePool::new_with_workers(workers.clone()).expect("library source pool");
-        let context = ManagedReconstructionContext {
-            recorded_metadata: None,
-            workers: workers.clone(),
-            blocking_operation: Arc::new(tokio::sync::Mutex::new(())),
-        };
-        workers.drain().await;
-        setup_attempt.disarm();
-
-        let bytes = b"gated reconstruction source".to_vec();
-        let source = AuthenticatedLocalLibraryBytes::new(
-            crate::portable_path::PortableRelativePath::new("org/example/gated/1/gated-1.jar")
-                .expect("library source path"),
-            LibraryComponentSourceKind::Library,
-            bytes.clone(),
-            bytes.len() as u64,
-            Sha1::digest(&bytes).into(),
-        )
-        .expect("authenticated local source");
-        let first_context = context.clone();
-        let first_pool = source_pool.clone();
-        let first = tokio::spawn(async move {
-            retain_in_attempt(&first_context, &first_pool, vec![source]).await
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(60), entered_rx)
-            .await
-            .expect("source worker must reach checkpoint")
-            .expect("source worker entered checkpoint");
-
-        first.abort();
-        let first_error = match first.await {
-            Err(error) => error,
-            Ok(_) => panic!("first attempt must be aborted"),
-        };
-        assert!(first_error.is_cancelled());
-        assert!(workers.is_cancelled());
-
-        let second_context = context.clone();
-        let second_pool = source_pool.clone();
-        let mut second = tokio::spawn(async move {
-            retain_in_attempt(&second_context, &second_pool, Vec::new()).await
-        });
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(25), &mut second)
-                .await
-                .is_err(),
-            "the drain monitor must retain reconstruction serialization"
-        );
-
-        release.release();
-        tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            workers.drain().await;
-            second
-                .await
-                .expect("second reconstruction task")
-                .expect("second reconstruction attempt");
-        })
-        .await
-        .expect("drain monitor must release reconstruction serialization");
-
-        let later_source = AuthenticatedLocalLibraryBytes::new(
-            crate::portable_path::PortableRelativePath::new(
-                "org/example/gated/1/gated-later-1.jar",
-            )
-            .expect("later library source path"),
-            LibraryComponentSourceKind::Library,
-            bytes.clone(),
-            bytes.len() as u64,
-            Sha1::digest(&bytes).into(),
-        )
-        .expect("later authenticated local source");
-        let later_error = match retain_in_attempt(&context, &source_pool, vec![later_source]).await
-        {
-            Err(error) => error,
-            Ok(_) => panic!("cancelled reconstruction context must reject later work"),
-        };
-        assert!(matches!(
-            later_error,
-            DownloadError::FileOperation(error)
-                if error.kind() == std::io::ErrorKind::Interrupted
         ));
     }
 }

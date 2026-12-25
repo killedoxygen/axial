@@ -122,7 +122,7 @@ export function getModpackFiles(
 export function installModpack(
   instanceId: string,
   canonicalId: string,
-  versionId?: string,
+  versionId: string,
   options: {
     selectedFileIds?: string[];
     includeOverrides?: boolean;

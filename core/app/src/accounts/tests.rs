@@ -319,12 +319,7 @@ async fn sync_stale_or_unpublished_completion_cannot_change_ownership() {
 async fn credential_head_checks_follow_a_newer_save_and_refuse_a_deleted_head() {
     let f = fixture().await;
     let capture = f.directory.capture_selected().unwrap();
-    let credentials = f.auth.launch_credentials(&capture).await.unwrap();
     f.auth.credential_head_matches(&capture).await.unwrap();
-    f.auth
-        .revalidate_launch_credentials(&capture, &credentials)
-        .await
-        .unwrap();
 
     // A save that the directory has not recorded yet belongs to the same account.
     let fence = f
@@ -342,10 +337,4 @@ async fn credential_head_checks_follow_a_newer_save_and_refuse_a_deleted_head() 
         .await
         .unwrap();
     assert!(f.auth.credential_head_matches(&capture).await.is_err());
-    assert!(
-        f.auth
-            .revalidate_launch_credentials(&capture, &credentials)
-            .await
-            .is_err()
-    );
 }

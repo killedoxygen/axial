@@ -3,8 +3,10 @@ package axial.load;
 import java.io.IOException;
 import java.nio.*;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.util.Arrays;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -14,7 +16,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 public final class Table {
     /** Where to record linked classes. A launch that has this never enters the game. */
     static final String RECORD = System.getProperty("axial.link");
-    public static final int MAGIC = 0x41584c54, HEADER = 32, FACTS = 24;
+    public static final int MAGIC = 0x41584c54, HEADER = Found.HEADER, FACTS = Found.FACTS;
     private static final int WAITING = 0, OPENING = 1, SETTLING = 2, SERVING = 3, CLOSED = 4;
 
     private static final ByteBuffer data = map(System.getProperty("axial.table"));
@@ -26,6 +28,11 @@ public final class Table {
     /** What the transformers decided when they started with the first class, and what they made of it. */
     static byte[] decisions, answers, opened;
     static Throwable unknown;
+    /** What the plugins of Mixin load before they answer, as the loader made it. Nothing else changes it afterwards. */
+    static final Map<String, byte[]> early = new ConcurrentHashMap<>();
+    /** What the loader defined while a link asked for another class. An edit happens once, so the first result counts. */
+    static final Map<String, byte[]> defined = new ConcurrentHashMap<>();
+    private static volatile Set<String> opening = Collections.emptySet();
 
     private Table() {}
 
@@ -41,11 +48,19 @@ public final class Table {
 
     static void close() { state = CLOSED; }
 
+    static boolean serves(String name) { return state == SERVING && !Configs.late(name) && locate(name) != 0; }
+
+    /** The loader is about to enter the game. */
+    static void enter(ClassLoader game) {
+        Ahead.game = game;
+        if (state == SERVING) Ahead.start();
+    }
+
     static boolean linking() { return RECORD != null; }
 
     /** The final definition of a class, or null for the loader's own path. */
     public static byte[] get(String name) {
-        return (state == SERVING ? !Configs.late(name) : state != CLOSED && open(name)) ? find(name, false) : null;
+        return (state == SERVING ? !Configs.late(name) : state != CLOSED && (opening.contains(source(name)) || open(name))) ? find(name, false) : null;
     }
 
     /** A class that no transformer sees. It needs no decision. */
@@ -70,14 +85,21 @@ public final class Table {
         try {
             if (!mine) Decisions.await();
             else if (linking()) Decisions.listen();
-            else if (!Configs.others()) Decisions.repeat(part(2));
+            else if (!Configs.others()) {
+                ByteBuffer known = Found.about(Learned.OPENING);
+                if (known != null) opening = new HashSet<>(Arrays.asList(StandardCharsets.UTF_8.decode(known).toString().split("\n")));
+                Decisions.repeat(part(2));
+            }
         } catch (ReflectiveOperationException unsupported) { /* The first class tells. */ }
         return state == SERVING;
     }
 
     /** Reports what the loader's own path returned. */
     public static byte[] put(byte[] bytes, String name) {
-        if (state == OPENING) settle(bytes, name);
+        if (state == OPENING) {
+            if (linking() && bytes != null && !name.equals(first)) early.put(name, bytes);
+            settle(bytes, name);
+        } else if (linking() && state == CLOSED && bytes != null) defined.putIfAbsent(name, bytes);
         return bytes;
     }
 
@@ -107,8 +129,9 @@ public final class Table {
     }
 
     static void serve() {
-        System.setProperty("axial.proofs", new String(part(1), java.nio.charset.StandardCharsets.US_ASCII));
+        System.setProperty("axial.proofs", new String(part(1), StandardCharsets.US_ASCII));
         state = SERVING;
+        Ahead.start();
         if (Boolean.getBoolean("axial.diagnostics")) System.err.println("Axial: linked classes in use");
     }
 
@@ -142,7 +165,8 @@ public final class Table {
 
     private static byte[] find(String name, boolean plain) {
         int entry = locate(name);
-        if (entry == 0 || plain && data.get(entry) == 0) return null;
+        // A loader that transforms classes gets the others from the one that does not.
+        if (entry == 0 || plain == (data.get(entry) == 0)) return null;
         byte[] bytes = new byte[data.getInt(entry + 3)];
         copy(entry + 7, bytes);
         return bytes;

@@ -13,6 +13,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
+    process::Stdio,
 };
 use tokio::process::Command;
 
@@ -35,25 +36,29 @@ struct Printed {
 
 impl Output {
     /// Creates the files of a new session and lets `command` print into them.
-    pub(super) fn create(library: &Path, session: &str, command: &mut Command) -> io::Result<Self> {
+    /// Without them the game starts all the same.
+    pub(super) fn create(library: &Path, session: &str, command: &mut Command) -> Self {
         let folder = library.join(FOLDER);
-        match fs::create_dir(&folder) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            _ => {}
-        }
+        let _ = fs::create_dir(&folder);
         for stream in [LogStream::Stdout, LogStream::Stderr] {
             let mut options = OpenOptions::new();
             // Every write goes to the end, also after the file was emptied.
             options.append(true).create_new(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let file = options.open(path(&folder, session, stream))?;
+            let target = match options.open(path(&folder, session, stream)) {
+                Ok(file) => Stdio::from(file),
+                Err(error) => {
+                    tracing::warn!(kind = ?error.kind(), "A game starts without its log");
+                    Stdio::null()
+                }
+            };
             match stream {
-                LogStream::Stdout => command.stdout(file),
-                LogStream::Stderr => command.stderr(file),
+                LogStream::Stdout => command.stdout(target),
+                LogStream::Stderr => command.stderr(target),
             };
         }
-        Ok(Self::open(library, session))
+        Self::open(library, session)
     }
 
     pub(super) fn open(library: &Path, session: &str) -> Self {
@@ -74,6 +79,11 @@ impl Output {
             streams: streams.collect(),
             buffer: vec![0; MAX_OUTPUT_CHUNK_BYTES].into(),
         }
+    }
+
+    /// Whether nobody can see what the game prints.
+    pub(super) fn is_lost(&self) -> bool {
+        self.streams.is_empty()
     }
 
     /// Hands everything that the game has printed since the last time to the log.

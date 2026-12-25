@@ -104,8 +104,6 @@ pub enum LaunchError {
     AccountUnavailable,
     #[error("Online launch requires a verified Minecraft Java account. Sign in again.")]
     OnlineAccountUnavailable,
-    #[error("The saved profile change could not be settled. Open Skins before retrying.")]
-    ProfileUnsettled,
     #[error("The selected library is unavailable. Reconnect it before launching.")]
     LibraryUnavailable,
     #[error("Could not verify installed versions. Check the library folder and try again.")]

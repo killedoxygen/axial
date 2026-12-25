@@ -9,7 +9,6 @@ use super::model::{
     CanonicalId, ContentDependency, ContentKind, ContentVersion, DependencyKind, FileRef,
     LoaderGameFilter, ProjectMetadata, ProviderId, ReleaseChannel, VersionIdentity,
 };
-use super::packs::{PackError, PackFileSelection};
 use super::provenance::{ContentManifest, LiveManagedContent, ManifestEntry};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -135,8 +134,6 @@ pub enum ResolutionError {
     LimitExceeded(ResolutionLimitExceeded),
     #[error(transparent)]
     Provider(#[from] ContentError),
-    #[error(transparent)]
-    Pack(#[from] PackError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +303,6 @@ pub struct TargetedPlan {
     state: ContentPlanState,
     resolution: ContentResolution,
     expires_at: std::time::Instant,
-    selected_pack: bool,
     existing_files: Vec<ExistingFile>,
 }
 
@@ -326,40 +322,8 @@ impl TargetedPlan {
             state,
             resolution,
             expires_at,
-            selected_pack: false,
             existing_files: Vec::new(),
         })
-    }
-
-    pub(crate) async fn resolve_selected_pack(
-        service: &ContentService,
-        state: ContentPlanState,
-        selection: PackFileSelection,
-        manifest: &ContentManifest,
-        live: &LiveManagedContent,
-    ) -> Result<Self, ResolutionError> {
-        let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        let resolution = resolve_content_with_pack(
-            service,
-            state.target(),
-            selection.selections(),
-            manifest,
-            live,
-            Some(&selection),
-        )
-        .await?;
-        selection.finish(&resolution)?;
-        Ok(Self {
-            state,
-            resolution,
-            expires_at,
-            selected_pack: true,
-            existing_files: Vec::new(),
-        })
-    }
-
-    pub(crate) fn preserves_enabled_state(&self) -> bool {
-        !self.selected_pack
     }
 
     pub fn resolution(&self) -> &ContentResolution {
@@ -650,17 +614,6 @@ pub async fn resolve_content(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
 ) -> Result<ContentResolution, ResolutionError> {
-    resolve_content_with_pack(service, target, selections, manifest, live_content, None).await
-}
-
-async fn resolve_content_with_pack(
-    service: &ContentService,
-    target: &ResolutionTarget,
-    selections: &[ResolutionSelection],
-    manifest: &ContentManifest,
-    live_content: &LiveManagedContent,
-    pack: Option<&PackFileSelection>,
-) -> Result<ContentResolution, ResolutionError> {
     if selections.is_empty() {
         return Err(ResolutionError::NoSelection);
     }
@@ -731,7 +684,6 @@ async fn resolve_content_with_pack(
             live_content,
             &exact_requirements,
             &mut work_budget,
-            pack,
         ))
         .await?;
         if pass.retry_with_exact.is_empty() {
@@ -846,7 +798,6 @@ async fn resolve_pass(
     live_content: &LiveManagedContent,
     exact_requirements: &HashMap<CanonicalId, String>,
     work_budget: &mut ResolutionBudget,
-    pack: Option<&PackFileSelection>,
 ) -> Result<ResolvePass, ResolutionError> {
     let selected_ids: Vec<CanonicalId> = selections
         .iter()
@@ -958,15 +909,7 @@ async fn resolve_pass(
             push_conflict(&mut conflicts, unavailable_conflict(&canonical_id))?;
             continue;
         };
-        let pack_file = pack
-            .map(|pack| pack.artifact_for(&canonical_id, kind, version))
-            .transpose()?
-            .flatten();
-        let selected_pack = pack_file.is_some();
-        let file = match pack_file {
-            Some(file) => file,
-            None => unambiguous_install_artifact(version)?.clone(),
-        };
+        let file = unambiguous_install_artifact(version)?.clone();
         let (artifact_bytes, _) = validate_planned_artifact(kind, &file)?;
         budget.admit_artifact(artifact_bytes)?;
         work_budget.admit_artifact(artifact_bytes)?;
@@ -1052,17 +995,8 @@ async fn resolve_pass(
         }
 
         let existing = manifest.find(&canonical_id);
-        let (already_installed, mut update) =
+        let (already_installed, update) =
             resolved_install_state(existing, live_content, &version.id);
-        if selected_pack && already_installed {
-            update |= existing.is_some_and(|entry| {
-                entry.kind() != kind
-                    || entry.managed_filename().map(|name| name.as_str())
-                        != Some(file.filename.as_str())
-                    || entry.sha512() != file.sha512.as_deref()
-                    || entry.size() != file.size
-            });
-        }
         let project_id = canonical_id.project_id().to_string();
 
         let item = ResolvedContentItem {
@@ -1149,7 +1083,7 @@ pub fn has_unresolved_version_only_incompatibility(dependencies: &[ContentDepend
     })
 }
 
-fn incompatible_dependency_matches(
+pub(super) fn incompatible_dependency_matches(
     dependency: &ContentDependency,
     project_id: &str,
     version_id: &str,
@@ -2933,7 +2867,6 @@ mod tests {
                 conflicts: Vec::new(),
             },
             expires_at: now + std::time::Duration::from_secs(60),
-            selected_pack: false,
             existing_files: Vec::new(),
         };
         assert!(plan.validate_at(&state, now).is_ok());
@@ -2971,7 +2904,6 @@ mod tests {
                 }],
             },
             expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
-            selected_pack: false,
             existing_files: Vec::new(),
         };
         assert!(matches!(

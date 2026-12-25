@@ -288,6 +288,7 @@ pub(super) struct SessionEntry {
 
 #[derive(Clone)]
 struct SessionStore {
+    metadata: Arc<MetadataStore>,
     reports: LaunchReportStore,
     games: GameStore,
 }
@@ -431,6 +432,10 @@ impl SessionEntry {
             tracing::warn!("The end of a game could not be recorded; the next start finds out");
         }
         saved.is_ok()
+    }
+
+    pub(super) fn storage(&self) -> Arc<MetadataStore> {
+        self.store.metadata.clone()
     }
 
     fn report(&self, state: &EntryState, outcome: &SessionOutcome) -> LaunchProofRecord {
@@ -616,7 +621,8 @@ impl SessionManager {
             changes: watch::channel(0).0,
             store: SessionStore {
                 reports: LaunchReportStore::new(metadata.clone())?,
-                games: GameStore::new(metadata),
+                games: GameStore::new(metadata.clone()),
+                metadata,
             },
         })
     }
@@ -1222,12 +1228,10 @@ pub(super) mod tests {
                 }}}
             }]
         })).unwrap();
-        let natives = crate::install::vanilla::prepare_natives_with_exact_files(
+        let natives = crate::install::vanilla::prepare_natives_for_test(
             authority.operation(),
             root.path(),
             &version,
-            &axial_minecraft::default_environment(),
-            Arc::default(),
             None,
         )
         .await
@@ -1253,7 +1257,7 @@ pub(super) mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script, "game-fixture"]).args(argument);
         let session = entry.current().session_id;
-        let output = Output::create(library.path(), &session, &mut command).unwrap();
+        let output = Output::create(library.path(), &session, &mut command);
         let Ok(process) = OwnedProcess::start(command) else {
             panic!("fixture spawn");
         };
@@ -1411,6 +1415,31 @@ pub(super) mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
+    }
+
+    #[tokio::test]
+    async fn a_game_whose_log_cannot_be_kept_is_played_all_the_same() {
+        use super::super::outcome::SessionExitReason;
+        let entry = entry(None);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo unseen; exec sleep 120"]);
+        let output = Output::create(std::path::Path::new("/nowhere"), "game", &mut command);
+        let Ok(process) = OwnedProcess::start(command) else {
+            panic!("fixture spawn");
+        };
+        entry.process_started(&process, "original").await;
+        let worker = tokio::spawn({
+            let entry = entry.clone();
+            async move { supervise(process, output, &entry, None, &CancellationToken::new()).await }
+        });
+        come_round().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        come_round().await;
+        assert_eq!(entry.current().phase, SessionPhase::Running);
+        entry.stop();
+        tokio::time::resume();
+        finish_watchdog_fixture(&entry, worker, SessionExitReason::LauncherStopped).await;
     }
 
     #[tokio::test]
@@ -1679,7 +1708,7 @@ pub(super) mod tests {
                 .args(["--ignored", "--nocapture", "--exact"])
                 .arg("launch::session::tests::a_game_that_runs")
                 .current_dir(folder);
-            Output::create(&library, &game.session_id, &mut command).unwrap();
+            Output::create(&library, &game.session_id, &mut command);
             let Ok(mut process) = OwnedProcess::start(command) else {
                 panic!("fixture spawn");
             };

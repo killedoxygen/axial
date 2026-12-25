@@ -28,14 +28,6 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
-mod retained;
-
-pub(crate) use retained::{
-    ComponentSettlementClassification, ComponentSettlementEvidence,
-    acknowledge_retained_settlement, classify_retained_settlement, has_retained_settlement,
-    read_committed_version_metadata, settlement_root_binding,
-};
-
 const ANCESTOR_SLOT_PARK_A: &str = "slot-park-a";
 const ANCESTOR_SLOT_PARK_B: &str = "slot-park-b";
 
@@ -2846,24 +2838,14 @@ fn settle_component_transaction_rows(
     }
     prove_terminal_for_settlement(&authority.context, &outcome)?;
     authority.outcome = Some(outcome.clone());
-    let retained_table = if component_retains_settlement(authority.context.lane.component) {
-        read_table_shard_bytes(&authority.context, 0)?
-    } else {
-        Vec::new()
-    };
     if fault::hit(
         authority.context.lane.lane.path(),
         Fault::BeforeSettlementPromotion,
     ) {
         return Err(ComponentTransactionError);
     }
-    let encoded = encode_component_settlement(
-        &outcome,
-        &authority.context.encoded_intent,
-        *uuid::Uuid::new_v4().as_bytes(),
-        &retained_table,
-    )
-    .map_err(tx)?;
+    let encoded =
+        encode_component_settlement(&outcome, &authority.context.encoded_intent).map_err(tx)?;
     let write = authority
         .context
         .lane
@@ -3141,9 +3123,6 @@ fn cleanup_component_settlement(
             return Err(ComponentTransactionError);
         }
     }
-    if component_retains_settlement(lane.component) {
-        return validate_retained_settlement_shape(lane, lease, settlement, settlement_guard);
-    }
     validate_settlement_marker_shape(lane, lease, settlement, settlement_guard)?;
     if !lane
         .lane
@@ -3226,29 +3205,6 @@ fn validate_settlement_marker_shape(
         return Err(ComponentTransactionError);
     }
     require_exact_ancestor_scaffold(lane)?;
-    lease.revalidate().map_err(tx)
-}
-
-/// A cleaned lane that still holds its retained settlement and nothing else.
-fn validate_retained_settlement_shape(
-    lane: &ComponentLane,
-    lease: &ManagedRootPublicationLease,
-    settlement: &ComponentSettlementRecord,
-    settlement_guard: &ManagedFileGuard,
-) -> Result<(), ComponentTransactionError> {
-    validate_settlement_marker_shape(lane, lease, settlement, settlement_guard)?;
-    let names = exact_entry_names(&lane.lane, MAX_COMPONENT_LANE_ENTRIES + 1).map_err(tx)?;
-    if names.contains(COMPONENT_INTENT_FILE) || names.contains(COMPONENT_OUTCOME_FILE) {
-        return Err(ComponentTransactionError);
-    }
-    validate_settled_data_scaffold(lane, lease)?;
-    if !lane
-        .lane
-        .file_guard_matches(COMPONENT_SETTLEMENT_FILE, settlement_guard)
-        .map_err(tx)?
-    {
-        return Err(ComponentTransactionError);
-    }
     lease.revalidate().map_err(tx)
 }
 
