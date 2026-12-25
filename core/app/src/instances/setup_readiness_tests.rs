@@ -560,6 +560,9 @@ fn installed_verification_pressure_does_not_trigger_install_fallback() {
                 ))
                 .await
                 .unwrap();
+            let full = service.enrich(instance.clone(), &[]).await;
+            assert_eq!(full.status_detail, LaunchError::AtCapacity.to_string());
+            assert_eq!(full.launch_action.state_id, "busy", "the page reads it again by itself");
             let mut launch = Box::pin(service.launch.launch(request));
             let early = tokio::time::timeout(Duration::from_millis(500), &mut launch).await;
             drop(workers);
