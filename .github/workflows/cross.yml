@@ -20,6 +20,7 @@ jobs:
         include:
           - {os: windows-2025, game: fabric-1.21.1, part: debug}
           - {os: windows-2025, game: fabric-1.21.1, part: debug2}
+          - {os: windows-2025, game: fabric-1.21.1, part: debug3}
           - {os: windows-2025, game: fabric-1.21.1, part: kinds}
     runs-on: ${{ matrix.os }}
     env:

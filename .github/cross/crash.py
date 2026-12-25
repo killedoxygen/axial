@@ -2,8 +2,8 @@
 from pathlib import Path
 import json, os, re, shutil, subprocess as sp, sys, threading, time, urllib.request, zipfile, winreg
 out=Path('results').resolve(); lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; dumps=lab/'dumps'; dumps.mkdir()
-def emit(kind,**d):
-    row=json.dumps(dict(event=kind,**d)); print(row[:1500],flush=True)
+def emit(event,**d):
+    row=json.dumps(dict(event=event,**d)); print(row[:1500],flush=True)
     with (out/'crash.jsonl').open('a') as f:f.write(row+'\n')
 replay=lab/'two'/'replay.json'
 value=json.loads(replay.read_text(encoding='utf8')); args=value['args']; args[0]=re.sub(r'^\\\\\?\\','',args[0]); cwd=args[args.index('--gameDir')+1]
@@ -17,7 +17,8 @@ with zipfile.ZipFile(z) as f:
         if n.endswith('.pdb'):(symbols/Path(n).name).write_bytes(f.read(n)); (symbols/Path(n).name.replace('.dll.pdb','.pdb')).write_bytes(f.read(n))
 cdb=Path(r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'); emit('cdb',exists=cdb.exists())
 env=dict(os.environ,_NT_SYMBOL_PATH=f'{symbols};srv*{lab/"cache"}*https://msdl.microsoft.com/download/symbols')
-part=os.environ.get('PART','debug')
+part=os.environ.get('PART','debug'); sys.path.insert(0,str(Path(__file__).parent))
+import study
 def without(main):
     a=list(args)
     if main:
@@ -30,6 +31,7 @@ script='.echo AXIAL-DEAD;.lastevent;r;.symopt+0x40;.reload /f jvm.dll;kn 80;ub @
 end=time.monotonic()+float(os.environ.get('MINUTES','30'))*60; n=0; dead=dict.fromkeys(kinds,0); ran=dict.fromkeys(kinds,0)
 while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
     for kind,command in kinds.items():
+        if n%2:study.forget()
         n+=1; ran[kind]+=1; began=time.monotonic(); lines=[]; ready=threading.Event(); broke=threading.Event()
         if kind=='debug':command=[str(cdb),'-g','-G','-hd','-xd','av','-c',script]+command
         p=sp.Popen(command,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=env)
@@ -48,5 +50,5 @@ while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
         if gone:
             dead[kind]+=1; (out/f'dead-{kind}-{n}.out').write_text('\n'.join(lines[-6000:]),encoding='utf8')
             for f in Path(cwd).glob('hs_err*'):shutil.move(f,out/f.name)
-        if gone or n%30==0:emit('start',n=n,kind=kind,code=code,seconds=took,ready=ready.is_set())
+        if gone or n%30<=1:emit('start',n=n,kind=kind,code=code,seconds=took,ready=ready.is_set())
 emit('end',ran=ran,dead=dead)
