@@ -571,6 +571,11 @@ impl SessionEntry {
         Some((evidence.boot_observed, state.logs.has_entries()))
     }
 
+    /// Whether the game has loaded, or told that it gives up.
+    pub(super) fn start_is_over(&self) -> bool {
+        self.lock().logs.evidence().start_is_over
+    }
+
     pub(super) fn current(&self) -> SessionSnapshot {
         self.snapshot.borrow().clone()
     }
@@ -1179,7 +1184,7 @@ mod settlement_tests {
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
-    use crate::launch::supervise::{finish_without_process, supervise};
+    use crate::launch::supervise::{Blame, finish_without_process, supervise};
     use tokio::process::Command;
 
     pub(in crate::launch) async fn native_fixture() -> (
@@ -1232,13 +1237,13 @@ pub(super) mod tests {
         entry_for_instance(storage, telemetry, InstanceId::new(), None)
     }
 
-    /// Plays a script as the game. The task tells whether that start failed.
+    /// Plays a script as the game. The task tells what is to blame for that start.
     async fn play(
         entry: &Arc<SessionEntry>,
         script: &str,
         argument: Option<&std::path::Path>,
         natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
-    ) -> tokio::task::JoinHandle<bool> {
+    ) -> tokio::task::JoinHandle<Blame> {
         let library = tempfile::tempdir().unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script, "game-fixture"]).args(argument);
@@ -1251,13 +1256,23 @@ pub(super) mod tests {
         let entry = entry.clone();
         let worker = tokio::spawn(async move {
             let token = CancellationToken::new();
-            let failed = supervise(process, output, &entry, natives, &token).await;
+            let blame = supervise(process, output, &entry, natives, &token).await;
             let left = std::fs::read_dir(library.path().join("output")).unwrap();
             assert_eq!(left.count(), 0, "the printed files go with the session");
-            failed
+            blame
         });
         come_round().await;
         worker
+    }
+
+    async fn has_printed(entry: &SessionEntry) {
+        let printed = async {
+            while !entry.lock().logs.has_entries() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, printed).await.unwrap();
     }
 
     /// Lets the supervisor come round while the time stands still.
@@ -1269,19 +1284,62 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_crash_soon_after_the_start_counts_as_a_failed_launch() {
-        for (script, failed) in [
-            ("exit 1", true),
-            ("echo 'Setting user: Player'; exit 1", true),
-            ("echo 'Setting user: Player'; exit 0", false),
+        for (script, blame) in [
+            ("exit 1", Blame::Everything),
+            ("echo 'Setting user: Player'; exit 1", Blame::Everything),
+            ("echo 'Setting user: Player'; exit 0", Blame::Nothing),
         ] {
             let ended = play(&entry(None), script, None, None).await;
-            assert_eq!(ended.await.unwrap(), failed, "{script}");
+            assert_eq!(ended.await.unwrap(), blame, "{script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_start_that_hangs_puts_the_blame_on_its_preparation() {
+        use super::super::outcome::SessionExitReason::*;
+        let created = "Setting user: Player";
+        for (printed, silent, is_forced, reason, blame) in [
+            (created, 50, false, StartupStalled, Blame::Preparation),
+            (created, 400, true, StartupStalled, Blame::Preparation),
+            (created, 40, false, LauncherStopped, Blame::Nothing),
+            (created, 40, true, CrashedAfterBoot, Blame::Everything),
+            (
+                "Sound engine started",
+                50,
+                false,
+                LauncherStopped,
+                Blame::Nothing,
+            ),
+            (
+                "Incompatible mods found!",
+                50,
+                false,
+                LauncherStopped,
+                Blame::Nothing,
+            ),
+        ] {
+            let entry = entry(None);
+            let script = format!("echo '{printed}'; exec sleep 120");
+            let worker = play(&entry, &script, None, None).await;
+            has_printed(&entry).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(silent)).await;
+            if is_forced {
+                let pid = i32::try_from(entry.current().pid.unwrap()).unwrap();
+                // SAFETY: this PID is the fixture's own child, which is not reaped yet.
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            } else {
+                entry.stop();
+            }
+            tokio::time::resume();
+            assert_eq!(worker.await.unwrap(), blame, "{printed}, {silent}");
+            assert_eq!(entry.current().outcome.unwrap().reason, reason);
         }
     }
 
     async fn finish_watchdog_fixture(
         entry: &SessionEntry,
-        worker: tokio::task::JoinHandle<bool>,
+        worker: tokio::task::JoinHandle<Blame>,
         reason: super::super::outcome::SessionExitReason,
     ) {
         tokio::time::timeout(Duration::from_secs(5), worker)
@@ -1354,13 +1412,7 @@ pub(super) mod tests {
         let entry = entry(None);
         let script = "sleep 120 & printf 'ordinary startup output\\n'; wait";
         let worker = play(&entry, script, None, None).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !entry.state.lock().unwrap().logs.has_entries() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        has_printed(&entry).await;
         let group = i32::try_from(entry.current().pid.unwrap()).unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
@@ -1382,7 +1434,7 @@ pub(super) mod tests {
         assert!(!worker.is_finished());
         entry.stop();
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, worker, SessionExitReason::LauncherStopped).await;
+        finish_watchdog_fixture(&entry, worker, SessionExitReason::StartupStalled).await;
         assert!(!entry.current().boot_observed);
         assert!(
             entry
@@ -1498,7 +1550,7 @@ pub(super) mod tests {
     ) -> (
         Arc<SessionEntry>,
         SessionManager,
-        tokio::task::JoinHandle<bool>,
+        tokio::task::JoinHandle<Blame>,
     ) {
         let manager = SessionManager::new(TaskOwner::new(2), storage.clone()).unwrap();
         let id = instance.record().instance.id.clone();
@@ -1802,7 +1854,8 @@ pub(super) mod tests {
             .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
         let failed = entry(Some(telemetry.clone()));
         let script = "printf 'early failure\\n' >&2; exit 1";
-        assert!(play(&failed, script, None, None).await.await.unwrap());
+        let ended = play(&failed, script, None, None).await;
+        assert_eq!(ended.await.unwrap(), Blame::Everything);
         let stopped = entry(Some(telemetry.clone()));
         finish_without_process(&stopped, true, None).await;
         assert_eq!(
