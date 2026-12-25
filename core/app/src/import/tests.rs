@@ -492,6 +492,38 @@ fn the_player_may_point_at_a_launcher_its_instances_or_one_of_them() {
     assert!(Outside::open(&root, fixture.root.path()).is_err());
 }
 
+#[test]
+fn a_game_folder_never_loses_its_loader() {
+    let home = Home::new();
+    let fabric = "[main/INFO]: Loading Minecraft 1.21.1 with Fabric Loader 0.16.5\n";
+    let cut = "[main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher run";
+    let plain = "[Render thread/INFO]: Setting user: Someone\n";
+    for (name, log, is_modded, expected) in [
+        ("Fabric", Some(fabric), true, "1.21.1 fabric 0.16.5"),
+        ("Cut off", Some(cut), true, "Unknown"),
+        ("No log", None, true, "Unknown"),
+        ("Vanilla", Some(plain), false, "1.21.4"),
+        ("Old vanilla", None, false, "1.21.4"),
+    ] {
+        home.world(&format!("{name}/saves/World"), "1.21.4", is_modded);
+        if let Some(log) = log {
+            home.write(&format!("{name}/logs/latest.log"), log);
+        }
+        let fixture = Fixture::new();
+        let root = fixture.library.admit().unwrap();
+        let found = chosen(&Outside::open(&root, &home.path(name)).unwrap());
+        let expected = format!("Folder | {name} | {expected}");
+        assert_eq!(found.iter().map(describe).collect::<Vec<_>>(), [expected]);
+    }
+    // It was only started once and has neither a world nor a mod.
+    home.write("New/logs/latest.log", fabric);
+    home.write("New/options.txt", "");
+    let fixture = Fixture::new();
+    let root = fixture.library.admit().unwrap();
+    let found = chosen(&Outside::open(&root, &home.path("New")).unwrap());
+    assert_eq!(describe(&found[0]), "Folder | New | 1.21.1 fabric 0.16.5");
+}
+
 fn service(
     home: &Home,
     setup: &std::sync::Arc<crate::instances::setup::SetupService>,
