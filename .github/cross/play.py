@@ -144,6 +144,22 @@ def world(folder,properties,commands,java):
     emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-6:]])
     return folder/'world'
 
+def reasons(tag,n):
+    """Why the thorough compiler left methods of the land as calls of their own. The game was killed, so its compiler threads' own files are still there."""
+    import tempfile,why
+    files=sorted(Path(tempfile.gettempdir()).glob('hs_c*_pid*.log')); sizes=[f.stat().st_size for f in files]
+    try:
+        rows,texts,done=why.read(files,{'Mth.'+m for m in('lerp','lerp2','lerp3')}|{'ImprovedNoise.'+m for m in('gradDot','sampleAndLerp','noise')}|{'SimplexNoise.dot'})
+        emit('why',tag=tag,files=sizes,rows=len(rows),stayed=len(texts),tasks=sum(done.values()))
+        with gzip.open(out/f'{tag}.why.gz','wt',encoding='utf8') as f:f.write('\n'.join(map(json.dumps,rows)))
+        with gzip.open(out/f'{tag}.tasks.gz','wt',encoding='utf8') as f:f.write('\n'.join(texts[:400]))
+    except Exception as e:emit('why',tag=tag,files=sizes,error=repr(e))
+    for i,f in enumerate(files):
+        if n==0:
+            with f.open('rb') as a,gzip.open(out/f'{tag}.{i}.raw.gz','wb') as b:shutil.copyfileobj(a,b)
+        f.unlink(missing_ok=True)
+    (out/f'{tag}.vm').unlink(missing_ok=True)
+
 def compiled(tag,n):
     """What Java compiled in each part of a stay. Code of level 2 has no profile, so a method that stays in use goes from there to 3 and then to 4."""
     file=out/f'{tag}.jit'; row=re.compile(r'^\[([\d.]+)s\]\s*(\d+)\s+([%sbn! ]*)([1-4])\s+(\S+) (?:@ -?\d+ )?\((\d+) bytes\)(.*)$')
@@ -191,9 +207,10 @@ def speed(order,rounds,java,plan,old=False):
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
-            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
+            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-XX:+UnlockDiagnosticVMOptions','-XX:+LogCompilation','-XX:LogFile=OUT.vm'] if plan.get('why') else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
             play(base,tag,'speed',dict(studied=save),times,limit,env=env,variant=kind.split(':')[1:],extra=extra)
             if (out/f'{tag}.jit').exists():compiled(tag,n)
+            if plan.get('why'):reasons(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
 
