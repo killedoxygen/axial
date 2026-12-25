@@ -166,11 +166,10 @@ pub(super) async fn apply(work: Work<'_>) -> Result<(), MutationError> {
             preflight(instance.game_directory(), &receipt)?;
             swap(&game, &folder, &receipt)
         });
-        match swapped {
-            // What cannot be removed now goes with the next change.
-            Ok(()) => drop(remove_tree(&folder)),
-            Err(_) => undo(&game, &folder, &receipt).map_err(|_| MutationError::Pending)?,
+        if swapped.is_err() {
+            undo(&game, &folder, &receipt).map_err(|_| MutationError::Pending)?;
         }
+        end(&game, &folder).map_err(|_| MutationError::Pending)?;
         swapped
     })
     .await
@@ -192,12 +191,18 @@ pub(super) fn settle(
             complete &= observe_path(files, &change.path)? == change.after;
         }
     }
-    if complete {
-        let _ = remove_tree(&folder);
-    } else {
+    if !complete {
         undo(&game, &folder, receipt)?;
     }
+    end(&game, &folder)?;
     Ok(complete)
+}
+
+/// The record goes next, so nothing of the change may still wait for the disk. A folder that
+/// cannot be removed now goes with the next change.
+fn end(game: &Path, folder: &Path) -> io::Result<()> {
+    let _ = remove_tree(folder);
+    axial_fs::flush(game)
 }
 
 fn private_folder(game: &Path, receipt: &Receipt) -> PathBuf {
@@ -406,7 +411,7 @@ fn undo(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
             restore(&old, &place)?;
         }
     }
-    Ok(remove_tree(folder)?)
+    Ok(())
 }
 
 fn restore(old: &Path, place: &Path) -> io::Result<()> {
