@@ -10,12 +10,12 @@ defaults:
     shell: bash
 jobs:
   play:
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        game: [fabric-1.21.1, forge-1.18.2]
+        game: [fabric-1.21.1, neoforge-1.21.1, forge-1.20.1, forge-1.18.2, forge-1.16.5]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
@@ -38,7 +38,7 @@ jobs:
         run: |
           python -B .github/cross/mesa.py
           KIND=two python -B .github/cross/run.py "$GAME"
-          python -B .github/cross/trace.py
+          python -B .github/cross/crash.py
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
