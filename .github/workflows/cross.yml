@@ -2,6 +2,7 @@ name: Gameplay check
 on:
   push:
     branches: [check/gameplay]
+    paths: ['.github/cross/plan.json']
 permissions:
   contents: read
   actions: read

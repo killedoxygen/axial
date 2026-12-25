@@ -1,0 +1,234 @@
+"""One set of widely used mods: does it come up without the optimization, does its first start with it come up too, and can a new world be played? When only the optimized start fails, the mod is looked for."""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.request, uuid, zipfile
+from time import sleep, monotonic
+here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross'))
+import host, launcher
+
+name=sys.argv[1]; loader,version,_=name.rsplit('-',2)
+chosen=next(s for s in json.loads((here/f'{loader}-{version}.json').read_text()) if s['id']==name); every={m['file']:m for m in chosen['mods']}
+out=Path('results').resolve(); out.mkdir(exist_ok=True); lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; root=lab/'game'; root.mkdir(parents=True); jars=lab/'jars'; jars.mkdir()
+exe=Path('bin-new').resolve()/('axial-api'+('.exe' if host.win else '')); start=monotonic(); BUDGET=float(os.environ.get('BUDGET','7200'))
+def emit(event,**details):
+    row=json.dumps(dict(t=round(monotonic()-start,1),event=event,**details),ensure_ascii=False); print(row[:1500],flush=True)
+    with (out/'sweep.jsonl').open('a',encoding='utf8') as f:f.write(row+'\n')
+def fetch(m):
+    for n in range(4):
+        try:
+            data=urllib.request.urlopen(urllib.request.Request(m['url'],headers={'User-Agent':'Launcher-compatibility-check/1.0'}),timeout=120).read()
+            if hashlib.sha1(data).hexdigest()==m['sha1']:(jars/m['file']).write_bytes(data); return data
+        except OSError:sleep(3)
+    raise RuntimeError('download '+m['file'])
+
+# Which file a name in a report belongs to.
+packages={}; configs={}; ids={}
+def index(file,data,deep=0):
+    z=zipfile.ZipFile(io.BytesIO(data))
+    for n in z.namelist():
+        if n.endswith('.class') and '/' in n and not n.startswith(('META-INF','org/spongepowered')):packages.setdefault(n.rsplit('/',1)[0].replace('/','.'),set()).add(file)
+        elif n.endswith('.json') and '/' not in n and 'mixin' in n.lower():configs.setdefault(n,set()).add(file)
+        elif n.endswith('.jar') and deep<2:
+            try:index(file,z.read(n),deep+1)
+            except zipfile.BadZipFile:pass
+LIBRARIES=('fabric-api','fabric-language-kotlin','mixinextras','architectury','cloth-config','kotlinforforge','yet_another_config')
+def library(f):return any(l in f.lower() for l in LIBRARIES)
+def owner(cls):
+    pack=cls
+    while '.' in pack:
+        pack=pack.rsplit('.',1)[0]
+        if pack in packages:return packages[pack]
+    return set()
+def suspects(text,files):
+    """The mods that the first lines of a report name, in their order. The list of all mods further down says nothing."""
+    text=re.split(r'(?m)^(?:-- System Details --|\s*Mod List:|\s*Fabric Mods:)',text)[0]; found=[]
+    def add(some):
+        some=[f for f in some if f in files and f not in found]
+        if len(some)<4:found.extend(some)
+    for l in text.splitlines()[:400]:
+        for m in re.finditer(r"provided by '([\w-]+)'|(?:from|for) mod ([\w-]+)|\$([a-z][\w-]+)\$|([\w.-]+\.json)|((?:[a-z_][\w]*\.)+[\w$]+)",l):
+            for i in m.group(1,2,3):
+                if i in ids:add(ids[i])
+            if m[4] in configs:add(configs[m[4]])
+            if m[5] and not m[5].startswith(('net.minecraft.','java.','com.mojang.','net.fabricmc.loader','org.spongepowered.asm','net.minecraftforge.')):add(owner(m[5]))
+    return [f for f in found if not library(f)]+[f for f in found if library(f)]
+def dependants(f,files):return {g for g in files if f in every[g]['family']}
+def refused(text,files):
+    """The mods whose needs are not met, or one of two that exclude each other."""
+    gone=set(); lines=text.splitlines()
+    def by(i):return next((f for f in files if i in every[f]['ids']),None) or next((f for f in files if i in every[f]['inner']),None)
+    for l in lines:
+        m=re.search(r"[Mm]od '[^']*' \(([\w-]+)\) \S+ (requires|is incompatible with|conflicts with) (.*)",l)
+        if m:
+            a=by(m[1]); other=re.search(r"\(([\w-]+)\)",m[3]); b=by(other[1]) if other else None
+            if m[2]!='requires' and b and (not a or len(dependants(b,files))<len(dependants(a,files))):a=b
+            if a and not library(a):gone|=dependants(a,files)
+            elif b and not library(b):gone|=dependants(b,files)
+        m=re.search(r"Mod ID: '([\w-]+)', Requested by: '([\w-]+)'",l)
+        if m and by(m[2]):gone|=dependants(by(m[2]),files)
+    return gone
+
+app=launcher.Launcher(exe,root,emit)
+def text_of(log):
+    try:return log.read_text(encoding='utf8',errors='replace')[-900000:]
+    except OSError:return ''
+hide=re.compile(r'JVM Flags|token|command|java\.class\.path|session|--username|password',re.I)
+def settle(iid,mark,limit=1300):
+    began=monotonic(); no=None
+    while monotonic()-began<limit:
+        for line in app.lines[mark:]:
+            if 'Launch preparation settled' in line and iid in line:
+                if 'prepared=true' in line:sleep(1); return True
+                no=no or monotonic()
+        if no and monotonic()-no>25 and not app.javas():return False
+        if not no and monotonic()-began>240 and not app.javas() and not (root/'compiled/workspace').is_dir():return False
+        sleep(.25)
+    return False
+REFUSED=r'Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
+def play(iid,label,seconds=0):
+    """One start through the launcher, to the title or for some time in the world."""
+    game=root/'instances'/iid; log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0
+    req=dict(instance_id=iid,intent_key=str(uuid.uuid4()),client_started_at_ms=int(time.time()*1000))
+    if seconds:req.update(version_id=app.instance(iid)['version_id'],quick_play=dict(kind='world',name='trial'))
+    began=monotonic(); now=lambda:round(monotonic()-began,1); s=app.api('launch','POST',req); sid=s['session_id']; pid=None; text=''; size=-1; seen={}; ended=None; stopped=0
+    while not s['view_model']['terminal']:
+        pid=pid or s.get('pid')
+        try:
+            st=log.stat()
+            if st.st_mtime_ns!=before and st.st_size!=size:
+                size=st.st_size; text=text_of(log); seen['grew']=now(); n=len(re.findall('Created: .*atlas',text))
+                if n>seen.get('atlases',0):seen.update(atlases=n,last=now())
+                if ' joined the game' in text:seen.setdefault('joined',now())
+                if re.search(REFUSED,text):seen.setdefault('refused',now())
+        except OSError:pass
+        if not ended and s['stop_allowed']:
+            calm=seen.get('last') and now()>=min(max(seen['last'],seen['grew']),seen['last']+30)+12
+            if seen.get('refused') and now()>seen['refused']+4:ended='refused'
+            elif seconds and seen.get('joined') and now()>seen['joined']+seconds:ended='came up'
+            elif not seconds and calm:ended='came up'
+            elif now()>(420 if seconds else 360):ended='no title' if not seconds else 'no world'
+            if ended:
+                try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
+                except Exception as e:emit('capture_error',message=str(e)[:160])
+                stopped=now(); app.api('launch/'+sid+'/kill','POST')
+        if now()>700:raise TimeoutError('session did not settle')
+        sleep(.1); s=app.session(sid)
+    ended=ended or 'crashed'; report={}
+    for _ in range(40):
+        try:report=app.api('launch/reports/'+sid); break
+        except RuntimeError:sleep(.15)
+    text=text_of(log) if ended!='came up' else text; how=next((x for x in report.get('stages',[]) if x['stage']=='runtime_selection'),{})
+    said=text
+    if ended=='crashed':
+        reports=sorted([*game.glob('crash-reports/*.txt'),*game.glob('hs_err*.log')],key=lambda f:f.stat().st_mtime)
+        if reports:said=reports[-1].read_text(encoding='utf8',errors='replace'); (out/f'{label}.crash.txt').write_text('\n'.join(l for l in said.splitlines() if not hide.search(l)),encoding='utf8')
+        else:
+            at=[m.start() for m in re.finditer(r'(?m)^.*(?:/ERROR\]|/FATAL\]|Exception)',text)]; said=text[at[0] if len(at)<40 else at[-40]:] if at else text[-20000:]
+    if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
+    rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l) and not hide.search(l)]
+    emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),**({} if ended=='came up' else dict(rows=rows[:12])))
+    return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows)
+
+count=0; world=[]
+def trial(files,linked,label,also_world=True):
+    """A new instance as a player makes it: mods, no settings yet."""
+    global count
+    count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
+    try:
+        for f in files:shutil.copyfile(jars/f,game/'mods'/f)
+        if int(version.split('.')[1])>12:(game/'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n')
+        def ready():
+            mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
+            parts=sorted({m[1] for l in app.lines[mark:] for m in [re.search(r'part="?([^"]+)',l)] if m and 'keeps its own' in l})
+            why=[re.sub(r'https?://\S+','(address)',l)[-420:] for l in app.lines[mark:] if re.search('launch::|WARN|ERROR',l) and not hide.search(l) and 'settled' not in l and 'keeps its own' not in l]
+            emit('prepared',label=label,done=done,seconds=round(monotonic()-began),parts=parts,**({} if done else dict(why=why[-6:]))); return done
+        if linked:
+            app.patch(iid,auto_optimize=True); done=ready()
+            if not done:return dict(ended='not prepared',linked=False,text='',rows=[])
+        r=play(iid,label)
+        if r['ended']!='came up' or not also_world:return r
+        if world and world[0].result():
+            shutil.copytree(world[0].result(),game/'saves/trial')
+            if linked:sleep(3); ready()
+            w=play(iid,label+'-world',60); w['stage']='world'; w['first']=r['linked']; return w
+        return r
+    finally:
+        for f in (game/'mods').glob('*'):
+            try:f.unlink()
+            except OSError:pass
+        try:app.api('instances/'+iid,'DELETE')
+        except Exception as e:emit('left',error=str(e)[:200])
+
+def new_world():
+    """The server of the same version makes the save. Its land goes away again, so that the game with the mods makes it."""
+    get=lambda u:urllib.request.urlopen(u,timeout=120).read(); row=next(v for v in json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
+    folder=lab/'server'; folder.mkdir(); (folder/'server.jar').write_bytes(get(json.loads(get(row['url']))['downloads']['server']['url'])); (folder/'eula.txt').write_text('eula=true\n')
+    (folder/'server.properties').write_text('online-mode=false\nserver-ip=127.0.0.1\nserver-port=25599\nmax-tick-time=-1\nview-distance=4\ngamemode=creative\nlevel-seed=22\n')
+    java=Path(os.environ['JAVA_HOME_21_X64' if int(version.split('.')[1])>16 else 'JAVA_HOME_8_X64'])/'bin'/('java.exe' if host.win else 'java')
+    p=sp.Popen([java,'-Xmx2G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT)
+    for l in p.stdout:
+        if b'Done (' in l:p.stdin.write(b'save-all flush\nstop\n'); p.stdin.flush()
+    p.wait()
+    for d in('region','entities','poi','DIM-1','DIM1','playerdata','stats','advancements'):shutil.rmtree(folder/'world'/d,ignore_errors=True)
+    (folder/'world/session.lock').unlink(missing_ok=True); return folder/'world' if (folder/'world/level.dat').exists() else None
+
+def left():return BUDGET-(monotonic()-start)
+def failed(r):return r['ended'] not in('came up','not prepared')
+def closed(files,without):
+    """The rest of a set when some are gone, with nothing that needs them."""
+    gone=set().union(*(dependants(f,files) for f in without)) if without else set(); return [f for f in files if f not in gone]
+result=dict(set=name,asked=chosen['asked'],files=len(every)); code=0
+try:
+    with ThreadPoolExecutor(6) as pool:got=list(pool.map(fetch,chosen['mods']))
+    for m,data in zip(chosen['mods'],got):
+        index(m['file'],data)
+        for i in m['ids']:ids.setdefault(i,set()).add(m['file'])
+    for m in chosen['mods']:
+        for i in m['inner']:ids.setdefault(i,{m['file']})
+    del got; emit('begin',set=name,files=len(every),freeMB=shutil.disk_usage(root).free>>20)
+    app.open(); files=sorted(every)
+    # First of all the game itself, so that the preparation of this machine doesn't count for the set.
+    for n in range(12):
+        r=trial(files,False,f'plain{n}',False)
+        if r['ended']=='came up':break
+        away=refused(r['text'],files) if r['ended']=='refused' or 'ncompatible mods' in r['text'] else set()
+        if not away:
+            some=suspects(r['text'],files); away=dependants(some[0],files) if some else set()
+        emit('repair',round=n,away=sorted(away),rows=r['rows'][:6])
+        if not away or n==11:result.update(plain=r['ended']); raise SystemExit
+        files=[f for f in files if f not in away]
+    result.update(plain='came up',repairs=n,used=len(files),taken_out=sorted(set(every)-set(files)))
+    pool=ThreadPoolExecutor(1); world.append(pool.submit(new_world))
+    if not world[0].result():emit('no_world')
+    r=trial(files,True,'linked'); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
+    if failed(r) and r.get('stage')=='world':
+        p=trial(files,False,'plain-world'); result['plain_world']=p['ended']
+        if p['ended']!='came up':r=dict(r,ended='came up')
+    tries=0; current=files
+    while failed(r) and left()>900:
+        # The mods that the report names, one after the other. A different failure means that this one is gone and there is another.
+        same=re.sub(r'\d+|0x\w+','',' '.join(r['rows'][:2])); some=suspects(r['text'],current); emit('suspects',files=some[:8]); cleared=False
+        for f in some[:4]:
+            if left()<700:break
+            tries+=1; rest=closed(current,[f]); r2=trial(rest,True,f'without{tries}')
+            if not failed(r2) or re.sub(r'\d+|0x\w+','',' '.join(r2['rows'][:2]))!=same:
+                found.append(dict(mod=f,version=every[f]['version'],rows=r['rows'][:4])); emit('found',**found[-1]); current=rest; r=r2; cleared=True; break
+        if cleared:continue
+        # Nothing named helps, so halve it.
+        asked=[f for f in current if every[f]['asked']]
+        while len(asked)>1 and left()>1100:
+            for half in(asked[:len(asked)//2],asked[len(asked)//2:]):
+                tries+=1; some=sorted(set().union(*(every[f]['family'] for f in half))&set(current)); h=trial(some,True,f'half{tries}'); emit('half',asked=half,ended=h['ended'])
+                if failed(h):asked=half; break
+            else:emit('only_together',asked=asked); break
+        if len(asked)==1:
+            found.append(dict(mod=asked[0],version=every[asked[0]]['version'],rows=r['rows'][:4])); emit('found',**found[-1]); current=closed(current,asked); r=trial(current,True,f'after{tries}')
+        else:result['unclear']=asked; break
+    result.update(found=found,rest=r['ended'],trials=count)
+except SystemExit:pass
+except Exception as e:
+    import traceback
+    emit('failure',error=str(e)[:400],where=[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(e.__traceback__)]); code=1
+finally:
+    app.close(); emit('result',minutes=round((monotonic()-start)/60),**result)
+sys.exit(code)

@@ -1,0 +1,66 @@
+name: Gameplay check, sweep
+on:
+  push:
+    branches: [check/gameplay]
+    paths: ['.github/sweep/plan.json']
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      sets: ${{ steps.read.outputs.sets }}
+      from: ${{ steps.read.outputs.from }}
+      parallel: ${{ steps.read.outputs.parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/sweep
+      - id: read
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'END'
+          import json
+          plan=json.load(open('.github/sweep/plan.json'))
+          print('sets='+json.dumps(plan['sets'])); print(f"from={plan['from']}"); print(f"parallel={plan['parallel']}")
+          END
+  set:
+    needs: plan
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
+      matrix:
+        set: ${{ fromJSON(needs.plan.outputs.sets) }}
+    name: ${{ matrix.set }}
+    runs-on: windows-2025
+    env:
+      PYTHONUTF8: '1'
+      ALSOFT_DRIVERS: 'null'
+      GALLIUM_DRIVER: llvmpipe
+      LP_NO_RAST: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: launcher-new-windows-2025
+          path: bin-new
+          run-id: ${{ needs.plan.outputs.from }}
+          github-token: ${{ github.token }}
+      - run: |
+          python -B .github/cross/mesa.py
+          python -B .github/sweep/sweep.py ${{ matrix.set }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sweep-${{ matrix.set }}
+          path: results/
+          retention-days: 5
+          if-no-files-found: warn
