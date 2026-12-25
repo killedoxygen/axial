@@ -1,5 +1,7 @@
 package axial.runtime;
 
+import java.lang.invoke.*;
+import java.lang.reflect.Field;
 import java.util.*;
 
 /**
@@ -7,6 +9,9 @@ import java.util.*;
  * positions of properties and values belong to the whole block.
  */
 public final class Neighbours {
+    private static final MethodHandle FILLED = MethodHandles.dropArguments(MethodHandles.constant(Object.class, null), 0, Object.class, Object.class)
+        .asType(MethodType.methodType(void.class, Object.class, Object.class));
+    private static final Map<Class<?>, MethodHandle> tables = Collections.synchronizedMap(new IdentityHashMap<>());
     private final Map<Object, Integer> keys;
     private final Map<Object, Integer>[] values;
     private final Object[][] rows;
@@ -37,6 +42,32 @@ public final class Neighbours {
             all[i] = new Neighbours(axes, values, rows);
         }
         return all;
+    }
+
+    /**
+     * A way to give a state its finished table, or null when its class fills the table in its own way. The game has
+     * two such classes and a thousand blocks.
+     */
+    public static MethodHandle tables(Object state, Class<?> owner, String field, Class<?> table, String fill) {
+        MethodHandle known = tables.get(state.getClass());
+        if (known != null) return known == FILLED ? null : known;
+        MethodHandle set = FILLED;
+        try {
+            Field own = owner.getDeclaredField(field);
+            own.setAccessible(true);
+            if (own.getType() == table && own.get(state) == null && state.getClass().getMethod(fill, Map.class).getDeclaringClass() == owner)
+                set = MethodHandles.lookup().unreflectSetter(own).asType(FILLED.type());
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { /* The game fills it. */ }
+        tables.put(state.getClass(), set);
+        return set == FILLED ? null : set;
+    }
+
+    public static void set(MethodHandle tables, Object state, Object table) {
+        try {
+            tables.invokeExact(state, table);
+        } catch (Throwable never) {
+            throw new IllegalStateException(never);
+        }
     }
 
     private static Map<Object, Integer> positions(Object[] items) {

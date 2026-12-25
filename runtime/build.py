@@ -110,12 +110,20 @@ def build(test):
             )
 
         api = [*libs, *interfaces, str(classes)]
-        compile_sources("support", 8, classes, libs)
+        # The loader and the game each get their own copy of these.
+        support = [*(ROOT / "support").glob("*.java")]
+        for name in ("Contents.java", "Found.java", "Threads.java"):
+            source = (ROOT / "load" / name).read_text("utf-8")
+            support.append(Path(tmp) / name)
+            support[-1].write_text(
+                source.replace("package axial.load;", "package axial.runtime;"), "utf-8"
+            )
+        compile_sources("support", 8, classes, [*libs, str(classes)], support)
         compile_sources("watch", 8, classes, libs)
-        layers = ROOT / "load/Layers.java"
-        shared = [p for p in layers.parent.glob("*.java") if p != layers]
+        layers = [ROOT / f"load/{name}.java" for name in ("Archives", "Layers", "Unions")]
+        shared = [p for p in (ROOT / "load").glob("*.java") if p not in layers]
         compile_sources("load", 8, classes, api, shared)
-        compile_sources("load", 16, classes, api, [layers])
+        compile_sources("load", 16, classes, api, layers)
         compile_sources("compiler", 17, classes, [*libs, str(classes)])
         adapters = classes / "adapters"
         modules, processor = ROOT / "link/Modules.java", ROOT / "link/Processor.java"
@@ -126,7 +134,7 @@ def build(test):
         compile_sources("template", 17, classes / "templates", [str(classes)])
         first = Path(tmp) / "start"
         compile_sources("start", 8, first, [], (ROOT / "start").rglob("*.java"))
-        # The launcher puts this one on the class path of the game.
+        # The launcher adds this one to the classes of Java itself.
         start = io.BytesIO()
         with ZipFile(start, "w") as archive:
             for file in sorted(first.rglob("*.class"), key=lambda p: p.parts):

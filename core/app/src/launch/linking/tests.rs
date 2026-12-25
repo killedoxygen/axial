@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use crate::{
-    launch::compiler::Output,
+    launch::{compiler::Output, start},
     library::{LibraryLifecycle, LibraryOpenOutcome},
 };
 use axial_minecraft::{launch::PATH_SEPARATOR, managed_path::ManagedLibraryTestAuthority};
@@ -33,7 +33,7 @@ fn image(name: &str, size: u64) -> Record {
         classes: None,
         image: Image::Ready {
             inputs: String::new(),
-            output: output(name, size),
+            outputs: vec![output(name, size)],
         },
     }
 }
@@ -149,7 +149,7 @@ fn launch(folder: &Path, args: &[&str]) -> Launch {
         main: "Main".into(),
         args: strings(args),
         folders: Vec::new(),
-        loader: None,
+        loaders: Vec::new(),
         shares_libraries: false,
         layout: Vec::new(),
         arguments: [0; 32],
@@ -232,7 +232,8 @@ fn an_image_of_java_17_takes_the_class_path_from_a_folder_with_a_space() {
             class_path.push(compiler::path(&library).unwrap());
         }
         assert_eq!(dump.class_path, class_path.join(PATH_SEPARATOR));
-        assert_eq!(dump.archives, "game.jar");
+        let archives: Vec<_> = dump.archives.split(PATH_SEPARATOR).collect();
+        assert_eq!(archives, ["game.jar", &start::path(&library).unwrap()]);
         !dump.options.is_empty()
     };
     assert!(has_origins(17, "Application Support"));
@@ -250,7 +251,7 @@ fn an_image_serves_only_the_archives_that_it_was_made_with() {
     let mut record = image("game", 1);
     record.image = Image::Ready {
         inputs: Dump::of(&launch, None, temp.path()).unwrap().inputs,
-        output: output("game", 1),
+        outputs: vec![output("game", 1)],
     };
     assert!(record.image(&launch, temp.path()).is_some());
 
@@ -283,7 +284,7 @@ fn anything_that_changed_leaves_the_command_as_it_was() {
         main: "Main".into(),
         folders: Vec::new(),
         arguments: arguments(&stock, "Main", &[]),
-        loader: Some(("loader.jar".into(), "patched.jar".into())),
+        loaders: vec![("loader.jar".into(), "patched.jar".into())],
         properties: vec!["-Daxial.table=t".into()],
         mods: Some(ModSet::observe(&game).unwrap()),
         files: Arc::new(vec![file]),

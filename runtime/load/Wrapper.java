@@ -24,6 +24,7 @@ public final class Wrapper {
         Decisions.mixins = mixin ? loader : null;
         ready = all.size();
         game = loader;
+        Table.enter(loader);
         if (Table.linking()) link(loader);
     }
 

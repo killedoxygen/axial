@@ -10,7 +10,9 @@ public final class Preparation {
     private static final boolean PROFILE = Boolean.getBoolean("axial.diagnostics");
     private static final int NAMES = 48000;
     private final Map<String, List<String>> listings = new TreeMap<>();
-    final Models.Predicates predicates = new Models.Predicates();
+    final Models.Shared models = new Models.Shared();
+    final Quads quads = new Quads();
+    final Order order = new Order();
     private Shaders shaders;
     private int names, hits;
 
@@ -31,7 +33,7 @@ public final class Preparation {
     }
 
     private synchronized String report() {
-        return "listings=" + hits + "/" + listings.size() + " predicates=" + predicates.hits()
+        return "listings=" + hits + "/" + listings.size() + " predicates=" + models.hits()
             + " shaders=" + (shaders == null ? 0 : shaders.hits());
     }
 
