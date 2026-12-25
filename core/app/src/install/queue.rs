@@ -649,6 +649,9 @@ impl InstallQueue {
         let memory_mb = host
             .available_mb
             .map_or(32, |free| (free / 4).min(free.saturating_sub(512)));
+        // A test gets the same room on every computer.
+        #[cfg(feature = "test-support")]
+        let memory_mb = self.test_endpoints.as_ref().map_or(memory_mb, |_| 32);
         let budget_mb = memory_mb.min(host.capacity_mb.unwrap_or(1024) / 32);
         let budget = (budget_mb << 20).min(spare / 4 * 3);
         let draft = DownloadDraft::new(budget);
