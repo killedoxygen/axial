@@ -5,12 +5,12 @@ import java.util.concurrent.locks.LockSupport;
 public class Force {
     static final class Loader extends ClassLoader {
         Loader() { super(Force.class.getClassLoader()); }
-        Runnable work(byte[] bytes) throws Exception { return (Runnable) defineClass("Work", bytes, 0, bytes.length).getConstructor().newInstance(); }
+        Runnable work(byte[] bytes) throws Exception { return (Runnable) defineClass(null, bytes, 0, bytes.length).getConstructor().newInstance(); }
     }
 
     public static void main(String[] args) throws Exception {
         String how = args[0]; long seconds = Long.parseLong(args[1]), pause = Long.parseLong(args[2]);
-        byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[3], "Work.class"));
+        byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[3], args[4] + ".class"));
         jdk.test.whitebox.WhiteBox vm = new jdk.test.whitebox.WhiteBox();
         vm.setBooleanVMFlag("DisplayVMOutput", true);
         AtomicLong classes = new AtomicLong(), changes = new AtomicLong();

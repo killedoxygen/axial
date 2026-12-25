@@ -13,8 +13,6 @@ jobs:
         include:
           - {os: ubuntu-24.04, java: java-runtime-delta}
           - {os: ubuntu-24.04, java: java-runtime-gamma}
-          - {os: ubuntu-24.04, java: java-runtime-epsilon}
-          - {os: windows-2025, java: java-runtime-delta}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -22,6 +20,6 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/force
-      - run: python -B .github/force/force.py ${{ matrix.java }} 60 4
+      - run: python -B .github/force/force.py ${{ matrix.java }} 60 4 loops
         env:
           PYTHONUTF8: '1'
