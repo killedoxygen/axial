@@ -167,7 +167,12 @@ def ancient(p,java,plan,order,tag,base,steps):
     rules=['gamerule doDaylightCycle false','gamerule doWeatherCycle false','gamerule randomTickSpeed 0','gamerule doMobSpawning false','gamerule doFireTick false','time set 6000','weather clear 1000000']
     world=p.world(p.work/'plain','level-seed=22\ngamemode=1\ndifficulty=0\nspawn-monsters=false\nspawn-animals=false\n',[*rules,'save-all'],java); file=p.work/'scene.txt'; file.write_text('\n'.join(rules+scene.before(p.version)),encoding='utf8')
     near=f'at {scene.X+6} {scene.Y+4} {scene.Z-8} 0 18'
+    if plan.get('props'):
+        # Only a visit, with switches that make a mod tell what it does.
+        for kind in order:
+            t=tag(kind,'told'); ok,d,_=p.play(base(kind),t,'before',dict(studied=world),steps('join studied','sleep 15','stop'),400,extra=plan['props'].split(),variant=kind.split(':')[1:]); shutil.rmtree(d/'saves/studied',ignore_errors=True)
+        return
     for kind in order:
-        t=tag(kind,'before'); ok,d,_=p.play(base(kind),t,'before',dict(studied=world),steps('join studied',near,f'file {file.as_posix()}','sleep 6',*scene.spots('first'),f'at 0 130 0 0 30','picture land-a','at -200 130 200 140 20','picture land-b',
+        t=tag(kind,'before'); ok,d,_=p.play(base(kind),t,'before',dict(studied=world),steps('join studied',near,f'file {file.as_posix()}',f'file {file.as_posix()}','sleep 6',*scene.spots('first'),f'at 0 130 0 0 30','picture land-a','at -200 130 200 140 20','picture land-b',
             'reload',near,*scene.spots('reloaded'),'language de_de',near,*scene.spots('german'),'stop'),1500,env=RASTER,variant=kind.split(':')[1:])
         shutil.rmtree(d/'saves/studied',ignore_errors=True)
