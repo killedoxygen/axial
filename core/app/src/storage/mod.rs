@@ -41,7 +41,7 @@ pub const SCHEMA: &[Migration] = &[
     crate::install::queue::MIGRATION,
     crate::content::install::MIGRATION,
     crate::skins::store::MIGRATION,
-    crate::launch::coordinator::INTENT_MIGRATION,
+    crate::launch::GAMES_MIGRATION,
     crate::launch::reports::REPORT_MIGRATION,
     crate::launch::delivery::MIGRATION,
     crate::launch::linking::MIGRATION,

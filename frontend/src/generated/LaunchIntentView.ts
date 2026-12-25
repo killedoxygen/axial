@@ -3,6 +3,6 @@ import type { LaunchError } from "./LaunchError";
 import type { SessionSnapshot } from "./SessionSnapshot";
 
 /**
- * The public form of an intent; an accepted session is its latest observation.
+ * An accepted session is its latest observation.
  */
-export type LaunchIntentView = { "state": "preparing" } | { "state": "accepted", session: SessionSnapshot, } | { "state": "rejected", error: string, code: LaunchError, } | { "state": "interrupted", session_id: string, error: string, code: LaunchError, };
+export type LaunchIntentView = { "state": "preparing" } | { "state": "accepted", session: SessionSnapshot, } | { "state": "rejected", error: string, code: LaunchError, };

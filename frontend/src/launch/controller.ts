@@ -22,7 +22,6 @@ import {
   updateLaunchPrep,
   updateLaunchPrepView,
   updateLaunchSessionState,
-  type LaunchStatusUpdate,
 } from './state';
 import { createLaunchNoticeTracker, type LaunchNoticeTracker } from './notices';
 import {
@@ -54,8 +53,8 @@ function surfaceLaunchNotice(notice: SessionNotice | null, instanceId: string, t
   if (fresh) setLaunchNotice(instanceId, fresh);
 }
 
-/** The launch owner says this session is unknown to it. */
-function sessionUnknown(error: unknown): boolean {
+/** The launch owner does not know this session or request. It knows every game that runs, also after a restart. */
+function unknownToOwner(error: unknown): boolean {
   return isApiError(error) && error.status === 404 && launchRefusal(error)?.code === 'instance_not_found';
 }
 
@@ -146,7 +145,6 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
     updateLaunchPrepView(inst.id, initialStatus.viewModel);
     confirmLaunch(inst.id, {
       sessionId,
-      intentKey,
       launchedAt,
       viewModel: initialStatus.viewModel,
       statusRevision: initialStatus.revision,
@@ -183,10 +181,7 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
     );
   } catch (err: unknown) {
     const code = launchRefusal(err)?.code;
-    const refused =
-      code === 'at_capacity' ||
-      code === 'recovery_incomplete' ||
-      (code && code !== 'interrupted' && isApiError(err) && [400, 404, 409].includes(err.status));
+    const refused = code === 'at_capacity' || (code && isApiError(err) && [400, 404, 409].includes(err.status));
     if (launchRequested && !refused && !launchSessions.value[inst.id]) {
       showError('The launch response was interrupted. Checking whether the launch was accepted.');
       updateLaunchPrep(inst.id, 0, 'Checking launch status');
@@ -218,13 +213,12 @@ async function recoverLaunchIntent(
       rollbackLaunch(instanceId);
       return;
     }
-    if (result.state === 'interrupted') {
-      showError(result.error || 'The launch was interrupted. Its process outcome is unknown.');
-      updateLaunchPrep(instanceId, 0, 'Launch interrupted, outcome unknown');
+  } catch (error) {
+    if (unknownToOwner(error)) {
+      showError('The launch request got lost. Try again.');
+      rollbackLaunch(instanceId);
       return;
     }
-  } catch {
-    // A missing/unreachable intent does not prove that the launch was rejected.
   }
   window.setTimeout(() => {
     void recoverLaunchIntent(intentKey, instanceId, instanceName, noticeTracker, acceptLaunch);
@@ -235,7 +229,7 @@ function makeLaunchStatusPoller(
   sessionId: string,
   instanceId: string,
   onStatus: (snapshot: SessionSnapshot, handle: { close(): void }) => void,
-  onSettled: (update: LaunchStatusUpdate) => void,
+  onGone: () => void,
 ): { close(): void } {
   let stopped = false;
   let timerId = 0;
@@ -264,37 +258,7 @@ function makeLaunchStatusPoller(
       const snapshot = await sessionStatus(sessionId);
       if (!stopped) onStatus(snapshot, handle);
     } catch (error) {
-      if (stopped || launchSessions.value[instanceId] !== session || !session.intentKey || !sessionUnknown(error))
-        return;
-      try {
-        const result = await launchIntent(session.intentKey);
-        if (stopped || launchSessions.value[instanceId] !== session || result.state !== 'accepted') return;
-        const snapshot = result.session;
-        if (
-          snapshot.instance_id !== instanceId ||
-          snapshot.session_id !== sessionId ||
-          snapshot.launched_at !== session.launchedAt ||
-          snapshot.phase !== 'exited' ||
-          snapshot.process_alive !== false ||
-          snapshot.stop_allowed !== false ||
-          snapshot.tree_settled !== true ||
-          snapshot.output_drained !== true
-        )
-          return;
-        const update = launchStatusUpdate(snapshot, sessionId);
-        if (
-          !update?.viewModel.terminal ||
-          update.viewModel.playing ||
-          update.viewModel.process_live ||
-          update.viewModel.can_stop
-        )
-          return;
-        // Cold settlement snapshots have their own revision. Only the original
-        // authenticated terminal intent may bypass live status ordering.
-        onSettled(update);
-      } catch {
-        // Missing, refused or unreadable intent status never proves process exit.
-      }
+      if (!stopped && launchSessions.value[instanceId] === session && unknownToOwner(error)) onGone();
     } finally {
       inFlight = false;
     }
@@ -343,6 +307,7 @@ export function reconnectLaunchSession(instanceId: string, instanceName: string)
   const session = launchSessions.value[instanceId];
   if (!session) return;
   if (session.viewModel.terminal) return;
+  Music.suppress();
   connectLaunchEvents(session.sessionId, instanceId, instanceName, createLaunchNoticeTracker());
 }
 
@@ -405,11 +370,7 @@ function connectLaunchEvents(
       sessionId,
       instanceId,
       (data) => onStatus(data, streamHandle),
-      (update) => {
-        updateLaunchSessionState(instanceId, { viewModel: update.viewModel });
-        surfaceLaunchNotice(update.notice, instanceId, noticeTracker);
-        onSessionTerminal(update.outcome, instanceId, instanceName, sessionId, streamHandle);
-      },
+      () => onSessionTerminal(null, instanceId, instanceName, sessionId, streamHandle),
     );
   };
   startPolling();

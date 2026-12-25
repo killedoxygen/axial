@@ -372,10 +372,7 @@ impl PublicError for LaunchError {
             | Self::InvalidMemory
             | Self::InvalidUsername => StatusCode::BAD_REQUEST,
             Self::InstanceNotFound => StatusCode::NOT_FOUND,
-            Self::Closed
-            | Self::AtCapacity
-            | Self::IntentUnavailable
-            | Self::RecoveryIncomplete => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Closed | Self::AtCapacity => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::CONFLICT,
         }
     }

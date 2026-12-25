@@ -1,28 +1,39 @@
-//! Session incarnations own their process, output, and preparation capabilities.
+//! The one owner of running games. A session is started here or taken back from
+//! an Axial that ended before its game; from then on both are the same.
 //! Accepted work survives loss of the HTTP waiter. Only the launch coordinator
 //! can supply a `PreparedSession`; this module has no public command constructor.
 
 use super::{
-    logs::{LogCollector, LogEntry, LogStream},
+    QuickPlay,
+    games::{Game, GameProcess, GameStore},
+    logs::{LogCollector, LogEntry, LogStream, Redactor},
     outcome::{
-        FailureClass, LaunchEvidence, SessionExitFacts, SessionOutcome, classify_session_outcome,
+        FailureClass, SessionExitFacts, SessionOutcome, SessionOutcomeKind,
+        classify_session_outcome,
     },
+    output::{self, Output},
     prepare::PreparedSession,
-    reports::{LaunchProofRecord, LaunchProofScenario, LaunchReportStore, SessionReportInput},
+    reports::{LaunchProofRecord, LaunchReportStore, ReportError, SessionReportInput},
+    tool::blocking,
 };
 use crate::{
-    instances::{directory::RegisteredInstance, model::InstanceId},
+    instances::{
+        directory::{InstanceDirectories, RegisteredInstance},
+        model::InstanceId,
+    },
     public::Tone,
-    tasks::TaskOwner,
+    storage::{MetadataStore, StorageResult},
+    tasks::{CancellationToken, TaskOwner},
     telemetry::{
         Telemetry, TelemetryErrorKind, TelemetryEvent, TelemetryLaunchOutcome, TelemetryLoader,
     },
 };
-use serde::{Deserialize, Serialize};
+use axial_minecraft::process::{OwnedProcess, ProcessIdentity};
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -98,6 +109,13 @@ impl LaunchAttemptTelemetry {
     }
 }
 
+/// An attempt that ends without a result never started its game.
+impl Drop for LaunchAttemptTelemetry {
+    fn drop(&mut self) {
+        self.failure(None);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPhase {
@@ -158,12 +176,12 @@ pub struct SessionSnapshot {
 }
 
 impl SessionSnapshot {
-    fn starting(instance_id: InstanceId, session_id: String) -> Self {
+    fn starting(game: &Game) -> Self {
         let mut snapshot = Self {
-            session_id,
-            instance_id,
+            session_id: game.session_id.clone(),
+            instance_id: game.instance_id.clone(),
             revision: 1,
-            launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
+            launched_at: game.launched_at.clone(),
             phase: SessionPhase::Starting,
             started_at_ms: None,
             pid: None,
@@ -189,22 +207,6 @@ impl SessionSnapshot {
         snapshot
     }
 
-    /// The coordinator must match this terminal proof to its durable accepted
-    /// intent before restoring a historical session without a live owner.
-    pub(super) fn from_report(report: &LaunchProofRecord, instance_id: InstanceId) -> Self {
-        let mut snapshot = Self::starting(instance_id, report.session_id.clone());
-        snapshot.phase = SessionPhase::Exited;
-        snapshot.launched_at = report.launched_at.clone();
-        snapshot.stop_allowed = false;
-        snapshot.exit_code = report.exit_code;
-        snapshot.tree_settled = true;
-        snapshot.output_drained = true;
-        snapshot.boot_observed = report.boot_duration_ms.is_some();
-        snapshot.outcome = Some(report.session_outcome.clone());
-        snapshot.project();
-        snapshot
-    }
-
     fn report_unavailable(&mut self) {
         self.notice = Some(SessionNotice {
             message:
@@ -223,7 +225,7 @@ impl SessionSnapshot {
         } else if self.phase == SessionPhase::Exited {
             self.outcome.as_ref().map(|outcome| SessionNotice {
                 message: outcome.summary().to_owned(),
-                tone: if outcome.kind == super::outcome::SessionOutcomeKind::Failed {
+                tone: if outcome.kind == SessionOutcomeKind::Failed {
                     Tone::Err
                 } else {
                     Tone::Info
@@ -263,6 +265,8 @@ pub enum SessionError {
     Closing,
     #[error("The application cannot accept another game session right now.")]
     AtCapacity,
+    #[error("The game session could not be recorded.")]
+    Unrecorded,
 }
 
 /// Subscribe before reading this retained history. Broadcast lag requires a
@@ -275,13 +279,13 @@ pub struct SessionLogSubscription {
 pub(super) struct EntryState {
     snapshot: SessionSnapshot,
     pub(super) logs: LogCollector,
-    report: Option<LaunchProofRecord>,
     milestones: Vec<super::reports::LaunchProofStage>,
-    runtime: Option<&'static str>,
-    pub(super) process_started: Option<tokio::time::Instant>,
+    process_started: Option<tokio::time::Instant>,
     boot_duration_ms: Option<u64>,
-    observation: Option<ObservedSettlement>,
     report_unavailable: bool,
+    /// The admission of the instance for as long as the session lives.
+    instance: Option<RegisteredInstance>,
+    game: Game,
 }
 
 pub(super) struct SessionEntry {
@@ -290,291 +294,188 @@ pub(super) struct SessionEntry {
     log_events: broadcast::Sender<LogEntry>,
     pub(super) stop: watch::Sender<bool>,
     changes: watch::Sender<u64>,
-    reports: Option<LaunchReportStore>,
-    version_id: String,
-    scenario: LaunchProofScenario,
+    store: SessionStore,
     stages: Vec<super::reports::LaunchProofStage>,
     pub(super) telemetry: Arc<LaunchAttemptTelemetry>,
-    acceptance: Option<super::coordinator::AcceptedIntent>,
-    preparation: Weak<PreparedSession>,
 }
 
-/// Minted only after native cleanup and either verified child/tree/output
-/// settlement or the branch which never created a child. It is not a report.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ObservedSettlement {
-    version_id: String,
-    launched_at: String,
-    ended_at: String,
-    process: SettledProcess,
-    boot_observed: bool,
-    failure_classes: Vec<FailureClass>,
+#[derive(Clone)]
+struct SessionStore {
+    reports: LaunchReportStore,
+    games: GameStore,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// Known only after native cleanup and either verified child/tree/output
+/// settlement or the branch which never created a child.
 pub(super) enum SettledProcess {
     NoChild {
         stopped: bool,
     },
     ChildExited {
-        exit_code: Option<i32>,
-        signal: Option<i32>,
-        stop_requested: bool,
-        was_running: bool,
-        spawn_failed: bool,
+        facts: SessionExitFacts,
+        startup_stalled: bool,
     },
 }
 
 impl SettledProcess {
-    fn failures(&self, version: &str, logs: &LogCollector, stalled: bool) -> Vec<FailureClass> {
+    fn outcome(&self, version: &str, logs: &LogCollector) -> SessionOutcome {
         let mut evidence = logs.evidence().clone();
-        if stalled {
-            evidence.observe_failure(FailureClass::StartupStalled);
-        } else if evidence.pixel_format_refused
-            && matches!(
-                version,
-                "13w23b" | "13w23a" | "13w22a" | "13w21b" | "13w21a" | "13w19a" | "13w18c"
-            )
-            && matches!(
-                self,
-                Self::ChildExited {
-                    exit_code: Some(-1),
-                    stop_requested: false,
-                    signal: None,
-                    spawn_failed: false,
-                    ..
-                }
-            )
-        {
-            // These clients exit on the first refusal, without the normal display retry.
-            evidence.observe_failure(FailureClass::GraphicsUnavailable);
-        }
-        evidence.failure_classes
-    }
-}
-
-impl ObservedSettlement {
-    pub(super) fn validate(&self) -> bool {
-        let time = |value: &str| {
-            value.len() == 24
-                && crate::timestamp::parse(value)
-                    .is_some_and(|time| crate::timestamp::millis(time) == value)
-        };
-        axial_minecraft::portable_path::PortableFileName::new_exact(&format!(
-            "{}.json",
-            self.version_id
-        ))
-        .is_ok()
-            && axial_minecraft::portable_path::PortableFileName::new_exact(&self.version_id).is_ok()
-            && (!self.version_id.starts_with("loader-v2-")
-                || axial_minecraft::loaders::api::is_canonical_installed_loader_id(
-                    &self.version_id,
-                ))
-            && time(&self.launched_at)
-            && time(&self.ended_at)
-            && self.failure_classes.len() <= 4
-            && !self
-                .failure_classes
-                .iter()
-                .enumerate()
-                .any(|(index, class)| {
-                    *class == FailureClass::Unknown || self.failure_classes[..index].contains(class)
-                })
-            && match self.process {
-                SettledProcess::NoChild { .. } => {
-                    !self.boot_observed && self.failure_classes.is_empty()
-                }
-                SettledProcess::ChildExited { signal, .. } => signal.is_none_or(|value| value > 0),
-            }
-    }
-
-    fn exit_code(&self) -> Option<i32> {
-        match self.process {
-            SettledProcess::NoChild { .. } => None,
-            SettledProcess::ChildExited { exit_code, .. } => exit_code,
-        }
-    }
-
-    fn outcome(&self) -> SessionOutcome {
-        let (exit_code, signal, stop_requested, was_running) = match self.process {
-            SettledProcess::NoChild { stopped: false }
-            | SettledProcess::ChildExited {
-                spawn_failed: true, ..
-            } => {
-                return SessionOutcome::spawn_failed();
-            }
-            SettledProcess::NoChild { stopped: true } => (None, None, true, false),
-            SettledProcess::ChildExited {
-                exit_code,
-                signal,
-                stop_requested,
-                was_running,
-                ..
-            } => (exit_code, signal, stop_requested, was_running),
-        };
-        classify_session_outcome(
-            SessionExitFacts {
-                process_exited: true,
-                exit_code,
-                signal,
-                stop_requested,
-                was_running,
-                tree_settled: true,
-                outputs_drained: true,
-            },
-            &LaunchEvidence {
-                boot_observed: self.boot_observed,
-                failure_classes: self.failure_classes.clone(),
+        let facts = match *self {
+            Self::NoChild { stopped: false } => return SessionOutcome::spawn_failed(),
+            Self::NoChild { stopped: true } => SessionExitFacts {
+                stop_requested: true,
                 ..Default::default()
             },
-        )
-        .expect("settled process facts")
-    }
-
-    pub(super) fn snapshot(&self, session_id: String, instance_id: InstanceId) -> SessionSnapshot {
-        let mut snapshot = SessionSnapshot::starting(instance_id, session_id);
-        snapshot.launched_at = self.launched_at.clone();
-        snapshot.phase = SessionPhase::Exited;
-        snapshot.stop_allowed = false;
-        snapshot.exit_code = self.exit_code();
-        snapshot.tree_settled = true;
-        snapshot.output_drained = true;
-        snapshot.boot_observed = self.boot_observed;
-        snapshot.outcome = Some(self.outcome());
-        snapshot.project();
-        snapshot.report_unavailable();
-        snapshot
-    }
-
-    pub(super) fn matches_report(&self, report: &LaunchProofRecord) -> bool {
-        self.version_id == report.version_id
-            && self.launched_at == report.launched_at
-            && self.ended_at == report.recorded_at
-            && self.exit_code() == report.exit_code
-            && self.boot_observed == report.boot_duration_ms.is_some()
-            && self.outcome() == report.session_outcome
-    }
-
-    pub(super) fn matches_requested_version(&self, requested: Option<&str>) -> bool {
-        requested.is_none_or(|version| version == self.version_id)
+            Self::ChildExited {
+                facts,
+                startup_stalled,
+            } => {
+                if startup_stalled {
+                    evidence.observe_failure(FailureClass::StartupStalled);
+                } else if evidence.pixel_format_refused
+                    && matches!(
+                        version,
+                        "13w23b" | "13w23a" | "13w22a" | "13w21b" | "13w21a" | "13w19a" | "13w18c"
+                    )
+                    && (facts.exit_code, facts.stop_requested) == (Some(-1), false)
+                {
+                    // These clients exit on the first refusal, without the normal display retry.
+                    evidence.observe_failure(FailureClass::GraphicsUnavailable);
+                }
+                facts
+            }
+        };
+        classify_session_outcome(facts, &evidence)
     }
 }
 
 impl SessionEntry {
-    /// Capture once, before any fallible report projection. Failed observation
-    /// publication retains this owner; a later report failure does not.
-    pub(super) fn persist_settlement(
-        &self,
-        process: SettledProcess,
-        startup_stalled: bool,
-    ) -> Option<SessionOutcome> {
-        let (observation, first_attempt) = {
-            let mut state = self.lock();
-            let first_attempt = state.observation.is_none();
-            if state.observation.is_none() {
-                state.observation = Some(ObservedSettlement {
-                    version_id: self.version_id.clone(),
-                    launched_at: state.snapshot.launched_at.clone(),
-                    ended_at: crate::timestamp::millis(time::UtcDateTime::now()),
-                    failure_classes: process.failures(
-                        &self.version_id,
-                        &state.logs,
-                        startup_stalled,
-                    ),
-                    process,
-                    boot_observed: state.logs.evidence().boot_observed,
-                });
-            }
-            (
-                state.observation.clone().expect("captured settlement"),
-                first_attempt,
-            )
-        };
-        let durable = if let Some(acceptance) = &self.acceptance {
-            match acceptance.observe(&observation) {
-                Ok(durable) => durable,
-                Err(error) => {
-                    if first_attempt {
-                        tracing::warn!(code = ?error, "Verified session settlement could not be persisted.");
-                    }
-                    return None;
-                }
-            }
-        } else {
-            false
-        };
-        let outcome = observation.outcome();
-        if !self.persist(&outcome) {
-            if !durable {
-                return None;
-            }
-            self.lock().report_unavailable = true;
-        }
-        Some(outcome)
+    fn new(
+        game: Game,
+        secrets: Vec<String>,
+        stages: Vec<super::reports::LaunchProofStage>,
+        telemetry: Arc<LaunchAttemptTelemetry>,
+        instance: Option<RegisteredInstance>,
+        store: SessionStore,
+        changes: watch::Sender<u64>,
+    ) -> Arc<Self> {
+        let snapshot = SessionSnapshot::starting(&game);
+        Arc::new(Self {
+            snapshot: watch::channel(snapshot.clone()).0,
+            state: Mutex::new(EntryState {
+                snapshot,
+                logs: LogCollector::for_version(secrets, &game.version_id),
+                milestones: Vec::new(),
+                process_started: None,
+                boot_duration_ms: None,
+                report_unavailable: false,
+                instance,
+                game,
+            }),
+            log_events: broadcast::channel(256).0,
+            stop: watch::channel(false).0,
+            changes,
+            store,
+            stages,
+            telemetry,
+        })
     }
 
-    fn persist(&self, outcome: &SessionOutcome) -> bool {
-        let Some(reports) = &self.reports else {
-            return true;
+    /// Ends the session: keeps its report and releases the instance.
+    pub(super) async fn finish(self: &Arc<Self>, process: SettledProcess) -> SessionOutcome {
+        let outcome = {
+            let state = self.lock();
+            process.outcome(&state.game.version_id, &state.logs)
         };
-        let (report, first_attempt) = {
+        let (entry, result) = (Arc::clone(self), outcome.clone());
+        let is_kept = blocking(move || Ok(entry.keep(&result))).await;
+        {
             let mut state = self.lock();
-            let first_attempt = state.report.is_none();
-            if first_attempt {
-                let mut report = LaunchProofRecord::from_session(SessionReportInput {
-                    session_id: state.snapshot.session_id.clone(),
-                    instance_id: state.snapshot.instance_id.to_string(),
-                    version_id: self.version_id.clone(),
-                    launched_at: state.snapshot.launched_at.clone(),
-                    ended_at: state
-                        .observation
-                        .as_ref()
-                        .expect("observed settlement")
-                        .ended_at
-                        .clone(),
-                    outcome: outcome.clone(),
-                    entries: state.logs.entries(),
-                    exit_code: state.snapshot.exit_code,
-                    boot_duration_ms: state.boot_duration_ms,
-                    logs_dropped: state.logs.dropped_entries(),
-                });
-                report.scenario = self.scenario.clone();
-                report.stages = self.stages.clone();
-                if let Some(stage) = report
-                    .stages
-                    .iter_mut()
-                    .find(|s| s.stage == "runtime_selection")
-                {
-                    stage.result = state.runtime.map(str::to_owned);
-                    if state.runtime != Some("original") {
-                        stage.fallback_reason = None;
-                    }
-                }
-                report.stages.extend_from_slice(&state.milestones);
-                state.report = Some(report);
-            }
+            state.report_unavailable = !is_kept.unwrap_or(false);
+            state.logs.clear_secrets();
+            state.instance = None;
+        }
+        self.publish(|snapshot| {
+            snapshot.phase = SessionPhase::Exited;
+            snapshot.stop_allowed = false;
+            snapshot.process_alive = false;
+            snapshot.tree_settled = true;
+            snapshot.output_drained = true;
+            snapshot.outcome = Some(outcome.clone());
+        });
+        outcome
+    }
+
+    /// Whether the report was saved. Nothing here holds the instance back: the
+    /// next start asks the system which games still run.
+    fn keep(&self, outcome: &SessionOutcome) -> bool {
+        let (report, game, boot_observed) = {
+            let state = self.lock();
             (
-                state.report.clone().expect("captured report"),
-                first_attempt,
+                self.report(&state, outcome),
+                state.game.clone(),
+                state.snapshot.boot_observed,
             )
         };
-        match reports.record(report, &crate::launch::logs::Redactor::new(Vec::new())) {
-            Ok(()) => true,
-            Err(error) => {
-                if first_attempt {
-                    let reason = match error {
-                        super::reports::ReportError::Invalid => "invalid",
-                        super::reports::ReportError::TooLarge => "too_large",
-                        super::reports::ReportError::ConflictingSession => "conflict",
-                        super::reports::ReportError::Storage(_) => "storage",
-                    };
-                    tracing::warn!(reason, "Terminal launch report could not be persisted.");
-                }
-                false
-            }
+        let saved = self
+            .store
+            .reports
+            .record(report, &Redactor::new(Vec::new()));
+        if let Err(error) = &saved {
+            let reason = match error {
+                ReportError::Invalid => "invalid",
+                ReportError::TooLarge => "too_large",
+                ReportError::ConflictingSession => "conflict",
+                ReportError::Storage(_) => "storage",
+            };
+            tracing::warn!(reason, "The report of a game could not be saved");
         }
+        let came_up_and_ended_well = boot_observed
+            && matches!(
+                outcome.kind,
+                SessionOutcomeKind::Clean | SessionOutcomeKind::Stopped
+            );
+        let games = &self.store.games;
+        let kept = games.remove(&game.session_id).and_then(|()| {
+            came_up_and_ended_well
+                .then(|| games.arrived(&game))
+                .unwrap_or(Ok(()))
+        });
+        if kept.is_err() {
+            tracing::warn!("The end of a game could not be recorded; the next start finds out");
+        }
+        saved.is_ok()
+    }
+
+    fn report(&self, state: &EntryState, outcome: &SessionOutcome) -> LaunchProofRecord {
+        let game = &state.game;
+        let mut report = LaunchProofRecord::from_session(SessionReportInput {
+            session_id: game.session_id.clone(),
+            instance_id: game.instance_id.to_string(),
+            version_id: game.version_id.clone(),
+            launched_at: game.launched_at.clone(),
+            ended_at: crate::timestamp::millis(time::UtcDateTime::now()),
+            outcome: outcome.clone(),
+            entries: state.logs.entries(),
+            exit_code: state.snapshot.exit_code,
+            boot_duration_ms: state.boot_duration_ms,
+            logs_dropped: state.logs.dropped_entries(),
+        });
+        report.scenario = game.scenario.clone();
+        report.stages = self.stages.clone();
+        let runtime = game.process.as_ref().and_then(|it| it.runtime.clone());
+        if let Some(stage) = report
+            .stages
+            .iter_mut()
+            .find(|stage| stage.stage == "runtime_selection")
+        {
+            if runtime.as_deref() != Some("original") {
+                stage.fallback_reason = None;
+            }
+            stage.result = runtime;
+        }
+        report.stages.extend_from_slice(&state.milestones);
+        report
     }
 
     pub(super) fn publish(&self, update: impl FnOnce(&mut SessionSnapshot)) {
@@ -597,27 +498,48 @@ impl SessionEntry {
         }
     }
 
-    pub(super) fn runtime_selected(&self, backend: &str, prelinked: bool) {
-        self.lock().runtime = Some(match (backend, prelinked) {
-            ("original", false) => "original",
-            ("vanilla", false) => "composed",
-            (_, false) => "linked",
-            ("original", true) => "original_prelinked",
-            ("vanilla", true) => "composed_prelinked",
-            (_, true) => "linked_prelinked",
-        });
-    }
-
     pub(super) fn milestone(&self, stage: super::reports::LaunchProofStage) {
         self.lock().milestones.push(stage);
     }
 
-    pub(super) fn process_started(&self, at: tokio::time::Instant, failed: bool) {
-        let mut state = self.lock();
-        state.process_started = Some(at);
-        if !failed {
+    /// Without the record the game runs all the same, but a start after a crash
+    /// has to look for it.
+    pub(super) async fn process_started(
+        self: &Arc<Self>,
+        process: &OwnedProcess,
+        runtime: &'static str,
+    ) {
+        let started_at_ms = now_ms();
+        let pid = process.pid();
+        let identity = pid.and_then(|pid| ProcessIdentity::of(pid).ok().flatten());
+        let game = {
+            let mut state = self.lock();
+            state.process_started = Some(tokio::time::Instant::now());
             self.telemetry.clock.record_spawn(&mut state.milestones);
+            state.game.process = identity.map(|identity| GameProcess {
+                identity,
+                started_at_ms,
+                runtime: Some(runtime.into()),
+            });
+            state.game.clone()
+        };
+        self.publish(|snapshot| {
+            snapshot.pid = pid;
+            snapshot.process_alive = true;
+            snapshot.started_at_ms = Some(started_at_ms);
+        });
+        let games = self.store.games.clone();
+        if game.process.is_some()
+            && blocking(move || games.save(&game).map_err(std::io::Error::other))
+                .await
+                .is_err()
+        {
+            tracing::warn!("The process of a game could not be recorded");
         }
+    }
+
+    pub(super) fn instance(&self) -> Option<RegisteredInstance> {
+        self.lock().instance.clone()
     }
 
     pub(super) fn output(&self, stream: LogStream, bytes: Option<&[u8]>) {
@@ -694,12 +616,12 @@ pub struct SessionManager {
     tasks: TaskOwner,
     registry: Arc<Mutex<Registry>>,
     changes: watch::Sender<u64>,
-    reports: Option<LaunchReportStore>,
+    store: SessionStore,
 }
 
 impl SessionManager {
-    pub fn new(tasks: TaskOwner) -> Self {
-        Self {
+    pub fn new(tasks: TaskOwner, metadata: Arc<MetadataStore>) -> Result<Self, ReportError> {
+        Ok(Self {
             tasks,
             registry: Arc::new(Mutex::new(Registry {
                 closing: false,
@@ -709,97 +631,186 @@ impl SessionManager {
                 order: VecDeque::new(),
             })),
             changes: watch::channel(0).0,
-            reports: None,
-        }
+            store: SessionStore {
+                reports: LaunchReportStore::new(metadata.clone())?,
+                games: GameStore::new(metadata),
+            },
+        })
     }
 
-    pub fn with_reports(tasks: TaskOwner, reports: LaunchReportStore) -> Self {
-        Self {
-            reports: Some(reports),
-            ..Self::new(tasks)
-        }
-    }
-
-    pub(super) fn start_reserved(
+    pub(super) async fn start(
         &self,
         mut prepared: PreparedSession,
-        session_id: String,
-        acceptance: super::coordinator::AcceptedIntent,
+        quick_play: Option<QuickPlay>,
     ) -> Result<SessionSnapshot, SessionError> {
-        if !uuid::Uuid::parse_str(&session_id)
-            .is_ok_and(|id| !id.is_nil() && id.to_string() == session_id)
-        {
-            return Err(SessionError::Busy);
-        }
-        let instance_id = prepared.instance_id().clone();
-        if !acceptance.matches_session(&session_id, &instance_id) {
-            return Err(SessionError::Busy);
-        }
-        let snapshot = SessionSnapshot::starting(instance_id.clone(), session_id);
-        let secrets = prepared.take_secrets();
-        let prepared = Arc::new(prepared);
-        let entry = Arc::new(SessionEntry {
-            state: Mutex::new(EntryState {
-                snapshot: snapshot.clone(),
-                logs: LogCollector::for_version(secrets, prepared.version_id()),
-                report: None,
-                milestones: Vec::new(),
-                runtime: None,
-                process_started: None,
-                boot_duration_ms: None,
-                observation: None,
-                report_unavailable: false,
-            }),
-            snapshot: watch::channel(snapshot.clone()).0,
-            log_events: broadcast::channel(256).0,
-            stop: watch::channel(false).0,
-            changes: self.changes.clone(),
-            reports: self.reports.clone(),
+        let game = Game {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            instance_id: prepared.instance_id().clone(),
             version_id: prepared.version_id().to_owned(),
+            launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
             scenario: prepared.scenario().clone(),
-            stages: prepared.stages().to_vec(),
-            telemetry: prepared.telemetry(),
-            acceptance: Some(acceptance),
-            preparation: Arc::downgrade(&prepared),
+            quick_play,
+            process: None,
+        };
+        let session = game.session_id.clone();
+        // The record comes before the process, so that no game is ever forgotten.
+        let began = std::time::Instant::now();
+        let (games, record) = (self.store.games.clone(), game.clone());
+        blocking(move || games.save(&record).map_err(std::io::Error::other))
+            .await
+            .map_err(|_| SessionError::Unrecorded)?;
+        prepared.record(super::reports::since("acceptance", "Launch record", began));
+        let entry = SessionEntry::new(
+            game,
+            prepared.take_secrets(),
+            prepared.stages().to_vec(),
+            prepared.telemetry(),
+            Some(prepared.instance().clone()),
+            self.store.clone(),
+            self.changes.clone(),
+        );
+        let prepared = Arc::new(prepared);
+        // The task owner retains a separate preparation reference across a panic.
+        let started = self.own(&entry, Arc::clone(&prepared), |entry, cancel| {
+            super::supervise::run(prepared, entry, cancel)
         });
+        if started.is_err() {
+            let games = self.store.games.clone();
+            let _ = blocking(move || games.remove(&session).map_err(std::io::Error::other)).await;
+        }
+        started
+    }
+
+    /// Takes back the games that an earlier Axial left running. Call it before
+    /// anything else may touch an instance.
+    pub fn take_back(&self, directories: &InstanceDirectories) -> StorageResult<()> {
+        let mut running = Vec::new();
+        for mut game in self.store.games.all()? {
+            let session = game.session_id.clone();
+            let Some(process) = self.find(&mut game, directories) else {
+                self.store.games.remove(&session)?;
+                continue;
+            };
+            running.push(session);
+            if let Err(error) = self.follow(game, process, directories) {
+                tracing::warn!(%error, "A running game could not be taken back");
+            }
+        }
+        if let Ok(library) = directories.library().admit()
+            && let Ok(library) = library.read_projection()
+        {
+            output::clean(&library, &running);
+        }
+        Ok(())
+    }
+
+    fn find(&self, game: &mut Game, directories: &InstanceDirectories) -> Option<OwnedProcess> {
+        if game.process.is_none() {
+            // Axial ended after the start and before it knew the process.
+            let instance = directories.admit_read(&game.instance_id).ok()?;
+            let folder = instance.game_directory().read_projection().ok()?;
+            let since = crate::timestamp::parse(&game.launched_at)?.unix_timestamp();
+            let (pid, started) = crate::system::java_in(&folder, since.try_into().ok()?)?;
+            game.process = Some(GameProcess {
+                identity: ProcessIdentity::of(pid).ok()??,
+                started_at_ms: started * 1000,
+                runtime: None,
+            });
+            self.store.games.save(game).ok()?;
+        }
+        OwnedProcess::take_back(&game.process.as_ref()?.identity)
+    }
+
+    fn follow(
+        &self,
+        game: Game,
+        process: OwnedProcess,
+        directories: &InstanceDirectories,
+    ) -> Result<(), SessionError> {
+        let started_at_ms = game.process.as_ref().map(|process| process.started_at_ms);
+        let instance = directories
+            .admit_to_play(&game.instance_id)
+            .map_err(|_| SessionError::Busy)?;
+        let library = instance.generation().read_projection();
+        let output = Output::open(&library.map_err(|_| SessionError::Busy)?, &game.session_id);
+        let heap = game.scenario.requested_memory_mb.unwrap_or(0).max(0) as u64;
+        let activity = axial_resource::process_physical_work()
+            .begin_activity(|_| Ok(heap), SessionError::AtCapacity)?;
+        activity.mark_running();
+        let entry = SessionEntry::new(
+            game,
+            // Lines with anything like a token stay hidden without knowing it.
+            Vec::new(),
+            Vec::new(),
+            LaunchAttemptTelemetry::begin(super::reports::LaunchClock::received(None), None, ""),
+            Some(instance.clone()),
+            self.store.clone(),
+            self.changes.clone(),
+        );
+        entry.publish(|snapshot| {
+            snapshot.phase = SessionPhase::Running;
+            snapshot.pid = process.pid();
+            snapshot.process_alive = true;
+            snapshot.started_at_ms = started_at_ms;
+        });
+        self.own(&entry, (instance, activity), |entry, cancel| {
+            super::supervise::take_over(process, output, entry, cancel)
+        })
+        .map(drop)
+    }
+
+    /// Dropping the handle of the task only drops a waiter, not accepted work.
+    fn own<G, F, W>(
+        &self,
+        entry: &Arc<SessionEntry>,
+        retained: G,
+        work: W,
+    ) -> Result<SessionSnapshot, SessionError>
+    where
+        G: Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+        W: FnOnce(Arc<SessionEntry>, CancellationToken) -> F + Send + 'static,
+    {
+        let snapshot = entry.current();
         let mut registry = self.registry();
         if registry.closing {
             return Err(SessionError::Closing);
-        }
-        if registry.sessions.contains_key(&snapshot.session_id)
-            || registry.retired.contains_key(&snapshot.session_id)
-        {
-            return Err(SessionError::Busy);
         }
         if registry.sessions.len() + registry.retired.len() >= MAX_SESSION_IDENTITIES {
             return Err(SessionError::AtCapacity);
         }
         if registry
             .current
-            .get(&instance_id)
+            .get(&snapshot.instance_id)
             .and_then(|id| registry.sessions.get(id))
             .is_some_and(|entry| entry.current().phase != SessionPhase::Exited)
         {
             return Err(SessionError::Busy);
         }
-        let worker_prepared = Arc::clone(&prepared);
-        let worker_entry = Arc::clone(&entry);
-        // The task owner retains a separate preparation reference across a panic.
-        // Dropping this returned handle only drops a waiter, not accepted work.
+        let worker = Arc::clone(entry);
         self.tasks
-            .try_spawn(prepared, move |cancellation| async move {
-                super::supervise::run(worker_prepared, worker_entry, cancellation).await;
-            })
+            .try_spawn(retained, move |cancellation| work(worker, cancellation))
             .map_err(|_| SessionError::AtCapacity)?;
+        let session = snapshot.session_id.clone();
         registry
             .current
-            .insert(instance_id, snapshot.session_id.clone());
-        registry.sessions.insert(snapshot.session_id.clone(), entry);
-        registry.order.push_back(snapshot.session_id.clone());
+            .insert(snapshot.instance_id.clone(), session.clone());
+        registry.sessions.insert(session.clone(), Arc::clone(entry));
+        registry.order.push_back(session);
         evict_terminal_history(&mut registry);
         self.changes
             .send_modify(|revision| *revision = revision.saturating_add(1));
         Ok(snapshot)
+    }
+
+    /// The world and the server that the player last went to directly, in a
+    /// game that came up and ended well.
+    pub(super) fn recent_targets(
+        &self,
+        id: &InstanceId,
+        version: &str,
+    ) -> StorageResult<Vec<QuickPlay>> {
+        self.store.games.targets(id, version)
     }
 
     pub fn snapshot(&self, instance_id: &InstanceId) -> Option<SessionSnapshot> {
@@ -828,8 +839,7 @@ impl SessionManager {
         {
             return None;
         }
-        let prepared = entry.preparation.upgrade()?;
-        (prepared.instance_id() == instance_id).then(|| prepared.instance().clone())
+        state.instance.clone()
     }
 
     pub fn snapshot_by_session_id(&self, session_id: &str) -> Option<SessionSnapshot> {
@@ -854,8 +864,16 @@ impl SessionManager {
     /// Whether this session ran with anything that Axial had prepared for it.
     pub(crate) fn was_faster(&self, session_id: &str) -> bool {
         let registry = self.registry();
-        let entry = registry.sessions.get(session_id);
-        entry.is_some_and(|entry| !matches!(entry.lock().runtime, None | Some("original")))
+        let Some(entry) = registry.sessions.get(session_id) else {
+            return false;
+        };
+        let state = entry.lock();
+        let runtime = state
+            .game
+            .process
+            .as_ref()
+            .and_then(|it| it.runtime.as_deref());
+        !matches!(runtime, None | Some("original"))
     }
 
     pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
@@ -885,8 +903,8 @@ impl SessionManager {
         self.entry_by_session_id(session_id)
             .map(|entry| entry.lock().logs.entries())
             .or_else(|| {
-                self.reports
-                    .as_ref()?
+                self.store
+                    .reports
                     .get(session_id)
                     .ok()
                     .flatten()
@@ -1011,65 +1029,32 @@ pub(super) fn now_ms() -> u64 {
 
 #[cfg(test)]
 fn entry_for_instance(
-    reports: LaunchReportStore,
+    storage: Arc<MetadataStore>,
     telemetry: Option<Arc<Telemetry>>,
     instance_id: InstanceId,
+    instance: Option<RegisteredInstance>,
 ) -> Arc<SessionEntry> {
-    let snapshot = SessionSnapshot::starting(instance_id, uuid::Uuid::new_v4().to_string());
-    Arc::new(SessionEntry {
-        state: Mutex::new(EntryState {
-            snapshot: snapshot.clone(),
-            logs: LogCollector::new(vec!["session-secret".into()]),
-            report: None,
-            milestones: Vec::new(),
-            runtime: None,
-            process_started: None,
-            boot_duration_ms: None,
-            observation: None,
-            report_unavailable: false,
-        }),
-        snapshot: watch::channel(snapshot.clone()).0,
-        log_events: broadcast::channel(16).0,
-        stop: watch::channel(false).0,
-        changes: watch::channel(0).0,
-        reports: Some(reports),
+    let manager = SessionManager::new(TaskOwner::new(1).unwrap(), storage).unwrap();
+    let game = Game {
+        session_id: uuid::Uuid::new_v4().to_string(),
+        instance_id,
         version_id: "1.21.1".into(),
-        scenario: LaunchProofScenario {
+        launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
+        scenario: super::reports::LaunchProofScenario {
             performance_mode: "vanilla".into(),
             ..Default::default()
         },
-        stages: Vec::new(),
-        telemetry: LaunchAttemptTelemetry::started(telemetry, "vanilla"),
-        acceptance: None,
-        preparation: Weak::new(),
-    })
-}
-
-#[cfg(test)]
-pub(super) async fn finish_unstarted_for_test(
-    acceptance: super::coordinator::AcceptedIntent,
-    session_id: String,
-    instance_id: InstanceId,
-    version_id: String,
-    reports: LaunchReportStore,
-    save_report: bool,
-) -> (SessionSnapshot, Option<LaunchProofRecord>) {
-    let mut entry = entry_for_instance(reports, None, instance_id);
-    let entry = Arc::get_mut(&mut entry).unwrap();
-    entry.state.get_mut().unwrap().snapshot.session_id = session_id.clone();
-    entry
-        .snapshot
-        .send_replace(entry.state.get_mut().unwrap().snapshot.clone());
-    entry.version_id = version_id;
-    entry.scenario.version_id = Some(entry.version_id.clone());
-    entry.acceptance = Some(acceptance);
-    if !save_report {
-        entry.reports = None;
-    }
-    super::supervise::finish_without_process(entry, false, None).await;
-    (
-        entry.current(),
-        entry.state.get_mut().unwrap().report.clone(),
+        quick_play: None,
+        process: None,
+    };
+    SessionEntry::new(
+        game,
+        vec!["session-secret".into()],
+        Vec::new(),
+        LaunchAttemptTelemetry::started(telemetry, "vanilla"),
+        instance,
+        manager.store,
+        manager.changes,
     )
 }
 
@@ -1110,49 +1095,42 @@ mod settlement_tests {
         logs
     }
 
-    fn settlement(logs: &LogCollector, version: &str, code: i32) -> ObservedSettlement {
-        let process = SettledProcess::ChildExited {
-            exit_code: Some(code),
-            signal: None,
-            stop_requested: false,
-            was_running: logs.evidence().boot_observed,
-            spawn_failed: false,
-        };
-        ObservedSettlement {
-            version_id: version.into(),
-            launched_at: "2026-10-13T09:00:00.000Z".into(),
-            ended_at: "2026-10-13T09:00:05.000Z".into(),
-            failure_classes: process.failures(version, logs, false),
-            process,
-            boot_observed: logs.evidence().boot_observed,
+    fn ended(logs: &LogCollector, version: &str, code: i32) -> SessionOutcome {
+        SettledProcess::ChildExited {
+            facts: SessionExitFacts {
+                exit_code: Some(code),
+                was_running: logs.evidence().boot_observed,
+                ..Default::default()
+            },
+            startup_stalled: false,
         }
+        .outcome(version, logs)
     }
 
-    fn read_back(observation: &ObservedSettlement, logs: &LogCollector) -> LaunchProofRecord {
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
+    fn read_back(
+        outcome: &SessionOutcome,
+        version: &str,
+        code: i32,
+        logs: &LogCollector,
+    ) -> LaunchProofRecord {
+        let storage = Arc::new(MetadataStore::in_memory().unwrap());
         let reports = LaunchReportStore::new(storage).unwrap();
         let report = LaunchProofRecord::from_session(SessionReportInput {
             session_id: "5e78e914-6048-4497-b550-6854ab586420".into(),
             instance_id: "3e6fa5da-7b17-47f8-b7fd-0a610923d951".into(),
-            version_id: observation.version_id.clone(),
-            launched_at: observation.launched_at.clone(),
-            ended_at: observation.ended_at.clone(),
-            outcome: observation.outcome(),
+            version_id: version.into(),
+            launched_at: "2026-10-13T09:00:00.000Z".into(),
+            ended_at: "2026-10-13T09:00:05.000Z".into(),
+            outcome: outcome.clone(),
             entries: logs.entries(),
-            exit_code: observation.exit_code(),
-            boot_duration_ms: observation.boot_observed.then_some(1),
+            exit_code: Some(code),
+            boot_duration_ms: logs.evidence().boot_observed.then_some(1),
             logs_dropped: 0,
         });
         reports
-            .record(
-                report.clone(),
-                &super::super::logs::Redactor::new(Vec::new()),
-            )
+            .record(report.clone(), &Redactor::new(Vec::new()))
             .unwrap();
-        let saved = reports.get(&report.session_id).unwrap().unwrap();
-        assert!(observation.matches_report(&saved));
-        assert_eq!(saved.session_outcome, report.session_outcome);
-        saved
+        reports.get(&report.session_id).unwrap().unwrap()
     }
 
     #[test]
@@ -1170,18 +1148,9 @@ mod settlement_tests {
             let logs = collect(version, output, stream);
             assert_eq!(logs.evidence().boot_observed, boot_observed);
             assert!(logs.outputs_drained());
-            let observation = settlement(&logs, version, exit_code);
-            assert!(observation.validate());
-            let restored: ObservedSettlement =
-                serde_json::from_slice(&serde_json::to_vec(&observation).unwrap()).unwrap();
-            assert_eq!(restored, observation);
-            let snapshot = restored.snapshot(
-                "11111111-1111-4111-8111-111111111111".into(),
-                "3e6fa5da-7b17-47f8-b7fd-0a610923d951".parse().unwrap(),
-            );
-            let wire = serde_json::to_value(&snapshot).unwrap();
+            let outcome = ended(&logs, version, exit_code);
             assert_eq!(
-                wire["outcome"],
+                serde_json::to_value(&outcome).unwrap(),
                 serde_json::json!({
                     "kind": "failed",
                     "reason": "startup_failed",
@@ -1189,18 +1158,8 @@ mod settlement_tests {
                     "summary": "The game could not start because OpenGL is unavailable or incompatible."
                 })
             );
-            assert_eq!(wire["exit_code"], exit_code);
-            assert_eq!(wire["view_model"]["terminal"], true);
-            assert!(snapshot.tree_settled && snapshot.output_drained);
-            let saved = read_back(&observation, &logs);
-            assert_eq!(saved.session_outcome, snapshot.outcome.unwrap());
-            let projected =
-                SessionSnapshot::from_report(&saved, saved.instance_id.parse().unwrap());
-            let notice = serde_json::to_value(projected).unwrap()["notice"].clone();
-            assert_eq!(
-                notice,
-                serde_json::json!({"message":wire["outcome"]["summary"], "tone":"err"})
-            );
+            let saved = read_back(&outcome, version, exit_code, &logs);
+            assert_eq!(saved.session_outcome, outcome);
             let saved_wire = serde_json::to_string(&saved).unwrap();
             assert!(!saved_wire.contains("session-secret") && !saved_wire.contains("enh$a"));
             assert_eq!(
@@ -1214,7 +1173,7 @@ mod settlement_tests {
     }
 
     #[test]
-    fn benign_xml_warnings_and_recorded_clean_history_stay_clean() {
+    fn benign_xml_warnings_stay_clean() {
         for (version, output) in [
             ("1.20.1", SWAP_INTERVAL),
             ("1.7.1", b"Description: Initializing game\nother\norg.lwjgl.LWJGLException: Pixel format not accelerated\n"),
@@ -1238,145 +1197,26 @@ mod settlement_tests {
         ] {
             let logs = collect("1.20.1", output, Stdout);
             assert!(logs.evidence().failure_classes.is_empty());
-            let wire = serde_json::to_value(settlement(&logs, "1.20.1", 0).outcome()).unwrap();
+            let wire = serde_json::to_value(ended(&logs, "1.20.1", 0)).unwrap();
             assert_eq!(wire["kind"], "clean");
             assert_eq!(wire["reason"], "external_user_closed");
             assert!(wire["failure_class"].is_null());
         }
         for (version, code) in [("13w23b", 0), ("13w23b", 1), ("13w23b-custom", -1)] {
             let logs = collect(version, PIXEL_FAILURE, Stderr);
-            assert!(settlement(&logs, version, code).failure_classes.is_empty());
+            assert_ne!(
+                ended(&logs, version, code).failure_class,
+                Some(FailureClass::GraphicsUnavailable)
+            );
         }
-        let old: ObservedSettlement = serde_json::from_value(serde_json::json!({
-            "version_id": "1.20.1",
-            "launched_at": "2026-10-13T09:00:00.000Z",
-            "ended_at": "2026-10-13T09:00:05.000Z",
-            "process": {
-                "kind": "child_exited", "exit_code": 0, "signal": null,
-                "stop_requested": false, "was_running": true, "spawn_failed": false
-            },
-            "boot_observed": true,
-            "failure_classes": []
-        }))
-        .unwrap();
-        assert!(old.validate());
-        assert_eq!(
-            serde_json::to_value(old.outcome()).unwrap()["kind"],
-            "clean"
-        );
-        let saved = read_back(&old, &collect("1.20.1", GRAPHICS_FAILURE, Stdout));
-        let snapshot = SessionSnapshot::from_report(&saved, saved.instance_id.parse().unwrap());
-        assert_eq!(
-            serde_json::to_value(snapshot).unwrap()["outcome"]["kind"],
-            "clean"
-        );
     }
 }
 
 #[cfg(all(test, unix))]
 pub(super) mod tests {
     use super::*;
-    use crate::launch::supervise::{finish_without_process, supervise as supervise_process};
-    use crate::tasks::CancellationToken;
-    use axial_minecraft::process::OwnedProcess;
+    use crate::launch::supervise::{finish_without_process, supervise};
     use tokio::process::Command;
-
-    #[tokio::test]
-    async fn metadata_loan_requires_current_live_running_preparation_and_open_owners() {
-        let (_root, prepared) = super::super::prepare::tests::fixture().await;
-        let prepared = Arc::new(prepared);
-        let id = prepared.instance_id().clone();
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let reports = LaunchReportStore::new(storage).unwrap();
-        let mut entry = entry_for_instance(reports, None, id.clone());
-        Arc::get_mut(&mut entry).unwrap().preparation = Arc::downgrade(&prepared);
-        let tasks = TaskOwner::new(1).unwrap();
-        let sessions = SessionManager::new(tasks.clone());
-        {
-            let mut registry = sessions.registry.lock().unwrap();
-            registry
-                .current
-                .insert(id.clone(), entry.current().session_id.clone());
-            registry
-                .sessions
-                .insert(entry.current().session_id.clone(), entry.clone());
-        }
-        for phase in [
-            SessionPhase::Starting,
-            SessionPhase::Stopping,
-            SessionPhase::Settling,
-            SessionPhase::Unresolved,
-            SessionPhase::Exited,
-        ] {
-            entry.publish(|snapshot| {
-                snapshot.phase = phase;
-                snapshot.process_alive = true;
-            });
-            assert!(sessions.running_instance(&id).is_none(), "{phase:?}");
-        }
-        entry.publish(|snapshot| {
-            snapshot.phase = SessionPhase::Running;
-            snapshot.process_alive = false;
-        });
-        assert!(sessions.running_instance(&id).is_none());
-        entry.publish(|snapshot| snapshot.process_alive = true);
-        assert!(sessions.running_instance(&id).is_some());
-        entry.stop.send_replace(true);
-        assert!(sessions.running_instance(&id).is_none());
-        entry.stop.send_replace(false);
-        sessions.registry.lock().unwrap().closing = true;
-        assert!(sessions.running_instance(&id).is_none());
-        sessions.registry.lock().unwrap().closing = false;
-        sessions.registry.lock().unwrap().current.remove(&id);
-        assert!(sessions.running_instance(&id).is_none());
-        sessions
-            .registry
-            .lock()
-            .unwrap()
-            .current
-            .insert(id.clone(), entry.current().session_id.clone());
-        assert!(sessions.running_instance(&id).is_some());
-        tasks.try_close_idle().unwrap();
-        assert!(sessions.running_instance(&id).is_none());
-    }
-
-    #[tokio::test]
-    async fn metadata_loan_survives_stop_without_terminal_history_retaining_preparation() {
-        let (_root, prepared) = super::super::prepare::tests::fixture().await;
-        let prepared = Arc::new(prepared);
-        let id = prepared.instance_id().clone();
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let mut entry =
-            entry_for_instance(LaunchReportStore::new(storage).unwrap(), None, id.clone());
-        Arc::get_mut(&mut entry).unwrap().preparation = Arc::downgrade(&prepared);
-        let sessions = SessionManager::new(TaskOwner::new(1).unwrap());
-        {
-            let mut registry = sessions.registry.lock().unwrap();
-            registry
-                .current
-                .insert(id.clone(), entry.current().session_id.clone());
-            registry
-                .sessions
-                .insert(entry.current().session_id.clone(), entry.clone());
-        }
-        entry.publish(|snapshot| {
-            snapshot.phase = SessionPhase::Running;
-            snapshot.process_alive = true;
-        });
-        let loan = sessions.running_instance(&id).unwrap();
-        sessions.stop(&id).unwrap();
-        assert!(sessions.running_instance(&id).is_none());
-        drop(prepared);
-        assert!(entry.preparation.upgrade().is_none());
-        loan.validate_current().unwrap();
-        // Even a stale Running projection cannot create a new loan once the
-        // process owner's preparation is gone.
-        entry.stop.send_replace(false);
-        entry.publish(|snapshot| snapshot.phase = SessionPhase::Running);
-        assert!(sessions.running_instance(&id).is_none());
-        entry.publish(|snapshot| snapshot.phase = SessionPhase::Exited);
-        loan.validate_current().unwrap();
-    }
 
     pub(in crate::launch) async fn native_fixture() -> (
         tempfile::TempDir,
@@ -1424,75 +1264,45 @@ pub(super) mod tests {
         (root, authority, Arc::new(natives))
     }
 
-    fn entry(reports: LaunchReportStore) -> Arc<SessionEntry> {
-        entry_with_telemetry(reports, None)
+    fn entry(telemetry: Option<Arc<Telemetry>>) -> Arc<SessionEntry> {
+        let storage = Arc::new(MetadataStore::in_memory().unwrap());
+        storage.migrate(crate::storage::SCHEMA).unwrap();
+        entry_for_instance(storage, telemetry, InstanceId::new(), None)
     }
 
-    fn entry_with_telemetry(
-        reports: LaunchReportStore,
-        telemetry: Option<Arc<Telemetry>>,
-    ) -> Arc<SessionEntry> {
-        entry_for_instance(reports, telemetry, InstanceId::new())
-    }
-
-    fn accepted_entry(storage: Arc<crate::storage::MetadataStore>) -> Arc<SessionEntry> {
-        let (acceptance, session_id, instance_id) =
-            super::super::coordinator::accepted_for_test(storage.clone());
-        let reports = LaunchReportStore::new(storage.clone()).unwrap();
-        let mut entry = entry_for_instance(reports.clone(), None, instance_id);
-        let owned = Arc::get_mut(&mut entry).unwrap();
-        owned.state.get_mut().unwrap().snapshot.session_id = session_id.clone();
-        owned
-            .snapshot
-            .send_replace(owned.state.get_mut().unwrap().snapshot.clone());
-        owned.scenario.version_id = Some(owned.version_id.clone());
-        owned.acceptance = Some(acceptance);
-        entry
-    }
-
-    async fn start_watchdog_fixture(
+    /// Plays a script as the game. The task tells whether that start failed.
+    async fn play(
+        entry: &Arc<SessionEntry>,
         script: &str,
-        marker: Option<&std::path::Path>,
-    ) -> (
-        Arc<SessionEntry>,
-        LaunchReportStore,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let entry = accepted_entry(storage);
-        let reports = entry.reports.as_ref().unwrap().clone();
+        argument: Option<&std::path::Path>,
+        natives: Option<Arc<crate::install::vanilla::PreparedNatives>>,
+    ) -> tokio::task::JoinHandle<bool> {
+        let library = tempfile::tempdir().unwrap();
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", script, "watchdog-fixture"]);
-        if let Some(marker) = marker {
-            command.arg(marker);
-        }
-        let (process, output) = match OwnedProcess::spawn(command) {
-            Ok(value) => value,
-            Err(_) => panic!("watchdog fixture spawn"),
+        command.args(["-c", script, "game-fixture"]).args(argument);
+        let session = entry.current().session_id;
+        let output = Output::create(library.path(), &session, &mut command).unwrap();
+        let Ok(process) = OwnedProcess::start(command) else {
+            panic!("fixture spawn");
         };
-        let worker_entry = entry.clone();
+        entry.process_started(&process, "original").await;
+        let entry = entry.clone();
         let worker = tokio::spawn(async move {
-            supervise_process(
-                process,
-                output,
-                false,
-                worker_entry.clone(),
-                CancellationToken::new(),
-                worker_entry.stop.subscribe(),
-                None,
-                None,
-            )
-            .await;
+            let token = CancellationToken::new();
+            let failed = supervise(process, output, &entry, natives, &token).await;
+            let left = std::fs::read_dir(library.path().join("output")).unwrap();
+            assert_eq!(left.count(), 0, "the printed files go with the session");
+            failed
         });
-        let mut snapshots = entry.snapshot.subscribe();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while snapshots.borrow_and_update().started_at_ms.is_none() {
-                snapshots.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        (entry, reports, worker)
+        come_round().await;
+        worker
+    }
+
+    /// Lets the supervisor come round while the time stands still.
+    async fn come_round() {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
@@ -1502,25 +1312,14 @@ pub(super) mod tests {
             ("echo 'Setting user: Player'; exit 1", true),
             ("echo 'Setting user: Player'; exit 0", false),
         ] {
-            let entry = accepted_entry(Arc::new(
-                crate::storage::MetadataStore::in_memory().unwrap(),
-            ));
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", script]);
-            let Ok((process, output)) = OwnedProcess::spawn(command) else {
-                panic!("fixture spawn");
-            };
-            let stop = entry.stop.subscribe();
-            let token = CancellationToken::new();
-            let ended = supervise_process(process, output, false, entry, token, stop, None, None);
-            assert_eq!(ended.await, failed, "{script}");
+            let ended = play(&entry(None), script, None, None).await;
+            assert_eq!(ended.await.unwrap(), failed, "{script}");
         }
     }
 
     async fn finish_watchdog_fixture(
         entry: &SessionEntry,
-        reports: &LaunchReportStore,
-        worker: tokio::task::JoinHandle<()>,
+        worker: tokio::task::JoinHandle<bool>,
         reason: super::super::outcome::SessionExitReason,
     ) {
         tokio::time::timeout(Duration::from_secs(5), worker)
@@ -1534,7 +1333,9 @@ pub(super) mod tests {
         let outcome = snapshot.outcome.unwrap();
         assert_eq!(outcome.reason, reason);
         assert_eq!(
-            reports
+            entry
+                .store
+                .reports
                 .get(&snapshot.session_id)
                 .unwrap()
                 .unwrap()
@@ -1548,11 +1349,9 @@ pub(super) mod tests {
         use super::super::outcome::{FailureClass, SessionExitReason};
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("descendant.pid");
-        let (entry, reports, worker) = start_watchdog_fixture(
-            "sleep 120 & printf '%s' \"$!\" > \"$1\"; wait",
-            Some(&marker),
-        )
-        .await;
+        let entry = entry(None);
+        let script = "sleep 120 & printf '%s' \"$!\" > \"$1\"; wait";
+        let worker = play(&entry, script, Some(&marker), None).await;
         let descendant = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Ok(pid) = std::fs::read_to_string(&marker)
@@ -1569,12 +1368,12 @@ pub(super) mod tests {
         assert_eq!(unsafe { libc::kill(descendant, 0) }, 0);
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
-        tokio::task::yield_now().await;
+        come_round().await;
         assert_eq!(entry.current().phase, SessionPhase::Starting);
         assert!(!entry.current().view_model.playing);
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, &reports, worker, SessionExitReason::StartupStalled).await;
+        finish_watchdog_fixture(&entry, worker, SessionExitReason::StartupStalled).await;
         assert_eq!(
             entry.current().outcome.unwrap().failure_class,
             Some(FailureClass::StartupStalled),
@@ -1590,11 +1389,9 @@ pub(super) mod tests {
     #[tokio::test]
     async fn startup_watchdog_accepts_ordinary_output_and_keeps_playing_after_sixty_seconds() {
         use super::super::outcome::SessionExitReason;
-        let (entry, reports, worker) = start_watchdog_fixture(
-            "sleep 120 & printf 'ordinary startup output\\n'; wait",
-            None,
-        )
-        .await;
+        let entry = entry(None);
+        let script = "sleep 120 & printf 'ordinary startup output\\n'; wait";
+        let worker = play(&entry, script, None, None).await;
         let mut logs = entry.log_events.subscribe();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !entry.state.lock().unwrap().logs.has_entries() {
@@ -1606,11 +1403,11 @@ pub(super) mod tests {
         let group = i32::try_from(entry.current().pid.unwrap()).unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
-        tokio::task::yield_now().await;
+        come_round().await;
         assert_eq!(entry.current().view_model.state_id, "starting");
         assert!(!entry.current().view_model.playing);
         tokio::time::advance(Duration::from_secs(2)).await;
-        tokio::task::yield_now().await;
+        come_round().await;
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Running);
         assert_eq!(snapshot.view_model.state_id, "running");
@@ -1618,16 +1415,18 @@ pub(super) mod tests {
         assert!(snapshot.view_model.playing);
         assert!(!snapshot.boot_observed);
         tokio::time::advance(Duration::from_secs(30)).await;
-        tokio::task::yield_now().await;
+        come_round().await;
         assert_eq!(entry.current().phase, SessionPhase::Running);
         assert!(entry.current().view_model.playing && entry.current().process_alive);
         assert!(!worker.is_finished());
         entry.stop();
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, &reports, worker, SessionExitReason::LauncherStopped).await;
+        finish_watchdog_fixture(&entry, worker, SessionExitReason::LauncherStopped).await;
         assert!(!entry.current().boot_observed);
         assert!(
-            reports
+            entry
+                .store
+                .reports
                 .get(&entry.current().session_id)
                 .unwrap()
                 .unwrap()
@@ -1646,20 +1445,21 @@ pub(super) mod tests {
     #[tokio::test]
     async fn startup_watchdog_accepts_boot_observed_before_the_deadline() {
         use super::super::outcome::SessionExitReason;
-        let (entry, reports, worker) = start_watchdog_fixture("exec sleep 120", None).await;
+        let entry = entry(None);
+        let worker = play(&entry, "exec sleep 120", None, None).await;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(29)).await;
         entry.output(LogStream::Stdout, Some(b"Initializing LWJGL OpenAL\n"));
         assert!(!entry.current().boot_observed);
         entry.output(LogStream::Stdout, Some(b"  OpenAL initialized.\r\n"));
         tokio::time::advance(Duration::from_secs(2)).await;
-        tokio::task::yield_now().await;
+        come_round().await;
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Running);
         assert!(snapshot.boot_observed && snapshot.process_alive);
         entry.stop();
         tokio::time::resume();
-        finish_watchdog_fixture(&entry, &reports, worker, SessionExitReason::LauncherStopped).await;
+        finish_watchdog_fixture(&entry, worker, SessionExitReason::LauncherStopped).await;
     }
 
     #[tokio::test]
@@ -1668,7 +1468,8 @@ pub(super) mod tests {
             LauncherStopped, StartupFailed, StartupStalled,
         };
         for expected in [LauncherStopped, StartupStalled, StartupFailed] {
-            let (entry, reports, worker) = start_watchdog_fixture("exec sleep 120", None).await;
+            let entry = entry(None);
+            let worker = play(&entry, "exec sleep 120", None, None).await;
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(29)).await;
             if expected == LauncherStopped {
@@ -1679,12 +1480,7 @@ pub(super) mod tests {
                 entry.output(LogStream::Stderr, Some(error));
             }
             tokio::time::advance(Duration::from_secs(2)).await;
-            for _ in 0..100 {
-                if entry.current().phase != SessionPhase::Starting {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+            come_round().await;
             let phase = entry.current().phase;
             if expected != LauncherStopped {
                 entry.stop();
@@ -1694,7 +1490,7 @@ pub(super) mod tests {
                 );
             }
             tokio::time::resume();
-            finish_watchdog_fixture(&entry, &reports, worker, expected).await;
+            finish_watchdog_fixture(&entry, worker, expected).await;
             assert!(!matches!(
                 phase,
                 SessionPhase::Starting | SessionPhase::Running
@@ -1709,18 +1505,18 @@ pub(super) mod tests {
         (fixture, admitted)
     }
 
-    fn start_recency_fixture(
+    async fn start_recency_fixture(
         instance: RegisteredInstance,
-        storage: Arc<crate::storage::MetadataStore>,
+        storage: Arc<MetadataStore>,
         script: &str,
     ) -> (
         Arc<SessionEntry>,
         SessionManager,
-        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<bool>,
     ) {
-        let manager = SessionManager::new(TaskOwner::new(2).unwrap());
-        let reports = LaunchReportStore::new(storage).unwrap();
-        let mut entry = entry_for_instance(reports, None, instance.record().instance.id.clone());
+        let manager = SessionManager::new(TaskOwner::new(2).unwrap(), storage.clone()).unwrap();
+        let id = instance.record().instance.id.clone();
+        let mut entry = entry_for_instance(storage, None, id, Some(instance));
         Arc::get_mut(&mut entry).unwrap().changes = manager.changes.clone();
         let snapshot = entry.current();
         {
@@ -1730,26 +1526,7 @@ pub(super) mod tests {
                 .insert(snapshot.instance_id, snapshot.session_id.clone());
             registry.sessions.insert(snapshot.session_id, entry.clone());
         }
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]);
-        let (process, output) = match OwnedProcess::spawn(command) {
-            Ok(value) => value,
-            Err(_) => panic!("recency fixture process"),
-        };
-        let worker_entry = entry.clone();
-        let worker = tokio::spawn(async move {
-            supervise_process(
-                process,
-                output,
-                false,
-                worker_entry.clone(),
-                CancellationToken::new(),
-                worker_entry.stop.subscribe(),
-                None,
-                Some(instance),
-            )
-            .await;
-        });
+        let worker = play(&entry, script, None, None).await;
         (entry, manager, worker)
     }
 
@@ -1764,7 +1541,8 @@ pub(super) mod tests {
             admitted,
             fixture.storage.clone(),
             "printf '[Render thread/INFO]: LWJGL Version: 3.3.3\\n'; sleep 30",
-        );
+        )
+        .await;
         tokio::time::timeout(Duration::from_secs(5), async {
             while registry.get_live(&before.instance.id).unwrap().revision == before.revision {
                 tokio::task::yield_now().await;
@@ -1798,7 +1576,8 @@ pub(super) mod tests {
             admitted,
             fixture.storage.clone(),
             "printf 'early failure\\n' >&2; exit 1",
-        );
+        )
+        .await;
         tokio::time::timeout(Duration::from_secs(5), worker)
             .await
             .unwrap()
@@ -1832,7 +1611,8 @@ pub(super) mod tests {
             admitted,
             storage.clone(),
             "printf '[Render thread/INFO]: LWJGL Version: 3.3.3\\n'; sleep 0.2; printf 'after-startup\\n'; sleep 30",
-        );
+        )
+        .await;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let observed = entry
@@ -1863,6 +1643,127 @@ pub(super) mod tests {
         assert_eq!(registry.get_live(&before.instance.id).unwrap(), before);
         assert!(registry.last_instance_id().unwrap().is_none());
         assert_eq!(entry.current().phase, SessionPhase::Exited);
+    }
+
+    #[tokio::test]
+    async fn a_destination_is_remembered_once_a_game_came_up_there() {
+        let (fixture, admitted) = recency_fixture().await;
+        let id = admitted.record().instance.id.clone();
+        let world = |name: &str| QuickPlay::World { name: name.into() };
+        let server = QuickPlay::Server {
+            address: "example.org".into(),
+        };
+        for (target, script) in [
+            (world("Valley"), "echo 'Setting user: Player'"),
+            (server.clone(), "echo 'Setting user: Player'"),
+            (world("Did not come up"), "exit 0"),
+        ] {
+            let instance = Some(admitted.clone());
+            let entry = entry_for_instance(fixture.storage.clone(), None, id.clone(), instance);
+            entry.lock().game.quick_play = Some(target);
+            play(&entry, script, None, None).await.await.unwrap();
+        }
+        let games = GameStore::new(fixture.storage.clone());
+        assert_eq!(
+            games.targets(&id, "1.21.1").unwrap(),
+            [world("Valley"), server]
+        );
+        assert!(games.targets(&id, "1.21.2").unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "the game of the next test"]
+    fn a_game_that_runs() {
+        // The test runner has begun a line of its own.
+        println!("\nThe game runs");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// Axial can go away before its games do. The next one goes on with those
+    /// that still run and forgets the others.
+    #[tokio::test]
+    async fn a_game_that_outlived_axial_is_taken_back_and_can_be_stopped() {
+        let fixture = crate::testing::Fixture::new();
+        let store = GameStore::new(fixture.storage.clone());
+        let printed = |log: &[LogEntry]| log.iter().any(|line| line.text == "The game runs");
+        let java = fixture.root.path().join("java");
+        std::fs::copy(std::env::current_exe().unwrap(), &java).unwrap();
+        let mut left = Vec::new();
+        for (name, known) in [("Known", true), ("Ended before the record", false)] {
+            let instance = fixture.create_instance(name).await;
+            let admitted = fixture.directories.admit(&instance.id).unwrap();
+            let folder = admitted.game_directory().read_projection().unwrap();
+            let library = admitted.generation().read_projection().unwrap();
+            let mut game = Game {
+                session_id: uuid::Uuid::new_v4().to_string(),
+                instance_id: instance.id,
+                version_id: "1.21.1".into(),
+                launched_at: crate::timestamp::millis(time::UtcDateTime::now()),
+                scenario: Default::default(),
+                quick_play: None,
+                process: None,
+            };
+            let mut command = Command::new(&java);
+            command
+                .args(["--ignored", "--nocapture", "--exact"])
+                .arg("launch::session::tests::a_game_that_runs")
+                .current_dir(folder);
+            Output::create(&library, &game.session_id, &mut command).unwrap();
+            let Ok(mut process) = OwnedProcess::start(command) else {
+                panic!("fixture spawn");
+            };
+            process.outlive_owner();
+            let identity = ProcessIdentity::of(process.pid().unwrap()).unwrap();
+            game.process = known.then(|| GameProcess {
+                identity: identity.unwrap(),
+                started_at_ms: 1,
+                runtime: None,
+            });
+            store.save(&game).unwrap();
+            left.push((game, process.pid()));
+        }
+        let mut ended = left[0].0.clone();
+        ended.session_id = uuid::Uuid::new_v4().to_string();
+        ended.process.as_mut().unwrap().identity = serde_json::from_value(serde_json::json!({
+            "pid": left[1].1, "started": "another start"
+        }))
+        .unwrap();
+        store.save(&ended).unwrap();
+
+        let tasks = TaskOwner::new(4).unwrap();
+        let sessions = SessionManager::new(tasks, fixture.storage.clone()).unwrap();
+        sessions.take_back(&fixture.directories).unwrap();
+        assert_eq!(sessions.snapshots().len(), 2);
+        for (game, pid) in &left {
+            let session = sessions.snapshot(&game.instance_id).unwrap();
+            assert_eq!(session.session_id, game.session_id);
+            assert_eq!((session.pid, session.view_model.playing), (*pid, true));
+            assert!(fixture.directories.admit(&game.instance_id).is_err());
+            // What it printed before and after is one log.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !printed(&sessions.logs(&game.instance_id)) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            sessions
+                .snapshot(&left[0].0.instance_id)
+                .unwrap()
+                .started_at_ms,
+            Some(1)
+        );
+        sessions.shutdown(Duration::from_secs(5)).await.unwrap();
+        for (game, _) in &left {
+            fixture.directories.admit(&game.instance_id).unwrap();
+            let report = sessions.store.reports.get(&game.session_id).unwrap();
+            let report = report.unwrap();
+            assert_eq!(report.session_outcome.kind, SessionOutcomeKind::Stopped);
+            assert!(printed(&report.logs));
+        }
+        assert!(store.all().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1907,33 +1808,10 @@ pub(super) mod tests {
             .consent_change()
             .await
             .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
-        let reports = LaunchReportStore::new(Arc::new(
-            crate::storage::MetadataStore::in_memory().unwrap(),
-        ))
-        .unwrap();
-        let failed = entry_with_telemetry(reports.clone(), Some(telemetry.clone()));
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf 'early failure\\n' >&2; exit 1"]);
-        let (process, output) = match OwnedProcess::spawn(command) {
-            Ok(value) => value,
-            Err(_) => panic!("fixture spawn"),
-        };
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_process(
-                process,
-                output,
-                false,
-                failed.clone(),
-                CancellationToken::new(),
-                failed.stop.subscribe(),
-                None,
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-        let stopped = entry_with_telemetry(reports, Some(telemetry.clone()));
+        let failed = entry(Some(telemetry.clone()));
+        let script = "printf 'early failure\\n' >&2; exit 1";
+        assert!(play(&failed, script, None, None).await.await.unwrap());
+        let stopped = entry(Some(telemetry.clone()));
         finish_without_process(&stopped, true, None).await;
         assert_eq!(
             telemetry.queued_events_for_test(),
@@ -1966,31 +1844,12 @@ pub(super) mod tests {
             .publish(true, Some("4d8fa83c-5815-4ea2-aac1-ddcc336c405e"));
         let (_root, _authority, natives) = native_fixture().await;
         let native_path = natives.path().to_owned();
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let reports = LaunchReportStore::new(storage).unwrap();
-        let entry = entry_with_telemetry(reports.clone(), Some(telemetry.clone()));
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf '[Render thread/INFO]: LWJGL Version: 3.3.3\\n'; printf 'session-secret\\n' >&2"]);
-        let (process, output) = match OwnedProcess::spawn(command) {
-            Ok(value) => value,
-            Err(_) => panic!("spawn fixture"),
-        };
-        let stop = entry.stop.subscribe();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_process(
-                process,
-                output,
-                false,
-                entry.clone(),
-                CancellationToken::new(),
-                stop,
-                Some(natives),
-                None,
-            ),
-        )
-        .await
-        .unwrap();
+        let entry = entry(Some(telemetry.clone()));
+        let script = "printf '[Render thread/INFO]: LWJGL Version: 3.3.3\\n'; printf 'session-secret\\n' >&2";
+        play(&entry, script, None, Some(natives))
+            .await
+            .await
+            .unwrap();
         let snapshot = entry.current();
         assert_eq!(snapshot.phase, SessionPhase::Exited);
         assert!(snapshot.tree_settled && snapshot.output_drained && snapshot.boot_observed);
@@ -2009,6 +1868,7 @@ pub(super) mod tests {
                 },
             ]
         );
+        let reports = &entry.store.reports;
         let report = reports.get(&snapshot.session_id).unwrap().unwrap();
         assert!(report.boot_duration_ms.is_some());
         assert!(report.logs.iter().any(|entry| entry.text.contains("LWJGL")));
@@ -2017,94 +1877,5 @@ pub(super) mod tests {
                 .unwrap()
                 .contains("session-secret")
         );
-    }
-
-    #[tokio::test]
-    async fn unexpected_native_file_blocks_terminal_state_and_is_preserved() {
-        let (_root, _authority, natives) = native_fixture().await;
-        let native_path = natives.path().to_owned();
-        let unexpected_file = native_path.join("user-file");
-        std::fs::write(&unexpected_file, b"user payload").unwrap();
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let entry = accepted_entry(storage.clone());
-        let reports = entry.reports.as_ref().unwrap().clone();
-        let worker = {
-            let entry = entry.clone();
-            tokio::spawn(async move { finish_without_process(&entry, true, Some(natives)).await })
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while entry.current().phase != SessionPhase::Unresolved {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(std::fs::read(&unexpected_file).unwrap(), b"user payload");
-        assert!(!worker.is_finished());
-        assert!(entry.state.lock().unwrap().observation.is_none());
-        let settled = || {
-            storage
-                .read(|db| -> Result<i64, crate::storage::StorageError> {
-                    Ok(db.query_row(
-                        "SELECT count(*) FROM launch_intents WHERE settlement IS NOT NULL",
-                        [],
-                        |row| row.get(0),
-                    )?)
-                })
-                .unwrap()
-        };
-        assert_eq!(settled(), 0);
-        assert!(reports.get(&entry.current().session_id).unwrap().is_none());
-        // Model the user moving their unrelated file out of the owned cache.
-        std::fs::remove_file(&unexpected_file).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(entry.current().phase, SessionPhase::Exited);
-        assert!(!native_path.exists());
-        assert!(entry.state.lock().unwrap().observation.is_some());
-        assert_eq!(settled(), 1);
-    }
-
-    #[tokio::test]
-    async fn failed_report_write_retains_nonterminal_session_until_retry_succeeds() {
-        let storage = Arc::new(crate::storage::MetadataStore::in_memory().unwrap());
-        let reports = LaunchReportStore::new(storage.clone()).unwrap();
-        let entry = entry(reports);
-        storage
-            .transaction(|tx| -> Result<(), crate::storage::StorageError> {
-                tx.execute_batch(
-                    "ALTER TABLE launch_reports RENAME TO unavailable_launch_reports;",
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        let worker = {
-            let entry = entry.clone();
-            tokio::spawn(async move { finish_without_process(&entry, true, None).await })
-        };
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while entry.current().phase != SessionPhase::Unresolved {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(entry.current().outcome.is_none());
-        assert!(!worker.is_finished());
-        storage
-            .transaction(|tx| -> Result<(), crate::storage::StorageError> {
-                tx.execute_batch(
-                    "ALTER TABLE unavailable_launch_reports RENAME TO launch_reports;",
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), worker)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(entry.current().phase, SessionPhase::Exited);
     }
 }

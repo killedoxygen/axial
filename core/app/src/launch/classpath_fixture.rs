@@ -4,7 +4,7 @@ use crate::{
     install::artifacts::{ActivatedFile, ActivatedVersion, tests::admitted},
     instances::create::{CreateInstanceRequest, CreateTarget},
 };
-use axial_minecraft::process::{OwnedProcess, SpawnError};
+use axial_minecraft::process::OwnedProcess;
 use sha1::{Digest, Sha1};
 use std::{
     io::{Cursor, Write},
@@ -71,18 +71,14 @@ async fn execute(
     admitted(|workers| command.revalidate(workers)).unwrap();
     let mut native = axial_minecraft::process::java(command.program());
     native.args(args).current_dir(command.cwd());
-    let (mut process, output, spawn_failed) = match OwnedProcess::spawn(native) {
-        Ok((process, output)) => (process, output, false),
-        Err(SpawnError::Unsettled(process, output, _)) => (process, output, true),
-        Err(SpawnError::BeforeSpawn(_)) => {
-            panic!("real Java fixture refused before process creation")
-        }
+    let Ok((mut process, output)) = OwnedProcess::spawn(native) else {
+        panic!("real Java fixture did not start");
     };
     let collector = Arc::new(Mutex::new(LogCollector::new(vec![])));
     let stdout = tokio::spawn(drain(output.stdout, LogStream::Stdout, collector.clone()));
     let stderr = tokio::spawn(drain(output.stderr, LogStream::Stderr, collector.clone()));
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut stopped = spawn_failed;
+    let mut stopped = false;
     loop {
         if process.tree_settled().unwrap_or(false) {
             break;
@@ -93,11 +89,7 @@ async fn execute(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let status = process
-        .try_wait()
-        .ok()
-        .flatten()
-        .and_then(|status| status.code());
+    let status = process.status().and_then(|status| status.code());
     let stdout_drained = stdout.await.unwrap_or(false);
     let stderr_drained = stderr.await.unwrap_or(false);
     let collector = collector.lock().unwrap();
