@@ -33,7 +33,7 @@ const MAX_INDEX_BYTES: u64 = 8 << 20;
 pub const MAX_PACK_ARCHIVE_BYTES: u64 = 512 << 20;
 pub const MAX_PACK_FILE_BYTES: u64 = 512 << 20;
 pub(crate) const MAX_OVERRIDE_ENTRY_BYTES: u64 = 128 << 20;
-pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 512 << 20;
+pub(crate) const MAX_OVERRIDE_TOTAL_BYTES: u64 = 2 << 30;
 const MAX_ARCHIVE_ENTRIES: usize = 30_000;
 const MAX_INDEX_FILES: usize = 10_000;
 /// Declared payload bytes across every indexed file of one pack.
@@ -46,8 +46,6 @@ const LOCAL_DOWNLOAD_HOSTS: [&str; 4] = [
     "raw.githubusercontent.com",
     "gitlab.com",
 ];
-const MAX_OVERRIDE_FILES: usize = 10_000;
-const MAX_SELECTION_FILES: usize = 500;
 const MAX_RETAINED_LOCAL_PACKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -630,9 +628,6 @@ pub async fn preview_files(
     installed: &HashMap<CanonicalId, String>,
 ) -> PackResult<PackFilePreview> {
     let index = pack.archive.index();
-    if index.files.iter().filter(|f| f.kind().is_some()).count() > MAX_SELECTION_FILES {
-        return Err(PackError::TooLarge);
-    }
     let mut hashes = index
         .files
         .iter()
@@ -740,8 +735,7 @@ pub fn file_selection_id(
 
 pub fn validate_selection_ids(ids: &[String]) -> PackResult<()> {
     let unique = ids.iter().collect::<HashSet<_>>();
-    if ids.len() > MAX_SELECTION_FILES
-        || unique.len() != ids.len()
+    if unique.len() != ids.len()
         || ids.iter().any(|id| {
             id.len() != 69
                 || !id.strip_prefix("mpf1-").is_some_and(|digest| {
@@ -893,7 +887,6 @@ fn inspect_overrides<R: Read + std::io::Seek>(
     let mut overrides = Vec::<PackOverride>::new();
     let mut positions = HashMap::<String, (usize, &str)>::new();
     let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
     for root in ["overrides", "client-overrides"] {
         let prefix = format!("{root}/");
         for archive_index in 0..zip.len() {
@@ -919,9 +912,7 @@ fn inspect_overrides<R: Read + std::io::Seek>(
             let archive_path = name.into_owned();
             let declared_size = entry.size();
             drop(entry);
-            total_files += 1;
-            if total_files > MAX_OVERRIDE_FILES
-                || declared_size > MAX_OVERRIDE_ENTRY_BYTES
+            if declared_size > MAX_OVERRIDE_ENTRY_BYTES
                 || total_bytes.saturating_add(declared_size) > MAX_OVERRIDE_TOTAL_BYTES
             {
                 return Err(PackError::TooLarge);

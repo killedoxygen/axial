@@ -248,7 +248,7 @@ impl SetupService {
         self: &Arc<Self>,
         request: InstanceSetupPlanRequest,
     ) -> InstanceResult<InstanceSetupPlanResponse> {
-        if request.selections.is_empty() || request.selections.len() > 40 {
+        if request.selections.is_empty() {
             return Err(InstanceError::InvalidInput);
         }
         let (content, _) = self

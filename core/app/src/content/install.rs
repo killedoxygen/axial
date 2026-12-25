@@ -1011,7 +1011,7 @@ impl ContentMutations {
         allow_incompatible: bool,
         replace: Vec<String>,
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        if &instance.record().instance.id != plan.state().instance_id() || replace.len() > 256 {
+        if &instance.record().instance.id != plan.state().instance_id() {
             return Err(MutationError::Changed);
         }
         let owner = self.clone();
@@ -1121,10 +1121,7 @@ impl ContentMutations {
         id: &InstanceId,
         ids: &[CanonicalId],
     ) -> Result<TaskHandle<Result<MutationReceipt, MutationError>>, MutationError> {
-        if ids.is_empty()
-            || ids.len() > 256
-            || ids.iter().collect::<HashSet<_>>().len() != ids.len()
-        {
+        if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(MutationError::Changed);
         }
         let instance = self

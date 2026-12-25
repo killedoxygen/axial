@@ -2,9 +2,13 @@
 
 use super::catalog::{ContentError, ContentResult};
 use super::model::*;
+use serde_json::value::RawValue;
 use std::collections::HashSet;
 
 pub(super) const MAX_PROVIDER_METADATA_BYTES: usize = 4 * 1024 * 1024;
+/// Each version of a modpack names all its mods, and some have thousands of
+/// versions. The largest list among the popular ones is 48 MB.
+pub(super) const MAX_VERSION_LIST_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_PROVIDER_DETAIL_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_DETAIL_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_PROVIDER_BATCH_ITEMS: usize = 4096;
@@ -484,7 +488,7 @@ pub(super) fn map_search_hit(hit: dto::SearchHit) -> ContentResult<CanonicalCont
 pub(super) fn map_project_detail(
     requested_project_id: &str,
     project: dto::Project,
-    versions: Vec<dto::Version>,
+    versions: Vec<Box<RawValue>>,
 ) -> ContentResult<ContentDetail> {
     if project.id != requested_project_id {
         return Err(ContentError::ProviderMetadataInvalid(
@@ -535,42 +539,47 @@ pub(super) fn map_project_detail(
     })
 }
 
+/// Leaves out a version that can't be read, so that it doesn't cost the player
+/// the others.
 pub(super) fn map_project_versions(
     requested_project_id: &str,
-    versions: Vec<dto::Version>,
+    versions: Vec<Box<RawValue>>,
 ) -> ContentResult<Vec<ContentVersion>> {
-    if versions.len() > MAX_PROVIDER_BATCH_ITEMS {
+    let mut refused = None;
+    let readable = versions
+        .iter()
+        .filter_map(|version| {
+            read_version(requested_project_id, version.get())
+                .map_err(|error| refused = Some(error))
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    match refused {
+        Some(error) if readable.is_empty() => return Err(error),
+        Some(error) => tracing::warn!(
+            project = requested_project_id,
+            versions = versions.len() - readable.len(),
+            %error,
+            "Versions that can't be read are left out"
+        ),
+        None => {}
+    }
+    Ok(readable)
+}
+
+fn read_version(requested_project_id: &str, version: &str) -> ContentResult<ContentVersion> {
+    let version: dto::Version = serde_json::from_str(version)?;
+    if version.project_id != requested_project_id {
         return Err(ContentError::ProviderMetadataInvalid(
-            "too many content versions".to_string(),
+            "content provider returned a version for a different project".to_string(),
         ));
     }
-    let mut seen = HashSet::with_capacity(versions.len());
-    versions
-        .into_iter()
-        .map(|version| {
-            if version.project_id != requested_project_id {
-                return Err(ContentError::ProviderMetadataInvalid(
-                    "content provider returned a version for a different project".to_string(),
-                ));
-            }
-            if !seen.insert(version.id.clone()) {
-                return Err(ContentError::ProviderMetadataInvalid(
-                    "content provider returned a duplicate version identity".to_string(),
-                ));
-            }
-            map_version(version)
-        })
-        .collect()
+    map_version(version)
 }
 
 pub(super) fn map_version(version: dto::Version) -> ContentResult<ContentVersion> {
     validate_provider_identity("version", &version.id)?;
     validate_provider_identity("project", &version.project_id)?;
-    if version.dependencies.len() > 256 || version.files.len() > 256 {
-        return Err(ContentError::ProviderMetadataInvalid(
-            "too many content version records".to_string(),
-        ));
-    }
     Ok(ContentVersion {
         id: version.id,
         name: version.name,
@@ -683,11 +692,6 @@ pub(super) fn map_dependency(
 pub(super) fn map_identity(version: dto::Version) -> ContentResult<VersionIdentity> {
     validate_provider_identity("version", &version.id)?;
     validate_provider_identity("project", &version.project_id)?;
-    if version.dependencies.len() > 256 {
-        return Err(ContentError::ProviderMetadataInvalid(
-            "too many content dependencies".to_string(),
-        ));
-    }
     let game_versions = version.game_versions;
     let loaders = version.loaders;
     let dependencies = version
@@ -930,17 +934,40 @@ mod tests {
     }
 
     #[test]
-    fn versions_refuse_foreign_projects_duplicates_and_ambiguous_release_channels() {
-        assert!(map_project_versions("p1", vec![version("p2", "v1")]).is_err());
-        assert!(
-            map_project_versions("p1", vec![version("p1", "v1"), version("p1", "v1")]).is_err()
-        );
-        let mut bad = version("p1", "v1");
-        bad.version_type = "candidate".into();
-        assert!(map_version(bad).is_err());
-        let valid = map_version(version("p1", "v1")).unwrap();
-        assert_eq!(valid.game_versions, ["1.21.6"]);
-        assert_eq!(valid.loaders, ["fabric"]);
+    fn a_version_that_cannot_be_read_does_not_cost_the_others() {
+        let version = |project: &str, id: &str, more: serde_json::Value| {
+            let mut version = json!({"project_id":project,"id":id,"name":"Release",
+                "version_number":"1.0","version_type":"release","loaders":["fabric"],
+                "game_versions":["1.21.6"]});
+            version
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::value::to_raw_value(&version).unwrap()
+        };
+        let mods = (0..681)
+            .map(|index| json!({"project_id":format!("m{index}"),"dependency_type":"embedded"}))
+            .collect::<Vec<_>>();
+        let foreign = || version("p2", "v4", json!({}));
+        let read = map_project_versions(
+            "p1",
+            vec![
+                version("p1", "v1", json!({"version_type":"candidate"})),
+                version("p1", "v2", json!({"dependencies":mods})),
+                version(
+                    "p1",
+                    "v3",
+                    json!({"dependencies":[{"dependency_type":"suggested"}]}),
+                ),
+                foreign(),
+                version("p1", "v5", json!({})),
+            ],
+        )
+        .unwrap();
+        let ids = read.iter().map(|version| version.id.as_str());
+        assert_eq!(ids.collect::<Vec<_>>(), ["v2", "v5"]);
+        assert_eq!(read[0].dependencies.len(), 681);
+        assert!(map_project_versions("p1", vec![foreign()]).is_err());
     }
 
     #[test]
