@@ -28,7 +28,9 @@ final class Library {
         new Part("net/minecraftforge/fml/loading/BackgroundWaiter", "Waits", Library::waits),
         new Part("net/minecraftforge/coremod/CoreModEngine", "Scripts", Library::scripts),
         new Part("net/minecraftforge/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
-        new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses));
+        new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
+        new Part("net/minecraftforge/fml/loading/FMLConfig", null, Library::settings),
+        new Part("net/neoforged/fml/loading/FMLConfig", null, Library::settings));
 
     private Library() {}
 
@@ -47,7 +49,7 @@ final class Library {
             var neighbor = Facts.named(new ClassReader(original)).stream().filter(name -> name.startsWith(folder) && !name.startsWith(part.type)
                 && name.indexOf('/', folder.length()) < 0).sorted().findFirst();
             // No other package of a loader is open to its helpers.
-            var helpers = new ArrayDeque<>(List.of(LOAD + part.helper));
+            var helpers = new ArrayDeque<>(part.helper == null ? List.of() : List.of(LOAD + part.helper));
             while (!helpers.isEmpty()) {
                 String helper = helpers.pop(), own = prefix + helper.substring(LOAD.length());
                 if (classes.containsKey(own)) continue;
@@ -148,6 +150,39 @@ final class Library {
             unless(method, file.toArray(AbstractInsnNode[]::new));
         }
         return loads == 1;
+    }
+
+    /**
+     * The settings of the loader. It loads them twice and stores them each time before it reads their file. The window
+     * that it opens in between asks for them on another thread and ends the game when they are still empty. A second
+     * object reads the file here, and the one that everybody asks takes the settings over once they are complete.
+     */
+    private static boolean settings(ClassNode type, String helper) {
+        String load = "loadFrom", loads = "(" + PATH + ")V";
+        var fields = type.fields.stream().filter(field -> (field.access & ACC_STATIC) == 0).toList();
+        var original = type.methods.stream().filter(method -> method.name.equals(load) && method.desc.equals(loads) && (method.access & ACC_STATIC) == 0).findFirst();
+        var made = type.methods.stream().filter(method -> method.name.equals("<init>")).toList();
+        if (fields.size() != 1 || original.isEmpty() || made.size() != 1 || !made.get(0).desc.equals("()V")
+            || Arrays.stream(made.get(0).instructions.toArray()).filter(node -> node.getOpcode() >= 0).count() != 3) return false;
+        var own = original.get();
+        var field = fields.get(0);
+        var method = new MethodNode(own.access, load, loads, null, own.exceptions.toArray(String[]::new));
+        own.name = "axial$" + load;
+        own.access = ACC_PRIVATE | ACC_SYNTHETIC;
+        method.visitTypeInsn(NEW, type.name);
+        method.visitInsn(DUP);
+        method.visitMethodInsn(INVOKESPECIAL, type.name, "<init>", "()V", false);
+        method.visitVarInsn(ASTORE, 2);
+        method.visitVarInsn(ALOAD, 2);
+        method.visitVarInsn(ALOAD, 1);
+        method.visitMethodInsn(INVOKESPECIAL, type.name, own.name, loads, false);
+        method.visitVarInsn(ALOAD, 0);
+        method.visitVarInsn(ALOAD, 2);
+        method.visitFieldInsn(GETFIELD, type.name, field.name, field.desc);
+        method.visitFieldInsn(PUTFIELD, type.name, field.name, field.desc);
+        method.visitInsn(RETURN);
+        type.methods.add(method);
+        return true;
     }
 
     /** Leave a method when a helper says so. */

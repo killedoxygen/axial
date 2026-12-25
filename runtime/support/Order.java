@@ -58,7 +58,16 @@ public final class Order {
         }
     }
 
-    /** The threads that a listener gets. */
+    /** Finds classes like the thread that starts it. Those that Java makes itself only know the class path. */
+    private static final class Setup extends ForkJoinWorkerThread {
+        Setup(ForkJoinPool pool) { super(pool); }
+    }
+
+    /**
+     * The threads that a listener gets. The one of Forge and NeoForge lets all mods set themselves up at once, and some
+     * write to plain tables of the game. They share one thread here, as on a computer with two cores. Java still adds
+     * another while one of them waits for the next.
+     */
     public static Executor threads(Executor threads, Object listener, Class<?> models) {
         Preparation reload = Preparation.active;
         if (reload == null || threads == null) return threads;
@@ -66,6 +75,7 @@ public final class Order {
         reload.quads.workers = threads;
         reload.order.last = new Listener(reload.order.last, name.indexOf('.') >= 0 && !name.startsWith("net.minecraft."));
         reload.order.listeners.putIfAbsent(listener, reload.order.last);
+        if (name.matches("net\\.(minecraftforge|neoforged)\\..*\\.ClientModLoader\\W.*")) return new ForkJoinPool(1, Setup::new, null, true);
         return new Turn(reload.order, models.isInstance(listener) ? MODELS : OTHERS, threads);
     }
 
