@@ -10,7 +10,7 @@ use crate::{
         install::MutationError,
         model::ContentKind,
         provenance::MANIFEST_FILE,
-        recognise::{LocalFile, recognise},
+        recognise::{LocalFile, identities, recognise},
     },
     files::{PortableName, ScopedDirectory},
     instances::{
@@ -236,7 +236,8 @@ impl Payload {
         files: Vec<LocalFile>,
         cancel: &CancellationToken,
     ) -> Result<usize, MutationError> {
-        let manifest = recognise(service, files, cancel).await?;
+        let identities = identities(service, files.iter().map(LocalFile::sha512), cancel).await?;
+        let manifest = recognise(service, files, &identities, cancel).await?;
         if !manifest.is_empty() {
             self.manifest = Some(Arc::new(manifest.encode_managed()?));
         }

@@ -346,4 +346,7 @@ pub struct VersionIdentity {
     pub dependencies: Vec<ContentDependency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The size of the file that this was looked up for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }

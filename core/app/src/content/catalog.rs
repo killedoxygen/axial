@@ -264,16 +264,18 @@ impl ContentService {
                 .await?;
             for (hash, version) in versions.0 {
                 validate_batch_result_identity("hash", &hash, &requested, &mut seen)?;
-                if !version
-                    .files
-                    .iter()
-                    .any(|file| file.hashes.sha512.as_deref() == Some(hash.as_str()))
-                {
-                    return Err(ContentError::ProviderMetadataInvalid(
+                let mut files = version.files.iter();
+                let file = files.find(|file| file.hashes.sha512.as_ref() == Some(&hash));
+                let size = file.map(|file| file.size).ok_or_else(|| {
+                    ContentError::ProviderMetadataInvalid(
                         "content hash identity has no matching published file".into(),
-                    ));
-                }
-                result.insert(hash, map_identity(version)?);
+                    )
+                })?;
+                let identity = VersionIdentity {
+                    size,
+                    ..map_identity(version)?
+                };
+                result.insert(hash, identity);
             }
         }
         Ok(result)
@@ -532,6 +534,7 @@ mod tests {
         ]);
         let identities = service.identify(std::slice::from_ref(&hash)).await.unwrap();
         assert_eq!(identities[&hash].project_id, "p1");
+        assert_eq!(identities[&hash].size, Some(42));
         assert_eq!(
             identities[&hash].dependencies[0].version_id.as_deref(),
             Some("dependency-pin")
