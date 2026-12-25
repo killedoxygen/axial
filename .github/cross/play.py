@@ -158,7 +158,7 @@ def speed(order,rounds,java,plan,old=False):
         now,version=version,'1.15.2' if version=='1.16.5' else '1.16.5'
         try:save=world(work/'old','level-seed=7\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java)
         finally:version=now
-        plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0)
+        plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
     times=dict(y=HEIGHT,speed=10.9,**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
