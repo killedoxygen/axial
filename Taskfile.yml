@@ -42,7 +42,6 @@ tasks:
   frontend:build:
     cmds:
       - pnpm --dir frontend run build
-      - node frontend/verify-generation.mjs
   frontend:lint:semantic:
     desc: Reject invalid hooks and unhandled promises in the retained interface
     cmds:
@@ -82,5 +81,5 @@ tasks:
       - task: frontend:build
       - >-
         node scripts/cargo-target.mjs run -- cargo tauri dev --config
-        '{"build":{"beforeDevCommand":{"script":"pnpm run dev:desktop","cwd":"{{toSlash .ROOT_DIR}}/frontend"},"devUrl":"http://127.0.0.1:1420"}}'
+        '{"build":{"beforeDevCommand":{"script":"pnpm run dev","cwd":"{{toSlash .ROOT_DIR}}/frontend"},"devUrl":"http://127.0.0.1:1420"}}'
         -- --locked

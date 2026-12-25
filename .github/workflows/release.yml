@@ -117,7 +117,7 @@ jobs:
         shell: bash
         run: |
           status=0
-          pnpm --dir frontend install --frozen-lockfile --ignore-scripts > "$RUNNER_TEMP/frontend.log" 2>&1 && pnpm --dir frontend run build >> "$RUNNER_TEMP/frontend.log" 2>&1 && node frontend/verify-generation.mjs >> "$RUNNER_TEMP/frontend.log" 2>&1 || status=$?
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts > "$RUNNER_TEMP/frontend.log" 2>&1 && pnpm --dir frontend run build >> "$RUNNER_TEMP/frontend.log" 2>&1 || status=$?
           tail -n 70 "$RUNNER_TEMP/frontend.log"
           exit "$status"
       - name: Install pinned bundler

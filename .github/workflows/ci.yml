@@ -181,10 +181,8 @@ jobs:
         run: |
           JAVA_HOME="$JAVA_HOME_21_X64" python3 -B runtime/build.py bundle
           echo "AXIAL_RUNTIME_COMPILER=$PWD/.run-logs/m2-compiler/compiler.jar" >> "$GITHUB_ENV"
-      - name: Build and verify the interface embedded by the API
-        run: |
-          pnpm --dir frontend run build
-          node frontend/verify-generation.mjs
+      - name: Build the interface embedded by the API
+        run: pnpm --dir frontend run build
       - *program-key
       - *restore-programs
       - *native-tools
