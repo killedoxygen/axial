@@ -310,6 +310,7 @@ try:
     app.open()
     create()
     if kind!='off':settle(0)
+    shutil.copytree(game,root.parent/'fresh')
     mark=play('first')
     if kind!='off':settle(mark,240)
     play('second')

@@ -9,7 +9,11 @@ if host.win:
 def command(pid):
     if not host.win:
         return [x.decode() for x in Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[:-1]]
-    text=sp.check_output(['powershell','-NoProfile','-Command',f'[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']).decode('utf8').strip()
+    # A start can die within a second.
+    k.OpenProcess.restype=w.HANDLE; h=w.HANDLE(k.OpenProcess(0x1000,False,pid)); size=c.c_ulong(); nt=c.WinDLL('ntdll').NtQueryInformationProcess
+    nt(h,60,None,0,c.byref(size)); buffer=c.create_string_buffer(size.value+64); state=nt(h,60,buffer,len(buffer),c.byref(size)); k.CloseHandle(h)
+    if state:raise OSError(hex(state&0xffffffff))
+    length=c.c_ushort.from_buffer(buffer).value; text=buffer.raw[16:16+length].decode('utf-16-le')
     n=c.c_int(); split=c.WinDLL('shell32').CommandLineToArgvW; split.restype=c.POINTER(w.LPWSTR); split.argtypes=[w.LPCWSTR,c.POINTER(c.c_int)]
     a=split(text,c.byref(n)); return [a[i] for i in range(n.value)]
 

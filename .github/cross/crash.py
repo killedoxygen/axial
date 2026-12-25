@@ -31,7 +31,9 @@ script='.echo AXIAL-DEAD;.lastevent;r;.symopt+0x40;.reload /f jvm.dll;kn 80;ub @
 end=time.monotonic()+float(os.environ.get('MINUTES','30'))*60; n=0; dead=dict.fromkeys(kinds,0); ran=dict.fromkeys(kinds,0)
 while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
     for kind,command in kinds.items():
-        if n%2:study.forget()
+        turn=ran[kind]
+        if turn%2:study.forget()
+        if turn%4<2:shutil.rmtree(cwd,ignore_errors=True); shutil.copytree(lab/'two'/'fresh',cwd,dirs_exist_ok=True)
         n+=1; ran[kind]+=1; began=time.monotonic(); lines=[]; ready=threading.Event(); broke=threading.Event()
         if kind=='debug':command=[str(cdb),'-g','-G','-hd','-xd','av','-c',script]+command
         p=sp.Popen(command,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=env)
@@ -50,5 +52,5 @@ while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
         if gone:
             dead[kind]+=1; (out/f'dead-{kind}-{n}.out').write_text('\n'.join(lines[-6000:]),encoding='utf8')
             for f in Path(cwd).glob('hs_err*'):shutil.move(f,out/f.name)
-        if gone or n%30<=1:emit('start',n=n,kind=kind,code=code,seconds=took,ready=ready.is_set())
+        if gone or n%30<=1:emit('start',n=n,cold=turn%2,fresh=turn%4<2,kind=kind,code=code,seconds=took,ready=ready.is_set())
 emit('end',ran=ran,dead=dead)
