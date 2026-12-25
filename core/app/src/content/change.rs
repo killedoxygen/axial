@@ -40,6 +40,8 @@ const LOADING: &str = "loading";
 /// The same folder once all of them are there, so before the first file moves.
 const NEW: &str = "new";
 const OLD: &str = "old";
+/// The new list of managed content, beside the new files.
+const LIST: &str = "list";
 const PARALLEL_DOWNLOADS: usize = 64;
 
 /// What a change means, as the database keeps it.
@@ -366,8 +368,11 @@ pub(super) fn preflight(game: &ScopedDirectory, receipt: &Receipt) -> Result<(),
 }
 
 fn swap(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationError> {
-    let new = folder.join(NEW);
-    move_new(&folder.join(LOADING), &new)?;
+    let (loading, new) = (folder.join(LOADING), folder.join(NEW));
+    if receipt.list.is_some() {
+        axial_fs::create(&loading.join(LIST), &receipt.after_manifest)?;
+    }
+    move_new(&loading, &new)?;
     axial_fs::flush(folder)?;
     let changes = || receipt.changes.iter().enumerate();
     for (index, change) in changes().filter(|(_, change)| change.before.is_some()) {
@@ -382,7 +387,7 @@ fn swap(game: &Path, folder: &Path, receipt: &Receipt) -> Result<(), MutationErr
         moved();
     }
     if receipt.list.is_some() {
-        axial_fs::write(&game.join(MANIFEST_FILE), &receipt.after_manifest)?;
+        axial_fs::replace(&new.join(LIST), &game.join(MANIFEST_FILE))?;
         moved();
     }
     Ok(())
