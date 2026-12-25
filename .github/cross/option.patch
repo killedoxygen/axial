@@ -1,0 +1,42 @@
+diff --git a/core/app/src/launch/start.rs b/core/app/src/launch/start.rs
+index e5178e2d..4443644b 100644
+--- a/core/app/src/launch/start.rs
++++ b/core/app/src/launch/start.rs
+@@ -101,6 +101,17 @@ fn enter(args: &mut Vec<String>, main: &str, own: &str, java: u32) {
+     ]
+     .map(str::to_owned)
+     .to_vec();
++    // Since 17, Java sizes its records of a method by the compilers in use, and holding
++    // one back while a record is made would overrun it: this keeps the size the same.
++    if java >= 17 {
++        options.extend(
++            [
++                "-XX:+UnlockExperimentalVMOptions",
++                "-XX:SpecTrapLimitExtraEntries=0",
++            ]
++            .map(str::to_owned),
++        );
++    }
+     // Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
+     if let (true, Some((module, _))) = (
+         java > 8 && args.iter().any(|arg| arg == "-p"),
+@@ -126,7 +137,7 @@ mod tests {
+         let args = start(17, &plain);
+         assert_eq!(args[0], "own");
+         assert_eq!(
+-            args[6..],
++            args[8..],
+             [
+                 "-cp",
+                 "a.jar",
+@@ -136,8 +147,8 @@ mod tests {
+                 "cpw.Launcher"
+             ]
+         );
+-        assert_eq!(start(8, &plain), args);
++        assert_eq!(start(8, &plain), [&args[..6], &args[8..]].concat());
+         let forge = start(17, &["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]);
+-        assert_eq!(forge[6], "--add-exports=cpw/cpw=ALL-UNNAMED");
++        assert_eq!(forge[8], "--add-exports=cpw/cpw=ALL-UNNAMED");
+     }
+ }
