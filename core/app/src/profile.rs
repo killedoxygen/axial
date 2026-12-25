@@ -1,5 +1,5 @@
 //! The application profile: path admission, its identity marker and
-//! the recovery obligations that refuse an update.
+//! the unfinished changes that refuse a reset.
 use crate::{
     content::install::ContentMutations,
     install::queue::InstallQueue,
@@ -175,7 +175,7 @@ fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// Unsettled effects and recovery intents that an update would strand. Each
+/// Unsettled effects and recovery intents that a reset would strand. Each
 /// check reads its owner's current state.
 #[derive(Clone)]
 pub struct Recovery {
@@ -194,7 +194,9 @@ impl Recovery {
         })
     }
 
-    pub fn ensure_update_allowed(&self) -> Result<(), &'static str> {
+    /// A reset deletes the records by which an interrupted change finishes or
+    /// undoes itself. An update keeps them: the next start settles the change.
+    pub fn ensure_reset_allowed(&self) -> Result<(), &'static str> {
         self.ensure_no_interrupted_launch()?;
         if self.instances.has_pending_intents()
             || self.instances.has_unsettled_effects()
@@ -202,7 +204,7 @@ impl Recovery {
             || self.resources.has_unsettled_effects()
             || self.installs.has_unsettled_effects()
         {
-            return Err("Update is blocked while file changes still require recovery.");
+            return Err("Reset is blocked while file changes still require recovery.");
         }
         Ok(())
     }

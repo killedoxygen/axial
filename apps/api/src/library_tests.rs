@@ -350,7 +350,7 @@ async fn disconnected_instance_intent(deletion: bool) {
     assert!(!services.instances.has_unsettled_effects());
     let pending_deletions = services.instances.pending_deletions().unwrap();
     assert_eq!(pending_deletions.len(), usize::from(deletion));
-    assert!(services.server.recovery().ensure_update_allowed().is_err());
+    assert!(services.server.recovery().ensure_reset_allowed().is_err());
     assert!(!services.server.is_shutdown_settled());
     assert!(get(&services, "status").await.status().is_success());
     assert_eq!(
@@ -411,7 +411,7 @@ async fn disconnected_instance_intent(deletion: bool) {
             DeletionStatus::Aborted
         );
     }
-    assert!(recovered.server.recovery().ensure_update_allowed().is_ok());
+    assert!(recovered.server.recovery().ensure_reset_allowed().is_ok());
     let instances: Value = get(&recovered, "instances")
         .await
         .error_for_status()
@@ -558,7 +558,7 @@ async fn pending_external_instance_exit_helper() {
     );
     assert!(services.instances.has_pending_intents());
     assert!(services.instances.has_unsettled_effects());
-    assert!(services.server.recovery().ensure_update_allowed().is_err());
+    assert!(services.server.recovery().ensure_reset_allowed().is_err());
     // The injected database refusal retains the effect; this later exit loses its owner.
     std::process::exit(PENDING_INSTANCE_EXIT);
 }
@@ -678,7 +678,7 @@ async fn content_fence(services: &DesktopServices, id: &InstanceId) -> (u16, boo
     (
         read,
         refused,
-        services.server.recovery().ensure_update_allowed().is_err(),
+        services.server.recovery().ensure_reset_allowed().is_err(),
     )
 }
 
@@ -846,7 +846,7 @@ async fn interrupted_content_exit(boundary: ContentExit) {
         let shutdown = services.server.shutdown().await;
         let shutdown_settled = services.server.is_shutdown_settled();
         let joined = services.tasks.shutdown_receipt().is_some();
-        let update_refused = services.server.recovery().ensure_update_allowed().is_err();
+        let reset_refused = services.server.recovery().ensure_reset_allowed().is_err();
         let queue_after = content_queue_rows(services.instances.registry().storage(), true);
         let queue_after_status = services.installs.snapshot().active.map(|active| {
             (
@@ -878,7 +878,7 @@ async fn interrupted_content_exit(boundary: ContentExit) {
                 joined,
                 http_closed,
                 idle,
-                update_refused,
+                reset_refused,
             ),
             (before, after, preserved),
             (before_fence, after_fence),
@@ -891,7 +891,7 @@ async fn interrupted_content_exit(boundary: ContentExit) {
     assert_eq!(content_receipt(&storage, &id), receipt);
     assert_eq!(content_tree(&payload), tree);
     for (
-        (shutdown, settled, joined, http_closed, idle, update_refused),
+        (shutdown, settled, joined, http_closed, idle, reset_refused),
         (before, after, preserved),
         (before_fence, after_fence),
         settlement,
@@ -923,13 +923,10 @@ async fn interrupted_content_exit(boundary: ContentExit) {
             "historical Content must permit preserve-only exit"
         );
         assert!(settled && http_closed);
-        assert!(
-            update_refused,
-            "quiescent update must retain durable Content"
-        );
+        assert!(reset_refused, "quiescent reset must retain durable Content");
         assert!(
             before_fence.2 && after_fence.2,
-            "update must retain the Content fence"
+            "reset must retain the Content fence"
         );
     }
 }
@@ -969,7 +966,7 @@ async fn recover_created_content(root: &Path, payload: &Path, id: &InstanceId, o
         .status()
         .is_success();
     let admitted = services.instances.directories().admit(id).map(drop).is_ok();
-    let update_allowed = services.server.recovery().ensure_update_allowed().is_ok();
+    let reset_allowed = services.server.recovery().ensure_reset_allowed().is_ok();
     let fresh = if receipt_absent && admitted {
         let content =
             ContentService::new(ProviderClient::new(ClientConfig::default()).unwrap()).unwrap();
@@ -1013,7 +1010,7 @@ async fn recover_created_content(root: &Path, payload: &Path, id: &InstanceId, o
         Err("content operation was cancelled before publication".into())
     );
     assert_eq!(before_fence, (503, true, true));
-    assert!(receipt_absent && readable && admitted && update_allowed);
+    assert!(receipt_absent && readable && admitted && reset_allowed);
     assert_eq!(restored, original);
     let fresh = fresh
         .expect("settled instance must admit a fresh installation")

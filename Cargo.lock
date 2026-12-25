@@ -361,7 +361,6 @@ dependencies = [
  "axial-api",
  "axial-app",
  "axial-fs",
- "axial-minecraft",
  "base64 0.22.1",
  "core-foundation 0.10.1",
  "minisign-verify",
@@ -382,7 +381,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "zip",
 ]
 
 [[package]]
