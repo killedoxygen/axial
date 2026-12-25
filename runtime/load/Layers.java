@@ -24,6 +24,12 @@ public final class Layers {
     private static boolean plain(ClassLoader loader) { return LOADERS.containsKey(loader.getClass().getName()); }
 
     public static byte[] get(ClassLoader loader, String name) {
+        byte[] type = known(loader, name);
+        if (type != null) Signatures.served.set(type);
+        return type;
+    }
+
+    private static byte[] known(ClassLoader loader, String name) {
         if (plain(loader)) return Table.plain(name);
         if (Decisions.mixins != loader) {
             Decisions.mixins = loader;
@@ -172,6 +178,7 @@ public final class Layers {
                     MessageDigest.getInstance(key.substring(0, key.length() - 7)).digest(bytes))) return false;
             }
         } catch (NoSuchAlgorithmException | IllegalArgumentException unknown) { /* It can still hold. */ }
+        if (promised != null) Signatures.kept.add(name.replace('.', '/') + ".class");
         return promised != null;
     }
 

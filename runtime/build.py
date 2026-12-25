@@ -120,7 +120,7 @@ def build(test):
             )
         compile_sources("support", 8, classes, [*libs, str(classes)], support)
         compile_sources("watch", 8, classes, libs)
-        layers = [ROOT / f"load/{name}.java" for name in ("Archives", "Layers", "Unions")]
+        layers = [ROOT / f"load/{name}.java" for name in ("Archives", "Layers", "Signatures", "Unions")]
         shared = [p for p in (ROOT / "load").glob("*.java") if p not in layers]
         compile_sources("load", 8, classes, api, shared)
         compile_sources("load", 16, classes, api, layers)

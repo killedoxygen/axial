@@ -16,7 +16,7 @@ import static org.objectweb.asm.Opcodes.*;
  */
 final class Loaders {
     private static final String LOAD = "axial/load/", TABLE = LOAD + "Table", BYTES = "(Ljava/lang/String;)[B", LOADER = "Ljava/lang/ClassLoader;";
-    private static final String JAR = "cpw/mods/jarhandling/impl/Jar", UNION = "cpw/mods/niofs/union/UnionFileSystem.class";
+    private static final String JARS = "cpw/mods/jarhandling/impl/", JAR = JARS + "Jar", SIGNATURES = LOAD + "Signatures", UNION = "cpw/mods/niofs/union/UnionFileSystem.class";
     private static final String STARTER = "cpw/mods/bootstraplauncher/", NAMED = STARTER + "Named", SECURE_JAR = "cpw/mods/jarhandling/SecureJar", PATH = "Ljava/nio/file/Path;";
     private static final int LIMIT = 64 << 20;
 
@@ -28,12 +28,12 @@ final class Loaders {
         knot("net/fabricmc/loader/"),
         knot("org/quiltmc/loader/impl/"),
         // This one still ships the class that it replaces.
-        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::contents, UNION, Loaders::files),
+        Map.of("net/minecraftforge/securemodules/SecureModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::archive, UNION, Loaders::files),
         // This one describes a module in a single pass over its archive.
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::signatures, UNION, Loaders::files,
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::manifest, JAR + "SigningData.class", Loaders::signatures, UNION, Loaders::files,
             "cpw/mods/jarhandling/impl/ModuleDescriptorFactory.class", type -> true),
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::contents, UNION, Loaders::files),
-        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::contents, UNION, Loaders::files),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + "ContentsImpl.class", Loaders::contents, JAR + "SigningData.class", Loaders::signatures, UNION, Loaders::files),
+        Map.of("cpw/mods/cl/ModuleClassLoader.class", Loaders::layers, JAR + ".class", Loaders::archive, UNION, Loaders::files),
         Map.of("net/neoforged/fml/classloading/ModuleClassLoader.class", Loaders::layers),
         Map.of("cpw/mods/modlauncher/ClassTransformer.class", Loaders::jars, "cpw/mods/modlauncher/Launcher.class", Loaders::launcher),
         Map.of(
@@ -538,22 +538,66 @@ final class Loaders {
         return archives == 1 && opened == 1 && asked > 0 && first == 1;
     }
 
-    private static boolean contents(ClassNode type) { return packages(type) && signatures(type); }
+    private static boolean contents(ClassNode type) { return packages(type) && manifest(type); }
 
-    /** The same for the stream that reads its signature. */
-    private static boolean signatures(ClassNode type) {
-        String stream = "java/util/jar/JarInputStream";
+    /** This version keeps the signatures of an archive in the same class. */
+    private static boolean archive(ClassNode type) { return contents(type) && signatures(type); }
+
+    /** The table has the manifest of each archive. */
+    private static boolean manifest(ClassNode type) {
+        String stream = "java/util/jar/JarInputStream", manifest = "java/util/jar/Manifest";
         int edited = 0;
         for (var method : type.methods) for (var start : calls(method, stream, "<init>")) {
-            if (!(start.getPrevious() instanceof MethodInsnNode open) || !open.owner.equals("java/nio/file/Files") || !open.name.equals("newInputStream")) return false;
-            AbstractInsnNode copy = open;
-            while (copy != null && copy.getOpcode() != DUP) copy = copy.getPrevious();
-            if (copy == null || !(copy.getPrevious() instanceof TypeInsnNode made) || made.getOpcode() != NEW || !made.desc.equals(stream)) return false;
-            method.instructions.set(open, new MethodInsnNode(INVOKESTATIC, LOAD + "Archives", "read", open.desc.replace("java/io/InputStream", stream), false));
-            for (var gone : List.of(made, copy, start)) method.instructions.remove(gone);
-            edited++;
+            if (!(start.getPrevious() instanceof MethodInsnNode open) || !open.owner.equals("java/nio/file/Files") || !open.name.equals("newInputStream")
+                || !unmade(method, open, start, stream)) return false;
+            method.instructions.set(open, new MethodInsnNode(INVOKESTATIC, SIGNATURES, "read", open.desc.replace("java/io/InputStream", stream), false));
+            for (var copy : calls(method, manifest, "<init>")) if (copy.desc.equals("(L" + manifest + ";)V")) {
+                if (!(copy.getPrevious() instanceof MethodInsnNode get) || !get.owner.equals(stream) || !unmade(method, get, copy, manifest)) return false;
+                method.instructions.insert(get, new MethodInsnNode(INVOKESTATIC, SIGNATURES, "copy", "(L" + manifest + ";)L" + manifest + ";", false));
+                edited++;
+            }
         }
         return edited == 1;
+    }
+
+    /** Removes what makes an object of this type around a value, which stays. */
+    private static boolean unmade(MethodNode method, AbstractInsnNode value, AbstractInsnNode made, String type) {
+        AbstractInsnNode copy = value;
+        while (copy != null && copy.getOpcode() != DUP) copy = copy.getPrevious();
+        if (copy == null || !(copy.getPrevious() instanceof TypeInsnNode create) || create.getOpcode() != NEW || !create.desc.equals(type)) return false;
+        for (var gone : List.of(create, copy, made)) method.instructions.remove(gone);
+        return true;
+    }
+
+    /** What the loader keeps of a signature. It asks the table about a class first and reads the archive for everything else. */
+    private static boolean signatures(ClassNode type) {
+        String signers = "[Ljava/security/CodeSigner;", object = "Ljava/lang/Object;", text = "Ljava/lang/String;";
+        var kept = Set.of("pendingSigners", "verifiedSigners", "statusData");
+        int read = 0, asked = 0;
+        for (var method : type.methods) {
+            var reads = calls(method, JARS + "SecureJarVerifier", "getJarVerifier");
+            for (var verifier : reads) {
+                for (var node : List.of(new InsnNode(DUP), new VarInsnNode(ALOAD, 0), new MethodInsnNode(INVOKESTATIC, SIGNATURES, "keep", "(" + object + object + ")V", false)))
+                    method.instructions.insertBefore(verifier, node);
+                read++;
+            }
+            boolean uses = Arrays.stream(method.instructions.toArray()).anyMatch(node -> node instanceof FieldInsnNode field && field.getOpcode() == GETFIELD && field.owner.equals(type.name) && kept.contains(field.name));
+            if (!uses || !reads.isEmpty() || method.name.equals("<init>") || (method.access & ACC_STATIC) != 0) continue;
+            var start = new InsnList();
+            var own = new LabelNode();
+            if (method.name.equals("verifyAndGetSigners") && method.desc.endsWith(text + "[B)" + signers)) {
+                int file = Type.getArgumentTypes(method.desc).length - 1;
+                for (var node : List.of(new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, file), new VarInsnNode(ALOAD, file + 1),
+                    new MethodInsnNode(INVOKESTATIC, SIGNATURES, "knows", "(" + object + text + "[B)Z", false), new JumpInsnNode(IFEQ, own),
+                    new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, file), new MethodInsnNode(INVOKESTATIC, SIGNATURES, "of", "(" + object + text + ")" + signers, false),
+                    new InsnNode(ARETURN), own, new FrameNode(F_SAME, 0, null, 0, null))) start.add(node);
+                asked++;
+            }
+            start.add(new VarInsnNode(ALOAD, 0));
+            start.add(new MethodInsnNode(INVOKESTATIC, SIGNATURES, "need", "(" + object + ")V", false));
+            method.instructions.insert(start);
+        }
+        return read == 1 && asked == 1;
     }
 
     /** The method that walks through all files of an archive to find its packages. */
