@@ -34,6 +34,12 @@ final class G {
 
     static boolean has(String name) { return classes.containsKey(name) || members.containsKey(name); }
 
+    /** What the running game calls a member. */
+    static String name(String member) {
+        String[] row = members.get(member).get(0);
+        return row[row.length - 1];
+    }
+
     static Class<?> c(String name) throws Exception {
         String found = classes.get(name);
         if (found == null && name.indexOf('.') < 0) throw new NoSuchElementException(name);

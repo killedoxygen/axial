@@ -1,0 +1,119 @@
+"""Compares what each kind makes of the same files: a list of everything at the title and on the server, new land, an old save, and pictures."""
+import gzip, hashlib, os, re, shutil, struct, zlib
+from collections import Counter
+from pathlib import Path
+
+NUMBERS={1:'>b',2:'>h',3:'>i',4:'>q',5:'>f',6:'>d'}
+def nbt(data):
+    """Names and values of one file. Rows of numbers stay raw."""
+    at=0
+    def take(form):
+        nonlocal at
+        v=struct.unpack_from(form,data,at)[0]; at+=struct.calcsize(form); return v
+    def raw(n):
+        nonlocal at
+        v=data[at:at+n]; at+=n; return v
+    def value(kind):
+        if kind in NUMBERS:return take(NUMBERS[kind])
+        if kind==7:return raw(take('>i'))
+        if kind==8:return raw(take('>H')).decode('utf8','replace')
+        if kind==9:
+            inner=take('>b'); return [value(inner) for _ in range(take('>i'))]
+        if kind==11:return raw(4*take('>i'))
+        if kind==12:return raw(8*take('>i'))
+        found={}
+        while (inner:=take('>b')):
+            name=value(8); found[name]=value(inner)
+        return found
+    take('>b'); value(8); return value(10)
+
+def digest(v):
+    if isinstance(v,dict):text=b'{'+b','.join(k.encode()+b':'+digest(v[k]) for k in sorted(v))+b'}'
+    elif isinstance(v,list):text=b'['+b','.join(map(digest,v))+b']'
+    else:text=repr(v).encode()
+    return hashlib.blake2b(text,digest_size=8).hexdigest().encode()
+
+def packed(palette,data,low,count):
+    """The value at each place, whatever the order of the palette and the width of its numbers."""
+    if not data:return [palette[0]]*count if palette else []
+    bits=max(low,(len(palette)-1).bit_length()); per=64//bits; mask=(1<<bits)-1; found=[]
+    for (v,) in struct.iter_unpack('>Q',data):
+        for _ in range(per):found.append(palette[v&mask] if v&mask<len(palette) else '?'); v>>=bits
+    return found[:count]
+
+def chunks(region):
+    data=region.read_bytes()
+    for i in range(1024 if len(data)>=8192 else 0):
+        at=int.from_bytes(data[i*4:i*4+3],'big')*4096
+        if not at:continue
+        size=int.from_bytes(data[at:at+4],'big'); kind=data[at+4]&127; body=data[at+5:at+4+size]
+        yield nbt(zlib.decompress(body) if kind==2 else gzip.decompress(body) if kind==1 else body)
+
+def land(world,file):
+    """One line for each finished chunk, column by column what a player would find there."""
+    rows=[]; name=lambda b:b['Name']+str(sorted(b.get('Properties',{}).items()))
+    for region in sorted(world.glob('**/region/*.mca')):
+        where=region.relative_to(world).parent.as_posix()
+        for c in chunks(region):
+            c=c.get('Level',c); status=c.get('Status','').replace('minecraft:','')
+            blocks=[]; biomes=[c.get('Biomes')]; light=[]; raw=[]; what=Counter()
+            for s in sorted(c.get('sections',c.get('Sections',[])),key=lambda s:s['Y']):
+                states=s.get('block_states') or dict(palette=s.get('Palette',[]),data=s.get('BlockStates',b''))
+                if states.get('palette'):
+                    all_=packed([name(b) for b in states['palette']],states.get('data',b''),4,4096); counts=Counter(all_)
+                    if set(counts)!={'minecraft:air[]'}:blocks.append((s['Y'],hashlib.blake2b('|'.join(all_).encode(),digest_size=8).hexdigest())); raw.append(states); what+=counts
+                if s.get('biomes'):biomes.append((s['Y'],hashlib.blake2b('|'.join(packed(s['biomes']['palette'],s['biomes'].get('data',b''),1,64)).encode(),digest_size=8).hexdigest()))
+                light.append((s['Y'],s.get('BlockLight'),s.get('SkyLight')))
+            chest=sorted((digest({k:v for k,v in b.items() if k!='keepPacked'}).decode() for b in c.get('block_entities',c.get('TileEntities',[]))))
+            shape=c.get('structures',c.get('Structures',{})); rest=sorted(k for k in c)
+            rows.append('\t'.join(map(str,(f'{where} {c["xPos"]} {c["zPos"]}',status,digest(blocks).decode(),digest(biomes).decode(),digest(light).decode(),digest(c.get('Heightmaps',{})).decode(),
+                digest({k:({n:v for n,v in x.items() if v!={'id':'INVALID'}} if isinstance(x,dict) else x) for k,x in shape.items()}).decode(),','.join(chest),digest(raw).decode(),sum(n for b,n in what.items() if not b.startswith('minecraft:air')),
+                digest(sorted(what.items())).decode(),' '.join(rest)))))
+    people=Counter()
+    for folder in world.glob('**/entities'):
+        for region in folder.glob('*.mca'):
+            for c in chunks(region):
+                for e in c.get('Entities',[]):people[e.get('id')]+=1
+    rows.append('people\t'+str(sorted(people.items())))
+    level=nbt(gzip.decompress((world/'level.dat').read_bytes()))
+    for k,v in level.get('Data',{}).items():rows.append(f'level {k}\t{digest(v).decode()}')
+    for f in sorted((world/'data').glob('*.dat')):rows.append(f'data {f.name}\t{digest(nbt(gzip.decompress(f.read_bytes()))).decode()}')
+    with gzip.open(file,'wt',encoding='utf8') as f:f.write('\n'.join(rows)+'\n')
+    return len(rows),sum(1 for r in rows if '\tfull\t' in r)
+
+STILL=['gamerule doDaylightCycle false','gamerule doWeatherCycle false','gamerule randomTickSpeed 0','gamerule doMobSpawning false','gamerule doFireTick false','time set 6000','weather clear 1000000']
+
+def main(p,java,plan):
+    order=os.environ['ORDER'].split(); steps=lambda *all_:dict(steps=';'.join(all_)); mode=os.environ['MODE']; call=[f'command {c}' for c in STILL]; H=p.HEIGHT
+    tag=lambda kind,n:f'{n}-{kind.replace(":","-")}'; base=lambda kind:kind.split(':')[0]
+    def finish(kind,d,name,t):
+        try:rows,full=land(d/'saves'/name,p.out/f'{t}.land.gz'); p.emit('land',tag=t,rows=rows,full=full)
+        except Exception as e:p.emit('land',tag=t,error=repr(e))
+        shutil.rmtree(d/'saves'/name,ignore_errors=True)
+    plain=p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
+    if mode=='look':
+        # Without the observer: what the optimization does by itself, and the classes that a normal start uses.
+        for kind in p.kinds:p.bare(kind)
+        studied=p.primed(plain,['gamemode creative @a',*STILL],java)
+        for kind in order:
+            t=tag(kind,'look'); ok,d,_=p.play(base(kind),t,'look',dict(studied=studied),steps('title','join studied','sleep 3',*call,'server','command kill @e[type=!player]',f'at 3000 {H} 3000 0 30','sleep 8','stop'),900)
+            finish(kind,d,'studied',t)
+        # A save of an older version, which the game converts chunk by chunk.
+        before,version='1.15.2' if p.version=='1.16.5' else '1.16.5',p.version
+        p.version=before
+        try:old=p.world(p.work/'old',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
+        finally:p.version=version
+        for kind in order:
+            t=tag(kind,'old'); ok,d,_=p.play(base(kind),t,'look',dict(old=old),steps('join old','sleep 3',*call,f'at 0 {H} 0 0 30','sleep 8','stop'),900)
+            finish(kind,d,'old',t)
+    else:
+        studied=p.primed(plain,['gamemode creative @a',*STILL],java); empty=p.world(p.work/'debug','level-type=debug_all_block_states\nlevel-seed=1\n',['gamemode creative @a',*STILL,'save-all flush'],java)
+        for folder in('region','entities','poi'):shutil.rmtree(empty/folder,ignore_errors=True)
+        raster=dict(LP_NO_RAST=None); look=dict(renderClouds='"false"' if p.version!='1.16.5' and p.version!='1.18.2' else 'false',entityShadows='false',maxFps=30,overrideWidth=1280,overrideHeight=720)
+        # Every state stands two blocks from the next. The camera looks straight down from 30 blocks above.
+        spots=[f'at {x} 100 {z} 0 90;picture debug-{x}-{z}' for z in range(18,plan.get('debug',330),38) for x in range(30,plan.get('debug',330),66)]
+        for kind in order:
+            t=tag(kind,'land'); ok,d,_=p.play(base(kind),t,'picture',dict(studied=studied),steps('title','join studied','sleep 3',*call,'command kill @e[type=!player]',f'at 32 {H} 0 0 35','picture land-a',f'at -60 {H} 90 140 20','picture land-b',f'at 100 90 -100 -45 10','picture land-c','screen language','sleep 2','picture language','stop'),900,env=raster,settings=look)
+            shutil.rmtree(d/'saves/studied',ignore_errors=True)
+            t=tag(kind,'debug'); ok,d,_=p.play(base(kind),t,'picture',dict(debug=empty),steps('join debug','sleep 3',*call,*spots,'stop'),1500,distance=12,env=raster,settings=look)
+            finish(kind,d,'debug',t)

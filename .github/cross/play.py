@@ -51,7 +51,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
         if source:shutil.copytree(source,d/'saves'/name); (d/'saves'/name/'session.lock').unlink(missing_ok=True)
     old=(d/'options.txt').read_bytes() if (d/'options.txt').exists() else None; options(d,distance,**settings)
-    file=work/f'{tag}.properties'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),names=(work/'names.txt').as_posix(),version=version)
+    file=work/f'{tag}.properties'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),loaded=(work/'loaded.txt').as_posix(),names=(work/'names.txt').as_posix(),version=version)
     file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
     m=main(a); parts=a[at(a)+1].split(os.pathsep)
     if own(a):parts[-1]=str(value['jar']); a[m+1:m+1]=['Look',str(file),'keep']
@@ -96,6 +96,22 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     ok=any(t.startswith('done') for _,t in marks) and not any(t.startswith(('failed','recorder failed','open failed')) for _,t in marks) or 'stopping' in seen and code==0
     emit('play',tag=tag,kind=kind,mode=mode,ok=ok,exit=code,loaded=seen.get('last'),linked=any('linked classes in use' in l for _,l in lines),marks=marks)
     return ok,d,lines
+
+def bare(kind):
+    """The start without the observer: where its classes come from and what the optimization says."""
+    a=list(kinds[kind]['args']); d=Path(a[a.index('--gameDir')+1]); a[1:1]=['-Daxial.diagnostics=true','-verbose:class']; options(d,8); lines=[]; atlases=0; found={}
+    p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT); timer=threading.Timer(240,p.kill); timer.start(); end=None
+    for raw in p.stdout:
+        l=raw.decode('utf8','replace').rstrip()
+        m=re.search(r'\[class,load\s*\] (\S+) source: (.*)',l) or re.search(r'\[Loaded (\S+) from (.*)\]',l)
+        if m:found[m[1]]=m[2]; continue
+        lines.append(l); atlases+=bool(re.search('Created: .*atlas',l))
+        if atlases==kinds[kind]['atlases'] and end is None:end=threading.Timer(8,p.kill); end.start()
+    timer.cancel(); p.wait(); hide=re.compile('token|session|password|secret',re.I); game=re.compile(r'(net\.minecraft|com\.mojang\.(blaze3d|math|realmsclient))\.')
+    if kind=='off':(work/'loaded.txt').write_text('\n'.join(sorted(n for n in found if game.match(n) and '$$' not in n and '/' not in n)))
+    with gzip.open(out/f'bare-{kind}.log.gz','wt',encoding='utf8') as f:f.write('\n'.join(l[:400] for l in lines if not hide.search(l)))
+    with gzip.open(out/f'bare-{kind}.classes.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{n}\t{"image" if "shared objects" in v else "made" if v.startswith(("__","jrt")) is False and "/" not in v else "file"}' for n,v in found.items()))
+    emit('bare',kind=kind,atlases=atlases,classes=len(found),image=sum('shared objects' in v for v in found.values()),runtime=[l[l.index('Axial'):][:200] for l in lines if 'Axial' in l][:40])
 
 def world(folder,properties,commands,java):
     """The server of the same version makes the world."""

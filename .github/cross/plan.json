@@ -1,10 +1,5 @@
-{"new": "56af32884174068528c1cb8ac04fa9bb85ac88ef", "from": "", "rounds": 1, "seed": 7,
- "wait": 3, "first": 60, "travel": 60, "rest": 15, "stand": 20, "capped": 15,
+{"new": "56af32884174068528c1cb8ac04fa9bb85ac88ef", "from": "51692160154", "rounds": 1, "seed": 7, "wait": 3, "first": 60, "travel": 60, "rest": 15, "stand": 20, "capped": 15,
  "jobs": [
-  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"},
-  {"os": "windows-2025", "game": "neoforge-1.21.1", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"},
-  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"},
-  {"os": "windows-2025", "game": "forge-1.18.2", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"},
-  {"os": "windows-2025", "game": "forge-1.16.5", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"},
-  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "speed", "tag": "a", "kinds": "off main new", "order": "off main new"}
+  {"os": "ubuntu-24.04", "game": "fabric-1.21.1", "mode": "look", "tag": "a", "kinds": "off main new", "order": "off main new off:b"},
+  {"os": "ubuntu-24.04", "game": "forge-1.16.5", "mode": "look", "tag": "a", "kinds": "off main new", "order": "off main new off:b"}
  ]}
