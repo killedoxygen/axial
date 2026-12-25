@@ -633,6 +633,7 @@ async fn start_profile_inner(
         workers: Mutex::new(workers),
     });
     installs.resume_queued();
+    setup.resume_interrupted();
     Ok(DesktopServices {
         server,
         tasks,

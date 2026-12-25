@@ -14,7 +14,7 @@ use crate::{
     },
     instances::{
         model::{InstanceError, InstanceId},
-        setup::SetupWork,
+        setup::{SetupWork, has_pending as has_pending_setup},
     },
     library::{GenerationPin, LibraryLifecycle},
     public::{OperationId, Tone},
@@ -384,9 +384,9 @@ impl Status {
         }
     }
 
-    /// Decode a non-terminal row. An interrupted content change is settled from its
+    /// Decode a non-terminal row. An interrupted content change `settles` from its
     /// own journal; every other interrupted installation runs again.
-    fn restore(encoded: &str, column: &str, content: bool) -> Result<Self, InstallError> {
+    fn restore(encoded: &str, column: &str, settles: bool) -> Result<Self, InstallError> {
         let view: InstallStatusResponse =
             serde_json::from_str(encoded).map_err(|_| InstallError::Storage)?;
         let phase = if column == "queued" {
@@ -395,7 +395,7 @@ impl Status {
                 .find(|waiting| waiting.label() == view.view_model.label)
                 .unwrap_or(Waiting::Restarted);
             Phase::Queued(waiting)
-        } else if content {
+        } else if settles {
             Phase::SettlementRequired
         } else {
             Phase::Queued(Waiting::Restarted)
@@ -492,8 +492,15 @@ impl InstallQueue {
             let restored = serde_json::from_str::<InstallQueueRequest>(&request)
                 .ok()
                 .and_then(|request| {
-                    let content = matches!(request, InstallQueueRequest::Content { .. });
-                    let status = Status::restore(&status, &phase, content).ok()?;
+                    // The setup of a new instance runs again too.
+                    let settles = match &request {
+                        InstallQueueRequest::Content { instance_id, .. } => {
+                            !has_pending_setup(&storage, &instance_id.parse().ok()?)
+                                .unwrap_or(false)
+                        }
+                        _ => false,
+                    };
+                    let status = Status::restore(&status, &phase, settles).ok()?;
                     Some((request, status))
                 });
             let (Some(item), Some((request, status))) = (&item, restored) else {
@@ -629,6 +636,9 @@ impl InstallQueue {
         let memory_mb = host
             .available_mb
             .map_or(32, |free| (free / 4).min(free.saturating_sub(512)));
+        // A test gets the same room on every computer.
+        #[cfg(feature = "test-support")]
+        let memory_mb = self.test_endpoints.as_ref().map_or(memory_mb, |_| 32);
         let budget_mb = memory_mb.min(host.capacity_mb.unwrap_or(1024) / 32);
         let budget = (budget_mb << 20).min(spare / 4 * 3);
         let draft = DownloadDraft::new(budget);
@@ -974,6 +984,34 @@ impl InstallQueue {
                         .as_ref()
                         .is_some_and(|work| &work.instance().record().instance.id == id)
             })
+    }
+
+    /// Ends the setup of this instance if it still waits without its work, so that it does not
+    /// hold up the others.
+    pub(crate) fn end_detached_setup(&self, id: &InstanceId) {
+        let waiting = {
+            let state = self.inner.state.lock().expect("install queue lock");
+            if self.inner.owner.is_closing() {
+                return;
+            }
+            state
+                .entries
+                .iter()
+                .find(|(_, entry)| {
+                    let InstallQueueRequest::Content { instance_id, .. } = &entry.request else {
+                        return false;
+                    };
+                    instance_id == id.as_str()
+                        && entry.setup.is_none()
+                        && !entry.status.phase.is_finished()
+                })
+                .map(|(entry, _)| entry.clone())
+        };
+        if let Some(entry) = waiting {
+            let error = Some(InstallError::Interrupted);
+            self.complete(&entry, InstallOutcome::Failed, error, None);
+            self.resume_queued();
+        }
     }
 
     pub(crate) async fn resume_attached_setup(
@@ -1574,8 +1612,7 @@ impl InstallQueue {
                 return;
             };
             if entry.setup.is_none()
-                && crate::instances::setup::has_pending(&self.inner.storage, &instance_id)
-                    .unwrap_or(true)
+                && has_pending_setup(&self.inner.storage, &instance_id).unwrap_or(true)
             {
                 return;
             }
@@ -1980,10 +2017,6 @@ impl InstallQueue {
         let instance: InstanceId = instance_id
             .parse()
             .map_err(|_| InstallError::InvalidRequest)?;
-        if setup.is_none() && crate::instances::setup::has_pending(&self.inner.storage, &instance)?
-        {
-            return Err(InstallError::SettlementRequired);
-        }
         {
             let mut state = self.inner.state.lock().expect("install queue lock");
             let entry = state.entries.get_mut(id).ok_or(InstallError::NotFound)?;
@@ -2178,7 +2211,10 @@ impl InstallQueue {
             state.failures.push_front(failure);
             state.failures.truncate(RETAINED_FAILURES);
         }
-        state.active = None;
+        if state.active.as_deref() == Some(id) {
+            state.active = None;
+        }
+        state.queued.retain(|queued| queued != id);
         state.registry_revision = state.registry_revision.saturating_add(1);
         publish(&self.inner, &mut state);
         drop(state);
@@ -3169,11 +3205,12 @@ pub(crate) mod tests {
         crate::install::artifacts::tests::admitted(|workers| ready.revalidate(workers)).unwrap();
     }
 
+    /// The setup ran at the exit, in front of it one that cannot go on.
     #[cfg(unix)]
     pub(crate) async fn interrupted_setup_fixture(
         queue: &InstallQueue,
         work: &SetupWork,
-    ) -> (InstallQueue, String) {
+    ) -> (InstallQueue, String, String) {
         let request = work.request();
         let item = queue.resolve_target(&request).await.unwrap();
         let id = {
@@ -3191,6 +3228,21 @@ pub(crate) mod tests {
             mark_running(&queue.inner.storage, &id);
             id
         };
+        let broken = InstanceId::new().to_string();
+        let instance = work.instance().record().instance.id.as_str();
+        queue
+            .inner
+            .storage
+            .transaction(|db| {
+                db.execute(
+                    "INSERT INTO install_queue SELECT ?1,operation_id,library_id,REPLACE(request_json,?2,?1),
+                     REPLACE(target_json,?2,?1),status_json,phase,accepted_at-1 FROM install_queue WHERE id=?3",
+                    params![broken, instance, id],
+                )?;
+                db.execute("INSERT INTO instance_setups VALUES(?1,?1,'{}','pending')", [&broken])?;
+                Ok::<_, InstallError>(())
+            })
+            .unwrap();
         queue.end();
         let restored = open_queue(
             queue.inner.storage.clone(),
@@ -3200,7 +3252,7 @@ pub(crate) mod tests {
             queue.inner.runtime.clone(),
         )
         .unwrap();
-        (restored, id)
+        (restored, broken, id)
     }
 
     #[tokio::test]
