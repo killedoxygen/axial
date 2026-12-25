@@ -3,6 +3,7 @@ package axial;
 import java.io.*;
 import java.util.*;
 import java.util.function.Function;
+import java.util.stream.*;
 import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 
@@ -26,6 +27,7 @@ final class Program {
     private final Map<String, ClassNode> code = new HashMap<>();
     private final Map<MethodNode, Flow> flows = new IdentityHashMap<>();
     private final Map<Class<?>, Object> roles = new HashMap<>();
+    private final Map<String, Optional<Set<String>>> own = new HashMap<>();
     private Facts facts;
 
     Program(Inputs inputs) { this.inputs = inputs; }
@@ -69,13 +71,31 @@ final class Program {
         return code(type).methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc) && (m.access & ACC_ABSTRACT) == 0);
     }
 
-    /** The only member that a class declares with this descriptor. */
+    /** The methods that the game itself declares in a class, as they are now. Mods add others of the same shape. */
+    List<MethodNode> methods(String owner) {
+        var own = own(owner);
+        return own == null ? code(owner).methods : code(owner).methods.stream().filter(m -> own.contains(m.name + m.desc)).toList();
+    }
+
+    /** The only member of the game that a class declares with this descriptor. */
     Symbol only(String owner, String desc) {
-        var type = code(owner);
+        var own = own(owner);
         var names = new ArrayList<String>();
-        for (var m : type.methods) if (m.desc.equals(desc) && (m.access & ACC_SYNTHETIC) == 0) names.add(m.name);
-        for (var f : type.fields) if (f.desc.equals(desc) && (f.access & ACC_SYNTHETIC) == 0) names.add(f.name);
+        for (var m : methods(owner)) if (m.desc.equals(desc) && (m.access & ACC_SYNTHETIC) == 0) names.add(m.name);
+        for (var f : code(owner).fields)
+            if (f.desc.equals(desc) && (f.access & ACC_SYNTHETIC) == 0 && (own == null || own.contains(f.name + f.desc))) names.add(f.name);
         return new Symbol(owner, Facts.unique(names, n -> true, owner + desc), desc);
+    }
+
+    /** Null when nothing changed a class, or when the loader does not tell what it was like. */
+    private Set<String> own(String owner) {
+        return own.computeIfAbsent(owner, name -> {
+            byte[] original = contains(name) ? inputs.original(name) : null;
+            if (original == null || original == bytes(name)) return Optional.empty();
+            var node = new ClassNode();
+            new ClassReader(original).accept(node, ClassReader.SKIP_CODE);
+            return Optional.of(Stream.concat(node.methods.stream().map(m -> m.name + m.desc), node.fields.stream().map(f -> f.name + f.desc)).collect(Collectors.toSet()));
+        }).orElse(null);
     }
 
     Flow flow(String owner, MethodNode method) {

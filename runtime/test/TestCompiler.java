@@ -142,6 +142,7 @@ public final class TestCompiler {
         }
 
         foreign();
+        shaped();
 
         var competing = family("second", "a/Owner", List.of(), e -> {});
         check(Compiler.resolve(inputs, List.of(ROOT, competing)).plans().get("second").refusalReason().code()
@@ -209,6 +210,28 @@ public final class TestCompiler {
             });
         var skips = Compiler.resolve(inputs, List.of(new Family("branch", List.of(), List.of(branch)))).plans().get("branch").refusalReason();
         check(passes.contains("instead") ? skips == null : skips.code() == Reason.OWNERSHIP_CONFLICT);
+    }
+
+    /** A mod adds a member of the same shape, which nobody mistakes for the one of the game. */
+    private void shaped() {
+        var type = owner(node -> {
+            node.methods.removeIf(m -> !m.name.equals("target"));
+            node.visitMethod(ACC_PUBLIC, "added", "()I", null, null).visitInsn(ICONST_0);
+            node.visitField(ACC_PUBLIC, "another", "I", null, null);
+        });
+        var original = owner(node -> node.methods.removeIf(m -> !m.name.equals("target")));
+        for (boolean told : new boolean[]{true, false}) {
+            var known = new HashMap<String, byte[]>();
+            known.put("a/Owner", told ? original : null);
+            var program = new Program(new Inputs(17, Map.of("a/Owner", type), known, name -> true));
+            for (String desc : List.of("()I", "I")) {
+                try {
+                    check(program.only("a/Owner", desc).name().equals(desc.equals("I") ? "value" : "target") && told);
+                } catch (Refused ambiguous) {
+                    check(!told && ambiguous.reason.code() == Reason.AMBIGUOUS);
+                }
+            }
+        }
     }
 
     private void foreign() {
