@@ -27,6 +27,12 @@ security-framework = "=3.7.0"
 objc2.workspace = true
 objc2-app-kit.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2.0.2", features = ["v2_20"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38.2"
+
 [build-dependencies]
 tauri-build.workspace = true
 

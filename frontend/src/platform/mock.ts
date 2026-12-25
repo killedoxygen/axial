@@ -647,9 +647,10 @@ let mockQueueFailures: InstallQueueFailureViewModel[] = [
     },
     failure_view_model: {
       state_id: 'failed',
-      title: 'Install failed',
+      title: "It doesn't fit",
       tone: 'err',
-      summary: 'Simple Voice Chat is incompatible with Lithium, which is already installed.',
+      summary: 'This would stop the game from loading, so nothing was changed.',
+      detail: "Simple Voice Chat can't be used with lithium 0.15.0.",
       details: [],
       retry_action: { action: 'retry', label: 'Retry', enabled: true },
       dismiss_action: { action: 'dismiss', label: 'Dismiss', enabled: true },
@@ -1301,7 +1302,7 @@ const handlers: Record<string, Handler> = {
             canonical_id: selection.canonical_id,
             title: mockCatalogItem(selection.canonical_id)?.title,
             kind: 'unavailable' as const,
-            detail: 'Content has no compatible version for this loader and Minecraft version.',
+            detail: 'There is no version for this loader and Minecraft version.',
           })),
       ],
     };

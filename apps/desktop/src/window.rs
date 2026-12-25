@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", windows))]
+mod page;
+
 use crate::bootstrap::DesktopBootstrap;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -54,7 +57,10 @@ pub fn build_main_window(
         // Centred on the rail (72 wide) and on the top bar (46 tall), as `frontend/src/shell/chrome.css` lays out.
         // `y` moves the lights point for point; measured in the running app, 24.5 puts their centre on the bar's.
         .traffic_light_position(tauri::LogicalPosition::new(7.0, 24.5));
-    builder.build()
+    let window = builder.build()?;
+    #[cfg(any(target_os = "linux", windows))]
+    page::watch(&window)?;
+    Ok(window)
 }
 
 #[tauri::command]

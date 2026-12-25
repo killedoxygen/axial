@@ -50,6 +50,8 @@ use tokio::{sync::watch, task::JoinSet};
 
 /// Failures retained for display until dismissed or superseded.
 const RETAINED_FAILURES: usize = 8;
+/// More mods than any instance has, and few enough for one request.
+const MAX_CHANGED_CONTENT: usize = 2048;
 const INSPECTION: PhysicalWorkRequest = PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0);
 
 pub const MIGRATION: Migration = Migration {
@@ -116,6 +118,8 @@ pub enum InstallError {
     ContentRequired,
     #[error("This would stop the game from loading, so nothing was changed.")]
     ContentIncompatible,
+    #[error("Some updates don't fit with your other mods yet. Everything else is updated.")]
+    UpdatesWait,
     #[error("A downloaded file did not match its published checksum. Try again later.")]
     ContentIntegrity,
     #[error("This content is larger than Axial can install safely.")]
@@ -1949,6 +1953,7 @@ impl InstallQueue {
             .with_progress(progress)
             .with_completion(completion);
         let service = service.with_cancellation(cancel.clone());
+        let mut waiting = None;
         let result: Result<(), MutationError> = async {
             let task = match action {
                 InstallQueueContentActionRequest::Install {
@@ -1963,10 +1968,16 @@ impl InstallQueue {
                     if admitted.record().instance.version_id != version_id {
                         return Err(MutationError::Changed);
                     }
-                    let plan = mutations
-                        .plan_admitted(&service, &admitted, &selections)
+                    waiting = mutations
+                        .install_chosen(
+                            &service,
+                            &admitted,
+                            selections,
+                            allow_incompatible,
+                            &replace_files,
+                        )
                         .await?;
-                    mutations.install_admitted(admitted, plan, allow_incompatible, replace_files)?
+                    return Ok(());
                 }
                 InstallQueueContentActionRequest::Uninstall { canonical_ids } => mutations
                     .remove_many(
@@ -2009,7 +2020,12 @@ impl InstallQueue {
             Ok(())
         }
         .await;
-        self.content_outcome(&instance_id, result, cancel)
+        match self.content_outcome(&instance_id, result, cancel) {
+            Ok(InstallOutcome::Succeeded) if waiting.is_some() => {
+                Err(WorkFailure::Partly(waiting.unwrap_or_default()))
+            }
+            outcome => outcome,
+        }
     }
 
     fn content_progress(&self, id: &str) -> Arc<dyn Fn(DownloadProgress) + Send + Sync> {
@@ -2045,9 +2061,9 @@ impl InstallQueue {
             }
             Err(MutationError::Cancelled) => Ok(InstallOutcome::Cancelled),
             Err(_) if cancel.is_cancelled() => Ok(InstallOutcome::Cancelled),
-            Err(MutationError::Incompatible(reasons)) => Err(WorkFailure::Explained(
+            Err(MutationError::Incompatible(refused)) => Err(WorkFailure::Explained(
                 InstallError::ContentIncompatible,
-                reasons.join(" "),
+                crate::content::install::reasons(&refused),
             )),
             Err(error) => Err(WorkFailure::Failed(content_failure(&error))),
         }
@@ -2063,6 +2079,11 @@ impl InstallQueue {
             Err(WorkFailure::Explained(error, detail)) => {
                 (InstallOutcome::Failed, Some(error), Some(detail))
             }
+            Err(WorkFailure::Partly(detail)) => (
+                InstallOutcome::Succeeded,
+                Some(InstallError::UpdatesWait),
+                Some(detail),
+            ),
             Err(WorkFailure::Unsettled) => return self.require_settlement(id),
         };
         self.complete(id, outcome, error, detail);
@@ -2345,6 +2366,8 @@ enum WorkFailure {
     Failed(InstallError),
     /// A refusal with a player-readable detail.
     Explained(InstallError, String),
+    /// The change is done, except for what the detail tells.
+    Partly(String),
     /// The content journal still has to finish or undo the change.
     Unsettled,
 }
@@ -2522,7 +2545,7 @@ fn validate_content_request(
             ..
         } => {
             !selections.is_empty()
-                && selections.len() <= 256
+                && selections.len() <= MAX_CHANGED_CONTENT
                 && replace_files.len() <= 256
                 && replace_files.iter().all(|path| text(path, 512))
                 && selections.iter().all(|selection| {
@@ -2539,7 +2562,7 @@ fn validate_content_request(
         }
         InstallQueueContentActionRequest::Uninstall { canonical_ids } => {
             !canonical_ids.is_empty()
-                && canonical_ids.len() <= 256
+                && canonical_ids.len() <= MAX_CHANGED_CONTENT
                 && canonical_ids.iter().all(|id| pack(id))
                 && canonical_ids
                     .iter()
@@ -2705,7 +2728,15 @@ fn content_failure(error: &MutationError) -> InstallError {
 }
 
 fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureViewModel {
+    let (title, tone) = match error {
+        InstallError::UpdatesWait => ("Some updates have to wait", Tone::Warn),
+        InstallError::ContentIncompatible => ("It doesn't fit", Tone::Err),
+        _ => ("Installation failed", Tone::Err),
+    };
     let disabled_reason = match error {
+        InstallError::UpdatesWait => {
+            Some("They can come once their authors publish versions that fit.".into())
+        }
         InstallError::ContentRequired | InstallError::ContentIncompatible => {
             Some("Change the instance's content first.".into())
         }
@@ -2716,8 +2747,8 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
     };
     InstallFailureViewModel {
         state_id: "failed".into(),
-        title: "Installation failed".into(),
-        tone: Tone::Err,
+        title: title.into(),
+        tone,
         summary: error.to_string(),
         detail,
         details: Vec::new(),

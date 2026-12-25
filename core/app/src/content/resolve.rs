@@ -65,6 +65,29 @@ impl ResolutionConflictReason {
             | Self::ExactVersionConflict { .. } => ResolutionConflictKind::Unavailable,
         }
     }
+
+    /// What the player reads beside the title of the content.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::NoCompatibleVersion => {
+                "There is no version for this loader and Minecraft version.".into()
+            }
+            Self::RequiredDependencyUnidentified => {
+                "It needs something that could not be identified.".into()
+            }
+            Self::StabilizationFailed => "What it needs contradicts itself.".into(),
+            Self::ExactVersionConflict { .. } => "Different versions of it are needed.".into(),
+            Self::SelectedIncompatibility { .. } => {
+                "It can't be used with other content you chose.".into()
+            }
+            Self::InstalledIncompatibility {
+                installed_title, ..
+            } => format!(
+                "It can't be used with {}, which is in this instance.",
+                installed_title.as_deref().unwrap_or("other content")
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +120,12 @@ impl ResolutionTarget {
             loader: (kind.filters_by_loader() && self.supports_mods).then(|| self.loader.clone()),
             game_version: Some(self.game_version.clone()).filter(|value| !value.is_empty()),
         }
+    }
+
+    /// Whether the files themselves say what mods need from each other, and an
+    /// install checks it. Without that, only what a provider names is known.
+    pub(super) fn checks_mods(&self) -> bool {
+        self.loader == "fabric"
     }
 }
 
@@ -173,6 +202,68 @@ impl ContentResolution {
             .filter(|item| !item.already_installed || item.update)
             .map(ResolvedContentItem::to_planned)
             .collect()
+    }
+}
+
+/// Why new content cannot come, and which content that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub reason: String,
+    pub content: Vec<CanonicalId>,
+}
+
+impl ContentResolution {
+    /// What the provider's records already rule out.
+    pub(super) fn refused(&self, allow_incompatible: bool) -> Vec<Refused> {
+        self.conflicts
+            .iter()
+            .filter(|conflict| {
+                !allow_incompatible || conflict.kind() == ResolutionConflictKind::Unavailable
+            })
+            .map(|conflict| {
+                let detail = conflict.reason.detail();
+                Refused {
+                    reason: match &conflict.subject_title {
+                        Some(title) => format!("{title}: {detail}"),
+                        None => detail,
+                    },
+                    content: conflict.canonical_id.iter().cloned().collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The refused content together with everything that needs it. `is_missed`
+    /// tells whether the version that stays in its place is not enough.
+    pub(super) fn left_out(
+        &self,
+        refused: &[Refused],
+        is_missed: impl Fn(&CanonicalId) -> bool,
+    ) -> HashSet<CanonicalId> {
+        let mut out: HashSet<CanonicalId> = refused
+            .iter()
+            .flat_map(|refused| refused.content.iter().cloned())
+            .collect();
+        loop {
+            let needs = |dependency: &ContentDependency| {
+                dependency.kind == DependencyKind::Required
+                    && dependency.project_id.as_deref().is_some_and(|project| {
+                        let needed = CanonicalId::for_project(ProviderId::Modrinth, project);
+                        out.contains(&needed) && is_missed(&needed)
+                    })
+            };
+            let more: Vec<_> = self
+                .items
+                .iter()
+                .filter(|item| !out.contains(&item.canonical_id))
+                .filter(|item| item.dependencies.iter().any(needs))
+                .map(|item| item.canonical_id.clone())
+                .collect();
+            if more.is_empty() {
+                return out;
+            }
+            out.extend(more);
+        }
     }
 }
 
@@ -270,13 +361,15 @@ impl TargetedPlan {
         service: &ContentService,
         state: ContentPlanState,
         selections: &[ResolutionSelection],
+        staying: &HashSet<CanonicalId>,
         manifest: &ContentManifest,
         live: &LiveManagedContent,
     ) -> Result<Self, ResolutionError> {
         // Network time consumes the lifetime too; a slow provider cannot extend it.
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        let target = state.target();
         let resolution =
-            resolve_content(service, state.target(), selections, manifest, live).await?;
+            resolve_beside(service, target, selections, staying, manifest, live).await?;
         Ok(Self {
             state,
             resolution,
@@ -407,9 +500,13 @@ fn validate_selected_kinds(
     Ok(())
 }
 
+/// The versions of a project that something needs by name.
+type Named = HashMap<CanonicalId, HashSet<String>>;
+
 struct ResolvePass {
     resolution: ContentResolution,
-    retry_with_exact: Vec<(CanonicalId, String)>,
+    /// Named after their project was settled, so the next pass starts with them.
+    late: Vec<(CanonicalId, String)>,
 }
 
 pub async fn resolve_content(
@@ -419,48 +516,42 @@ pub async fn resolve_content(
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
 ) -> Result<ContentResolution, ResolutionError> {
+    let staying = HashSet::new();
+    resolve_beside(
+        service,
+        target,
+        selections,
+        &staying,
+        manifest,
+        live_content,
+    )
+    .await
+}
+
+/// `staying` is installed and keeps its version, whatever else needs it.
+async fn resolve_beside(
+    service: &ContentService,
+    target: &ResolutionTarget,
+    selections: &[ResolutionSelection],
+    staying: &HashSet<CanonicalId>,
+    manifest: &ContentManifest,
+    live_content: &LiveManagedContent,
+) -> Result<ContentResolution, ResolutionError> {
     if selections.is_empty() {
         return Err(ResolutionError::NoSelection);
     }
-    let mut selected_once = HashSet::with_capacity(selections.len());
-    if selections
-        .iter()
-        .any(|selection| !selected_once.insert(selection.canonical_id.as_str()))
-    {
-        return Err(ResolutionError::DuplicateSelection);
-    }
-    let mut exact_requirements = HashMap::new();
     let replacing: HashSet<CanonicalId> = selections
         .iter()
         .map(|selection| CanonicalId(selection.canonical_id.clone()))
         .collect();
+    if replacing.len() < selections.len() {
+        return Err(ResolutionError::DuplicateSelection);
+    }
+    let mut named = Named::new();
     for (canonical_id, version_id) in
         installed_exact_requirements(service, manifest, live_content, &replacing).await?
     {
-        if let Some(conflict) =
-            insert_exact_requirement(&mut exact_requirements, canonical_id, version_id)
-        {
-            let resolution = ContentResolution {
-                items: Vec::new(),
-                conflicts: vec![conflict],
-            };
-            return Ok(resolution);
-        }
-    }
-    for selection in selections {
-        let Some(version_id) = selection.version_id.as_ref() else {
-            continue;
-        };
-        let canonical_id = CanonicalId(selection.canonical_id.clone());
-        if let Some(conflict) =
-            insert_exact_requirement(&mut exact_requirements, canonical_id, version_id.clone())
-        {
-            let resolution = ContentResolution {
-                items: Vec::new(),
-                conflicts: vec![conflict],
-            };
-            return Ok(resolution);
-        }
+        named.entry(canonical_id).or_default().insert(version_id);
     }
 
     for _ in 0..MAX_PASSES {
@@ -471,16 +562,17 @@ pub async fn resolve_content(
             service,
             target,
             selections,
+            staying,
             manifest,
             live_content,
-            &exact_requirements,
+            &named,
         ))
         .await?;
-        if pass.retry_with_exact.is_empty() {
+        if pass.late.is_empty() {
             return Ok(pass.resolution);
         }
-        for (canonical_id, required_version) in pass.retry_with_exact {
-            exact_requirements.insert(canonical_id, required_version);
+        for (canonical_id, version_id) in pass.late {
+            named.entry(canonical_id).or_default().insert(version_id);
         }
     }
 
@@ -493,16 +585,6 @@ pub async fn resolve_content(
         }],
     };
     Ok(resolution)
-}
-
-fn insert_exact_requirement(
-    requirements: &mut HashMap<CanonicalId, String>,
-    canonical_id: CanonicalId,
-    version_id: String,
-) -> Option<ResolutionConflict> {
-    let previous = requirements.insert(canonical_id.clone(), version_id.clone())?;
-    (previous != version_id)
-        .then(|| exact_dependency_conflict(&canonical_id, &previous, &version_id))
 }
 
 async fn installed_exact_requirements(
@@ -570,9 +652,10 @@ async fn resolve_pass(
     service: &ContentService,
     target: &ResolutionTarget,
     selections: &[ResolutionSelection],
+    staying: &HashSet<CanonicalId>,
     manifest: &ContentManifest,
     live_content: &LiveManagedContent,
-    exact_requirements: &HashMap<CanonicalId, String>,
+    known: &Named,
 ) -> Result<ResolvePass, ResolutionError> {
     let selected_ids: Vec<CanonicalId> = selections
         .iter()
@@ -581,66 +664,30 @@ async fn resolve_pass(
     let mut metadata = service.metadata(&selected_ids).await?;
     validate_selected_kinds(selections, &metadata, target)?;
     let mut metadata_requested: HashSet<CanonicalId> = selected_ids.into_iter().collect();
-    let mut resolved_versions: HashMap<CanonicalId, String> = HashMap::new();
     let mut visited: HashSet<CanonicalId> = HashSet::new();
     let mut items: Vec<ResolvedContentItem> = Vec::new();
     let mut conflicts: Vec<ResolutionConflict> = Vec::new();
     let mut incompatibilities: HashSet<(CanonicalId, CanonicalId)> = HashSet::new();
     let mut dependency_versions: HashMap<String, VersionIdentity> = HashMap::new();
     let mut dependency_versions_requested: HashSet<String> = HashSet::new();
-    let mut retry_with_exact = HashMap::<CanonicalId, String>::new();
-    let mut retry_pin_conflict = false;
-
-    let mut queue: VecDeque<(CanonicalId, Option<String>, ResolutionReason)> = selections
+    let chosen: HashMap<CanonicalId, &str> = selections
         .iter()
-        .map(|selection| {
-            let canonical_id = CanonicalId(selection.canonical_id.clone());
-            let version_id = selection
-                .version_id
-                .clone()
-                .or_else(|| exact_requirements.get(&canonical_id).cloned());
-            (canonical_id, version_id, ResolutionReason::Selected)
+        .filter_map(|selection| {
+            let version_id = selection.version_id.as_deref()?;
+            Some((CanonicalId(selection.canonical_id.clone()), version_id))
         })
         .collect();
+    let mut named = known.clone();
+    let mut late = Vec::new();
 
-    while let Some((canonical_id, forced_version, reason)) = queue.pop_front() {
-        let pinned_version = exact_requirements.get(&canonical_id);
-        if let (Some(forced_version), Some(pinned_version)) =
-            (forced_version.as_deref(), pinned_version)
-            && forced_version != pinned_version
-        {
-            conflicts.push(exact_dependency_conflict(
-                &canonical_id,
-                forced_version,
-                pinned_version,
-            ));
-            continue;
-        }
-        let forced_version = forced_version.or_else(|| pinned_version.cloned());
-        if let Some(chosen_version) = resolved_versions.get(&canonical_id) {
-            if let Some(required_version) = forced_version.as_deref()
-                && required_version != chosen_version
-            {
-                if exact_requirement_needs_retry(exact_requirements, &canonical_id) {
-                    if let Some(conflict) = insert_exact_requirement(
-                        &mut retry_with_exact,
-                        canonical_id.clone(),
-                        required_version.to_string(),
-                    ) {
-                        conflicts.push(conflict);
-                        retry_pin_conflict = true;
-                    }
-                    continue;
-                }
-                conflicts.push(exact_dependency_conflict(
-                    &canonical_id,
-                    chosen_version,
-                    required_version,
-                ));
-            }
-            continue;
-        }
-        if !visited.insert(canonical_id.clone()) {
+    let mut queue: VecDeque<(CanonicalId, ResolutionReason)> = selections
+        .iter()
+        .map(|selection| CanonicalId(selection.canonical_id.clone()))
+        .map(|canonical_id| (canonical_id, ResolutionReason::Selected))
+        .collect();
+
+    while let Some((canonical_id, reason)) = queue.pop_front() {
+        if staying.contains(&canonical_id) || !visited.insert(canonical_id.clone()) {
             continue;
         }
 
@@ -650,8 +697,8 @@ async fn resolve_pass(
             missing_ids.extend(
                 queue
                     .iter()
-                    .filter(|(queued_id, _, _)| !metadata_requested.contains(queued_id))
-                    .map(|(queued_id, _, _)| queued_id.clone()),
+                    .filter(|(queued_id, _)| !metadata_requested.contains(queued_id))
+                    .map(|(queued_id, _)| queued_id.clone()),
             );
             let missing_ids: Vec<CanonicalId> = missing_ids.into_iter().collect();
             let fetched = service.metadata(&missing_ids).await?;
@@ -675,15 +722,28 @@ async fn resolve_pass(
             Err(error) => return Err(ResolutionError::Provider(error)),
         };
 
-        let Some(version) =
-            pick_compatible_version(&versions, forced_version.as_deref(), target, kind)
-        else {
+        let existing = manifest.find(&canonical_id);
+        let wanted: Vec<&str> = match (chosen.get(&canonical_id), named.get(&canonical_id)) {
+            (Some(chosen), _) => vec![chosen],
+            // Authors name the version they had at hand. Where the files are
+            // checked, a newer one that the player has may stay.
+            (None, Some(named)) => named
+                .iter()
+                .map(String::as_str)
+                .chain(
+                    existing
+                        .filter(|entry| target.checks_mods() && live_content.contains(entry))
+                        .map(ManifestEntry::version_id),
+                )
+                .collect(),
+            (None, None) => Vec::new(),
+        };
+        let Some(version) = pick_compatible_version(&versions, &wanted, target, kind) else {
             conflicts.push(unavailable_conflict(&canonical_id));
             continue;
         };
         let file = unambiguous_install_artifact(version)?.clone();
         validate_planned_artifact(kind, &file)?;
-        resolved_versions.insert(canonical_id.clone(), version.id.clone());
 
         let missing_dependency_versions: Vec<String> = version
             .dependencies
@@ -707,11 +767,18 @@ async fn resolve_pass(
             match dependency.kind {
                 DependencyKind::Required => {
                     if let Some(project_id) = &dependency.project_id {
-                        queue.push_back((
-                            CanonicalId::for_project(ProviderId::Modrinth, project_id),
-                            dependency.version_id.clone(),
-                            ResolutionReason::Dependency,
-                        ));
+                        let needed = CanonicalId::for_project(ProviderId::Modrinth, project_id);
+                        if let Some(version_id) = &dependency.version_id
+                            && named
+                                .entry(needed.clone())
+                                .or_default()
+                                .insert(version_id.clone())
+                            && visited.contains(&needed)
+                            && !chosen.contains_key(&needed)
+                        {
+                            late.push((needed.clone(), version_id.clone()));
+                        }
+                        queue.push_back((needed, ResolutionReason::Dependency));
                     } else {
                         conflicts.push(ResolutionConflict {
                             canonical_id: Some(canonical_id.clone()),
@@ -750,7 +817,6 @@ async fn resolve_pass(
             }
         }
 
-        let existing = manifest.find(&canonical_id);
         let (already_installed, update) =
             resolved_install_state(existing, live_content, &version.id);
         let project_id = canonical_id.project_id().to_string();
@@ -776,18 +842,28 @@ async fn resolve_pass(
     }
 
     append_selected_incompatibility_conflicts(&items, &mut conflicts);
+    if !target.checks_mods() {
+        conflicts.extend(items.iter().filter_map(|item| {
+            let named = named.get(&item.canonical_id)?;
+            let other = named
+                .iter()
+                .filter(|named| **named != item.version_id)
+                .min()?;
+            Some(ResolutionConflict {
+                canonical_id: Some(item.canonical_id.clone()),
+                subject_title: None,
+                reason: ResolutionConflictReason::ExactVersionConflict {
+                    chosen_version_id: item.version_id.clone(),
+                    required_version_id: other.clone(),
+                },
+            })
+        }));
+    }
 
     apply_metadata_titles(&metadata, &mut conflicts);
-    let retry_with_exact = if retry_pin_conflict {
-        Vec::new()
-    } else {
-        let mut retries = retry_with_exact.into_iter().collect::<Vec<_>>();
-        retries.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-        retries
-    };
     Ok(ResolvePass {
         resolution: ContentResolution { items, conflicts },
-        retry_with_exact,
+        late,
     })
 }
 
@@ -854,13 +930,6 @@ pub(super) fn incompatible_dependency_matches(
         }
         None => dependency.version_id.as_deref() == Some(version_id),
     }
-}
-
-fn exact_requirement_needs_retry(
-    exact_requirements: &HashMap<CanonicalId, String>,
-    canonical_id: &CanonicalId,
-) -> bool {
-    !exact_requirements.contains_key(canonical_id)
 }
 
 fn resolved_install_state(
@@ -1002,7 +1071,12 @@ pub async fn available_updates(
         version.dependencies =
             canonicalize_version_only_dependencies(&version.dependencies, &dependency_versions);
         if !has_unresolved_version_only_incompatibility(&version.dependencies)
-            && !version_conflicts_with_installed(&version, entry.canonical_id(), &installed)
+            && !version_conflicts_with_installed(
+                &version,
+                entry.canonical_id(),
+                &installed,
+                !target.checks_mods(),
+            )
         {
             updates.push(AvailableUpdate {
                 canonical_id: entry.canonical_id().clone(),
@@ -1049,12 +1123,14 @@ pub fn newer_version<'a>(
 }
 
 /// Whether moving to this version would introduce a declared incompatibility
-/// or violate an installed dependent's exact requirement. The entry being
-/// updated is exempt from incompatibility checks because it is being replaced.
+/// or, if `names_bind`, replace a version that an installed dependent names. The
+/// entry being updated is exempt from incompatibility checks because it is
+/// being replaced.
 pub fn version_conflicts_with_installed(
     version: &ContentVersion,
     own_id: &CanonicalId,
     installed: &[ManifestEntry],
+    names_bind: bool,
 ) -> bool {
     let current_version_id = installed
         .iter()
@@ -1079,11 +1155,12 @@ pub fn version_conflicts_with_installed(
         entry.canonical_id() != own_id
             && entry.dependencies().iter().any(|dependency| {
                 incompatible_dependency_matches(dependency, own_id.project_id(), &version.id)
-                    || dependency.rejects_required_version(
-                        own_id.project_id(),
-                        current_version_id,
-                        &version.id,
-                    )
+                    || names_bind
+                        && dependency.rejects_required_version(
+                            own_id.project_id(),
+                            current_version_id,
+                            &version.id,
+                        )
             })
     })
 }
@@ -1115,22 +1192,24 @@ pub fn pick_filtered_version<'a>(
         .max_by(|left, right| compare_version_rank(left, right))
 }
 
+/// The newest of the `wanted` versions, or the best one if nothing is wanted.
 fn pick_compatible_version<'a>(
     versions: &'a [ContentVersion],
-    forced: Option<&str>,
+    wanted: &[&str],
     target: &ResolutionTarget,
     kind: ContentKind,
 ) -> Option<&'a ContentVersion> {
-    if let Some(forced) = forced {
+    let versions = versions
+        .iter()
+        .filter(|version| version_matches_target(version, target, kind));
+    if wanted.is_empty() {
         return versions
-            .iter()
-            .find(|version| version.id == forced && version_matches_target(version, target, kind));
+            .filter(|version| version.primary_file().is_some())
+            .max_by(|left, right| compare_version_rank(left, right));
     }
     versions
-        .iter()
-        .filter(|version| version_matches_target(version, target, kind))
-        .filter(|version| version.primary_file().is_some())
-        .max_by(|left, right| compare_version_rank(left, right))
+        .filter(|version| wanted.contains(&version.id.as_str()))
+        .max_by(|left, right| compare_version_age(left, right))
 }
 
 pub fn version_matches_filter(version: &ContentVersion, filter: &LoaderGameFilter) -> bool {
@@ -1188,21 +1267,6 @@ fn unavailable_conflict(canonical_id: &CanonicalId) -> ResolutionConflict {
         canonical_id: Some(canonical_id.clone()),
         subject_title: None,
         reason: ResolutionConflictReason::NoCompatibleVersion,
-    }
-}
-
-fn exact_dependency_conflict(
-    canonical_id: &CanonicalId,
-    chosen_version: &str,
-    required_version: &str,
-) -> ResolutionConflict {
-    ResolutionConflict {
-        canonical_id: Some(canonical_id.clone()),
-        subject_title: None,
-        reason: ResolutionConflictReason::ExactVersionConflict {
-            chosen_version_id: chosen_version.to_string(),
-            required_version_id: required_version.to_string(),
-        },
     }
 }
 
@@ -1451,7 +1515,7 @@ mod tests {
             "version_number": id,
             "version_type": "release",
             "game_versions": ["1.21.11"],
-            "loaders": ["fabric"],
+            "loaders": ["fabric", "forge"],
             "dependencies": dependencies,
             "files": [{
                 "hashes": {
@@ -1523,6 +1587,7 @@ mod tests {
             &fixture.service,
             state.clone(),
             &[selection("modrinth:root", ContentKind::Mod)],
+            &HashSet::new(),
             &ContentManifest::default(),
             &LiveManagedContent::default(),
         )
@@ -2069,73 +2134,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_content_retries_until_a_late_exact_requirement_stabilizes() {
-        let fixture = ProviderFixture::new(
-            vec![
-                provider_project("root", "Root"),
-                provider_project("pinning", "Pinning"),
-                provider_project("dependency", "Dependency"),
-            ],
-            HashMap::from([
-                (
-                    "root".to_string(),
-                    provider_versions(vec![provider_version(
-                        "root-v1",
-                        "root",
-                        vec![provider_dependency("dependency", None, "required")],
-                    )]),
-                ),
-                (
-                    "pinning".to_string(),
-                    provider_versions(vec![provider_version(
-                        "pinning-v1",
-                        "pinning",
-                        vec![provider_dependency(
-                            "dependency",
-                            Some("dependency-v1"),
-                            "required",
-                        )],
-                    )]),
-                ),
-                (
-                    "dependency".to_string(),
-                    provider_versions(vec![
-                        provider_version("dependency-v2", "dependency", Vec::new()),
-                        provider_version("dependency-v1", "dependency", Vec::new()),
-                    ]),
-                ),
-            ]),
-        )
-        .await;
-
-        let resolution = resolve_content(
-            &fixture.service,
-            &resolver_target(),
-            &[
-                selection("modrinth:root", ContentKind::Mod),
-                selection("modrinth:pinning", ContentKind::Mod),
-            ],
-            &ContentManifest::default(),
-            &LiveManagedContent::default(),
-        )
-        .await
-        .expect("stabilize exact dependency");
-
-        assert!(resolution.conflicts.is_empty());
-        let dependency = resolution
-            .items
-            .iter()
-            .find(|item| item.project_id == "dependency")
-            .expect("resolved dependency");
-        assert_eq!(dependency.version_id, "dependency-v1");
-        assert_eq!(
-            fixture.request_count("/v2/project/dependency/version"),
-            2,
-            "the late exact requirement must trigger one complete retry"
-        );
-    }
-
-    #[tokio::test]
     async fn cascading_exact_pins_stabilize_under_one_operation_budget() {
         let fixture = ProviderFixture::new(
             vec![
@@ -2225,46 +2223,33 @@ mod tests {
                 .map(|item| item.version_id.as_str()),
             Some("b-v1")
         );
-        assert_eq!(fixture.request_count("/v2/project/a/version"), 3);
+        assert_eq!(fixture.request_count("/v2/project/a/version"), 2);
         assert_eq!(fixture.request_count("/v2/project/b/version"), 2);
     }
 
     #[tokio::test]
-    async fn resolve_content_reports_conflicting_exact_pins_after_retry() {
+    async fn a_named_version_is_the_least_one_only_where_the_files_are_checked() {
+        let names = |project: &str, version: &str| {
+            let needed = provider_dependency("dependency", Some(version), "required");
+            provider_versions(vec![provider_version(
+                &format!("{project}-v1"),
+                project,
+                vec![needed],
+            )])
+        };
         let fixture = ProviderFixture::new(
             vec![
-                provider_project("root-a", "Root A"),
-                provider_project("root-b", "Root B"),
+                provider_project("older", "Older"),
+                provider_project("newer", "Newer"),
                 provider_project("dependency", "Dependency"),
             ],
             HashMap::from([
-                (
-                    "root-a".to_string(),
-                    provider_versions(vec![provider_version(
-                        "root-a-v1",
-                        "root-a",
-                        vec![provider_dependency(
-                            "dependency",
-                            Some("dependency-v1"),
-                            "required",
-                        )],
-                    )]),
-                ),
-                (
-                    "root-b".to_string(),
-                    provider_versions(vec![provider_version(
-                        "root-b-v1",
-                        "root-b",
-                        vec![provider_dependency(
-                            "dependency",
-                            Some("dependency-v2"),
-                            "required",
-                        )],
-                    )]),
-                ),
+                ("older".to_string(), names("older", "dependency-v1")),
+                ("newer".to_string(), names("newer", "dependency-v2")),
                 (
                     "dependency".to_string(),
                     provider_versions(vec![
+                        provider_version("dependency-v3", "dependency", Vec::new()),
                         provider_version("dependency-v2", "dependency", Vec::new()),
                         provider_version("dependency-v1", "dependency", Vec::new()),
                     ]),
@@ -2272,36 +2257,65 @@ mod tests {
             ]),
         )
         .await;
-
-        let resolution = resolve_content(
-            &fixture.service,
-            &resolver_target(),
-            &[
-                selection("modrinth:root-a", ContentKind::Mod),
-                selection("modrinth:root-b", ContentKind::Mod),
-            ],
-            &ContentManifest::default(),
-            &LiveManagedContent::default(),
-        )
-        .await
-        .expect("resolve conflicting pins");
-
-        assert_eq!(resolution.conflicts.len(), 1);
-        assert_eq!(
-            resolution.conflicts[0].reason,
-            ResolutionConflictReason::ExactVersionConflict {
-                chosen_version_id: "dependency-v1".to_string(),
-                required_version_id: "dependency-v2".to_string(),
+        let (older, newer) = (
+            selection("modrinth:older", ContentKind::Mod),
+            selection("modrinth:newer", ContentKind::Mod),
+        );
+        let chosen = ResolutionSelection {
+            version_id: Some("dependency-v3".into()),
+            ..selection("modrinth:dependency", ContentKind::Mod)
+        };
+        let (v1, v2, v3) = ("dependency-v1", "dependency-v2", "dependency-v3");
+        // Elsewhere only the version that is named will do.
+        for (selections, installed, checked, unchecked) in [
+            (vec![older.clone(), newer.clone()], None, v2, None),
+            (vec![older.clone(), chosen], None, v3, None),
+            (vec![older], Some(v2), v2, Some(v1)),
+            (vec![newer], Some(v1), v2, Some(v2)),
+        ] {
+            let mut manifest = ContentManifest::default();
+            if let Some(version) = installed {
+                manifest
+                    .try_upsert(installed_entry("dependency", version, Vec::new()))
+                    .unwrap();
             }
-        );
-        assert_eq!(
-            resolution.conflicts[0].subject_title.as_deref(),
-            Some("Dependency")
-        );
-        assert_eq!(
-            resolution.conflicts[0].kind(),
-            ResolutionConflictKind::Unavailable
-        );
+            for loader in ["fabric", "forge"] {
+                let target = ResolutionTarget {
+                    loader: loader.into(),
+                    ..resolver_target()
+                };
+                let live = LiveManagedContent::from_entries(manifest.entries());
+                let resolution =
+                    resolve_content(&fixture.service, &target, &selections, &manifest, &live)
+                        .await
+                        .unwrap();
+                let version = resolution
+                    .items
+                    .iter()
+                    .find(|item| item.project_id == "dependency")
+                    .map(|item| item.version_id.as_str());
+                let expected = if loader == "fabric" {
+                    Some(checked)
+                } else {
+                    unchecked
+                };
+                if expected.is_some() {
+                    assert_eq!(version, expected, "{loader}");
+                }
+                let conflicts: Vec<_> = resolution
+                    .conflicts
+                    .iter()
+                    .map(|conflict| (conflict.subject_title.as_deref(), conflict.kind()))
+                    .collect();
+                let conflict = (Some("Dependency"), ResolutionConflictKind::Unavailable);
+                let expected = if expected.is_some() {
+                    vec![]
+                } else {
+                    vec![conflict]
+                };
+                assert_eq!(conflicts, expected, "{loader}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -2666,10 +2680,9 @@ mod tests {
         );
         wrong_loader.loaders = vec!["forge".to_string()];
 
-        assert!(pick_compatible_version(&[wrong_game], None, &target, ContentKind::Mod).is_none());
-        assert!(
-            pick_compatible_version(&[wrong_loader], None, &target, ContentKind::Mod).is_none()
-        );
+        for version in [wrong_game, wrong_loader] {
+            assert!(pick_compatible_version(&[version], &[], &target, ContentKind::Mod).is_none());
+        }
     }
 
     #[test]
@@ -2703,7 +2716,7 @@ mod tests {
         let release = |id: &str| version(id, ReleaseChannel::Release, vec![file("c.jar", None)]);
         let conflicts =
             |update: &ContentVersion, own: &CanonicalId, installed: &[ManifestEntry]| {
-                version_conflicts_with_installed(update, own, installed)
+                version_conflicts_with_installed(update, own, installed, true)
             };
 
         // The candidate declares another installed project incompatible.
@@ -2865,11 +2878,13 @@ mod tests {
             &update,
             &own,
             &[installed("installed-v1")],
+            true,
         ));
         assert!(!version_conflicts_with_installed(
             &update,
             &own,
             &[installed("installed-v2")],
+            true,
         ));
     }
 

@@ -109,7 +109,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
       end={
         <>
           <span class="cp-dl-time">{formatFailureTime(failure.failedAt)}</span>
-          <RetryInstall failure={failure} size="sm" />
+          {view.tone === 'err' && <RetryInstall failure={failure} size="sm" />}
           <Button
             variant="ghost"
             size="sm"
@@ -122,7 +122,7 @@ function FailureRow({ failure }: { failure: DownloadFailure }): JSX.Element {
         </>
       }
     >
-      <div class="cp-dl-why" title={reasons.join(' ')}>
+      <div class="cp-dl-why">
         <Face tone={view.tone} size={24} />
         <span>{reasons.join(' ')}</span>
       </div>
