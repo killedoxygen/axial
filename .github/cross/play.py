@@ -45,6 +45,17 @@ def options(folder,distance,**more):
         fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
     (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
 
+def crashes(d,tag):
+    """What Java writes about its own crash, without the command line and the environment."""
+    for n,file in enumerate(sorted(d.glob('hs_err*.log'))):
+        rows=[]; skip=False
+        for l in file.read_text(encoding='utf8',errors='replace').splitlines():
+            if re.match(r'(Environment Variables|JNI global|VM Arguments|\[Global flags\]|Signal Handlers|/proc/|OS:|Dynamic libraries)',l):skip=not l.startswith(('OS:','Signal','JNI')) 
+            if skip and l.startswith(('Signal Handlers','JNI global','---------------','Events','Compilation events','GC Heap History','Deoptimization events')):skip=False
+            if not skip and not re.match(r'(Command Line|jvm_args|java_command|java_class_path|Host|USERNAME|PATH)',l) and not re.search('token|password|secret|--',l.replace('-----',''),re.I):rows.append(re.sub(r'(/home|[A-Z]:\\)[^ :]*[/\\]','…/',l)[:400])
+        (out/f'{tag}.crash{n}.txt').write_text('\n'.join(rows[:1500]),encoding='utf8'); file.unlink(); emit('crash',tag=tag,rows=[r for r in rows if r.startswith('#') and len(r)>3][:12])
+    for file in d.glob('replay_pid*.log'):file.unlink()
+
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={}):
     value=kinds[kind]; a=list(value['args']); d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
     for name,source in saves.items():
@@ -87,6 +98,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
         try:p.wait(90)
         except sp.TimeoutExpired:pass
     timer.cancel(); late.cancel(); code=p.poll(); p.kill(); p.wait()
+    crashes(d,tag)
     if (d/'options.txt').exists() and mode!='speed':shutil.copy(d/'options.txt',out/f'{tag}.options.txt')
     if old is not None:(d/'options.txt').write_bytes(old)
     hide=re.compile('token|session|password|secret',re.I)

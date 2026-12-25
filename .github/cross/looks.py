@@ -97,9 +97,22 @@ def main(p,java,plan):
         with gzip.open(p.out/f'{t}.files.gz','wt',encoding='utf8') as f:f.write('\n'.join(rows)+'\n')
         try:rows,full=land(d/'saves'/name,p.out/f'{t}.land.gz'); p.emit('land',tag=t,rows=rows,full=full)
         except Exception as e:p.emit('land',tag=t,error=repr(e))
+        for f in (d/'config').rglob('*') if t.startswith('look') else ():
+            if f.is_file() and f.stat().st_size<200000:to=p.out/f'{t}.config'/f.relative_to(d/'config'); to.parent.mkdir(parents=True,exist_ok=True); shutil.copy(f,to)
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
     plain=p.world(p.work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*p.AREA,'save-all flush'],java)
-    if mode=='look':
+    if mode=='crash':
+        # Many short visits, to count how often Java itself breaks.
+        empty=p.world(p.work/'debug','level-type=debug_all_block_states\nlevel-seed=1\n',['gamemode creative @a',*STILL,'save-all flush'],java)
+        for folder in('region','entities','poi'):shutil.rmtree(empty/folder,ignore_errors=True)
+        studied=p.primed(plain,['gamemode creative @a',*STILL],java); count=Counter()
+        for n in range(plan.get('visits',40)):
+            for kind in order:
+                for name,source in(('debug',empty),('studied',studied)):
+                    ok,d,_=p.play(base(kind),f'{kind}.{name}.{n}','look',{name:source},steps(f'join {name}','sleep 15','stop'),300,distance=12 if name=='debug' else 8)
+                    count[kind,ok]+=1; shutil.rmtree(d/'saves'/name,ignore_errors=True)
+            p.emit('count',round=n,count=str(sorted(count.items())))
+    elif mode=='look':
         # Without the observer: what the optimization does by itself, and the classes that a normal start uses.
         for kind in p.kinds:p.bare(kind)
         studied=p.primed(plain,['gamemode creative @a',*STILL],java)
