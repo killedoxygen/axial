@@ -27,13 +27,10 @@ let apiInitialized = false;
 let activeAttempt: Promise<void> | null = null;
 let nativeInterfaceReady = false;
 
-/** Startup attempts made automatically while an owner reports its state busy with other work. */
-const BUSY_RETRIES = 8;
-
 /**
- * No response is a connection failure. An owner's typed busy refusal was made before any effect, so startup waits and
- * repeats; every other refusal keeps its own message. A repeat starts from a fresh status read, so setup runs again
- * only while the status owner still requires it and a lost setup response is never replayed blindly.
+ * No response is a connection failure. An owner's typed busy refusal was made before any effect, so startup repeats for
+ * as long as the owner is busy; every other refusal keeps its own message. A repeat starts from a fresh status read, so
+ * setup runs again only while the status owner still requires it and a lost setup response is never replayed blindly.
  */
 function bootstrapFailureKind(error: unknown): 'transport' | 'busy' | 'refused' {
   if (!isApiError(error)) return 'transport';
@@ -54,13 +51,12 @@ export function startApplicationBootstrap(): Promise<void> {
         return;
       } catch (error: unknown) {
         const kind = bootstrapFailureKind(error);
-        if (kind === 'busy' && attempt < BUSY_RETRIES) {
-          bootstrapFailure.value = 'busy';
-          await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 500 * 2 ** attempt)));
-          continue;
-        }
         bootstrapError.value = errMessage(error);
         bootstrapFailure.value = kind;
+        if (kind === 'busy') {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(4000, 500 * 2 ** attempt)));
+          continue;
+        }
         bootstrapState.value = 'error';
         return;
       }
