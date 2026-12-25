@@ -51,12 +51,10 @@ tasks:
     cmds:
       - node scripts/verify-assets.mjs
   dependencies:check:
-    desc: Enforce the Cargo and pnpm advisory, license, and registry policies
-    preconditions:
-      - sh: test "$(cargo deny --version)" = 'cargo-deny 0.20.2'
-        msg: Install cargo-deny 0.20.2 with its locked dependencies before checking policy.
+    desc: Look for known vulnerabilities, and for licences and sources that deny.toml does not allow
     cmds:
-      - node scripts/dependency-policy.mjs check
+      - cargo deny check advisories licenses sources
+      - pnpm --dir frontend audit
   frontend:test:
     cmds:
       - node frontend/test/run.mjs

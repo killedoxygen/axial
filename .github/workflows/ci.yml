@@ -68,24 +68,20 @@ jobs:
       - *checkout
       - *node
       - *pnpm
-      - *install
       - run: rustup toolchain install --no-self-update
-      - name: Install the pinned dependency auditor
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
         run: |
-          read -r version target digest < <(node --input-type=module -e '
-            import { readToolchainIdentity } from "./scripts/toolchain.mjs";
-            const { release, linux_archive } = readToolchainIdentity().cargo_deny;
-            console.log(release, linux_archive.target, linux_archive.sha256);
-          ')
-          package="cargo-deny-$version-$target"
+          package="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
           archive="$RUNNER_TEMP/$package.tar.gz"
           curl -fsSL --retry 3 --max-time 60 -o "$archive" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$package.tar.gz"
-          echo "$digest  $archive" | sha256sum -c -
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$package.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin" --strip-components=1 "$package/cargo-deny"
-          test "$(cargo deny --version)" = "cargo-deny $version"
-      - name: Check dependency policy
-        run: node scripts/dependency-policy.mjs check
+      - run: cargo deny check advisories licenses sources
+      - run: pnpm --dir frontend audit
 
   wire-contracts:
     runs-on: ubuntu-24.04

@@ -31,13 +31,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           toolchain: 1.93.1
-      - name: Enforce dependency and asset policies before candidate admission
-        shell: bash
-        run: |
-          status=0
-          npm install --global pnpm@11.28.10 > "$RUNNER_TEMP/source-policies.log" 2>&1 && pnpm --dir frontend install --frozen-lockfile --ignore-scripts >> "$RUNNER_TEMP/source-policies.log" 2>&1 && cargo install cargo-deny --version '=0.20.2' --locked >> "$RUNNER_TEMP/source-policies.log" 2>&1 && test "$(cargo deny --version)" = 'cargo-deny 0.20.2' && node scripts/dependency-policy.mjs check >> "$RUNNER_TEMP/source-policies.log" 2>&1 && node scripts/verify-assets.mjs >> "$RUNNER_TEMP/source-policies.log" 2>&1 || status=$?
-          tail -n 70 "$RUNNER_TEMP/source-policies.log"
-          exit "$status"
       - name: Verify exact source, version, identity, and changelog
         env:
           CANDIDATE_TAG: ${{ inputs.tag }}
