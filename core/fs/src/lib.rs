@@ -83,6 +83,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 pub const ROOT_LEASE_NAME: &str = ".axial-root.lease";
+/// Begins the name of a folder that has left its place and is being deleted.
+pub const PARKED_DIRECTORY_PREFIX: &str = ".axial-dir-park-";
 const MAX_LEAF_UNITS: usize = 255;
 const MAX_STAGE_ATTEMPTS: usize = 32;
 pub const MAX_DIRECTORY_LIST_ENTRIES: usize = 100_000;

@@ -1,25 +1,59 @@
-//! Shared capability-to-capability payload copying for instance publication.
-//! Callers choose the retained subtree policy; every file gets independent bytes,
-//! also when the original has several names (hard links).
+//! Copies a whole game folder into an instance that is not published yet: from
+//! another launcher, or from an instance of Axial. Every file gets independent
+//! bytes, also when the original has several names (hard links).
 
 use super::{
-    create::{InstanceService, NativeEffect},
+    create::{INITIAL_DIRECTORIES, InstanceService, NativeEffect},
     model::{InstanceError, InstanceResult},
 };
 use crate::{
     files::{PortableName, ScopedDirectory, StageCreateOutcome, StagedFile},
     tasks::CancellationToken,
 };
+use axial_fs::{EntryKind, SyncMode};
 use axial_minecraft::{download::has_install_space, portable_path::PortablePathKey};
 use std::{
     collections::HashSet,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-pub(crate) struct CopyBudget {
-    pub(crate) entries: usize,
-    pub(crate) bytes: u64,
-    pub(crate) file_bytes: u64,
+const MAX_ENTRIES: usize = 1_000_000;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// What the game, loaders, mods and the system make again.
+const MADE_AGAIN: [&str; 15] = [
+    "logs",
+    "crash-reports",
+    "downloads",
+    "webcache",
+    "webcache2",
+    ".cache",
+    "server-resource-packs",
+    "usercache.json",
+    "usernamecache.json",
+    ".mixin.out",
+    ".fabric",
+    ".quilt",
+    ".ds_store",
+    "thumbs.db",
+    "desktop.ini",
+];
+
+/// Whether a copy can do without this entry of a game folder.
+pub(crate) fn made_again(path: &str, kind: EntryKind) -> bool {
+    let path = path.to_ascii_lowercase();
+    // The game holds the lock of a world open and writes it anew.
+    MADE_AGAIN.contains(&path.as_str())
+        || path.starts_with("saves/") && path.ends_with("/session.lock")
+        || kind == EntryKind::File
+            && !path.contains('/')
+            && (path.ends_with(".log") || path.starts_with("hs_err_"))
+}
+
+/// Axial gives its unfinished files these names.
+pub(crate) fn unfinished(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with(".axial")
 }
 
 /// The space for a copy that needs `bytes` where files cannot be cloned.
@@ -29,14 +63,14 @@ pub(crate) struct Room {
     pub(crate) bytes: u64,
 }
 
-/// Decides what a copy from another launcher's folder leaves behind, and hears
-/// about entries that an instance cannot hold. Paths start at the copied folder.
+/// Decides what a copy leaves behind, and hears about entries that an instance
+/// cannot hold: refusing one stops the copy. Paths start at the copied folder.
 pub(crate) trait LeaveOut {
-    fn skip(&mut self, path: &str, kind: axial_fs::EntryKind) -> bool;
-    fn link(&mut self, path: &str);
-    fn unusable_name(&mut self, path: &str);
+    fn skip(&mut self, path: &str, kind: EntryKind) -> bool;
+    fn link(&mut self, path: &str) -> InstanceResult<()>;
+    fn unusable_name(&mut self, path: &str) -> InstanceResult<()>;
     /// The copy fails because of this file.
-    fn unreadable(&mut self, path: &str);
+    fn unreadable(&mut self, _path: &str) {}
 }
 
 pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
@@ -51,34 +85,59 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> InstanceResult<()> {
 /// whole tree unless every copy succeeded. A copy keeps the date of its original
 /// and shares its blocks where the file system can.
 pub(crate) struct Copier<'a> {
-    pub service: &'a InstanceService,
-    pub cancel: &'a CancellationToken,
-    pub budget: CopyBudget,
-    /// How each file is flushed.
-    pub sync: axial_fs::SyncMode<'a>,
-    /// Without it, links and unusable names fail the copy.
-    pub leave_out: Option<&'a mut dyn LeaveOut>,
+    service: &'a InstanceService,
+    cancel: &'a CancellationToken,
+    entries: usize,
+    bytes: u64,
+    leave_out: &'a mut dyn LeaveOut,
     pub copied: Option<&'a AtomicU64>,
     pub room: Option<Room>,
 }
 
-impl Copier<'_> {
-    pub(crate) fn tree(
+impl<'a> Copier<'a> {
+    pub(crate) fn new(
+        service: &'a InstanceService,
+        cancel: &'a CancellationToken,
+        leave_out: &'a mut dyn LeaveOut,
+    ) -> Self {
+        Self {
+            service,
+            cancel,
+            entries: MAX_ENTRIES,
+            bytes: MAX_BYTES,
+            leave_out,
+            copied: None,
+            room: None,
+        }
+    }
+
+    /// Fills an instance. `flush` belongs after everything else it is given.
+    pub(crate) fn game_folder(
         &mut self,
         source: &axial_fs::Directory,
-        destination: &ScopedDirectory,
+        stage: &ScopedDirectory,
     ) -> InstanceResult<()> {
-        self.walk(source, Some(destination), "", 0)
+        self.walk(source, Some(stage), "", 0)?;
+        for name in INITIAL_DIRECTORIES {
+            let name = PortableName::new_exact(name).expect("fixed portable name");
+            match stage.open_directory(&name) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.service.fresh_directory(stage, &name)?;
+                }
+                Err(_) => return Err(InstanceError::DirectoryUnavailable),
+            }
+        }
+        Ok(())
     }
 
-    /// Bytes that `tree` would copy, found by the same walk.
+    /// Bytes that `game_folder` would copy, found by the same walk.
     pub(crate) fn measure(&mut self, source: &axial_fs::Directory) -> InstanceResult<u64> {
-        let before = self.budget.bytes;
+        let before = self.bytes;
         self.walk(source, None, "", 0)?;
-        Ok(before - self.budget.bytes)
+        Ok(before - self.bytes)
     }
 
-    /// `path` names `source` when entries are left out and reported.
     fn walk(
         &mut self,
         source: &axial_fs::Directory,
@@ -89,10 +148,7 @@ impl Copier<'_> {
         if depth > 64 {
             return Err(InstanceError::InvalidInput);
         }
-        let limit = self
-            .budget
-            .entries
-            .clamp(1, axial_fs::MAX_DIRECTORY_LIST_ENTRIES);
+        let limit = self.entries.clamp(1, axial_fs::MAX_DIRECTORY_LIST_ENTRIES);
         let (revision, listing) = source
             .revision()
             .and_then(|revision| Ok((revision, source.entries(limit)?)))
@@ -103,8 +159,7 @@ impl Copier<'_> {
         let mut portable = HashSet::new();
         for entry in listing.entries() {
             check_cancel(self.cancel)?;
-            self.budget.entries = self
-                .budget
+            self.entries = self
                 .entries
                 .checked_sub(1)
                 .ok_or(InstanceError::InvalidInput)?;
@@ -115,24 +170,17 @@ impl Copier<'_> {
                     format!("{path}/{name}")
                 }
             };
-            let name = match self.name(entry, &mut portable) {
-                Some(name) => name,
-                None => {
-                    let left_out = self.leave_out.as_mut().ok_or(InstanceError::InvalidInput)?;
-                    left_out.unusable_name(&below(&entry.name().to_string_lossy()));
-                    continue;
-                }
+            let Some(name) = usable_name(entry, &mut portable) else {
+                let path = below(&entry.name().to_string_lossy());
+                self.leave_out.unusable_name(&path)?;
+                continue;
             };
             let path = below(name.as_str());
-            if self
-                .leave_out
-                .as_mut()
-                .is_some_and(|left_out| left_out.skip(&path, entry.kind()))
-            {
+            if self.leave_out.skip(&path, entry.kind()) {
                 continue;
             }
             match entry.kind() {
-                axial_fs::EntryKind::Directory => {
+                EntryKind::Directory => {
                     let child = source
                         .open_observed_directory(entry)
                         .map_err(|_| self.unreadable(&path))?;
@@ -141,7 +189,7 @@ impl Copier<'_> {
                         .transpose()?;
                     self.walk(&child, target.as_ref(), &path, depth + 1)?;
                 }
-                axial_fs::EntryKind::File => {
+                EntryKind::File => {
                     self.found_file(source, entry, destination, &name).map_err(
                         |error| match error {
                             InstanceError::DirectoryUnavailable => self.unreadable(&path),
@@ -149,10 +197,7 @@ impl Copier<'_> {
                         },
                     )?;
                 }
-                _ => match self.leave_out.as_mut() {
-                    Some(left_out) => left_out.link(&path),
-                    None => return Err(InstanceError::DirectoryUnavailable),
-                },
+                _ => self.leave_out.link(&path)?,
             }
         }
         source
@@ -161,9 +206,7 @@ impl Copier<'_> {
     }
 
     fn unreadable(&mut self, path: &str) -> InstanceError {
-        if let Some(left_out) = &mut self.leave_out {
-            left_out.unreadable(path);
-        }
+        self.leave_out.unreadable(path);
         InstanceError::DirectoryUnavailable
     }
 
@@ -186,47 +229,12 @@ impl Copier<'_> {
             .revision()
             .map_err(|_| InstanceError::DirectoryUnavailable)?
             .size();
-        self.budget.bytes = self
-            .budget
+        self.bytes = self
             .bytes
             .checked_sub(size)
-            .filter(|_| size <= self.budget.file_bytes)
+            .filter(|_| size <= MAX_FILE_BYTES)
             .ok_or(InstanceError::InvalidInput)?;
         Ok(())
-    }
-
-    /// A name that is free in this directory. A foreign name only needs to have
-    /// a portable spelling; one of Axial's own must already be it.
-    fn name(
-        &self,
-        entry: &axial_fs::DirectoryEntry,
-        taken: &mut HashSet<PortablePathKey>,
-    ) -> Option<PortableName> {
-        let spelling = entry.utf8_name()?;
-        let name = if self.leave_out.is_some() {
-            PortableName::new(spelling)
-        } else {
-            PortableName::new_exact(spelling)
-        }
-        .ok()?;
-        taken.insert(name.key()).then_some(name)
-    }
-
-    pub(crate) fn file(
-        &mut self,
-        source: &axial_fs::Directory,
-        destination: &ScopedDirectory,
-        name: &PortableName,
-        optional: bool,
-    ) -> InstanceResult<()> {
-        check_cancel(self.cancel)?;
-        let leaf =
-            axial_fs::LeafName::new(name.as_str()).map_err(|_| InstanceError::InvalidInput)?;
-        match source.open_source(&leaf) {
-            Ok(file) => self.write(&file, destination, name),
-            Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(InstanceError::DirectoryUnavailable),
-        }
     }
 
     pub(crate) fn write(
@@ -240,7 +248,7 @@ impl Copier<'_> {
         let revision = file
             .revision()
             .map_err(|_| InstanceError::DirectoryUnavailable)?;
-        let limit = self.budget.bytes.min(self.budget.file_bytes);
+        let limit = self.bytes.min(MAX_FILE_BYTES);
         if revision.size() > limit {
             return Err(InstanceError::DirectoryUnavailable);
         }
@@ -267,8 +275,8 @@ impl Copier<'_> {
                 }));
             }
         };
-        publish(service, stage, self.sync)?;
-        self.budget.bytes -= revision.size();
+        publish(service, stage, SyncMode::Never)?;
+        self.bytes -= revision.size();
         Ok(())
     }
 
@@ -299,6 +307,23 @@ impl Copier<'_> {
     }
 }
 
+/// The one flush of a copy, before its record says that it is complete.
+pub(crate) fn flush(stage: &ScopedDirectory) -> InstanceResult<()> {
+    stage
+        .capability()
+        .sync()
+        .map_err(|_| InstanceError::DirectoryUnavailable)
+}
+
+/// The portable spelling of a name that is still free in its directory.
+fn usable_name(
+    entry: &axial_fs::DirectoryEntry,
+    taken: &mut HashSet<PortablePathKey>,
+) -> Option<PortableName> {
+    let name = PortableName::new(entry.utf8_name()?).ok()?;
+    taken.insert(name.key()).then_some(name)
+}
+
 fn created_stage(
     service: &InstanceService,
     created: StageCreateOutcome,
@@ -324,7 +349,7 @@ pub(crate) fn write_file(
         let problem = discarded(service, stage);
         return Err(problem.unwrap_or(InstanceError::DirectoryUnavailable));
     }
-    publish(service, stage, axial_fs::SyncMode::Full)
+    publish(service, stage, SyncMode::Full)
 }
 
 /// Removes an unfinished file, and says when that is not certain.
@@ -337,11 +362,7 @@ fn discarded(service: &InstanceService, stage: StagedFile) -> Option<InstanceErr
     Some(InstanceError::SettlementRequired)
 }
 
-fn publish(
-    service: &InstanceService,
-    stage: StagedFile,
-    sync: axial_fs::SyncMode<'_>,
-) -> InstanceResult<()> {
+fn publish(service: &InstanceService, stage: StagedFile, sync: SyncMode<'_>) -> InstanceResult<()> {
     let sealed = match stage.seal(sync) {
         Ok(sealed) => sealed,
         Err(error) => {

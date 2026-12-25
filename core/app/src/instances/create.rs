@@ -1331,13 +1331,20 @@ pub(crate) mod tests {
         assert_eq!(service.registry().list().unwrap().len(), 1);
     }
 
+    impl InstanceService {
+        fn sessions_for_tests(&self) -> crate::launch::session::SessionManager {
+            let storage = self.registry().shared_storage();
+            crate::launch::session::SessionManager::new(self.tasks.clone(), storage).unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn public_updates_preserve_java_selection_without_exposing_private_settings() {
         let (root, service) = fixture();
         let instance = create(&service, "Java selection").await;
         let custom = root.path().join("private-java-canary/bin/java");
         let args = "-Dprivate.arguments.canary=retained";
-        let sessions = crate::launch::session::SessionManager::new(service.tasks.clone());
+        let sessions = service.sessions_for_tests();
         let mut revision = instance.revision;
         let mut observations = Vec::new();
         for (java_path, selection) in [
@@ -1489,7 +1496,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_copies_independent_user_bytes_and_leaves_logs_and_screenshots_empty() {
+    async fn duplicate_copies_independent_user_bytes_and_leaves_logs_empty() {
         check_duplicate("1.21.11-pre1", Some("")).await;
         check_duplicate(
             "26.2-snapshot-1",
@@ -1540,10 +1547,12 @@ pub(crate) mod tests {
             std::fs::read(copied_path.join("mods/example.jar")).unwrap(),
             b"independent mod"
         );
-        for name in ["logs", "screenshots"] {
-            let entries = std::fs::read_dir(copied_path.join(name)).unwrap();
-            assert_eq!(entries.count(), 0);
-        }
+        assert_eq!(
+            std::fs::read(copied_path.join("screenshots/old.png")).unwrap(),
+            b"old picture"
+        );
+        let logs = std::fs::read_dir(copied_path.join("logs")).unwrap();
+        assert_eq!(logs.count(), 0);
         let copied_options = copied_path.join("options.txt");
         assert_eq!(std::fs::read(&copied_options).unwrap(), b"music:0.5");
         assert!(!copied_path.join("servers.dat").exists());
@@ -1558,15 +1567,13 @@ pub(crate) mod tests {
         let source = create(&service, "Source with link").await;
         let source_path = payload_path(&service, &source.id);
         std::os::unix::fs::symlink("/unrelated", source_path.join("config/link")).unwrap();
-        assert!(
-            service
-                .duplicate(&source.id, DuplicateRequest::default())
-                .unwrap()
-                .join()
-                .await
-                .unwrap()
-                .is_err()
-        );
+        let refused = service
+            .duplicate(&source.id, DuplicateRequest::default())
+            .unwrap()
+            .join()
+            .await
+            .unwrap();
+        assert!(matches!(refused, Err(InstanceError::NotCopyable(path)) if path == "config/link"));
         assert_eq!(service.registry().list().unwrap().len(), 1);
         assert!(service.pending().unwrap().is_empty());
         assert!(!service.has_unsettled_effects());
@@ -1637,7 +1644,7 @@ pub(crate) mod tests {
             service.update(&instance.id, Default::default()),
             Err(InstanceError::Busy)
         ));
-        let sessions = crate::launch::session::SessionManager::new(service.tasks.clone());
+        let sessions = service.sessions_for_tests();
         assert!(matches!(
             service.update_record_with_sessions(&instance.id, Default::default(), &sessions),
             Err(InstanceError::Busy)

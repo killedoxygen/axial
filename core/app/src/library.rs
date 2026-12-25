@@ -142,8 +142,6 @@ pub enum LibraryError {
     InsideApplicationRoot,
     #[error("external library acquisition needs explicit reconciliation")]
     AdmissionUnresolved,
-    #[error("a previous game process has not been proven settled")]
-    UnsettledLaunch,
     #[error("filesystem authority check failed")]
     Files(#[source] io::Error),
     #[error("external root session could not be acquired")]
@@ -186,7 +184,6 @@ struct ApplicationRoot {
 
 struct State {
     admission: AdmissionState,
-    interrupted_launch: bool,
     revision: u64,
     current: Option<Arc<Generation>>,
     retiring: Vec<Arc<Generation>>,
@@ -961,7 +958,6 @@ impl LibraryLifecycle {
                 application,
                 state: Mutex::new(State {
                     admission: AdmissionState::Open,
-                    interrupted_launch: false,
                     revision: 1,
                     current: Some(current),
                     retiring: Vec::new(),
@@ -1102,6 +1098,33 @@ impl LibraryLifecycle {
         Ok(pin.runtime_cache(directory)?)
     }
 
+    /// Deletes the folders that an exit left on their way out. Blocking I/O
+    /// for startup, before anything else removes folders.
+    pub fn finish_removals(&self) -> Result<(), LibraryError> {
+        let application = self.admit_application_root()?.read_projection()?;
+        let library = self.admit()?.read_projection()?;
+        let mut parents = vec![
+            application.join("runtime"),
+            library.join("compiled"),
+            library.join("cache/natives"),
+        ];
+        for instance in subfolders(&library.join("instances")) {
+            parents.push(instance.join("saves"));
+            parents.push(instance);
+        }
+        let mut result = Ok(());
+        for folder in parents.iter().flat_map(|parent| subfolders(parent)) {
+            let is_leaving = folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(axial_fs::PARKED_DIRECTORY_PREFIX));
+            if is_leaving && let Err(error) = std::fs::remove_dir_all(folder) {
+                result = Err(error.into());
+            }
+        }
+        result
+    }
+
     pub fn snapshot(&self) -> LibrarySnapshot {
         let state = lock(&self.inner.state);
         LibrarySnapshot {
@@ -1117,12 +1140,8 @@ impl LibraryLifecycle {
     }
 
     pub fn begin_switch(&self) -> Result<LibrarySwitch, LibraryError> {
-        self.ensure_no_interrupted_launch()?;
         self.collect_retired();
         let mut state = lock(&self.inner.state);
-        if state.interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         match state.admission {
             AdmissionState::Open | AdmissionState::Unavailable => {}
             AdmissionState::Changing => return Err(LibraryError::Changing),
@@ -1164,13 +1183,7 @@ impl LibraryLifecycle {
     /// Makes progress only on generations with no escaped guards or receipts.
     /// A false result includes retained native filesystem recovery obligations.
     pub fn collect_retired(&self) -> bool {
-        let candidates = {
-            let state = lock(&self.inner.state);
-            if state.interrupted_launch {
-                return false;
-            }
-            state.retiring.clone()
-        };
+        let candidates = lock(&self.inner.state).retiring.clone();
         let retired: Vec<_> = candidates
             .iter()
             .filter(|generation| generation.retire())
@@ -1215,9 +1228,6 @@ impl LibraryLifecycle {
     /// the exact session here so the caller can retain and retry preservation.
     pub fn take_reset_session(&self) -> Result<RootSession, LibraryError> {
         let state = lock(&self.inner.state);
-        if state.interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         if state.admission != AdmissionState::Closed {
             return Err(LibraryError::Closed);
         }
@@ -1239,7 +1249,6 @@ impl LibraryLifecycle {
     }
 
     pub fn revoke_application_root(&self) -> Result<RootRevokeOutcome, LibraryError> {
-        self.ensure_no_interrupted_launch()?;
         if lock(&self.inner.state).admission != AdmissionState::Closed {
             return Err(LibraryError::Closed);
         }
@@ -1265,23 +1274,6 @@ impl LibraryLifecycle {
             root.settle()?;
         }
         drop(managed.take());
-        Ok(())
-    }
-
-    /// Set while a game of an earlier run may still use these files. Only
-    /// whoever knows that it ended may release it.
-    pub(crate) fn fence_interrupted_launch(&self) {
-        lock(&self.inner.state).interrupted_launch = true;
-    }
-
-    pub(crate) fn release_interrupted_launch(&self) {
-        lock(&self.inner.state).interrupted_launch = false;
-    }
-
-    pub fn ensure_no_interrupted_launch(&self) -> Result<(), LibraryError> {
-        if lock(&self.inner.state).interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         Ok(())
     }
 
@@ -1329,11 +1321,6 @@ impl LibraryLifecycle {
                 root.settle()?;
             }
         }
-        // Startup failure may preserve this process's files and exit without
-        // asserting that an older game process stopped. Reset stays fenced.
-        if lock(&self.inner.state).interrupted_launch {
-            return Ok(());
-        }
         // A retained generation is permitted here: its capabilities still own
         // the root. Only reset/revocation requires every pin to disappear.
         let drained = self.collect_retired();
@@ -1356,6 +1343,13 @@ impl LibraryLifecycle {
         }
         Ok(())
     }
+}
+
+fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
 }
 
 #[must_use = "prepared selection must be committed after persistence or explicitly abandoned"]
@@ -1560,6 +1554,32 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_start_ends_the_removals_that_an_exit_interrupted() {
+        let profile = temporary();
+        let folder = |path: &str| profile.path().join(path);
+        let parents = [
+            "runtime",
+            "compiled",
+            "cache/natives",
+            "instances/one",
+            "instances/one/saves",
+        ];
+        for parent in parents {
+            for name in [".axial-dir-park-0a1b/inner", "stays"] {
+                std::fs::create_dir_all(folder(parent).join(name)).unwrap();
+                std::fs::write(folder(parent).join(name).join("file"), b"content").unwrap();
+            }
+        }
+        let owner = open(profile.path());
+        owner.finish_removals().unwrap();
+        for parent in parents {
+            assert!(!folder(parent).join(".axial-dir-park-0a1b").exists());
+            assert!(folder(parent).join("stays/file").exists());
+        }
+        revoke(&owner);
     }
 
     #[test]
@@ -1946,44 +1966,6 @@ mod tests {
         owner.try_preserve().unwrap();
         owner.try_preserve().unwrap();
         assert!(matches!(owner.admit(), Err(LibraryError::Closed)));
-        let reopened = open(application.path());
-        revoke(&reopened);
-    }
-
-    #[test]
-    fn interrupted_launch_fences_switch_reset_and_revoke_but_allows_preservation() {
-        let application = temporary();
-        std::fs::write(application.path().join("valuable.txt"), b"preserved").unwrap();
-        let owner = open(application.path());
-        let cache = owner.runtime_cache().unwrap();
-        owner.fence_interrupted_launch();
-        drop(owner.clone());
-        assert!(matches!(
-            owner.begin_switch(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        cache.settle().unwrap();
-        drop(cache);
-        owner.try_preserve().unwrap();
-        owner.try_preserve().unwrap();
-        assert!(!owner.collect_retired());
-        assert!(matches!(
-            owner.take_reset_session(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.revoke_application_root(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.ensure_no_interrupted_launch(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        drop(owner);
-        assert_eq!(
-            std::fs::read(application.path().join("valuable.txt")).unwrap(),
-            b"preserved"
-        );
         let reopened = open(application.path());
         revoke(&reopened);
     }

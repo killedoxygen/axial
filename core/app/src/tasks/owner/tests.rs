@@ -147,7 +147,7 @@ async fn worker_panic_preserves_guards_and_prevents_false_shutdown_success() {
         .unwrap();
     let id = handle.id();
     assert_eq!(handle.join().await, Err(TaskJoinError::Panicked));
-    assert!(owner.try_close_idle().is_err());
+    owner.try_close_idle().unwrap();
     let error = owner.shutdown(Duration::ZERO).await.unwrap_err();
     assert_eq!(error.work.unsettled, vec![id]);
     assert!(error.work.running.is_empty());

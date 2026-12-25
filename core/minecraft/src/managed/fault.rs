@@ -9,20 +9,14 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Fault {
-    /// A guarded file move applies, then reports itself unsettled.
-    GuardedMoveUnsettled,
-    /// A guarded file removal applies, then reports itself unsettled.
-    GuardedRemovalUnsettled,
     /// The native file at `index` is promoted without acknowledgement.
     NativeFileUnacknowledged {
         index: usize,
     },
+    /// A content transaction moved one file; probes only run the armed action.
+    AfterContentMove,
     /// A content transaction reaches its final manifest revalidation.
     BeforeManifestRevalidation,
-    /// Staging checkpoint cleanup removed a recorded parent directory.
-    AfterStagingParentRemoval,
-    /// Staging checkpoint cleanup removed a guarded public file.
-    AfterPublishedFileRemoval,
     /// An exact component projection reaches its final guarded validation.
     ExactBeforeFinalValidation,
     /// The component intent marker fails before promotion.
@@ -162,15 +156,6 @@ mod armed {
     pub(crate) fn is_armed(root: &Path, fault: Fault) -> bool {
         armed().iter().any(|armed| {
             armed.fault == fault && matches!(&armed.scope, Scope::Root(armed) if armed == root)
-        })
-    }
-
-    /// Whether `fault` armed for the current thread has not fired yet.
-    #[cfg(test)]
-    pub(crate) fn armed_here(fault: Fault) -> bool {
-        let thread = std::thread::current().id();
-        armed().iter().any(|armed| {
-            armed.fault == fault && matches!(armed.scope, Scope::Thread(id) if id == thread)
         })
     }
 

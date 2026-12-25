@@ -2,6 +2,11 @@
   "bundle": {
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "customLanguageFiles": { "English": "platform/English.nsh" }
+      }
+    }
   }
 }

@@ -153,10 +153,12 @@ pub(super) async fn scan_installed(
 ) -> Result<VersionScanSnapshot, CatalogError> {
     let operation = operation.clone();
     tokio::task::spawn_blocking(move || {
-        let snapshot =
-            scan_versions_snapshot(&operation).map_err(|_| CatalogError::InstalledUnavailable)?;
+        let snapshot = scan_versions_snapshot(&operation).map_err(|error| match error.kind() {
+            std::io::ErrorKind::WouldBlock => CatalogError::Busy,
+            _ => CatalogError::InstalledUnavailable,
+        })?;
         if !snapshot.dependencies().is_revalidated() {
-            return Err(CatalogError::InstalledUnavailable);
+            return Err(CatalogError::Busy);
         }
         Ok(snapshot)
     })

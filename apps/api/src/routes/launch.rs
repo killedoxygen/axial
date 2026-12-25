@@ -87,7 +87,7 @@ async fn intent(
     Ok(Json(
         state
             .coordinator
-            .intent_view(&key)?
+            .intent(&key)?
             .ok_or(LaunchError::InstanceNotFound)?,
     ))
 }

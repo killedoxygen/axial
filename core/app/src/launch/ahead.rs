@@ -117,12 +117,10 @@ impl LaunchCoordinator {
 
     /// The application can end before it has cleaned up after a deleted instance.
     fn anticipate_deleted(&self) {
-        let (Some(storage), Ok(records)) =
-            (&self.intents.storage, self.instances.registry().list())
-        else {
+        let Ok(records) = self.instances.registry().list() else {
             return;
         };
-        for id in linking::instances(storage) {
+        for id in linking::instances(&self.storage) {
             if records.iter().all(|record| record.instance.id != id) {
                 self.ahead.want(id, false);
             }
@@ -242,9 +240,7 @@ impl LaunchCoordinator {
 
     /// Removes the files of launches that nobody can start any more.
     async fn clean(&self, stop: Stop) {
-        let Some(storage) = self.intents.storage.clone() else {
-            return;
-        };
+        let storage = self.storage.clone();
         let library = self.instances.library().clone();
         let cleaned = blocking(move || {
             let pin = library.admit().map_err(std::io::Error::other)?;
@@ -263,7 +259,7 @@ impl LaunchCoordinator {
         cancel: &CancellationToken,
         stop: &Stop,
     ) -> Option<()> {
-        let storage = self.intents.storage.clone()?;
+        let storage = self.storage.clone();
         if matches!(self.instances.admit_read(id), Err(InstanceError::NotFound)) {
             let id = id.clone();
             return blocking(move || linking::forget(&storage, &id)).await.ok();
@@ -399,10 +395,9 @@ impl LaunchCoordinator {
         let environment = super::plan::environment(options.resolution.is_some());
         let mut offer = Offer::default();
         if is_helped {
-            let storage = self.intents.storage.clone()?;
             let lookup = async |installed: &InstalledVersionReceipt| {
                 Offer::lookup(
-                    &storage,
+                    &self.storage,
                     instance,
                     installed,
                     &library,

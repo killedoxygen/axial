@@ -106,14 +106,12 @@ fn runtime_absence_retains_known_empty_component_observation() {
 }
 
 #[test]
-fn runtime_absence_preserves_existing_canonical_and_sidecar_entries() {
+fn runtime_absence_ignores_leftovers_but_no_entry_in_its_own_place() {
     for (name, is_directory) in [
         ("java-runtime-delta", true),
         ("java-runtime-delta", false),
         ("java-runtime-delta.staging", true),
-        ("java-runtime-delta.staging", false),
         ("java-runtime-delta.quarantine", true),
-        ("java-runtime-delta.quarantine", false),
     ] {
         let (_temporary, session, directory, cache) = runtime_absence_fixture();
         let absence = cache
@@ -121,31 +119,19 @@ fn runtime_absence_preserves_existing_canonical_and_sidecar_entries() {
             .unwrap()
             .unwrap();
         let path = cache.root().join(name);
-        let canary = if is_directory {
+        if is_directory {
             fs::create_dir(&path).unwrap();
-            path.join("preserved")
         } else {
-            path.clone()
-        };
-        fs::write(&canary, b"preserved runtime conflict").unwrap();
+            fs::write(&path, b"not a directory").unwrap();
+        }
         let observation = cache.observe_missing_component("java-runtime-delta");
-        if name == "java-runtime-delta" && is_directory {
-            assert!(observation.unwrap().is_none());
-            // Existing runtime selection, not absence, owns its sidecar policy.
-            let sidecar = cache.root().join("java-runtime-delta.staging");
-            fs::write(&sidecar, b"preserved existing sidecar").unwrap();
-            assert!(
-                cache
-                    .observe_missing_component("java-runtime-delta")
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(fs::read(sidecar).unwrap(), b"preserved existing sidecar");
-        } else {
-            assert!(observation.is_err(), "{name}");
+        match (name, is_directory) {
+            ("java-runtime-delta", true) => assert!(observation.unwrap().is_none()),
+            ("java-runtime-delta", false) => assert!(observation.is_err()),
+            _ => assert!(observation.unwrap().is_some(), "{name}"),
         }
         assert!(absence.revalidate().is_err());
-        assert_eq!(fs::read(canary).unwrap(), b"preserved runtime conflict");
+        assert!(path.exists());
         cache.settle().unwrap();
         drop((absence, cache, directory));
         assert!(matches!(
@@ -200,32 +186,26 @@ fn runtime_absence_does_not_refresh_after_observed_namespace_churn() {
 }
 
 #[test]
-fn runtime_absence_refuses_portable_aliases_without_changing_them() {
-    for name in [
-        "JAVA-RUNTIME-DELTA",
-        "JAVA-RUNTIME-DELTA.STAGING",
-        "JAVA-RUNTIME-DELTA.QUARANTINE",
-    ] {
-        let (_temporary, session, directory, cache) = runtime_absence_fixture();
-        let path = cache.root().join(name);
-        fs::create_dir(&path).unwrap();
-        fs::write(path.join("preserved"), b"preserved alias").unwrap();
-        assert!(
-            cache
-                .observe_missing_component("java-runtime-delta")
-                .is_err()
-        );
-        assert_eq!(
-            fs::read(path.join("preserved")).unwrap(),
-            b"preserved alias"
-        );
-        cache.settle().unwrap();
-        drop((cache, directory));
-        assert!(matches!(
-            session.revoke(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
-    }
+fn runtime_absence_refuses_a_portable_alias_without_changing_it() {
+    let (_temporary, session, directory, cache) = runtime_absence_fixture();
+    let path = cache.root().join("JAVA-RUNTIME-DELTA");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("preserved"), b"preserved alias").unwrap();
+    assert!(
+        cache
+            .observe_missing_component("java-runtime-delta")
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(path.join("preserved")).unwrap(),
+        b"preserved alias"
+    );
+    cache.settle().unwrap();
+    drop((cache, directory));
+    assert!(matches!(
+        session.revoke(),
+        axial_fs::RootRevokeOutcome::Revoked
+    ));
 }
 
 #[cfg(unix)]
@@ -635,79 +615,55 @@ async fn runtime_source_receipt_preserves_verified_authored_bytes() {
 }
 
 #[tokio::test]
-async fn missing_runtime_source_preserves_canonical_and_sidecar_conflicts() {
-    for conflict in ["canonical", "staging", "quarantine"] {
-        let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
-        let component = RuntimeId::from("jre-legacy");
-        let root = cache.component_root(component.as_str()).unwrap();
-        let source = runtime_source_receipt_fixture(&component, b"original java").await;
-        let repeated = acquire_fixture(&component, source.bytes()).await;
-        assert_eq!(source.bytes(), repeated.bytes());
-        let java_version = JavaVersion {
-            component: component.as_str().to_string(),
-            major_version: 8,
-        };
-        let (_cancel, mut control) = runtime_materialization_control();
-        let receipt = materialize_missing_runtime_source(
-            &cache,
-            &java_version,
-            source,
-            &mut |_| {},
-            &mut control,
-        )
-        .await
-        .expect("initial runtime publication")
-        .expect("published runtime receipt");
-        assert!(receipt.revalidate(&cache, &component).await.unwrap());
-        drop(receipt);
-
-        let preserved = if conflict == "canonical" {
-            java_executable(&root)
-        } else {
-            let sidecar = root.with_file_name(format!("jre-legacy.{conflict}"));
-            fs::create_dir(&sidecar).unwrap();
-            sidecar.join("unknown")
-        };
-        fs::write(&preserved, b"foreign bytes").unwrap();
-        let (_cancel, mut control) = runtime_materialization_control();
-        let result = materialize_missing_runtime_source(
-            &cache,
-            &java_version,
-            repeated,
-            &mut |_| {},
-            &mut control,
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(ManagedRuntimeRebuildError::Preparation(
-                JavaRuntimeLookupError::ManagedMutationRefused
-            ))
-        ));
-        assert_eq!(fs::read(&preserved).unwrap(), b"foreign bytes");
-        assert_eq!(
-            fs::read(java_executable(&root)).unwrap(),
-            if conflict == "canonical" {
-                &b"foreign bytes"[..]
-            } else {
-                &b"original java"[..]
-            }
-        );
-        for suffix in ["staging", "quarantine"] {
-            assert_eq!(
-                root.with_file_name(format!("jre-legacy.{suffix}")).exists(),
-                conflict == suffix
-            );
-        }
-        assert_eq!(
-            admit_runtime_component(&cache, component.as_str()).contents_verified(),
-            conflict != "canonical"
-        );
-        assert!(runtime_publication_lock_available_for_test(
-            &cache, &component
-        ));
-        cache.settle().expect("refusal leaves no owned effects");
+async fn missing_runtime_source_replaces_leftovers_but_never_an_installed_java() {
+    let cache = ManagedRuntimeCache::isolated_for_test().expect("runtime cache");
+    let component = RuntimeId::from("jre-legacy");
+    let root = cache.component_root(component.as_str()).unwrap();
+    let source = runtime_source_receipt_fixture(&component, b"original java").await;
+    let repeated = acquire_fixture(&component, source.bytes()).await;
+    let java_version = JavaVersion {
+        component: component.as_str().to_string(),
+        major_version: 8,
+    };
+    let leftovers =
+        ["staging", "quarantine"].map(|suffix| root.with_file_name(format!("jre-legacy.{suffix}")));
+    for leftover in &leftovers {
+        fs::create_dir_all(leftover.join("bin")).unwrap();
+        fs::write(leftover.join("bin/java"), b"half a java").unwrap();
     }
+    let (_cancel, mut control) = runtime_materialization_control();
+    let receipt = materialize_missing_runtime_source(
+        &cache,
+        &java_version,
+        source,
+        &mut |_| {},
+        &mut control,
+    )
+    .await
+    .expect("leftovers do not stop the download")
+    .expect("published runtime receipt");
+    assert!(receipt.revalidate(&cache, &component).await.unwrap());
+    drop(receipt);
+    assert!(leftovers.iter().all(|leftover| !leftover.exists()));
+
+    fs::write(java_executable(&root), b"foreign bytes").unwrap();
+    let (_cancel, mut control) = runtime_materialization_control();
+    let result = materialize_missing_runtime_source(
+        &cache,
+        &java_version,
+        repeated,
+        &mut |_| {},
+        &mut control,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ManagedRuntimeRebuildError::Preparation(
+            JavaRuntimeLookupError::ManagedMutationRefused
+        ))
+    ));
+    assert_eq!(fs::read(java_executable(&root)).unwrap(), b"foreign bytes");
+    cache.settle().expect("no owned effects remain");
 }
 
 #[tokio::test]

@@ -103,7 +103,7 @@ impl LaunchCoordinator {
         version: String,
     ) -> Vec<crate::launch::QuickPlay> {
         let instances = self.instances.clone();
-        let intents = self.intents.clone();
+        let sessions = self.sessions.clone();
         let Ok(task) = self.tasks.try_observe((), move |_| async move {
             tokio::task::spawn_blocking(move || {
                 let admitted = instances.admit_read(&id).ok()?;
@@ -111,9 +111,7 @@ impl LaunchCoordinator {
                 if record.instance.version_id != version {
                     return None;
                 }
-                let mut targets = intents
-                    .recent_targets(&id, &version, &record.library_id)
-                    .ok()?;
+                let mut targets = sessions.recent_targets(&id, &version).ok()?;
                 targets.retain(|target| target.prepare(admitted.game_directory()).is_ok());
                 let current = admitted.validate_current().ok()?;
                 (current.revision == record.revision).then_some(targets)

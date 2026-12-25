@@ -10,19 +10,24 @@ use ts_rs::TS;
 
 pub const WORLD_SCAN_MAX_DEPTH: usize = 32;
 pub const WORLD_SCAN_MAX_ENTRIES: usize = 50_000;
-pub const WORLD_SCAN_MAX_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 pub const WORLD_BACKUP_MAX_DEPTH: usize = 64;
 pub const WORLD_BACKUP_MAX_ENTRIES: usize = 100_000;
 pub const WORLD_BACKUP_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 pub const WORLD_ICON_MAX_BYTES: u64 = 1024 * 1024;
 pub(super) const BACKUP_NAME_ATTEMPTS: usize = 100;
 
-/// Preserves the existing resource inventory wire shape.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, TS)]
 pub struct InstanceWorldInfo {
     pub name: String,
-    pub size: u64,
+    /// Absent where Axial could not count the whole world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub size: Option<u64>,
     pub modified_at: String,
+    /// Why Axial only shows this world and leaves it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -44,10 +49,6 @@ pub enum WorldError {
     InvalidName,
     #[error("World resources exceed safe filesystem limits.")]
     Capacity,
-    #[error("World resources contain unsupported filesystem entries.")]
-    UnsupportedEntry,
-    #[error("World files changed during this operation. Refresh and try again.")]
-    Changed,
     #[error("Could not complete the world operation. Check folder permissions and try again.")]
     Io,
     #[error("world icon not found")]
@@ -104,34 +105,33 @@ pub(crate) fn list_worlds(
     if listing.state() != axial_fs::DirectoryListingState::Complete {
         return Err(WorldError::Capacity);
     }
-    let mut count = listing.entries().len();
-    let mut total = 0_u64;
-    let mut names = std::collections::HashSet::new();
+    let mut left = WORLD_SCAN_MAX_ENTRIES;
     let mut result = Vec::new();
     for entry in listing.entries() {
-        if matches!(
-            entry.kind(),
-            axial_fs::EntryKind::Link | axial_fs::EntryKind::Other
-        ) {
-            return Err(WorldError::UnsupportedEntry);
+        let name = entry.utf8_name().and_then(|name| world_name(name).ok());
+        let mut world = InstanceWorldInfo {
+            name: entry.name().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        match (entry.kind(), name) {
+            (axial_fs::EntryKind::Directory, Some(name)) => {
+                let (mut bytes, mut latest) = (0, None);
+                let counted = saves
+                    .open_directory(&name)
+                    .ok()
+                    .and_then(|directory| scan(&directory, 0, &mut left, &mut bytes, &mut latest));
+                world.size = counted.map(|()| bytes);
+                world.modified_at = latest.map(super::timestamp).unwrap_or_default();
+            }
+            (axial_fs::EntryKind::Directory, None) => {
+                world.note = Some("Rename this folder to manage it here".into());
+            }
+            (axial_fs::EntryKind::Link, _) => {
+                world.note = Some("This is a link to another folder".into());
+            }
+            _ => continue,
         }
-        if entry.kind() != axial_fs::EntryKind::Directory {
-            continue;
-        }
-        let name = world_name(entry.utf8_name().ok_or(WorldError::UnsupportedEntry)?)?;
-        if !names.insert(name.key()) {
-            return Err(WorldError::UnsupportedEntry);
-        }
-        let directory = saves
-            .open_directory(&name)
-            .map_err(|_| WorldError::Changed)?;
-        let before = total;
-        let modified = scan(&directory, 0, &mut count, &mut total)?;
-        result.push(InstanceWorldInfo {
-            name: name.as_str().into(),
-            size: total - before,
-            modified_at: modified.map(super::timestamp).unwrap_or_default(),
-        });
+        result.push(world);
     }
     result.sort_by(|a, b| {
         a.name
@@ -142,62 +142,43 @@ pub(crate) fn list_worlds(
     Ok(result)
 }
 
+/// Adds up what a world holds. None where that is more than Axial counts.
 fn scan(
     directory: &crate::files::ScopedDirectory,
     depth: usize,
-    count: &mut usize,
+    left: &mut usize,
     bytes: &mut u64,
-) -> Result<Option<u64>, WorldError> {
+    latest: &mut Option<u64>,
+) -> Option<()> {
     if depth >= WORLD_SCAN_MAX_DEPTH {
-        return Err(WorldError::Capacity);
+        return None;
     }
-    let revision = directory.revision().map_err(|_| WorldError::Changed)?;
-    let listing = directory
-        .entries(WORLD_SCAN_MAX_ENTRIES.saturating_sub(*count))
-        .map_err(|_| WorldError::Io)?;
+    let listing = directory.entries(*left).ok()?;
     if listing.state() != axial_fs::DirectoryListingState::Complete {
-        return Err(WorldError::Capacity);
+        return None;
     }
-    *count = count
-        .checked_add(listing.entries().len())
-        .filter(|count| *count <= WORLD_SCAN_MAX_ENTRIES)
-        .ok_or(WorldError::Capacity)?;
-    let mut latest = None;
-    let mut names = std::collections::HashSet::new();
+    *left -= listing.entries().len();
     for entry in listing.entries() {
-        let name = world_name(entry.utf8_name().ok_or(WorldError::UnsupportedEntry)?)?;
-        if !names.insert(name.key()) {
-            return Err(WorldError::UnsupportedEntry);
-        }
-        let modified = match entry.kind() {
-            axial_fs::EntryKind::Directory => scan(
-                &directory
-                    .open_directory(&name)
-                    .map_err(|_| WorldError::Changed)?,
-                depth + 1,
-                count,
-                bytes,
-            )?,
-            axial_fs::EntryKind::File => {
-                let revision = directory
-                    .open_file(&name)
-                    .map_err(|_| WorldError::Changed)?
-                    .revision()
-                    .map_err(|_| WorldError::Changed)?;
-                *bytes = bytes
-                    .checked_add(revision.size())
-                    .filter(|bytes| *bytes <= WORLD_SCAN_MAX_BYTES)
-                    .ok_or(WorldError::Capacity)?;
-                revision.modified_at_ns().ok()
-            }
-            _ => return Err(WorldError::UnsupportedEntry),
+        // The game may be saving. Links and odd names are only missing from the sum.
+        let Some(name) = entry.utf8_name().and_then(|name| world_name(name).ok()) else {
+            continue;
         };
-        latest = latest.max(modified);
+        match entry.kind() {
+            axial_fs::EntryKind::Directory => {
+                if let Ok(directory) = directory.open_directory(&name) {
+                    scan(&directory, depth + 1, left, bytes, latest)?;
+                }
+            }
+            axial_fs::EntryKind::File => {
+                if let Ok(revision) = directory.open_file(&name).and_then(|file| file.revision()) {
+                    *bytes = bytes.saturating_add(revision.size());
+                    *latest = (*latest).max(revision.modified_at_ns().ok());
+                }
+            }
+            _ => {}
+        }
     }
-    directory
-        .validate_revision(&revision)
-        .map_err(|_| WorldError::Changed)?;
-    Ok(latest)
+    Some(())
 }
 
 pub(crate) fn world_icon(

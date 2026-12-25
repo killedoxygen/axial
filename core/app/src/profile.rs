@@ -1,5 +1,5 @@
 //! The application profile: path admission, its identity marker and
-//! the recovery obligations that refuse an update.
+//! the unfinished changes that refuse a reset.
 use crate::{
     content::install::ContentMutations,
     install::queue::InstallQueue,
@@ -175,11 +175,10 @@ fn publish_marker(root: &Directory, bytes: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// Unsettled effects and recovery intents that an update would strand. Each
+/// Unsettled effects and recovery intents that a reset would strand. Each
 /// check reads its owner's current state.
 #[derive(Clone)]
 pub struct Recovery {
-    pub library: LibraryLifecycle,
     pub instances: Arc<InstanceService>,
     pub installs: Arc<InstallQueue>,
     pub content: Arc<ContentMutations>,
@@ -187,22 +186,16 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    /// Destructive shell actions check this before changing terminal admission.
-    pub fn ensure_no_interrupted_launch(&self) -> Result<(), &'static str> {
-        self.library.ensure_no_interrupted_launch().map_err(|_| {
-            "A previous game process has not been proven settled. The local API remains available."
-        })
-    }
-
-    pub fn ensure_update_allowed(&self) -> Result<(), &'static str> {
-        self.ensure_no_interrupted_launch()?;
+    /// A reset deletes the records by which an interrupted change finishes or
+    /// undoes itself. An update keeps them: the next start settles the change.
+    pub fn ensure_reset_allowed(&self) -> Result<(), &'static str> {
         if self.instances.has_pending_intents()
             || self.instances.has_unsettled_effects()
             || self.content.has_unsettled_effects()
             || self.resources.has_unsettled_effects()
             || self.installs.has_unsettled_effects()
         {
-            return Err("Update is blocked while file changes still require recovery.");
+            return Err("Reset is blocked while file changes still require recovery.");
         }
         Ok(())
     }

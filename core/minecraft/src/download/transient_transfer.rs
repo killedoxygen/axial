@@ -16,7 +16,6 @@ use sha1::{Digest as _, Sha1};
 use sha2::Sha512;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU64;
 use std::panic::AssertUnwindSafe;
 use std::sync::{
@@ -31,9 +30,7 @@ const STREAM_SCRATCH_BYTES: u64 = FRAME_BYTES as u64 * (FRAME_CAPACITY as u64 + 
 const MAX_ATTEMPTS: usize = 8;
 const MAX_RETRY_DELAYS: usize = MAX_ATTEMPTS - 1;
 const MAX_FAILURE_EVENTS: usize = MAX_ATTEMPTS;
-const MAX_REDIRECTS: usize = 8;
 const MAX_TRANSFER_ORIGINS: usize = 8;
-const MAX_PINNED_ADDRESSES_PER_ORIGIN: usize = 32;
 const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const MAX_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -791,119 +788,6 @@ impl TransferOrigin {
     }
 }
 
-fn parse_transfer_literal_ip(host: &str) -> Option<IpAddr> {
-    host.strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host)
-        .parse()
-        .ok()
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PinnedTransferOriginError {
-    TestOnlyOrigin,
-    MissingAddresses,
-    TooManyAddresses,
-    AddressPortMismatch,
-    NonPublicAddress,
-    HostAddressMismatch,
-    DuplicateAddress,
-}
-
-impl fmt::Display for PinnedTransferOriginError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
-            Self::TestOnlyOrigin => "only HTTPS origins can be publicly pinned",
-            Self::MissingAddresses => "pinned transfer origin has no addresses",
-            Self::TooManyAddresses => "pinned transfer origin exceeds its address maximum",
-            Self::AddressPortMismatch => "pinned transfer address does not match the origin port",
-            Self::NonPublicAddress => "pinned transfer address is not public",
-            Self::HostAddressMismatch => "pinned transfer address does not match its IP host",
-            Self::DuplicateAddress => "pinned transfer origin contains a duplicate address",
-        };
-        formatter.write_str(message)
-    }
-}
-
-impl std::error::Error for PinnedTransferOriginError {}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PinnedTransferOrigin {
-    origin: TransferOrigin,
-    addresses: Vec<SocketAddr>,
-}
-
-impl PinnedTransferOrigin {
-    pub fn public(
-        origin: TransferOrigin,
-        addresses: Vec<SocketAddr>,
-    ) -> Result<Self, PinnedTransferOriginError> {
-        if origin.scheme != TransferOriginScheme::Https {
-            return Err(PinnedTransferOriginError::TestOnlyOrigin);
-        }
-        if addresses.is_empty() {
-            return Err(PinnedTransferOriginError::MissingAddresses);
-        }
-        if addresses.len() > MAX_PINNED_ADDRESSES_PER_ORIGIN {
-            return Err(PinnedTransferOriginError::TooManyAddresses);
-        }
-        let literal_host = parse_transfer_literal_ip(&origin.host);
-        for (index, address) in addresses.iter().enumerate() {
-            if address.port() != origin.port {
-                return Err(PinnedTransferOriginError::AddressPortMismatch);
-            }
-            if !is_public_transfer_address(address.ip()) {
-                return Err(PinnedTransferOriginError::NonPublicAddress);
-            }
-            if literal_host.is_some_and(|host| host != address.ip()) {
-                return Err(PinnedTransferOriginError::HostAddressMismatch);
-            }
-            if addresses[..index].contains(address) {
-                return Err(PinnedTransferOriginError::DuplicateAddress);
-            }
-        }
-        Ok(Self { origin, addresses })
-    }
-}
-
-fn is_public_transfer_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_public_transfer_ipv4(address),
-        IpAddr::V6(address) => is_public_transfer_ipv6(address),
-    }
-}
-
-fn is_public_transfer_ipv4(address: Ipv4Addr) -> bool {
-    let [first, second, third, _] = address.octets();
-    !(first == 0
-        || first == 10
-        || first == 127
-        || first >= 224
-        || (first == 100 && (64..=127).contains(&second))
-        || (first == 169 && second == 254)
-        || (first == 172 && (16..=31).contains(&second))
-        || (first == 192 && second == 168)
-        || (first == 192 && second == 0 && matches!(third, 0 | 2))
-        || (first == 192 && second == 88 && third == 99)
-        || (first == 198 && matches!(second, 18 | 19))
-        || (first == 198 && second == 51 && third == 100)
-        || (first == 203 && second == 0 && third == 113))
-}
-
-fn is_public_transfer_ipv6(address: Ipv6Addr) -> bool {
-    let segments = address.segments();
-    let is_global_unicast = (segments[0] & 0xe000) == 0x2000;
-    let is_iana_special_2001 = segments[0] == 0x2001 && segments[1] <= 0x01ff;
-    let is_documentation_2001 = segments[0] == 0x2001 && segments[1] == 0x0db8;
-    let is_deprecated_6to4 = segments[0] == 0x2002;
-    let is_documentation_3fff = segments[0] == 0x3fff && (segments[1] & 0xf000) == 0;
-    is_global_unicast
-        && !is_iana_special_2001
-        && !is_documentation_2001
-        && !is_deprecated_6to4
-        && !is_documentation_3fff
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferTimeoutKind {
     Connect,
@@ -929,7 +813,6 @@ pub enum TransferClientConfigError {
     MissingOrigins,
     TooManyOrigins,
     DuplicateOrigin,
-    AmbiguousPinnedHost,
 }
 
 impl fmt::Display for TransferClientConfigError {
@@ -950,9 +833,6 @@ impl fmt::Display for TransferClientConfigError {
             Self::DuplicateOrigin => {
                 formatter.write_str("transfer origin set contains a duplicate")
             }
-            Self::AmbiguousPinnedHost => {
-                formatter.write_str("pinned transfer origins contain an ambiguous host")
-            }
         }
     }
 }
@@ -965,7 +845,6 @@ pub struct TransferClientConfig {
     idle_read_timeout: Duration,
     request_timeout: Duration,
     origins: Vec<TransferOrigin>,
-    pinned_origins: Vec<PinnedTransferOrigin>,
 }
 
 impl TransferClientConfig {
@@ -1014,32 +893,7 @@ impl TransferClientConfig {
             idle_read_timeout,
             request_timeout,
             origins,
-            pinned_origins: Vec::new(),
         })
-    }
-
-    pub fn bounded_pinned_public(
-        connect_timeout: Duration,
-        idle_read_timeout: Duration,
-        request_timeout: Duration,
-        pinned_origins: Vec<PinnedTransferOrigin>,
-    ) -> Result<Self, TransferClientConfigError> {
-        let origins = pinned_origins
-            .iter()
-            .map(|pinned| pinned.origin.clone())
-            .collect();
-        let mut config =
-            Self::bounded(connect_timeout, idle_read_timeout, request_timeout, origins)?;
-        for (index, pinned) in pinned_origins.iter().enumerate() {
-            if pinned_origins[..index]
-                .iter()
-                .any(|previous| previous.origin.host == pinned.origin.host)
-            {
-                return Err(TransferClientConfigError::AmbiguousPinnedHost);
-            }
-        }
-        config.pinned_origins = pinned_origins;
-        Ok(config)
     }
 
     pub fn connect_timeout(&self) -> Duration {
@@ -1089,44 +943,20 @@ impl fmt::Debug for TransferClient {
 
 impl TransferClient {
     pub fn build(config: TransferClientConfig) -> Result<Self, TransferClientBuildError> {
-        let origins: Arc<[TransferOrigin]> = config.origins.into();
-        let redirect_origins = Arc::clone(&origins);
-        let pinned_public = !config.pinned_origins.is_empty();
-        let mut builder = crate::http::builder()
+        crate::http::builder()
             .connect_timeout(config.connect_timeout)
             .read_timeout(config.idle_read_timeout)
             .timeout(config.request_timeout)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if transfer_redirect_admitted(
-                    &redirect_origins,
-                    pinned_public,
-                    attempt.previous(),
-                    attempt.url(),
-                ) {
-                    attempt.follow()
-                } else {
-                    attempt.error(TransferRedirectPolicyError)
-                }
-            }))
             .referer(false)
             .retry(reqwest::retry::never())
             .no_gzip()
             .no_brotli()
             .no_deflate()
-            .no_zstd();
-        if pinned_public {
-            builder = builder.no_proxy();
-        }
-        for pinned in config.pinned_origins {
-            if parse_transfer_literal_ip(&pinned.origin.host).is_none() {
-                builder = builder.resolve_to_addrs(&pinned.origin.host, &pinned.addresses);
-            }
-        }
-        builder
+            .no_zstd()
             .build()
             .map(|inner| Self {
                 inner,
-                origins,
+                origins: config.origins.into(),
                 checkpoints: Default::default(),
             })
             .map_err(|_| TransferClientBuildError)
@@ -1149,39 +979,6 @@ impl TransferClient {
         self.origins.iter().any(|origin| origin.admits(url))
     }
 }
-
-fn transfer_redirect_admitted(
-    origins: &[TransferOrigin],
-    pinned_public: bool,
-    previous: &[reqwest::Url],
-    destination: &reqwest::Url,
-) -> bool {
-    if previous.len() >= MAX_REDIRECTS {
-        return false;
-    }
-    let Some(originating_url) = previous.first() else {
-        return false;
-    };
-    if pinned_public {
-        origins
-            .iter()
-            .find(|origin| origin.admits(originating_url))
-            .is_some_and(|origin| origin.admits(destination))
-    } else {
-        origins.iter().any(|origin| origin.admits(destination))
-    }
-}
-
-#[derive(Debug)]
-struct TransferRedirectPolicyError;
-
-impl fmt::Display for TransferRedirectPolicyError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("redirect violates managed transfer policy")
-    }
-}
-
-impl std::error::Error for TransferRedirectPolicyError {}
 
 /// Cancels its transfers when dropped, so an abandoned owner cannot leave them running.
 pub struct TransferCancellationSender {
@@ -3271,237 +3068,6 @@ mod tests {
             ),
             Err(TransferOriginError::UnsupportedScheme)
         );
-    }
-
-    #[test]
-    fn pinned_public_origin_rejects_private_mismatched_and_duplicate_addresses() {
-        let origin = || transfer_origin("https://downloads.example.com/file");
-        PinnedTransferOrigin::public(
-            origin(),
-            vec!["1.1.1.1:443".parse().expect("public socket address")],
-        )
-        .expect("public matching-port pin");
-        for (addresses, error) in [
-            (Vec::new(), PinnedTransferOriginError::MissingAddresses),
-            (
-                vec![
-                    "1.1.1.1:443".parse().expect("public socket address");
-                    MAX_PINNED_ADDRESSES_PER_ORIGIN + 1
-                ],
-                PinnedTransferOriginError::TooManyAddresses,
-            ),
-            (
-                vec!["1.1.1.1:8443".parse().expect("wrong-port address")],
-                PinnedTransferOriginError::AddressPortMismatch,
-            ),
-            (
-                vec!["127.0.0.1:443".parse().expect("loopback address")],
-                PinnedTransferOriginError::NonPublicAddress,
-            ),
-            (
-                vec![
-                    "1.1.1.1:443".parse().expect("first public address"),
-                    "1.1.1.1:443".parse().expect("duplicate public address"),
-                ],
-                PinnedTransferOriginError::DuplicateAddress,
-            ),
-        ] {
-            assert_eq!(
-                PinnedTransferOrigin::public(origin(), addresses),
-                Err(error)
-            );
-        }
-        assert_eq!(
-            PinnedTransferOrigin::public(
-                transfer_origin("https://1.1.1.1/file"),
-                vec!["8.8.8.8:443".parse().expect("nonmatching host address")],
-            ),
-            Err(PinnedTransferOriginError::HostAddressMismatch)
-        );
-        assert!(
-            PinnedTransferOrigin::public(
-                transfer_origin("https://[2606:4700:4700::1111]/file"),
-                vec![
-                    "[2606:4700:4700::1111]:443"
-                        .parse()
-                        .expect("matching public IPv6 address")
-                ],
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            PinnedTransferOrigin::public(
-                transfer_origin("https://[2606:4700:4700::1111]/file"),
-                vec![
-                    "[2606:4700:4700::1001]:443"
-                        .parse()
-                        .expect("nonmatching public IPv6 address")
-                ],
-            ),
-            Err(PinnedTransferOriginError::HostAddressMismatch)
-        );
-        assert_eq!(
-            PinnedTransferOrigin::public(
-                TransferOrigin::from_loopback_http_for_test_support(
-                    &reqwest::Url::parse("http://127.0.0.1:8080/file").expect("loopback test URL"),
-                )
-                .expect("test-only origin"),
-                vec![
-                    "1.1.1.1:8080"
-                        .parse()
-                        .expect("public matching-port address")
-                ],
-            ),
-            Err(PinnedTransferOriginError::TestOnlyOrigin)
-        );
-    }
-
-    #[test]
-    fn pinned_public_address_filter_rejects_every_special_network_class() {
-        for raw in [
-            "0.1.2.3",
-            "10.1.2.3",
-            "100.64.0.1",
-            "127.0.0.1",
-            "169.254.1.2",
-            "172.16.0.1",
-            "192.0.0.1",
-            "192.0.2.1",
-            "192.88.99.1",
-            "192.168.0.1",
-            "198.18.0.1",
-            "198.19.255.254",
-            "198.51.100.1",
-            "203.0.113.1",
-            "224.0.0.1",
-            "240.0.0.1",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "::ffff:7f00:1",
-            "::a00:1",
-            "::ffff:808:808",
-            "::808:808",
-            "64:ff9b::808:808",
-            "64:ff9b:1::808:808",
-            "100::1",
-            "fc00::1",
-            "fe80::1",
-            "fec0::1",
-            "ff02::1",
-            "2001:db8::1",
-            "2001::1",
-            "2001:2::1",
-            "2001:10::1",
-            "2001:20::1",
-            "2001:100::1",
-            "2002:808:808::1",
-            "3fff::1",
-            "4000::1",
-        ] {
-            let address = raw.parse().expect("fixed special address");
-            assert!(
-                !is_public_transfer_address(address),
-                "special address was admitted: {raw}"
-            );
-        }
-        for raw in [
-            "1.1.1.1",
-            "8.8.8.8",
-            "2001:4860:4860::8888",
-            "2606:4700:4700::1111",
-        ] {
-            let address = raw.parse().expect("fixed public address");
-            assert!(
-                is_public_transfer_address(address),
-                "public address was rejected: {raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn pinned_public_config_rejects_ambiguous_hosts() {
-        let connect = Duration::from_secs(5);
-        let idle_read = Duration::from_secs(30);
-        let request = Duration::from_secs(60);
-        let same_host_default = PinnedTransferOrigin::public(
-            transfer_origin("https://downloads.example.com/file"),
-            vec!["1.1.1.1:443".parse().expect("default-port pin")],
-        )
-        .expect("default-port origin pin");
-        let same_host_alternate = PinnedTransferOrigin::public(
-            transfer_origin("https://downloads.example.com:8443/file"),
-            vec!["1.1.1.1:8443".parse().expect("alternate-port pin")],
-        )
-        .expect("alternate-port origin pin");
-        assert_eq!(
-            TransferClientConfig::bounded_pinned_public(
-                connect,
-                idle_read,
-                request,
-                vec![same_host_default, same_host_alternate],
-            ),
-            Err(TransferClientConfigError::AmbiguousPinnedHost)
-        );
-        let pinned = PinnedTransferOrigin::public(
-            transfer_origin("https://downloads.example.com/file"),
-            vec!["1.1.1.1:443".parse().expect("public socket address")],
-        )
-        .expect("public matching-port pin");
-        let config =
-            TransferClientConfig::bounded_pinned_public(connect, idle_read, request, vec![pinned])
-                .expect("bounded pinned transport config");
-        assert!(TransferClient::build(config).is_ok());
-    }
-
-    #[test]
-    fn redirect_policy_rejects_cross_origin_and_ninth_redirect() {
-        let github = transfer_origin("https://github.com/source");
-        let release_assets = transfer_origin("https://release-assets.githubusercontent.com/file");
-        let origins = [github, release_assets];
-        let originating = reqwest::Url::parse("https://github.com/source").expect("origin URL");
-        let same_origin = reqwest::Url::parse("https://github.com/redirect").expect("same origin");
-        let cross_origin =
-            reqwest::Url::parse("https://release-assets.githubusercontent.com/redirect")
-                .expect("configured cross origin");
-        assert!(transfer_redirect_admitted(
-            &origins,
-            true,
-            std::slice::from_ref(&originating),
-            &same_origin,
-        ));
-        assert!(!transfer_redirect_admitted(
-            &origins,
-            true,
-            std::slice::from_ref(&originating),
-            &cross_origin,
-        ));
-        assert!(transfer_redirect_admitted(
-            &origins,
-            false,
-            std::slice::from_ref(&originating),
-            &cross_origin,
-        ));
-        assert!(!transfer_redirect_admitted(
-            &origins,
-            true,
-            &[],
-            &same_origin,
-        ));
-        let redirects_below_limit = vec![originating.clone(); MAX_REDIRECTS - 1];
-        assert!(transfer_redirect_admitted(
-            &origins,
-            true,
-            &redirects_below_limit,
-            &same_origin,
-        ));
-        let redirects_at_limit = vec![originating; MAX_REDIRECTS];
-        assert!(!transfer_redirect_admitted(
-            &origins,
-            true,
-            &redirects_at_limit,
-            &same_origin,
-        ));
     }
 
     #[test]

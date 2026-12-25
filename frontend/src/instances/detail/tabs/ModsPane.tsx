@@ -75,6 +75,8 @@ export function ModsPane({
   const named =
     (metadata.data !== null || metadata.status !== 'loading') && (provenance !== null || provenanceError !== '');
   const mods = resources.data?.mods;
+  const refusal = resources.status === 'ready' ? resources.data.mods_error : undefined;
+  const listing: LoadState<unknown> = refusal ? { status: 'error', data: resources.data, error: refusal } : resources;
   const game = inst.version_display.minecraft_label;
   const { rows, byKey } = useMemo(() => {
     const byKey = new Map<string, ModRow>();
@@ -126,7 +128,7 @@ export function ModsPane({
       instanceId={inst.id}
       noun="mod"
       rows={rows}
-      state={resources.status === 'ready' && !named ? WAITING : resources}
+      state={listing.status === 'ready' && !named ? WAITING : listing}
       expected={resources.data?.mods_count ?? inst.mods_count}
       onRefresh={refreshAll}
       onOpenFolder={() => void openInstanceFolder(inst.id, 'mods')}

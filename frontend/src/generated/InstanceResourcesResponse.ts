@@ -4,4 +4,8 @@ import type { InstanceModInfo } from "./InstanceModInfo";
 import type { InstanceScreenshotInfo } from "./InstanceScreenshotInfo";
 import type { InstanceWorldInfo } from "./InstanceWorldInfo";
 
-export type InstanceResourcesResponse = { worlds: Array<InstanceWorldInfo>, mods: Array<InstanceModInfo>, screenshots: Array<InstanceScreenshotInfo>, logs: Array<InstanceLogInfo>, worlds_count: number, mods_count: number, screenshots_count: number, logs_count: number, };
+export type InstanceResourcesResponse = { worlds: Array<InstanceWorldInfo>, mods: Array<InstanceModInfo>, 
+/**
+ * Why the mods could not be listed. The other lists don't depend on them.
+ */
+mods_error?: string, screenshots: Array<InstanceScreenshotInfo>, logs: Array<InstanceLogInfo>, worlds_count: number, mods_count: number, screenshots_count: number, logs_count: number, };

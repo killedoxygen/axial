@@ -210,7 +210,7 @@ impl TaskOwner {
         self.spawn(Activity::Work, retained, work)
     }
 
-    /// Readiness checks can drain during shutdown. Their guards and capacity
+    /// Such work never keeps the app open: it drains during shutdown. Its guards and capacity
     /// remain owned until the worker joins, even after its waiter disappears.
     pub(crate) fn try_observe<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(
         &self,
@@ -328,14 +328,14 @@ impl TaskOwner {
         token.is_some_and(|token| token.cancel())
     }
 
-    /// Seal admission atomically unless active work or an unsettled task
-    /// forbids it. Shutdown must still cancel and join every observation.
+    /// Seal admission atomically unless active work forbids it. Shutdown must
+    /// still cancel and join every observation.
     pub fn try_close_idle(&self) -> Result<(), OwnerBusy> {
         let mut state = self.inner.state();
         if state
             .tasks
             .values()
-            .any(|r| r.activity != Activity::Observation)
+            .any(|record| record.activity == Activity::Work)
         {
             return Err(OwnerBusy {
                 work: state.snapshot(),

@@ -287,7 +287,7 @@ fn stored_report_row(
         .optional()?)
 }
 
-pub(super) fn decode_stored_report(
+fn decode_stored_report(
     session_id: &str,
     instance_id: &str,
     recorded_at: &str,
@@ -338,7 +338,7 @@ impl LaunchReportStore {
                 if saved != report {
                     return Err(ReportError::ConflictingSession);
                 }
-                return super::coordinator::acknowledge_terminal(tx, &saved);
+                return Ok(());
             }
             let payload = encode_report(&report)?;
             insert_report(tx, &report, &payload)?;
@@ -346,7 +346,6 @@ impl LaunchReportStore {
             if saved != report {
                 return Err(ReportError::Invalid);
             }
-            super::coordinator::acknowledge_terminal(tx, &saved)?;
             Ok(())
         })
     }
@@ -364,13 +363,6 @@ impl LaunchReportStore {
             return Err(ReportError::Invalid);
         }
         stored_report(connection, session_id)
-    }
-
-    pub(super) fn acknowledge_intent(&self, session_id: &str) -> Result<(), ReportError> {
-        self.metadata.transaction(|tx| {
-            let report = stored_report(tx, session_id)?.ok_or(ReportError::Invalid)?;
-            super::coordinator::acknowledge_terminal(tx, &report)
-        })
     }
 
     pub fn list_recent(&self, limit: usize) -> Result<Vec<LaunchProofRecord>, ReportError> {

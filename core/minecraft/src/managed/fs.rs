@@ -28,19 +28,19 @@ mod content_transaction;
 mod workspace;
 
 pub use content_transaction::{
-    ManagedContentCancelReceipt, ManagedContentCheckpointError, ManagedContentCommitReceipt,
-    ManagedContentCompleteTransfers, ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
+    ManagedContentCancelReceipt, ManagedContentCommitReceipt, ManagedContentCompleteTransfers,
+    ManagedContentEncodedManifest, ManagedContentIssuedTransfer,
     ManagedContentManifestObservationFailure, ManagedContentMutationPlan,
     ManagedContentObservationError, ManagedContentObservedState, ManagedContentPathMutation,
     ManagedContentPathObservation, ManagedContentPathResult, ManagedContentPayloadId,
     ManagedContentPayloadPlan, ManagedContentPlanError, ManagedContentPlanningObservationFailure,
     ManagedContentPlanningSession, ManagedContentPreparationError,
     ManagedContentPreparationOutcome, ManagedContentPreparedTransaction,
-    ManagedContentReadyTransaction, ManagedContentRecovery, ManagedContentStageOutcome,
-    ManagedContentStagingCheckpoint, ManagedContentTransactionFailure,
-    ManagedContentTransactionOutcome, ManagedContentTransactionRoot,
-    ManagedContentTransactionSession, ManagedContentTransferAdvance, ManagedContentTransferBatch,
-    ManagedContentTransferSettlement, ManagedContentTransferStep, ManagedContentTransferTask,
+    ManagedContentReadyTransaction, ManagedContentRecordedFile, ManagedContentRecovery,
+    ManagedContentStageOutcome, ManagedContentTransactionFailure, ManagedContentTransactionOutcome,
+    ManagedContentTransactionRoot, ManagedContentTransactionSession, ManagedContentTransferAdvance,
+    ManagedContentTransferBatch, ManagedContentTransferSettlement, ManagedContentTransferStep,
+    ManagedContentTransferTask,
 };
 pub use workspace::{ManagedWorkspace, PublishedUse};
 
@@ -3390,9 +3390,6 @@ impl ManagedDir {
         destination
             .revalidate_locked(&transition)
             .map_err(|_| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
-        if fault::hit(self.path(), Fault::GuardedMoveUnsettled) {
-            return Err(ManagedGuardedFileMoveFailure::AppliedUnsettled);
-        }
         Ok(())
     }
 
@@ -3611,11 +3608,6 @@ impl ManagedDir {
                     "managed file removal remains unsettled",
                 )));
             }
-        }
-        if fault::hit(self.path(), Fault::GuardedRemovalUnsettled) {
-            return Err(AppliedUnsettled(LoaderError::Io(io::Error::other(
-                "injected guarded removal post-effect failure",
-            ))));
         }
         Ok(())
     }

@@ -1,5 +1,17 @@
 use super::*;
 
+const STAGE_PREFIX: &str = ".axial-stage-";
+
+/// Whether `name` is one that an unfinished file gets until it is complete.
+pub fn is_stage_name(name: &str) -> bool {
+    name.strip_prefix(STAGE_PREFIX).is_some_and(|nonce| {
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// A batch may order writes individually and finish with one full device flush.
 /// With `Before`, the caller must sync the named directory before reporting
 /// success. Other volumes and platforms without ordered writes sync in full.
@@ -600,7 +612,7 @@ impl Directory {
         let mut directory = self;
         let mut last_collision = None;
         for _ in 0..MAX_STAGE_ATTEMPTS {
-            let park_name = random_leaf(".axial-dir-park-");
+            let park_name = random_leaf(PARKED_DIRECTORY_PREFIX);
             match directory.park_as(park_name) {
                 DirectoryParkOutcome::NoEffect {
                     error,
@@ -1579,7 +1591,7 @@ impl Directory {
         for _ in 0..MAX_STAGE_ATTEMPTS {
             let mut nonce = [0_u8; 16];
             rand::rngs::OsRng.fill_bytes(&mut nonce);
-            let name = format!(".axial-stage-{}", hex::encode(nonce));
+            let name = format!("{STAGE_PREFIX}{}", hex::encode(nonce));
             let name = LeafName::new(name).expect("generated stage leaf is valid");
             match create(&name) {
                 FileCreateOutcome::NoEffect(error)

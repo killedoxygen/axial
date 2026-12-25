@@ -106,226 +106,6 @@ fn client() -> ProviderClient {
     .unwrap()
 }
 
-fn public_request(url: &str) -> DownloadRequest {
-    let origin = reqwest::Url::parse(url)
-        .unwrap()
-        .origin()
-        .ascii_serialization();
-    DownloadRequest::get(
-        url,
-        OriginPolicy::https([origin], 3).unwrap(),
-        bounded(),
-        unhashed(),
-    )
-}
-
-#[tokio::test]
-async fn public_fetch_rejects_private_mixed_empty_and_wrong_port_dns_before_connecting() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let local = listener.local_addr().unwrap();
-    let url = format!(
-        "https://archive.invalid:{}/pack?secret=hidden",
-        local.port()
-    );
-    let public = std::net::SocketAddr::from(([1, 1, 1, 1], local.port()));
-    for addresses in [
-        vec![local],
-        vec![public, local],
-        Vec::new(),
-        vec![std::net::SocketAddr::from(([1, 1, 1, 1], 0))],
-    ] {
-        let error = client()
-            .fetch_public_resolved(
-                public_request(&url),
-                &CancellationToken::new(),
-                |host, port| {
-                    assert_eq!(host, "archive.invalid");
-                    assert_eq!(port, local.port());
-                    std::future::ready(Ok(addresses.clone()))
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error, DownloadError::OriginNotAllowed);
-        assert!(!error.to_string().contains("hidden"));
-    }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), listener.accept())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn public_fetch_rejects_literal_loopback_without_invoking_dns_or_connecting() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let request = public_request(&format!("https://{}/pack", listener.local_addr().unwrap()));
-    let error = client()
-        .fetch_public_resolved(request, &CancellationToken::new(), |_, _| {
-            panic!("literal IPs must not invoke DNS");
-            #[allow(unreachable_code)]
-            std::future::ready(Ok(Vec::new()))
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error, DownloadError::OriginNotAllowed);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), listener.accept())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn public_fetch_checks_origin_and_body_policy_before_dns() {
-    for (request, expected) in [
-        (
-            DownloadRequest::get(
-                "https://other.invalid/pack",
-                OriginPolicy::https(["https://archive.invalid"], 3).unwrap(),
-                bounded(),
-                unhashed(),
-            ),
-            DownloadError::OriginNotAllowed,
-        ),
-        (
-            DownloadRequest::get(
-                "https://archive.invalid/pack",
-                OriginPolicy::https(["https://archive.invalid"], 3).unwrap(),
-                ResponseLimits::new(0, 100),
-                unhashed(),
-            ),
-            DownloadError::InvalidPolicy,
-        ),
-    ] {
-        assert_eq!(
-            client()
-                .fetch_public_resolved(request, &CancellationToken::new(), |_, _| {
-                    panic!("invalid request must not invoke DNS");
-                    #[allow(unreachable_code)]
-                    std::future::ready(Ok(Vec::new()))
-                })
-                .await
-                .unwrap_err(),
-            expected
-        );
-    }
-}
-
-#[tokio::test]
-async fn public_fetch_cancellation_drops_in_flight_dns() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    struct ResolverGuard<'a>(&'a AtomicBool);
-    impl Drop for ResolverGuard<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-    let started = tokio::sync::Notify::new();
-    let dropped = AtomicBool::new(false);
-    let cancel = CancellationToken::new();
-    let client = client();
-    let fetch = client.fetch_public_resolved(
-        public_request("https://archive.invalid/pack"),
-        &cancel,
-        |_, _| async {
-            let _guard = ResolverGuard(&dropped);
-            started.notify_one();
-            std::future::pending().await
-        },
-    );
-    let trigger = async {
-        started.notified().await;
-        cancel.cancel();
-    };
-    let (result, ()) = tokio::join!(fetch, trigger);
-    assert_eq!(result.unwrap_err(), DownloadError::Cancelled);
-    assert!(dropped.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
-async fn public_fetch_total_deadline_includes_dns_and_preserves_retryable_errors() {
-    let client = ProviderClient::new(ClientConfig {
-        total_timeout: Duration::from_millis(20),
-        ..ClientConfig::default()
-    })
-    .unwrap();
-    assert_eq!(
-        client
-            .fetch_public_resolved(
-                public_request("https://archive.invalid/pack"),
-                &CancellationToken::new(),
-                |_, _| std::future::pending()
-            )
-            .await
-            .unwrap_err(),
-        DownloadError::Timeout
-    );
-    assert_eq!(
-        client
-            .fetch_public_resolved(
-                public_request("https://archive.invalid/pack"),
-                &CancellationToken::new(),
-                |_, _| std::future::ready(Err(std::io::Error::from(
-                    std::io::ErrorKind::ConnectionRefused
-                )))
-            )
-            .await
-            .unwrap_err(),
-        DownloadError::Network
-    );
-}
-
-#[tokio::test]
-async fn public_dns_admission_resolves_once_and_deduplicates_a_bounded_address_set() {
-    let url = reqwest::Url::parse("https://archive.invalid:8443/pack").unwrap();
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let addresses = super::managed::public_addresses(&url, |host, port| {
-        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(host, "archive.invalid");
-        assert_eq!(port, 8443);
-        std::future::ready(Ok((1..=64)
-            .flat_map(|last| [std::net::SocketAddr::from(([1, 1, 1, last], port)); 2])
-            .collect()))
-    })
-    .await
-    .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        addresses,
-        (1..=32)
-            .map(|last| std::net::SocketAddr::from(([1, 1, 1, last], 8443)))
-            .collect::<Vec<_>>()
-    );
-}
-
-#[tokio::test]
-async fn public_literal_addresses_keep_their_exact_address_and_port_without_dns() {
-    for source in [
-        "https://1.1.1.1:8443/pack",
-        "https://[2606:4700:4700::1111]:8443/pack",
-    ] {
-        let url = reqwest::Url::parse(source).unwrap();
-        let addresses = super::managed::public_addresses(&url, |_, _| {
-            panic!("literal IPs must not invoke DNS");
-            #[allow(unreachable_code)]
-            std::future::ready(Ok(Vec::new()))
-        })
-        .await
-        .unwrap();
-        assert_eq!(addresses.len(), 1);
-        assert_eq!(addresses[0].port(), 8443);
-        assert_eq!(
-            Some(addresses[0].ip()),
-            match url.host().unwrap() {
-                url::Host::Ipv4(ip) => Some(ip.into()),
-                url::Host::Ipv6(ip) => Some(ip.into()),
-                _ => None,
-            }
-        );
-    }
-}
-
 fn unhashed() -> IntegrityPolicy {
     IntegrityPolicy::Unhashed {
         reason: UnhashedReason::ProviderMetadata,
@@ -365,25 +145,20 @@ fn deflate(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn provider_fetch_futures_leave_room_for_the_setup_call_chain() {
+fn provider_fetch_future_leaves_room_for_the_setup_call_chain() {
     let client = client();
     let cancel = CancellationToken::new();
-    let request = || public_request("https://example.com/artifact");
-    for (name, size) in [
-        (
-            "fetch",
-            std::mem::size_of_val(&client.fetch(request(), &cancel)),
-        ),
-        (
-            "fetch_public",
-            std::mem::size_of_val(&client.fetch_public(request(), &cancel)),
-        ),
-    ] {
-        assert!(
-            size <= 64 * 1024,
-            "provider {name} future retains {size} bytes before setup/queue nesting"
-        );
-    }
+    let request = DownloadRequest::get(
+        "https://example.com/artifact",
+        OriginPolicy::https(["https://example.com"], 3).unwrap(),
+        bounded(),
+        unhashed(),
+    );
+    let size = std::mem::size_of_val(&client.fetch(request, &cancel));
+    assert!(
+        size <= 64 * 1024,
+        "provider fetch future retains {size} bytes before setup/queue nesting"
+    );
 }
 
 #[test]

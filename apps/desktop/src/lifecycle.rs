@@ -2,10 +2,7 @@ use crate::bootstrap::DesktopBootstrap;
 use crate::native_skin::NativeSkinFiles;
 use crate::presence::Presence;
 use axial_api::{DesktopServices, ServerHandle};
-use axial_app::{
-    skins::ProfileMedia,
-    tasks::{TaskOwner, retry_until_settled},
-};
+use axial_app::{skins::ProfileMedia, tasks::TaskOwner};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,17 +11,13 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{Notify, watch};
 
-const TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
-const PREFERENCES_FLUSH_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long closing waits for unsaved changes, and then again for work to end.
+pub const PATIENCE: Duration = Duration::from_secs(5);
 pub const PREFERENCES_EVENT: &str = "axial:desktop:preferences";
-const PREFERENCES_INCOMPLETE: &str =
-    "The interface did not finish preparing its preferences. Axial remains open; try again.";
 const PREFERENCES_ACK_INVALID: &str = "The interface preference request is no longer current.";
 const TERMINAL_CONFLICT: &str = "Another desktop shutdown action is already in progress.";
 const SHUTDOWN_INCOMPLETE: &str =
     "Application shutdown is incomplete. Settle active work and try again.";
-const RESET_BLOCKED: &str = "Reset is blocked while file changes still require recovery.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalIntent {
@@ -63,6 +56,8 @@ struct TerminalState {
     prepared: bool,
     admitted: bool,
     update_settled: bool,
+    /// Some work did not end in time and ends with the process.
+    abandoned: bool,
     event_loop_ended: bool,
     event_loop_settled: bool,
     preference_sequence: u64,
@@ -78,7 +73,7 @@ pub struct DesktopLifecycle {
     preferences_events: Arc<watch::Sender<Option<InterfacePreferencesEvent>>>,
     #[cfg(test)]
     preferences_disabled_for_test: bool,
-    preferences_timeout: Duration,
+    patience: Duration,
     exit_allowed: Arc<AtomicBool>,
     presence: Presence,
     skin_files: NativeSkinFiles,
@@ -107,7 +102,7 @@ impl DesktopLifecycle {
             preferences_events: Arc::new(watch::channel(None).0),
             #[cfg(test)]
             preferences_disabled_for_test: false,
-            preferences_timeout: PREFERENCES_FLUSH_TIMEOUT,
+            patience: PATIENCE,
             exit_allowed: Arc::new(AtomicBool::new(false)),
             presence,
             skin_files,
@@ -188,8 +183,8 @@ impl DesktopLifecycle {
     }
 
     pub fn interface_preferences_delivery_failed(&self, event: &InterfacePreferencesEvent) {
-        // A failed emit cannot authorize shutdown. A newer/answered request is
-        // unaffected; registration races are handled by the pending command.
+        // A newer/answered request is unaffected; registration races are handled
+        // by the pending command.
         let _ = self.complete_interface_preferences(&event.request_id, false);
     }
 
@@ -233,7 +228,7 @@ impl DesktopLifecycle {
         self.skin_files.close();
     }
 
-    /// Native terminal effects use this only after all shutdown work succeeds.
+    /// Native terminal effects use this only after shutdown is prepared.
     pub fn allow_exit(&self) {
         self.exit_allowed.store(true, Ordering::Release);
     }
@@ -310,29 +305,30 @@ impl DesktopLifecycle {
         let recovery = services.server.recovery();
         if !admitted {
             match intent {
-                TerminalIntent::Close => {}
-                TerminalIntent::Restart => recovery.ensure_no_interrupted_launch()?,
+                TerminalIntent::Close | TerminalIntent::Restart | TerminalIntent::Update => {}
                 TerminalIntent::Reset => {
-                    recovery.ensure_no_interrupted_launch()?;
                     // Active work is cancelled first; its durable remainder
                     // is rechecked after quiescence.
                     if self.tasks.status().is_idle() {
-                        recovery
-                            .ensure_update_allowed()
-                            .map_err(|_| RESET_BLOCKED)?;
+                        recovery.ensure_reset_allowed()?;
                     }
                 }
-                TerminalIntent::Update => recovery.ensure_update_allowed()?,
             }
-            self.prepare_interface_preferences(intent).await?;
-            // Preference HTTP writes and accepted skin intents must finish
-            // while task admission is still open. A busy refusal remains a
-            // reversible preflight, including the frontend preference seal.
-            services
-                .skins
-                .flush_pending()
-                .await
-                .map_err(|error| format!("Could not finish pending skin changes: {error}"))?;
+            // Both need open admission. What is not done in time is given up,
+            // because neither may keep the app open.
+            let saved = async {
+                tokio::join!(
+                    self.save_interface_preferences(intent),
+                    services.skins.flush_pending()
+                )
+            };
+            match tokio::time::timeout(self.patience, saved).await {
+                Ok(((), Ok(_))) => {}
+                Ok(((), Err(error))) => {
+                    tracing::warn!(%error, "Going on without a pending skin change");
+                }
+                Err(_) => tracing::warn!("Going on without all unsaved changes"),
+            }
             let mut state = self.state();
             if state.event_loop_ended || state.intent != Some(intent) {
                 return Err(SHUTDOWN_INCOMPLETE.into());
@@ -350,33 +346,26 @@ impl DesktopLifecycle {
             state.preferences = None;
             self.close_native_admission();
         }
-        self.settle(&services, intent != TerminalIntent::Update)
-            .await?;
-        match intent {
-            TerminalIntent::Update => recovery.ensure_update_allowed()?,
+        if intent == TerminalIntent::Reset {
+            self.settle(&services, true).await?;
             // A refused reset leaves preserve-only Close available.
-            TerminalIntent::Reset => recovery
-                .ensure_update_allowed()
-                .map_err(|_| RESET_BLOCKED)?,
-            TerminalIntent::Close | TerminalIntent::Restart => {}
+            recovery.ensure_reset_allowed()?;
+        } else {
+            self.settle_or_abandon(&services, intent != TerminalIntent::Update)
+                .await;
         }
         Ok(())
     }
 
-    async fn prepare_interface_preferences(&self, intent: TerminalIntent) -> TerminalResult {
+    /// Returns once the page has answered, whatever it could save.
+    async fn save_interface_preferences(&self, intent: TerminalIntent) {
         #[cfg(test)]
         if self.preferences_disabled_for_test {
-            return Ok(());
+            return;
         }
         let event = {
             let mut state = self.state();
-            if state.event_loop_ended {
-                return Err(SHUTDOWN_INCOMPLETE.into());
-            }
-            state.preference_sequence = state
-                .preference_sequence
-                .checked_add(1)
-                .ok_or(PREFERENCES_INCOMPLETE)?;
+            state.preference_sequence += 1;
             let event = InterfacePreferencesEvent {
                 request_id: format!("preferences-{}", state.preference_sequence),
                 phase: if intent == TerminalIntent::Reset {
@@ -392,32 +381,21 @@ impl DesktopLifecycle {
             self.preferences_events.send_replace(Some(event.clone()));
             event
         };
-        tokio::time::timeout(self.preferences_timeout, async {
-            loop {
-                let changed = self.terminal_changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                {
-                    let state = self.state();
-                    if state.event_loop_ended {
-                        return Err(SHUTDOWN_INCOMPLETE.to_string());
-                    }
-                    let request = state
-                        .preferences
-                        .as_ref()
-                        .filter(|request| request.event.request_id == event.request_id)
-                        .ok_or_else(|| PREFERENCES_INCOMPLETE.to_string())?;
-                    match request.answer {
-                        Some(true) => return Ok(()),
-                        Some(false) => return Err(PREFERENCES_INCOMPLETE.to_string()),
-                        None => {}
-                    }
+        loop {
+            let changed = self.terminal_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.state();
+                let waits = state.preferences.as_ref().is_some_and(|request| {
+                    request.event.request_id == event.request_id && request.answer.is_none()
+                });
+                if !waits || state.event_loop_ended {
+                    return;
                 }
-                changed.await;
             }
-        })
-        .await
-        .map_err(|_| PREFERENCES_INCOMPLETE.to_string())?
+            changed.await;
+        }
     }
 
     /// Keeps HTTP status readable while the package-aware updater applies or fails.
@@ -440,10 +418,10 @@ impl DesktopLifecycle {
                 return Err("The native update has not entered its installation phase.".into());
             }
         }
-        self.settle(&services, true).await
+        self.settle_or_abandon(&services, true).await;
+        Ok(())
     }
 
-    /// A panic or ambiguous native installation must not call this method.
     pub fn finish_update_settled(&self) -> TerminalResult {
         let mut state = self.state();
         if state.intent != Some(TerminalIntent::Update) || !state.prepared {
@@ -454,18 +432,18 @@ impl DesktopLifecycle {
         Ok(())
     }
 
-    /// Used only when startup or the event loop has already failed. Active work
-    /// receives cancellation and must still settle; timeout never authorizes exit.
-    pub async fn shutdown_after_event_loop(&self) {
+    /// Cancels and joins what still runs once the event loop is over or never
+    /// began. `false` means that some work did not end: its owners abort when
+    /// they are dropped, so the process has to exit without dropping them.
+    pub async fn shutdown_after_event_loop(&self) -> bool {
         let Ok(services) = self.retained_services() else {
             // Only a previously completed post-loop shutdown can release it.
-            return;
+            return true;
         };
         self.state().event_loop_ended = true;
         self.terminal_changed.notify_waiters();
-        // A native installer owns effects outside TaskOwner. An event-loop
-        // failure cannot drop that owner or turn ambiguous installation into
-        // permission to exit. Register the notification before inspecting state.
+        // A native installer owns effects outside TaskOwner, so exit waits for it.
+        // Register the notification before inspecting state.
         loop {
             let changed = self.terminal_changed.notified();
             tokio::pin!(changed);
@@ -483,34 +461,45 @@ impl DesktopLifecycle {
             changed.await;
         }
         self.close_native_admission();
-        retry_until_settled("Desktop shutdown", || self.settle(&services, true)).await;
-        self.state().event_loop_settled = true;
-        self.terminal_changed.notify_waiters();
+        self.settle_or_abandon(&services, true).await;
+        let mut state = self.state();
+        state.event_loop_settled = true;
+        !state.abandoned
+    }
+
+    /// What crashed or does not end in time must not keep the app open. The
+    /// next start cleans up after it, as it does after a power cut.
+    async fn settle_or_abandon(&self, services: &LifecycleServices, stop_api: bool) {
+        if self.state().abandoned {
+            return;
+        }
+        if let Err(error) = self.settle(services, stop_api).await {
+            tracing::warn!(%error, "Going on before all work has ended");
+            self.state().abandoned = true;
+        }
     }
 
     /// The one desktop shutdown order: accepted work, native skin effects,
     /// presence, then the API owner, which stops domain services and HTTP.
     async fn settle(&self, services: &LifecycleServices, stop_api: bool) -> TerminalResult {
-        self.tasks
-            .shutdown(TASK_SHUTDOWN_TIMEOUT)
-            .await
-            .map_err(|_| SHUTDOWN_INCOMPLETE.to_string())?;
-        self.skin_files.drain().await?;
-        self.presence.shutdown().await?;
-        if stop_api {
-            let result = tokio::time::timeout(API_SHUTDOWN_TIMEOUT, services.server.shutdown())
+        let settled = async {
+            self.tasks
+                .shutdown(self.patience)
                 .await
-                .map_err(|_| {
-                    "The local API has not stopped. Try the same action again.".to_string()
-                })?;
-            if let Err(error) = result {
+                .map_err(|_| SHUTDOWN_INCOMPLETE.to_string())?;
+            self.skin_files.drain().await?;
+            self.presence.shutdown().await?;
+            if stop_api && let Err(error) = services.server.shutdown().await {
                 if !services.server.is_shutdown_settled() {
                     return Err(error);
                 }
                 tracing::warn!(%error, "Local API shutdown settled after a worker error");
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        tokio::time::timeout(self.patience, settled)
+            .await
+            .unwrap_or_else(|_| Err(SHUTDOWN_INCOMPLETE.into()))
     }
 
     fn finish_attempt(&self, attempt: &Attempt, result: TerminalResult) {
@@ -561,35 +550,17 @@ pub fn complete_interface_preferences(
 }
 
 /// Setup callbacks must not return an error: Tauri would panic before retained
-/// service cleanup. A native dialog stays visible until safe shutdown is possible.
+/// service cleanup, which follows once this dialog has ended the event loop.
 pub fn report_window_startup_failure(app: AppHandle, lifecycle: DesktopLifecycle) {
-    tracing::error!("Could not open the main window; retaining services until shutdown settles");
-    show_window_failure(app, lifecycle.clone());
-    tokio::spawn(async move {
-        lifecycle.shutdown_after_event_loop().await;
-        if lifecycle.state().event_loop_settled {
-            lifecycle.allow_exit();
-        }
-    });
-}
-
-fn show_window_failure(app: AppHandle, lifecycle: DesktopLifecycle) {
-    let message = if lifecycle.exit_allowed() {
-        "The main Axial window could not open. Application work has settled. You can now close Axial and try again."
-    } else {
-        "The main Axial window could not open. Application work is still being settled. Axial will remain open until it is safe to close."
-    };
+    tracing::error!("Could not open the main window");
     let handle = app.clone();
     app.dialog()
-        .message(message)
+        .message("The main Axial window could not open. Close Axial and try again.")
         .title("Axial could not start")
         .kind(MessageDialogKind::Error)
         .show(move |_| {
-            if lifecycle.exit_allowed() {
-                handle.exit(1);
-            } else {
-                show_window_failure(handle, lifecycle);
-            }
+            lifecycle.allow_exit();
+            handle.exit(1);
         });
 }
 
@@ -632,12 +603,9 @@ pub async fn request_window_close(app: AppHandle, lifecycle: DesktopLifecycle) -
     // The native side effect also survives a dropped command response.
     tokio::spawn(async move {
         lifecycle.prepare_exit(TerminalIntent::Close).await?;
-        let window = app
-            .get_webview_window(crate::window::MAIN_WINDOW)
-            .ok_or_else(|| "The main window is unavailable.".to_string())?;
-        window
-            .destroy()
-            .map_err(|_| "Could not close the main window.".to_string())?;
+        if let Some(window) = app.get_webview_window(crate::window::MAIN_WINDOW) {
+            let _ = window.destroy();
+        }
         lifecycle.allow_exit();
         app.exit(0);
         Ok(())
@@ -866,49 +834,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_preference_preflight_releases_only_its_request_for_every_terminal_intent() {
+    async fn a_page_that_cannot_save_or_does_not_answer_cannot_keep_the_app_open() {
         for intent in [
             TerminalIntent::Close,
             TerminalIntent::Restart,
             TerminalIntent::Update,
-            TerminalIntent::Reset,
         ] {
-            let (_directory, lifecycle, address) = preferences_fixture().await;
-            let mut events = lifecycle.interface_preferences_events();
-            let attempt = start_terminal(&lifecycle, intent);
-            let request = preference_event(&mut events).await;
-            assert!(
-                lifecycle
-                    .complete_interface_preferences("wrong-request", true)
-                    .is_err()
-            );
-            assert!(
-                lifecycle
-                    .complete_interface_preferences(&"x".repeat(33), true)
-                    .is_err()
-            );
-            assert_eq!(
-                lifecycle.pending_interface_preferences(),
-                Some(request.clone())
-            );
-            lifecycle
-                .complete_interface_preferences(&request.request_id, false)
-                .unwrap();
-            assert!(attempt.await.unwrap().is_err());
-            let released = preference_event(&mut events).await;
-            assert_eq!(released.request_id, request.request_id);
-            assert_eq!(released.phase, InterfacePreferencesPhase::Release);
-            assert!(
-                lifecycle
-                    .complete_interface_preferences(&request.request_id, true)
-                    .is_err()
-            );
-            assert!(!lifecycle.tasks.status().closing);
-            assert!(lifecycle.terminal.lock().unwrap().intent.is_none());
-            assert!(!lifecycle.restart_after_exit());
-            assert!(tokio::net::TcpStream::connect(address).await.is_ok());
-            lifecycle.shutdown_after_event_loop().await;
+            for answers in [true, false] {
+                let (_directory, mut lifecycle, _) = preferences_fixture().await;
+                if !answers {
+                    lifecycle.patience = Duration::from_millis(500);
+                }
+                let mut events = lifecycle.interface_preferences_events();
+                let attempt = start_terminal(&lifecycle, intent);
+                let request = preference_event(&mut events).await;
+                for foreign in ["wrong-request", &"x".repeat(33)] {
+                    assert!(
+                        lifecycle
+                            .complete_interface_preferences(foreign, true)
+                            .is_err()
+                    );
+                }
+                if answers {
+                    lifecycle.interface_preferences_delivery_failed(&request);
+                }
+                attempt.await.unwrap().unwrap();
+                assert!(lifecycle.tasks.status().closing);
+                assert!(
+                    lifecycle
+                        .complete_interface_preferences(&request.request_id, true)
+                        .is_err()
+                );
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn crashed_and_stuck_work_cannot_keep_the_app_open() {
+        let (_directory, lifecycle, _) = fixture().await;
+        let crashed = lifecycle
+            .tasks
+            .try_spawn((), |_| async { panic!("crashed on purpose") })
+            .unwrap();
+        assert!(crashed.join().await.is_err());
+        lifecycle
+            .prepare_exit(TerminalIntent::Restart)
+            .await
+            .unwrap();
+        lifecycle.allow_exit();
+        assert!(!lifecycle.shutdown_after_event_loop().await);
+        assert!(lifecycle.restart_after_exit());
+
+        let (_directory, mut lifecycle, _) = fixture().await;
+        lifecycle.patience = Duration::from_millis(20);
+        let _stuck = lifecycle
+            .tasks
+            .try_spawn((), |_| std::future::pending::<()>())
+            .unwrap();
+        assert_eq!(
+            lifecycle.prepare_exit(TerminalIntent::Close).await,
+            Err(busy_message(TerminalIntent::Close).into())
+        );
+        assert!(!lifecycle.shutdown_after_event_loop().await);
     }
 
     #[tokio::test]
@@ -992,13 +979,22 @@ mod tests {
         let (_directory, lifecycle, _) = preferences_fixture().await;
         let mut events = lifecycle.interface_preferences_events();
         let mut delayed = lifecycle.interface_preferences_events();
+        let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+        let work = lifecycle
+            .tasks
+            .try_spawn((), |_| async move {
+                let _ = wait.await;
+            })
+            .unwrap();
         let first = start_terminal(&lifecycle, TerminalIntent::Close);
         let original = preference_event(&mut events).await;
         assert_eq!(preference_event(&mut delayed).await, original);
         lifecycle
-            .complete_interface_preferences(&original.request_id, false)
+            .complete_interface_preferences(&original.request_id, true)
             .unwrap();
         assert!(first.await.unwrap().is_err());
+        finish.send(()).unwrap();
+        work.join().await.unwrap();
         assert_eq!(
             preference_event(&mut events).await.phase,
             InterfacePreferencesPhase::Release
@@ -1027,292 +1023,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preference_timeout_and_delivery_failure_leave_the_app_open_and_reject_late_ack() {
-        let (_directory, mut lifecycle, address) = preferences_fixture().await;
-        lifecycle.preferences_timeout = Duration::from_millis(20);
-        let mut events = lifecycle.interface_preferences_events();
-        let first = start_terminal(&lifecycle, TerminalIntent::Close);
-        let request = preference_event(&mut events).await;
-        assert!(first.await.unwrap().is_err());
-        assert_eq!(
-            preference_event(&mut events).await.phase,
-            InterfacePreferencesPhase::Release
-        );
-        assert!(
-            lifecycle
-                .complete_interface_preferences(&request.request_id, true)
-                .is_err()
-        );
-        assert!(!lifecycle.tasks.status().closing);
-        let second = start_terminal(&lifecycle, TerminalIntent::Close);
-        let request = preference_event(&mut events).await;
-        lifecycle.interface_preferences_delivery_failed(&request);
-        assert!(second.await.unwrap().is_err());
-        assert!(!lifecycle.tasks.status().closing);
-        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
-        lifecycle.shutdown_after_event_loop().await;
-    }
-
-    const PENDING_CONTENT_PROFILE: &str = "AXIAL_TEST_LIFECYCLE_CONTENT_PROFILE";
-    const PENDING_CONTENT_EXIT: i32 = 42;
-    const CONTENT_OVERRIDE: &[u8] = b"preserved lifecycle content\n";
-
-    fn content_snapshot(services: &axial_api::DesktopServices) -> (String, Vec<u8>, Vec<u8>) {
-        use axial_app::{content::provenance::MANIFEST_FILE, storage::StorageError};
-
-        let records = services.instances.registry().list().unwrap();
-        assert_eq!(records.len(), 1);
-        let record = &records[0];
-        let receipt = services
+    async fn update_waits_for_running_work_but_not_for_a_leftover_change() {
+        let (_directory, lifecycle, _) = fixture().await;
+        let recovery = lifecycle.retained_services().unwrap().server.recovery();
+        recovery
             .instances
             .registry()
             .storage()
-            .read(|db| -> Result<String, StorageError> {
-                Ok(db.query_row(
-                    "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                    [record.instance.id.as_str()],
-                    |row| row.get(0),
-                )?)
-            })
-            .unwrap();
-        let payload = services
-            .library
-            .admit()
-            .unwrap()
-            .read_projection()
-            .unwrap()
-            .join("instances")
-            .join(&record.directory_name);
-        (
-            receipt,
-            std::fs::read(payload.join(MANIFEST_FILE)).unwrap(),
-            std::fs::read(payload.join("config/preserved.txt")).unwrap(),
-        )
-    }
-
-    #[tokio::test]
-    async fn update_rechecks_content_after_preferences_and_preserves_it_on_close() {
-        use std::io::{Read, Seek, SeekFrom};
-
-        let temporary =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-        let root = temporary.path().join("profile");
-        std::fs::create_dir(&root).unwrap();
-        let mut output = tempfile::tempfile().unwrap();
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "lifecycle::tests::pending_content_update_exit_helper",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env(PENDING_CONTENT_PROFILE, &root)
-            .stdout(output.try_clone().unwrap())
-            .stderr(output.try_clone().unwrap())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(60), child.wait()).await;
-        if result.is_err() {
-            child.kill().await.unwrap();
-            child.wait().await.unwrap();
-        }
-        output
-            .seek(SeekFrom::Start(
-                output.metadata().unwrap().len().saturating_sub(4096),
-            ))
-            .unwrap();
-        let mut tail = String::new();
-        output.read_to_string(&mut tail).unwrap();
-        assert_eq!(
-            result.expect(&tail).unwrap().code(),
-            Some(PENDING_CONTENT_EXIT),
-            "{tail}"
-        );
-
-        let services = axial_api::start_in_profile(root.clone(), None)
-            .await
-            .unwrap();
-        let before = content_snapshot(&services);
-        let record = services.instances.registry().list().unwrap().remove(0);
-        assert!(matches!(
-            services
-                .content_mutations
-                .resume(&record.instance.id)
-                .unwrap()
-                .join()
-                .await
-                .unwrap(),
-            Err(axial_app::content::install::MutationError::Pending)
-        ));
-        assert!(services.content_mutations.has_unsettled_effects());
-        let lifecycle =
-            DesktopLifecycle::for_test(&services).without_interface_preferences_for_test();
-        assert!(lifecycle.prepare_update().await.is_err());
-        assert!(!services.tasks.status().closing);
-        assert!(!lifecycle.terminal.lock().unwrap().admitted);
-        assert!(lifecycle.finish_update_settled().is_err());
-        assert!(lifecycle.prepare_update_process_exit().await.is_err());
-        lifecycle.prepare_exit(TerminalIntent::Close).await.unwrap();
-        assert!(services.server.is_shutdown_settled());
-        assert!(services.tasks.shutdown_receipt().is_some());
-        assert!(services.content_mutations.has_unsettled_effects());
-        // Shutdown closes admission, so the final proof uses the already known exact payload.
-        let payload = root.join("instances").join(&record.directory_name);
-        let receipt: String = services
-            .instances
-            .registry()
-            .storage()
-            .read(|db| -> Result<_, axial_app::storage::StorageError> {
-                Ok(db.query_row(
-                    "SELECT receipt_json FROM content_batches WHERE instance_id=?1",
-                    [record.instance.id.as_str()],
-                    |row| row.get(0),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(receipt, before.0);
-        assert_eq!(
-            std::fs::read(payload.join(axial_app::content::provenance::MANIFEST_FILE)).unwrap(),
-            before.1
-        );
-        assert_eq!(
-            std::fs::read(payload.join("config/preserved.txt")).unwrap(),
-            before.2
-        );
-        lifecycle.shutdown_after_event_loop().await;
-        lifecycle.release_services_after_exit().unwrap();
-    }
-
-    #[tokio::test]
-    #[ignore = "subprocess helper exiting after real Content commit acknowledgement refusal"]
-    async fn pending_content_update_exit_helper() {
-        use axial_app::{
-            content::{
-                catalog::ContentService,
-                install::MutationError,
-                model::{CanonicalId, ProviderId},
-                packs::{PackArchive, ResolvedPack},
-            },
-            instances::create::{CreateInstanceRequest, CreateTarget},
-            network::{ClientConfig, ProviderClient},
-            storage::StorageError,
-        };
-        use std::io::Write;
-
-        let root = std::path::PathBuf::from(std::env::var_os(PENDING_CONTENT_PROFILE).unwrap());
-        assert_eq!(std::fs::canonicalize(&root).unwrap(), root);
-        let services = axial_api::start_in_profile(root, None).await.unwrap();
-        let lifecycle = DesktopLifecycle::for_test(&services);
-        let mut events = lifecycle.interface_preferences_events();
-        let update = start_terminal(&lifecycle, TerminalIntent::Update);
-        let request = preference_event(&mut events).await;
-        assert_eq!(request.phase, InterfacePreferencesPhase::Flush);
-        assert!(!services.tasks.status().closing);
-        let target = CreateTarget::loader_for_tests(
-            axial_minecraft::LoaderComponentId::Fabric,
-            "1.21.1",
-            "0.16.9",
-        )
-        .unwrap();
-        let instance = services
-            .instances
-            .create(
-                CreateInstanceRequest {
-                    name: "Late content fixture".into(),
-                    selection_id: target.selection_id().to_owned(),
-                    ..Default::default()
-                },
-                target,
-                services
-                    .instances
-                    .creation_admission_for_tests()
-                    .await
-                    .unwrap(),
+            .execute(
+                "INSERT INTO instance_setups VALUES('left','left','{}','pending')",
+                [],
             )
-            .unwrap()
-            .join()
-            .await
-            .unwrap()
             .unwrap();
-        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (path, bytes) in [
-            ("modrinth.index.json", serde_json::to_vec(&serde_json::json!({
-                "name":"Late content fixture", "dependencies":{"minecraft":"1.21.1","fabric-loader":"0.16.9"}, "files":[],
-            })).unwrap()),
-            ("overrides/config/preserved.txt", CONTENT_OVERRIDE.to_vec()),
-        ] {
-            archive.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
-            archive.write_all(&bytes).unwrap();
-        }
-        let pack = ResolvedPack {
-            canonical_id: CanonicalId::for_project(ProviderId::Modrinth, "fixture-pack"),
-            version_id: "fixture-v1".into(),
-            name: "Late content fixture".into(),
-            archive: PackArchive::read(archive.finish().unwrap().into_inner()).unwrap(),
-        };
-        let storage = services.instances.registry().storage();
-        storage.transaction(|db| -> Result<(), StorageError> {
-            db.execute_batch("CREATE TRIGGER refuse_content_acknowledgement BEFORE UPDATE ON content_batches WHEN json_extract(NEW.receipt_json,'$.native_settled')=1 BEGIN SELECT RAISE(ABORT, 'injected content acknowledgement refusal'); END;")?;
-            Ok(())
-        }).unwrap();
-        let provider =
-            ContentService::new(ProviderClient::new(ClientConfig::default()).unwrap()).unwrap();
-        assert!(matches!(
-            services
-                .content_mutations
-                .install_pack(&provider, &instance.id, pack, true)
-                .unwrap()
-                .join()
-                .await
-                .unwrap(),
-            Err(MutationError::Pending)
-        ));
-        let before = content_snapshot(&services);
-        let recorded: serde_json::Value = serde_json::from_str(&before.0).unwrap();
-        assert_eq!(recorded["native_settled"], false);
-        assert_eq!(
-            before.1,
-            serde_json::from_value::<Vec<u8>>(recorded["after_manifest"].clone()).unwrap()
-        );
-        assert_eq!(before.2, CONTENT_OVERRIDE);
-        storage
-            .transaction(|db| -> Result<(), StorageError> {
-                db.execute_batch("DROP TRIGGER refuse_content_acknowledgement;")?;
-                Ok(())
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let work = lifecycle
+            .tasks
+            .try_spawn((), |_| async move {
+                let _ = wait.await;
             })
             .unwrap();
-        lifecycle
-            .complete_interface_preferences(&request.request_id, true)
-            .unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(5), update)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            result.is_err(),
-            "late content must refuse installation before preparation succeeds"
-        );
-        assert!(services.tasks.shutdown_receipt().is_some());
-        assert!(lifecycle.terminal.lock().unwrap().admitted);
-        assert!(!lifecycle.terminal.lock().unwrap().prepared);
-        assert!(lifecycle.finish_update_settled().is_err());
-        assert!(lifecycle.prepare_update_process_exit().await.is_err());
-        let close = lifecycle.prepare_exit(TerminalIntent::Close).await;
         assert_eq!(
-            close,
-            Err("Content file effects have not settled. The local API remains available.".into()),
-            "preserve the unsettled API owner's safe refusal"
+            lifecycle.prepare_update().await,
+            Err(busy_message(TerminalIntent::Update).into())
         );
-        assert_ne!(
-            close,
-            Err(TERMINAL_CONFLICT.into()),
-            "pre-installer refusal permits preserve-only Close"
-        );
-        assert!(!services.server.is_shutdown_settled());
-        assert!(!lifecycle.exit_allowed());
-        // The controlled exit loses the retained native owner, not a fabricated durable row.
-        std::process::exit(PENDING_CONTENT_EXIT);
+        finish.send(()).unwrap();
+        work.join().await.unwrap();
+        lifecycle.prepare_update().await.unwrap();
+        assert!(recovery.ensure_reset_allowed().is_err());
     }
 
     #[tokio::test]

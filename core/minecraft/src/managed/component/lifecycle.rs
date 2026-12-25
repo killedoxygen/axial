@@ -1896,6 +1896,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exit_while_files_are_copied_does_not_block_the_next_install() {
+        let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
+        let source = test_source(
+            "org/example/library.jar",
+            ManagedComponentArtifactKind::Library,
+            b"library".to_vec(),
+        );
+        let authority = test_authority(
+            ManagedComponentKind::Libraries,
+            std::slice::from_ref(&source),
+        );
+        let interrupted = prepare_component_intent(
+            test_lease(&temporary).await,
+            &authority,
+            ManagedComponentKind::Libraries,
+            vec![source.clone()],
+        )
+        .await
+        .expect("copy the files");
+        drop(interrupted);
+        let lane = temporary.path().join(".axial-publication/libraries");
+        let copied = lane.join("staging/000000/000");
+        assert!(copied.is_file());
+        fs::write(copied, b"lib").unwrap();
+        let unfinished = format!(".axial-stage-{}", "0".repeat(32));
+        for directory in ["staging/000000", "table", "."] {
+            fs::write(lane.join(directory).join(&unfinished), b"lib").unwrap();
+        }
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            publish_managed_component(
+                test_lease(&temporary).await,
+                &authority,
+                ManagedComponentKind::Libraries,
+                vec![source],
+            ),
+        )
+        .await
+        .expect("the install does not wait for the leftovers")
+        .expect("install after the restart");
+
+        assert!(matches!(
+            outcome,
+            ManagedComponentLifecycleOutcome::Committed(_)
+        ));
+        assert_eq!(
+            fs::read(temporary.path().join("libraries/org/example/library.jar")).unwrap(),
+            b"library"
+        );
+        assert_component_lane_settled(&temporary, ManagedComponentKind::Libraries);
+    }
+
+    #[tokio::test]
     async fn exact_projection_settles_prior_transaction_before_no_effect_return() {
         let temporary = tempfile::tempdir_in(crate::test_temp_root()).expect("test root");
         let source = test_source(

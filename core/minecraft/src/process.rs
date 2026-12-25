@@ -1,9 +1,11 @@
-//! The one owner of contained child process trees.
+//! The one owner of contained process trees, spawned here or taken back from an
+//! earlier run.
 //!
 //! Unix children lead a fresh process group; Windows children start suspended
 //! inside a kill-on-close Job. A successful leader wait is never proof that the
 //! tree settled, and a group ID is never signalled after it has been seen gone.
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -25,11 +27,28 @@ pub fn java(program: &Path) -> Command {
 }
 
 const SETTLE_POLL: Duration = Duration::from_millis(10);
+/// The system tells only the parent when a process ends.
+const FORMER_POLL: Duration = Duration::from_millis(250);
+
+/// One exact process. An id alone soon belongs to another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessIdentity {
+    pid: u32,
+    /// When it started, in the words of the system.
+    started: String,
+}
 
 pub struct OwnedProcess {
-    child: Child,
+    leader: Leader,
     tree: Tree,
-    status: Option<ExitStatus>,
+    outlives: bool,
+}
+
+enum Leader {
+    Child(Child),
+    Former(Former),
+    Ended(Option<ExitStatus>),
 }
 
 pub struct ProcessOutput {
@@ -41,83 +60,135 @@ pub struct ProcessOutput {
 /// retried. The caller retains it, with its admission leases, until it settles.
 pub enum SpawnError {
     BeforeSpawn(io::Error),
-    Unsettled(OwnedProcess, ProcessOutput, io::Error),
+    Unsettled(OwnedProcess, io::Error),
 }
 
 impl OwnedProcess {
+    /// Starts a process that prints into pipes.
     pub fn spawn(mut command: Command) -> Result<(Self, ProcessOutput), SpawnError> {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut tree = Tree::prepare(&mut command).map_err(SpawnError::BeforeSpawn)?;
-        let mut child = command.spawn().map_err(SpawnError::BeforeSpawn)?;
-        let attached = tree.attach(&child);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut process = Self::start(command)?;
+        let Leader::Child(child) = &mut process.leader else {
+            unreachable!("a started process is a child");
+        };
         // Both pipes were configured above and cannot be missing.
         let output = ProcessOutput {
             stdout: child.stdout.take().expect("spawned stdout pipe"),
             stderr: child.stderr.take().expect("spawned stderr pipe"),
         };
-        let mut process = Self {
-            child,
-            tree,
-            status: None,
-        };
-        if let Err(error) = attached {
-            let _ = process.terminate();
-            return Err(SpawnError::Unsettled(process, output, error));
-        }
         Ok((process, output))
     }
 
-    pub fn pid(&self) -> Option<u32> {
-        self.child.id()
+    /// Starts a process that prints to where the command says.
+    pub fn start(mut command: Command) -> Result<Self, SpawnError> {
+        command.stdin(Stdio::null());
+        let tree = Tree::prepare(&mut command).map_err(SpawnError::BeforeSpawn)?;
+        let child = command.spawn().map_err(SpawnError::BeforeSpawn)?;
+        let mut process = Self {
+            leader: Leader::Child(child),
+            tree,
+            outlives: false,
+        };
+        let Leader::Child(child) = &process.leader else {
+            unreachable!("a started process is a child");
+        };
+        if let Err(error) = process.tree.attach(child) {
+            let _ = process.terminate();
+            return Err(SpawnError::Unsettled(process, error));
+        }
+        Ok(process)
     }
 
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if self.status.is_none() {
-            self.status = self.child.try_wait()?;
+    /// Takes back a process that outlived its owner, if it still runs. On
+    /// Windows only the process itself comes back, without what it started.
+    pub fn take_back(identity: &ProcessIdentity) -> Option<Self> {
+        let (former, tree) = Former::find(identity)?;
+        Some(Self {
+            leader: Leader::Former(former),
+            tree,
+            outlives: true,
+        })
+    }
+
+    /// Lets the process go on when its owner is gone without having ended it,
+    /// for a game that still has to save.
+    pub fn outlive_owner(&mut self) {
+        self.outlives = true;
+        // If the system refuses, the process runs all the same and ends with its owner.
+        #[cfg(windows)]
+        let _ = self.tree.limit(0);
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        match &self.leader {
+            Leader::Child(child) => child.id(),
+            Leader::Former(former) => Some(former.pid()),
+            Leader::Ended(_) => None,
         }
-        Ok(self.status)
+    }
+
+    pub fn has_ended(&mut self) -> io::Result<bool> {
+        let status = match &mut self.leader {
+            Leader::Child(child) => child.try_wait()?.map(Some),
+            Leader::Former(former) => former.try_wait(&mut self.tree)?,
+            Leader::Ended(_) => return Ok(true),
+        };
+        if let Some(status) = status {
+            self.leader = Leader::Ended(status);
+        }
+        Ok(status.is_some())
+    }
+
+    /// How the leader ended. Unix tells that only to the parent, so it stays
+    /// unknown for a process that was taken back.
+    pub fn status(&self) -> Option<ExitStatus> {
+        match self.leader {
+            Leader::Ended(status) => status,
+            _ => None,
+        }
     }
 
     /// Observes the leader's exit. Cancel-safe.
-    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.status {
-            return Ok(status);
+    pub async fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Leader::Child(child) = &mut self.leader {
+            let status = child.wait().await?;
+            self.leader = Leader::Ended(Some(status));
         }
-        let status = self.child.wait().await?;
-        self.status = Some(status);
-        Ok(status)
+        // A look that failed says nothing about the process.
+        while !matches!(self.has_ended(), Ok(true)) {
+            tokio::time::sleep(FORMER_POLL).await;
+        }
+        Ok(self.status())
     }
 
     pub fn terminate(&mut self) -> io::Result<()> {
         // Reaping the leader first keeps Darwin's EPERM for a zombie-only group
         // from being mistaken for a live tree.
-        self.try_wait()?;
+        self.has_ended()?;
         let tree = self.tree.terminate();
         // An unattached Windows child is still suspended and has no descendants;
         // kill it directly and never resume it uncontained.
-        if self.status.is_none()
-            && let Err(error) = self.child.start_kill()
+        let leader = match &mut self.leader {
+            Leader::Child(child) => child.start_kill(),
+            Leader::Former(former) => former.terminate(),
+            Leader::Ended(_) => Ok(()),
+        };
+        if let Err(error) = leader
             && error.kind() != io::ErrorKind::InvalidInput
-            && self.try_wait()?.is_none()
+            && !self.has_ended()?
         {
             return Err(error);
         }
         // The tree may have exited between the leader wait and the signal; only
         // a subsequent exact settlement resolves the failure.
         match tree {
-            Err(error) if self.try_wait()?.is_none() || !self.tree.settled().unwrap_or(false) => {
-                Err(error)
-            }
+            Err(error) if !self.has_ended()? || !self.tree.settled().unwrap_or(false) => Err(error),
             _ => Ok(()),
         }
     }
 
     pub fn tree_settled(&mut self) -> io::Result<bool> {
-        if self.try_wait()?.is_none() {
+        if !self.has_ended()? {
             return Ok(false);
         }
         self.tree.settled()
@@ -133,6 +204,188 @@ impl OwnedProcess {
             }
             tokio::time::sleep(SETTLE_POLL).await;
         }
+    }
+}
+
+impl Drop for OwnedProcess {
+    fn drop(&mut self) {
+        // Unexpected owner destruction still kills the known group or job, but
+        // is never reported as settlement.
+        if !self.outlives {
+            let _ = self.terminate();
+        }
+    }
+}
+
+#[cfg(unix)]
+struct Former(ProcessIdentity);
+
+#[cfg(unix)]
+impl Former {
+    fn find(identity: &ProcessIdentity) -> Option<(Self, Tree)> {
+        let running = ProcessIdentity::of(identity.pid).ok()??;
+        let group = rustix::process::Pid::from_raw(i32::try_from(identity.pid).ok()?)?;
+        (running == *identity && rustix::process::getpgid(Some(group)) == Ok(group)).then(|| {
+            let tree = Tree { group: Some(group) };
+            (Self(running), tree)
+        })
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.pid
+    }
+
+    fn try_wait(&self, tree: &mut Tree) -> io::Result<Option<Option<ExitStatus>>> {
+        let running = ProcessIdentity::of(self.0.pid)?;
+        if running.as_ref() == Some(&self.0) {
+            return Ok(None);
+        }
+        if running.is_some() {
+            // An id gets a new owner only when nothing is left of the old group.
+            tree.group = None;
+        }
+        Ok(Some(None))
+    }
+
+    fn terminate(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+struct Former {
+    pid: u32,
+    process: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+impl Former {
+    fn find(identity: &ProcessIdentity) -> Option<(Self, Tree)> {
+        use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
+        let process = open_process(identity.pid, PROCESS_TERMINATE).ok()??;
+        // The handle keeps the id from being given away again.
+        let running = started(&process).is_ok_and(|started| started == identity.started);
+        let tree = Tree {
+            job: None,
+            attached: false,
+        };
+        let pid = identity.pid;
+        (running && !has_exited(&process)).then_some((Self { pid, process }, tree))
+    }
+
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn try_wait(&self, _: &mut Tree) -> io::Result<Option<Option<ExitStatus>>> {
+        use std::os::windows::{io::AsRawHandle as _, process::ExitStatusExt as _};
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        if !has_exited(&self.process) {
+            return Ok(None);
+        }
+        let mut code = 0;
+        let read = unsafe { GetExitCodeProcess(self.process.as_raw_handle().cast(), &mut code) };
+        Ok(Some((read != 0).then(|| ExitStatus::from_raw(code))))
+    }
+
+    fn terminate(&self) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        if unsafe { TerminateProcess(self.process.as_raw_handle().cast(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// `None` if no process has this id.
+#[cfg(windows)]
+fn open_process(pid: u32, access: u32) -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let access = access | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let raw = unsafe { OpenProcess(access, 0, pid) };
+    if raw.is_null() {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(code) if code == ERROR_INVALID_PARAMETER as i32 => Ok(None),
+            _ => Err(error),
+        };
+    }
+    Ok(Some(unsafe {
+        std::os::windows::io::OwnedHandle::from_raw_handle(raw.cast())
+    }))
+}
+
+/// A process that ended keeps its id as long as somebody has a handle.
+#[cfg(windows)]
+fn has_exited(process: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    unsafe { WaitForSingleObject(process.as_raw_handle().cast(), 0) == WAIT_OBJECT_0 }
+}
+
+#[cfg(windows)]
+fn started(process: &std::os::windows::io::OwnedHandle) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    let process = process.as_raw_handle().cast();
+    if unsafe { GetProcessTimes(process, created, exited, kernel, user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let created = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    Ok(created.to_string())
+}
+
+impl ProcessIdentity {
+    /// `None` if no process of this user runs under this id.
+    #[cfg(windows)]
+    pub fn of(pid: u32) -> io::Result<Option<Self>> {
+        let Some(process) = open_process(pid, 0)? else {
+            return Ok(None);
+        };
+        let started = started(&process)?;
+        Ok((!has_exited(&process)).then_some(Self { pid, started }))
+    }
+
+    /// `None` if no process of this user runs under this id.
+    #[cfg(target_os = "macos")]
+    pub fn of(pid: u32) -> io::Result<Option<Self>> {
+        let Ok(id) = libc::pid_t::try_from(pid) else {
+            return Ok(None);
+        };
+        Ok(bsd_info(id, false)?.map(|info| Self {
+            pid,
+            started: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
+        }))
+    }
+
+    /// `None` if no process runs under this id.
+    #[cfg(target_os = "linux")]
+    pub fn of(pid: u32) -> io::Result<Option<Self>> {
+        let Ok(id) = i32::try_from(pid) else {
+            return Ok(None);
+        };
+        // The start is counted from the last boot.
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        Ok(linux_stat(id)?
+            .filter(|stat| stat.state != b'Z')
+            .map(|stat| Self {
+                pid,
+                started: format!("{}/{}", boot.trim(), stat.started),
+            }))
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    pub fn of(_: u32) -> io::Result<Option<Self>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -196,11 +449,33 @@ impl Tree {
     }
 }
 
+/// `None` if this user has no such process.
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: libc::pid_t, zombies: bool) -> io::Result<Option<libc::proc_bsdinfo>> {
+    let info_bytes = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            // XNU searches zombies only when this argument is nonzero.
+            u64::from(zombies),
+            info.as_mut_ptr().cast(),
+            info_bytes,
+        )
+    };
+    if read == 0 {
+        return Ok(None);
+    }
+    if read != info_bytes {
+        return Err(io::Error::other("process inspection was truncated"));
+    }
+    Ok(Some(unsafe { info.assume_init() }))
+}
+
 #[cfg(target_os = "macos")]
 fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
     const MAX_MEMBERS: usize = 4096;
-    // XNU searches zombies for PROC_PIDTBSDINFO only when its argument is nonzero.
-    const FIND_ZOMBIES: u64 = 1;
     let group = group.as_raw_nonzero().get();
     // Darwin's null-buffer sizing call reports the system-wide process count,
     // not the group's size, so bound the listing directly.
@@ -211,30 +486,15 @@ fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
         .ok()
         .filter(|listed| *listed < pids.len())
         .ok_or_else(|| io::Error::other("process group listing is unbounded"))?;
-    let info_bytes = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     let mut observed = false;
     for pid in pids[..listed].iter().copied().filter(|pid| *pid > 0) {
-        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-        let read = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                FIND_ZOMBIES,
-                info.as_mut_ptr().cast(),
-                info_bytes,
-            )
-        };
-        if read == 0 {
+        let Some(info) = bsd_info(pid, true)? else {
             match rustix::process::Pid::from_raw(pid).map(rustix::process::test_kill_process) {
                 None | Some(Err(rustix::io::Errno::SRCH)) => continue,
                 Some(Ok(()) | Err(rustix::io::Errno::PERM)) => return Ok(false),
                 Some(Err(error)) => return Err(error.into()),
             }
-        }
-        if read != info_bytes {
-            return Err(io::Error::other("process inspection was truncated"));
-        }
-        let info = unsafe { info.assume_init() };
+        };
         if info.pbi_pgid == group as u32 {
             if info.pbi_status != libc::SZOMB {
                 return Ok(false);
@@ -247,8 +507,6 @@ fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
-    use std::io::Read as _;
-    const MAX_STAT_BYTES: u64 = 4096;
     let group = group.as_raw_nonzero().get();
     let proc = std::fs::File::open("/proc")?;
     if rustix::fs::fstatfs(&proc)?.f_type != rustix::fs::PROC_SUPER_MAGIC {
@@ -265,20 +523,11 @@ fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
         else {
             continue;
         };
-        let mut stat = Vec::new();
-        match std::fs::File::open(entry.path().join("stat"))
-            .and_then(|file| file.take(MAX_STAT_BYTES + 1).read_to_end(&mut stat))
-        {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        }
-        let (state, member_group, threads) = (stat.len() as u64 <= MAX_STAT_BYTES)
-            .then(|| parse_linux_stat(&stat, pid))
-            .flatten()
-            .ok_or_else(|| io::Error::other("process status is malformed"))?;
-        if member_group == group {
-            if state != b'Z' || threads != 1 {
+        let Some(stat) = linux_stat(pid)? else {
+            continue;
+        };
+        if stat.group == group {
+            if stat.state != b'Z' || stat.threads != 1 {
                 return Ok(false);
             }
             observed = true;
@@ -287,9 +536,44 @@ fn group_has_only_zombies(group: rustix::process::Pid) -> io::Result<bool> {
     Ok(observed)
 }
 
-/// Returns (state, process group, thread count) from `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
-fn parse_linux_stat(stat: &[u8], expected_pid: i32) -> Option<(u8, i32, u64)> {
+#[derive(Debug, PartialEq)]
+struct LinuxStat {
+    state: u8,
+    group: i32,
+    threads: u64,
+    /// Clock ticks after the boot.
+    started: u64,
+}
+
+/// `None` if there is no such process.
+#[cfg(target_os = "linux")]
+fn linux_stat(pid: i32) -> io::Result<Option<LinuxStat>> {
+    use std::io::Read as _;
+    const MAX_STAT_BYTES: u64 = 4096;
+    let mut stat = Vec::new();
+    match std::fs::File::open(format!("/proc/{pid}/stat"))
+        .and_then(|file| file.take(MAX_STAT_BYTES + 1).read_to_end(&mut stat))
+    {
+        Ok(_) => {}
+        // Reading a process that has just ended fails with ESRCH.
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    (stat.len() as u64 <= MAX_STAT_BYTES)
+        .then(|| parse_linux_stat(&stat, pid))
+        .flatten()
+        .map(Some)
+        .ok_or_else(|| io::Error::other("process status is malformed"))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_stat(stat: &[u8], expected_pid: i32) -> Option<LinuxStat> {
     fn decimal<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
         std::str::from_utf8(bytes).ok()?.parse().ok()
     }
@@ -308,9 +592,12 @@ fn parse_linux_stat(stat: &[u8], expected_pid: i32) -> Option<(u8, i32, u64)> {
     let [state] = fields.next()? else {
         return None;
     };
-    let process_group = decimal(fields.nth(1)?)?;
-    let threads = decimal(fields.nth(14)?)?;
-    Some((*state, process_group, threads))
+    Some(LinuxStat {
+        state: *state,
+        group: decimal(fields.nth(1)?)?,
+        threads: decimal(fields.nth(14)?)?,
+        started: decimal(fields.nth(1)?)?,
+    })
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -320,9 +607,9 @@ fn group_has_only_zombies(_: rustix::process::Pid) -> io::Result<bool> {
 
 #[cfg(windows)]
 struct Tree {
-    job: std::os::windows::io::OwnedHandle,
+    /// Cleared once nothing runs in it. Nobody can open the job of an earlier run again.
+    job: Option<std::os::windows::io::OwnedHandle>,
     attached: bool,
-    settled: bool,
 }
 
 #[cfg(windows)]
@@ -331,8 +618,6 @@ impl Tree {
         use std::os::windows::io::FromRawHandle as _;
         use windows_sys::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
         };
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
@@ -341,11 +626,28 @@ impl Tree {
             return Err(io::Error::last_os_error());
         }
         let job = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw.cast()) };
+        let tree = Self {
+            job: Some(job),
+            attached: false,
+        };
+        tree.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        Ok(tree)
+    }
+
+    fn limit(&self, flags: u32) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
+        let Some(job) = self.raw_job() else {
+            return Ok(());
+        };
         let configured = unsafe {
             SetInformationJobObject(
-                raw,
+                job,
                 JobObjectExtendedLimitInformation,
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -354,22 +656,21 @@ impl Tree {
         if configured == 0 {
             return Err(io::Error::last_os_error());
         }
-        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-        Ok(Self {
-            job,
-            attached: false,
-            settled: false,
-        })
+        Ok(())
+    }
+
+    fn raw_job(&self) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+        use std::os::windows::io::AsRawHandle as _;
+        self.job.as_ref().map(|job| job.as_raw_handle().cast())
     }
 
     fn attach(&mut self, child: &Child) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        let process = child
-            .raw_handle()
+        let (job, process) = self
+            .raw_job()
+            .zip(child.raw_handle())
             .ok_or_else(|| io::Error::other("process identity unavailable"))?;
-        if unsafe { AssignProcessToJobObject(self.job.as_raw_handle().cast(), process.cast()) } == 0
-        {
+        if unsafe { AssignProcessToJobObject(job, process.cast()) } == 0 {
             return Err(io::Error::last_os_error());
         }
         self.attached = true;
@@ -381,30 +682,28 @@ impl Tree {
     }
 
     fn terminate(&mut self) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
-        if !self.attached || self.settled {
+        let Some(job) = self.raw_job().filter(|_| self.attached) else {
             return Ok(());
-        }
-        if unsafe { TerminateJobObject(self.job.as_raw_handle().cast(), 1) } == 0 {
+        };
+        if unsafe { TerminateJobObject(job, 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
     fn settled(&mut self) -> io::Result<bool> {
-        use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::JobObjects::{
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
             QueryInformationJobObject,
         };
-        if !self.attached || self.settled {
+        let Some(job) = self.raw_job().filter(|_| self.attached) else {
             return Ok(true);
-        }
+        };
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         let read = unsafe {
             QueryInformationJobObject(
-                self.job.as_raw_handle().cast(),
+                job,
                 JobObjectBasicAccountingInformation,
                 (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -414,16 +713,11 @@ impl Tree {
         if read == 0 {
             return Err(io::Error::last_os_error());
         }
-        self.settled = accounting.ActiveProcesses == 0;
-        Ok(self.settled)
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        // Unexpected owner destruction still kills the known group or job, but
-        // is never reported as settlement.
-        let _ = self.terminate();
+        if accounting.ActiveProcesses != 0 {
+            return Ok(false);
+        }
+        self.job = None;
+        Ok(true)
     }
 }
 
@@ -465,8 +759,30 @@ mod tests {
         .await
         .expect("stdout drained")
         .expect("stdout EOF");
-        assert!(process.try_wait().unwrap().is_some());
+        assert!(process.has_ended().unwrap() && process.status().is_some());
         assert!(process.tree_settled().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_process_that_outlived_its_owner_is_taken_back_and_no_other_one() {
+        let (mut process, _output) = spawn_ready("sleep 60 & printf 'ready\\n'; wait").await;
+        let identity = ProcessIdentity::of(process.pid().unwrap())
+            .unwrap()
+            .unwrap();
+        process.outlive_owner();
+        drop(process);
+
+        let mut other = identity.clone();
+        other.started.push('0');
+        assert!(OwnedProcess::take_back(&other).is_none());
+
+        drop(OwnedProcess::take_back(&identity).expect("it still runs"));
+        let mut process = OwnedProcess::take_back(&identity).expect("it goes on without an owner");
+        assert!(!process.tree_settled().unwrap());
+        settle(&mut process).await;
+        assert_eq!(process.status(), None);
+        assert_eq!(ProcessIdentity::of(identity.pid).unwrap(), None);
+        assert!(OwnedProcess::take_back(&identity).is_none());
     }
 
     #[tokio::test]
@@ -485,15 +801,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_stat_parsing_survives_adversarial_process_names() {
-        let zombie = b"42 (processor) worker\n\xff) Z 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0";
-        assert_eq!(parse_linux_stat(zombie, 42), Some((b'Z', 42, 1)));
-        assert_eq!(
-            parse_linux_stat(
-                b"43 (processor) R 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 2 0",
-                43
-            ),
-            Some((b'R', 42, 2))
-        );
+        let zombie = b"42 (processor) worker\n\xff) Z 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7";
+        let parsed = LinuxStat {
+            state: b'Z',
+            group: 42,
+            threads: 1,
+            started: 7,
+        };
+        assert_eq!(parse_linux_stat(zombie, 42), Some(parsed));
         assert_eq!(parse_linux_stat(zombie, 43), None);
         assert_eq!(parse_linux_stat(b"malformed", 42), None);
     }

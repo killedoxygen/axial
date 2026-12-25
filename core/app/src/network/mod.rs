@@ -9,7 +9,7 @@ mod managed;
 mod policy;
 
 pub use client::{DownloadEvidence, DownloadedBytes, ProviderClient};
-pub use managed::{managed_transfer_retry_policy, pinned_public_transfer_client};
+pub use managed::{managed_transfer_retry_policy, transfer_client};
 pub use policy::{
     Checksum, ClientConfig, DownloadError, DownloadRequest, HashAlgorithm, IntegrityEvidence,
     IntegrityPolicy, OriginPolicy, ResponseLimits, UnhashedReason,

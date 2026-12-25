@@ -27,9 +27,9 @@ export function WorldsPane({
       (worlds ?? []).map((world): EntryView => ({
         key: world.name,
         title: world.name,
-        byline: `Changed ${fmtRelative(world.modified_at)}`,
-        num: { text: formatBytes(world.size) },
-        artUrl: fileArtUrl(inst.id, 'worlds', world.name, world.modified_at),
+        byline: world.note ?? (world.modified_at ? `Changed ${fmtRelative(world.modified_at)}` : undefined),
+        num: world.size === undefined ? undefined : { text: formatBytes(world.size) },
+        artUrl: world.note ? undefined : fileArtUrl(inst.id, 'worlds', world.name, world.modified_at),
         icon: 'globe',
       })),
     [worlds, inst.id, mediaTicketEpoch],
@@ -55,11 +55,15 @@ export function WorldsPane({
           </Button>
         ),
       }}
-      menu={(key, selectionItem) => [
-        selectionItem,
-        { divider: true, label: '', onSelect: () => undefined },
-        ...worldMenuItems(inst, key, onRefresh),
-      ]}
+      menu={(key, selectionItem) =>
+        worlds?.find((world) => world.name === key)?.note
+          ? [{ icon: 'folder', label: 'Open saves folder', onSelect: openSaves }]
+          : [
+              selectionItem,
+              { divider: true, label: '', onSelect: () => undefined },
+              ...worldMenuItems(inst, key, onRefresh),
+            ]
+      }
       actions={(selected, clear) => [
         {
           label: 'Delete',

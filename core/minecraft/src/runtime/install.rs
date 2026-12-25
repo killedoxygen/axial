@@ -495,15 +495,6 @@ pub(super) async fn prepare_missing_runtime_until_cancelled(
     let root = cache
         .authority()
         .map_err(|_| JavaRuntimeLookupError::ManagedMutationRefused)?;
-    for suffix in ["staging", "quarantine"] {
-        if root
-            .open_child_if_exists(&runtime_sidecar_name(component.as_str(), suffix))
-            .map_err(|_| JavaRuntimeLookupError::ManagedMutationRefused)?
-            .is_some()
-        {
-            return Err(JavaRuntimeLookupError::ManagedMutationRefused);
-        }
-    }
     if let Some(canonical) = root
         .open_child_if_exists(component.as_str())
         .map_err(|_| JavaRuntimeLookupError::ManagedMutationRefused)?
@@ -567,22 +558,11 @@ async fn stage_with_publication_lease(
     if cancellation.is_cancelled() {
         return Ok(None);
     }
-    if replace_existing {
-        remove_runtime_child_if_present(&cache_root, &staging_name)?;
-    } else {
-        for name in [
-            component.as_str(),
-            &staging_name,
-            &runtime_sidecar_name(component.as_str(), "quarantine"),
-        ] {
-            if cache_root
-                .open_child_if_exists(name)
-                .map_err(|_| JavaRuntimeLookupError::ManagedMutationRefused)?
-                .is_some()
-            {
-                return Err(JavaRuntimeLookupError::ManagedMutationRefused);
-            }
-        }
+    // The lease is held, so these are left from a download that an exit interrupted.
+    remove_runtime_child_if_present(&cache_root, &staging_name)?;
+    if !replace_existing {
+        let quarantine_name = runtime_sidecar_name(component.as_str(), "quarantine");
+        remove_runtime_child_if_present(&cache_root, &quarantine_name)?;
     }
     if cancellation.is_cancelled() {
         return Ok(None);
@@ -1619,7 +1599,7 @@ fn runtime_sidecar_path(install_root: &Path, suffix: &str) -> PathBuf {
     install_root.with_file_name(name)
 }
 
-pub(super) fn runtime_sidecar_name(component: &str, suffix: &str) -> String {
+fn runtime_sidecar_name(component: &str, suffix: &str) -> String {
     format!("{component}.{suffix}")
 }
 

@@ -97,19 +97,6 @@ impl RuntimeAbsence {
                 ));
             }
         };
-        if absent {
-            for suffix in ["staging", "quarantine"] {
-                let name = super::install::runtime_sidecar_name(&self.component, suffix);
-                if self
-                    .root
-                    .exact_entry_kind(&name)
-                    .map_err(runtime_cache_io)?
-                    .is_some()
-                {
-                    return Err(std::io::Error::other("runtime sidecar requires settlement"));
-                }
-            }
-        }
         self.root
             .validate_passive_revision(&self.revision)
             .map_err(runtime_cache_io)?;
@@ -234,7 +221,7 @@ impl ManagedRuntimeCache {
     }
 
     /// An existing canonical directory returns `None` for normal selection.
-    /// Absence additionally requires both publication sidecars to be absent.
+    /// What an interrupted download left beside it is replaced by the next one.
     pub fn observe_missing_component(
         &self,
         component: &str,

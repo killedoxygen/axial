@@ -1266,6 +1266,14 @@ impl ComponentPreintentCleanupPlan {
             .transpose()?
             .map(ComponentBucketCleanupPlan::admit)
             .transpose()?;
+        // Replaced files come here only after the intent, so this would be the last copy of one.
+        if quarantine
+            .iter()
+            .flat_map(|plan| &plan.buckets)
+            .any(|bucket| !bucket.files.is_empty())
+        {
+            return Err(ComponentEffectsError::Topology);
+        }
         let ancestors = names
             .contains(COMPONENT_ANCESTORS_DIRECTORY)
             .then(|| ComponentAncestorsCleanupPlan::admit(lane))
@@ -2301,10 +2309,6 @@ mod tests {
             b"",
         )
         .unwrap();
-        later
-            .quarantine()
-            .write_new_exact(&component_slot_name(255).unwrap(), b"prior-last")
-            .unwrap();
         drop((first, later, lane));
 
         let cleaned =

@@ -27,11 +27,7 @@ use axial_app::{
         directory::{InstanceDirectories, Registry},
         setup::SetupService,
     },
-    launch::{
-        coordinator::{LaunchCoordinator, LaunchIntents},
-        reports::LaunchReportStore,
-        session::SessionManager,
-    },
+    launch::{coordinator::LaunchCoordinator, reports::LaunchReportStore, session::SessionManager},
     library::{LibraryId, LibraryLifecycle, LibraryOpenOutcome},
     music::MusicService,
     network::{ClientConfig, ProviderClient},
@@ -67,11 +63,7 @@ use transport::{ApiTransportBootstrap, LocalApiAuthority};
 #[cfg(test)]
 use {
     axial_app::profile::MARKER as PROFILE_MARKER,
-    std::{
-        fs,
-        io::{Read, Write},
-        path::Path,
-    },
+    std::{fs, io::Write, path::Path},
 };
 
 const DOMAIN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -219,7 +211,6 @@ impl ServerHandle {
     /// The recovery obligations that refuse an update.
     pub fn recovery(&self) -> Recovery {
         Recovery {
-            library: self.library.clone(),
             instances: self.instances.clone(),
             installs: self.installs.clone(),
             content: self.content_mutations.clone(),
@@ -251,7 +242,6 @@ impl ServerHandle {
 
     /// Mutations settle before HTTP bodies are closed. A timeout never aborts
     /// application work or discards the task owner's retained obligations.
-    /// Historical interrupted launches stay fenced and preserved, not settled.
     pub async fn shutdown(&self) -> Result<(), String> {
         self.installs.close_admission();
         self.library.close_admission();
@@ -326,7 +316,6 @@ impl ServerHandle {
             })?;
             let instances = self.instances.clone();
             let setup = self.setup.clone();
-            let content = self.content_mutations.clone();
             let resources = self.resources.clone();
             let installs = self.installs.clone();
             let runtime = self.runtime_cache.clone();
@@ -340,10 +329,6 @@ impl ServerHandle {
                             .into(),
                     );
                 }
-                content.release_shutdown_admissions(&receipt).map_err(|_| {
-                    "Content file effects have not settled. The local API remains available."
-                        .to_string()
-                })?;
                 setup.release_shutdown_admissions(&receipt).map_err(|_| {
                     "Instance setup effects have not settled. The local API remains available."
                         .to_string()
@@ -652,9 +637,11 @@ async fn start_profile_inner(
                 );
                 let reports =
                     LaunchReportStore::new(metadata.clone()).map_err(|error| error.to_string())?;
-                let intents =
-                    LaunchIntents::restore(metadata.clone(), reports.clone(), &directories, &tasks)
-                        .map_err(|error| error.to_string())?;
+                let sessions = SessionManager::new(tasks.clone(), metadata.clone())
+                    .map_err(|error| error.to_string())?;
+                sessions
+                    .take_back(&directories)
+                    .map_err(|error| error.to_string())?;
                 let runtime_cache = library
                     .runtime_cache()
                     .map_err(|error| error.to_string())?
@@ -741,7 +728,6 @@ async fn start_profile_inner(
                     root_pin,
                 )
                 .map_err(|error| error.to_string())?;
-                let sessions = SessionManager::with_reports(tasks.clone(), reports.clone());
                 let launch = Arc::new(
                     LaunchCoordinator::new(
                         directories.clone(),
@@ -754,7 +740,6 @@ async fn start_profile_inner(
                         sessions.clone(),
                         tasks.clone(),
                     )
-                    .with_intents(intents)
                     .with_guard(Guard::new(metadata.clone(), content.as_ref().clone()))
                     .with_telemetry(telemetry.clone()),
                 );
@@ -818,6 +803,13 @@ async fn start_profile_inner(
         tasks.clone(),
     )
     .map_err(|error| StartupError::with_library(error.to_string(), library.clone()))?;
+    let leaving = library.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || leaving.finish_removals()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("some deleted folders are still in use; the next start removes them");
+    }
     if instances.recover_pending().await.is_err() {
         tracing::warn!(
             "instance startup settlement remains unresolved; affected instances stay unavailable"
@@ -826,6 +818,11 @@ async fn start_profile_inner(
     if installs.recover_interrupted().await.is_err() {
         tracing::warn!(
             "installation startup settlement remains unresolved; affected versions stay unavailable"
+        );
+    }
+    if content_mutations.recover_interrupted().await.is_err() {
+        tracing::warn!(
+            "interrupted content changes could not all be settled; affected instances stay unavailable"
         );
     }
     let recovering = installs.clone();

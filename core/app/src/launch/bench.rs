@@ -373,12 +373,12 @@ impl LaunchCoordinator {
             }
             return None;
         };
-        let storage = self.intents.storage.as_ref();
-        let lent = match (&helped, storage) {
-            (Some(copy), Some(storage)) => match &copy.mods {
-                Some(mods) => linking::lend(storage, id, &copy.command, mods).await,
-                None => None,
-            },
+        let lent = match &helped {
+            Some(Copy {
+                command,
+                mods: Some(mods),
+                ..
+            }) => linking::lend(&self.storage, id, command, mods).await,
             _ => None,
         };
         let op = plain.command.library_operation.clone();
@@ -575,7 +575,7 @@ impl Bench<'_> {
         let (mut process, output) = match OwnedProcess::spawn(command) {
             Ok(started) => started,
             Err(SpawnError::BeforeSpawn(error)) => return Err(error.into()),
-            Err(SpawnError::Unsettled(mut process, _, error)) => {
+            Err(SpawnError::Unsettled(mut process, error)) => {
                 process.settle().await;
                 return Err(error.into());
             }

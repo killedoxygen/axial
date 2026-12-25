@@ -14,32 +14,25 @@ use crate::{
     },
     files::{PortableName, ScopedDirectory},
     instances::{
-        copy::{Copier, CopyBudget, LeaveOut, Room, check_cancel, write_file},
-        create::{INITIAL_DIRECTORIES, InstanceService},
+        copy::{Copier, LeaveOut, Room, check_cancel, flush, made_again, unfinished, write_file},
+        create::InstanceService,
         model::{InstanceError, InstanceResult},
     },
     tasks::CancellationToken,
 };
-use axial_fs::{EntryKind, SourceFile, SyncMode};
+use axial_fs::{EntryKind, SourceFile};
 use axial_minecraft::portable_path::{PortablePathKey, managed_content_name_key};
 use std::{
     collections::HashSet,
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
 
-const MAX_ENTRIES: usize = 1_000_000;
-const MAX_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-
-/// Made again by the game or by mods, or meaningless outside the launcher that
-/// wrote it.
-const LEFT_OVER: &str = "
-    logs crash-reports debug downloads natives bin webcache webcache2 .cache
-    server-resource-packs usercache.json usernamecache.json .mixin.out .fabric
-    .quilt .ds_store thumbs.db desktop.ini instance.cfg instance.json
-    instance.png manifest.json minecraftinstance.json profileimage .curseclient
-    modrinth.index.json version.json folder.jpg .ftbapp modpack.json modpack.cfg
-    hmclversion.cfg .hmcl pcl tlauncheradditional.json disabledmods";
+/// Meaningless outside the launcher that wrote it.
+const OTHER_LAUNCHERS: &str = "
+    debug natives bin instance.cfg instance.json instance.png manifest.json
+    minecraftinstance.json profileimage .curseclient modrinth.index.json
+    version.json folder.jpg .ftbapp modpack.json modpack.cfg hmclversion.cfg
+    .hmcl pcl tlauncheradditional.json disabledmods";
 
 /// Parts of a shared game folder that belong to every installation, that only
 /// one with a loader uses, that come along once, and that are the launcher's.
@@ -144,7 +137,7 @@ impl Payload {
         let mut choice = self.choice();
         let source = self.source.directory();
         let mut bytes = source
-            .observe_validated(|| copier(service, cancel, &mut choice).measure(source))
+            .observe_validated(|| Copier::new(service, cancel, &mut choice).measure(source))
             .map_err(|_| InstanceError::Conflict)??;
         for (_, name) in self.switched_off(&mut choice) {
             let file = self
@@ -166,20 +159,10 @@ impl Payload {
     ) -> InstanceResult<()> {
         let mut choice = self.choice();
         let switched_off = self.switched_off(&mut choice);
-        let mut copier = copier(service, cancel, &mut choice);
+        let mut copier = Copier::new(service, cancel, &mut choice);
         copier.copied = Some(&self.copied);
         copier.room = self.room;
-        copier.tree(self.source.directory(), stage)?;
-        for name in INITIAL_DIRECTORIES {
-            let name = PortableName::new_exact(name).expect("fixed portable name");
-            match stage.open_directory(&name) {
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    service.fresh_directory(stage, &name)?;
-                }
-                Err(_) => return Err(InstanceError::DirectoryUnavailable),
-            }
-        }
+        copier.game_folder(self.source.directory(), stage)?;
         for (folder, name) in switched_off {
             let file = self.kept_apart(name.as_str());
             let folder = stage.open_directory(&folder);
@@ -192,11 +175,7 @@ impl Payload {
             let name = PortableName::new_exact(MANIFEST_FILE).expect("fixed portable name");
             write_file(service, stage, &name, manifest)?;
         }
-        // The one flush of an import, before its record says that it is complete.
-        stage
-            .capability()
-            .sync()
-            .map_err(|_| InstanceError::DirectoryUnavailable)
+        flush(stage)
     }
 
     /// What ATLauncher keeps apart, with the folder and the name it gets here:
@@ -214,7 +193,8 @@ impl Payload {
             let new = format!("{name}.disabled");
             let portable = |name: &str| PortableName::new_exact(name).ok();
             let Some(place) = portable(folder).zip(portable(&new)) else {
-                choice.unusable_name(&format!("{SWITCHED_OFF}/{name}"));
+                let path = format!("{SWITCHED_OFF}/{name}");
+                choice.survey.unusable_names.add(&path);
                 return None;
             };
             let skipped = choice.skip(&format!("{folder}/{new}"), EntryKind::File);
@@ -302,26 +282,6 @@ fn switched(name: &str) -> (&str, bool) {
     }
 }
 
-fn copier<'a>(
-    service: &'a InstanceService,
-    cancel: &'a CancellationToken,
-    choice: &'a mut Choice,
-) -> Copier<'a> {
-    Copier {
-        service,
-        cancel,
-        budget: CopyBudget {
-            entries: MAX_ENTRIES,
-            bytes: MAX_BYTES,
-            file_bytes: MAX_FILE_BYTES,
-        },
-        sync: SyncMode::Never,
-        leave_out: Some(choice),
-        copied: None,
-        room: None,
-    }
-}
-
 struct Choice {
     folder: String,
     shared: Option<Shared>,
@@ -333,22 +293,27 @@ struct Choice {
 
 impl LeaveOut for Choice {
     fn skip(&mut self, path: &str, kind: EntryKind) -> bool {
-        let skipped = match path.split_once('/') {
-            Some((top, below)) => self.skips_below(&top.to_ascii_lowercase(), below, path, kind),
-            None => self.skips(path, kind),
-        };
+        let skipped = made_again(path, kind)
+            || match path.split_once('/') {
+                Some((top, below)) => {
+                    self.skips_below(&top.to_ascii_lowercase(), below, path, kind)
+                }
+                None => self.skips(path, kind),
+            };
         if !skipped && kind == EntryKind::File {
             self.count(path);
         }
         skipped
     }
 
-    fn link(&mut self, path: &str) {
+    fn link(&mut self, path: &str) -> InstanceResult<()> {
         self.survey.links.add(path);
+        Ok(())
     }
 
-    fn unusable_name(&mut self, path: &str) {
+    fn unusable_name(&mut self, path: &str) -> InstanceResult<()> {
         self.survey.unusable_names.add(path);
+        Ok(())
     }
 
     fn unreadable(&mut self, path: &str) {
@@ -363,10 +328,9 @@ impl Choice {
         // A version that is its own game folder holds the game itself as well.
         let game = [".json", ".jar"].map(|end| top.strip_suffix(end));
         if owned_by_axial(name)
-            || among(LEFT_OVER, &top)
+            || among(OTHER_LAUNCHERS, &top)
             || top.starts_with("natives-")
             || top.ends_with("-natives")
-            || file && (top.ends_with(".log") || top.starts_with("hs_err_"))
             || file && game.contains(&Some(&self.folder))
         {
             return true;
@@ -401,8 +365,6 @@ impl Choice {
             return true;
         }
         match top {
-            // The game holds this file open and writes it anew.
-            "saves" if name == "session.lock" => true,
             "saves" => self.shared.as_ref().is_some_and(|shared| {
                 let world = below.split('/').next().unwrap_or(below);
                 !shared.worlds.iter().any(|mine| mine == world)
@@ -443,7 +405,7 @@ impl Choice {
 
 /// Names that would mean something else in an instance of Axial.
 fn owned_by_axial(name: &str) -> bool {
-    name.eq_ignore_ascii_case(MANIFEST_FILE) || name.to_ascii_lowercase().starts_with(".axial")
+    name.eq_ignore_ascii_case(MANIFEST_FILE) || unfinished(name)
 }
 
 #[cfg(test)]

@@ -3317,6 +3317,29 @@ fn parked_tree_removal_unlinks_links_without_following_them() {
     assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
 }
 
+#[test]
+fn parked_tree_removal_leaves_the_other_names_of_its_files() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    create_test_directories(temporary.path(), &["victim", "victim/mods"]);
+    let other = temporary.path().join("other.jar");
+    std::fs::write(&other, b"shared").expect("shared file");
+    std::fs::hard_link(&other, temporary.path().join("victim/mods/linked.jar"))
+        .expect("second name");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let parked = park_test_directory(&root, "victim", "victim.deleted");
+
+    assert!(matches!(
+        parked.remove_tree(),
+        DirectoryTreeRemovalOutcome::Removed
+    ));
+    assert!(!temporary.path().join("victim.deleted").exists());
+    assert_eq!(std::fs::read(&other).expect("other name"), b"shared");
+
+    drop(root);
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
 #[cfg(unix)]
 #[test]
 fn parked_tree_removal_preserves_a_replacement_root_binding() {

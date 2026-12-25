@@ -1427,11 +1427,8 @@ fn remove_tree_entry(
     set_delete(&deletion)?;
     drop(deletion);
     sync_directory(parent)?;
-    let standard = query_standard(retained)?;
-    if object_identity(retained)? != expected
-        || standard.NumberOfLinks != 0
-        || entry_observation(parent, name)?.is_some()
-    {
+    // The file itself lives on where it has other names.
+    if entry_observation(parent, name)?.is_some() {
         return Err(binding_changed(
             "directory tree entry deletion was not exact",
         ));

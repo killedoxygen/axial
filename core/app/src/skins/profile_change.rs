@@ -467,7 +467,7 @@ impl ProfileMedia {
         // Reserve bounded execution before changing the user's previous choice.
         let handle = self
             .tasks
-            .try_spawn(self.root.clone(), move |_| async move {
+            .try_observe(self.root.clone(), move |_| async move {
                 if let Ok(Some(pending)) = receive.await {
                     service.run_scheduled(&pending).await;
                     service.finished_worker(&pending);
@@ -698,7 +698,7 @@ impl ProfileMedia {
                 service.finished_worker(&pending);
             });
         self.tasks
-            .try_spawn(self.root.clone(), move |_| work)
+            .try_observe(self.root.clone(), move |_| work)
             .map_err(|_| ProfileMediaError::Busy)?;
         admission.active.insert(generation);
         Ok(())
@@ -756,7 +756,7 @@ impl ProfileMedia {
                 .map_err(|_| ProfileMediaError::ShuttingDown)?;
             let handle = self
                 .tasks
-                .try_spawn(self.root.clone(), move |_| async move {
+                .try_observe(self.root.clone(), move |_| async move {
                     let outcome = apply(service.clone()).await;
                     service
                         .admission
@@ -831,9 +831,7 @@ impl ProfileMedia {
             .accounts
             .capture(&pending.account_id)
             .map_err(account_error)?;
-        if !pending.matches_account(&capture) {
-            return Err(ProfileMediaError::StaleIdentity);
-        }
+        require_online_account(&capture)?;
         let credentials = self.auth.credentials(&capture).await.map_err(auth_error)?;
         let token = credentials.minecraft_access_token();
         let profile = self.provider.sync(token, capture.minecraft_uuid()).await?;
@@ -984,7 +982,6 @@ impl ProfileMedia {
             .commit_profile(before, profile)
             .await
             .map_err(auth_error)?;
-        self.pending.rebase_account(before, &current);
         self.auth
             .with_account_capture(&current, || {
                 Ok((|| {
@@ -1065,7 +1062,7 @@ impl ProfileMedia {
             let (send, receive) = oneshot::channel::<CapturedAccount>();
             let handle = self
                 .tasks
-                .try_spawn(self.root.clone(), move |_| async move {
+                .try_observe(self.root.clone(), move |_| async move {
                     let capture = receive.await.map_err(|_| ProfileMediaError::Cancelled)?;
                     let outcome = service.reset_account(&capture, skin).await;
                     {
@@ -1189,9 +1186,6 @@ fn auth_error(error: AuthError) -> ProfileMediaError {
         AuthError::OwnershipMissing => ProfileMediaError::OwnershipMissing,
         AuthError::Credentials(crate::accounts::credential_store::CredentialError::Stale) => {
             ProfileMediaError::StaleIdentity
-        }
-        AuthError::Credentials(crate::accounts::credential_store::CredentialError::Unresolved) => {
-            ProfileMediaError::AccountRequired
         }
         _ => ProfileMediaError::Unavailable,
     }
@@ -1605,6 +1599,16 @@ mod tests {
         capture: &CapturedAccount,
         owns_minecraft_java: bool,
     ) -> CapturedAccount {
+        let credential_revision = capture.credential_revision();
+        refresh_account(service, capture, credential_revision, owns_minecraft_java)
+    }
+
+    fn refresh_account(
+        service: &ProfileMedia,
+        capture: &CapturedAccount,
+        credential_revision: u64,
+        owns_minecraft_java: bool,
+    ) -> CapturedAccount {
         service
             .accounts
             .refresh_microsoft(
@@ -1613,12 +1617,36 @@ mod tests {
                     login_id: capture.login_id().unwrap().into(),
                     profile_id: capture.minecraft_uuid().into(),
                     display_name: capture.display_name().into(),
-                    credential_revision: capture.credential_revision(),
+                    credential_revision,
                     profile: capture.profile().unwrap().clone(),
                     owns_minecraft_java,
                 },
             )
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_queued_skin_survives_the_renewal_of_the_sign_in() {
+        let (base, _requests, server) = server(vec![
+            Reply::json(profile(None, false)),
+            Reply::json(profile(Some(FIRST_URL), false)),
+            Reply::json(profile(Some(FIRST_URL), false)),
+        ])
+        .await;
+        let (_directory, service, capture, first, _, credentials) =
+            fixture_with_credentials(&base, profile(None, false)).await;
+        queue(&service, &first);
+        let secrets = service.auth.credentials(&capture).await.unwrap();
+        let fence = credentials
+            .begin_change(capture.account_id(), capture.credential_revision())
+            .await
+            .unwrap();
+        let renewed = credentials.save(&fence, secrets).await.unwrap();
+        refresh_account(&service, &capture, renewed.revision(), true);
+        service.flush_account(capture.account_id()).await.unwrap();
+        assert_eq!(selected_texture(&service).as_deref(), Some(FIRST_URL));
+        service.shutdown().await.unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1662,7 +1690,7 @@ mod tests {
         ));
         assert_eq!(
             service.flush_account(unowned.account_id()).await,
-            Err(ProfileMediaError::StaleIdentity)
+            Err(ProfileMediaError::OwnershipMissing)
         );
         assert!(
             service
@@ -1948,6 +1976,15 @@ mod tests {
                 .await,
             Err(SkinError::Profile(ProfileMediaError::ShuttingDown))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_skin_change_does_not_keep_the_app_open() {
+        let (base, _requests, server) = server(Vec::new()).await;
+        let (_directory, service, _, first, _) = fixture(&base, profile(None, false)).await;
+        queue(&service, &first);
+        service.tasks.try_close_idle().unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]

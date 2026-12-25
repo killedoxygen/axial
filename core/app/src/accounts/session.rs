@@ -11,8 +11,7 @@ use uuid::Uuid;
 
 use super::{
     credential_store::{
-        CredentialError, CredentialFence, CredentialReceipt, CredentialState, CredentialStore,
-        RETAINED_STORE,
+        CredentialError, CredentialFence, CredentialState, CredentialStore, RETAINED_STORE,
     },
     credentials::Credentials,
     directory::AccountDirectory,
@@ -182,21 +181,11 @@ impl AuthService {
             .iter()
             .find(|account| account.account_id.as_str() == account_id)
             .map_or(0, |account| account.credential_revision);
-        let mut status = self.credentials.status(&account_id).await?;
-        // Explicit reauthentication is also the recovery for a refresh that
-        // may have consumed a token before a prior process stopped.
-        if status.state == CredentialState::Pending {
-            let receipt = self
-                .credentials
-                .delete(&account_id, Some(status.revision))
-                .await?;
-            status.revision = receipt.revision();
-        }
         let fence = self
             .credentials
-            .begin_change_after(&account_id, status.revision, recorded_revision)
+            .begin_change(&account_id, recorded_revision)
             .await?;
-        let receipt = self.save_credentials(&fence, credentials).await?;
+        let receipt = self.credentials.save(&fence, credentials).await?;
         let login = Uuid::new_v4().to_string();
         let identity = identity(profile, login, receipt.revision(), true);
         match self.directory.commit_microsoft(revision, identity) {
@@ -210,17 +199,6 @@ impl AuthService {
                     .await;
                 Err(error.into())
             }
-        }
-    }
-
-    async fn save_credentials(
-        &self,
-        fence: &CredentialFence,
-        credentials: Credentials,
-    ) -> Result<CredentialReceipt, CredentialError> {
-        match self.credentials.save(fence, credentials).await {
-            Err(CredentialError::Ambiguous) => self.credentials.reconcile(fence).await,
-            result => result,
         }
     }
 
@@ -243,6 +221,8 @@ impl AuthService {
         Ok(credentials)
     }
 
+    /// The store can be ahead: Axial may stop after it saved renewed credentials
+    /// and before the directory recorded their revision.
     pub(super) async fn credentials_at(
         &self,
         account_id: &str,
@@ -251,7 +231,7 @@ impl AuthService {
         self.credentials
             .load(account_id)
             .await?
-            .filter(|stored| stored.revision() == revision)
+            .filter(|stored| stored.revision() >= revision)
             .map(|stored| stored.credentials)
             .ok_or(AuthError::SignInRequired)
     }
@@ -266,35 +246,18 @@ impl AuthService {
         Ok(credentials)
     }
 
-    /// Check the exact live revision without reloading the credential blob.
+    /// Check the live revision without reloading the credential blob.
     pub async fn credential_head_matches(
         &self,
         capture: &CapturedAccount,
     ) -> Result<(), AuthError> {
         let _gate = self.mutation.lock().await;
         self.directory.validate_account_capture(capture)?;
-        self.check_head(capture).await?;
-        Ok(self.directory.validate_account_capture(capture)?)
-    }
-
-    async fn check_head(&self, capture: &CapturedAccount) -> Result<(), AuthError> {
         let head = self.credentials.status(capture.account_id()).await?;
-        if head.state != CredentialState::Ready || head.revision != capture.credential_revision() {
+        if head.state != CredentialState::Ready || head.revision < capture.credential_revision() {
             return Err(AuthError::SignInRequired);
         }
-        Ok(())
-    }
-
-    /// Recheck a launch's prior read against the live head and current selection.
-    pub async fn revalidate_launch_credentials(
-        &self,
-        capture: &CapturedAccount,
-        credentials: &Credentials,
-    ) -> Result<(), AuthError> {
-        let _gate = self.mutation.lock().await;
-        self.directory.validate_capture(capture)?;
-        self.check_head(capture).await?;
-        self.validate_launch(capture, credentials)
+        Ok(self.directory.validate_account_capture(capture)?)
     }
 
     fn validate_launch(
@@ -317,7 +280,15 @@ impl AuthService {
         let service = self.clone();
         self.retain(async move {
             service.directory.validate_capture(&capture)?;
-            let previous = service.credentials(&capture).await?;
+            let (previous, fence) = {
+                let _gate = service.mutation.lock().await;
+                let previous = service.credentials_inner(&capture).await?;
+                let fence = service
+                    .credentials
+                    .begin_change(capture.account_id(), capture.credential_revision())
+                    .await?;
+                (previous, fence)
+            };
             service.directory.validate_capture(&capture)?;
             if previous.ready(capture.owns_minecraft_java(), now_seconds()) {
                 return Ok(capture);
@@ -325,36 +296,33 @@ impl AuthService {
             let refresh_token = previous
                 .microsoft_refresh_token()
                 .ok_or(AuthError::SignInRequired)?;
-            // Device authentication cannot consume the refresh token. An offline
-            // launch must fail here, before marking the old login unusable.
-            let device = microsoft::DeviceTokenPair::new(time::UtcDateTime::now()).await?;
-            let fence = service.begin_refresh(&capture).await?;
-            let oauth = microsoft::oauth_refresh(refresh_token).await?;
-            let result = microsoft::minecraft_session_from_oauth(&oauth, &device, None).await;
+            let renewal = microsoft::renew(refresh_token).await;
             service
-                .finish_refresh(&capture, &fence, &previous, oauth, result)
+                .finish_refresh(&capture, &fence, &previous, renewal)
                 .await
         })
         .await
     }
 
-    async fn begin_refresh(&self, capture: &CapturedAccount) -> Result<CredentialFence, AuthError> {
-        let _gate = self.mutation.lock().await;
-        self.directory.validate_capture(capture)?;
-        Ok(self
-            .credentials
-            .begin_change(capture.account_id(), capture.credential_revision())
-            .await?)
-    }
-
+    /// The previous credentials stay in use unless Microsoft refused them or
+    /// their replacement is stored.
     async fn finish_refresh(
         &self,
         capture: &CapturedAccount,
         fence: &CredentialFence,
         previous: &Credentials,
-        oauth: microsoft::OAuthToken,
-        result: Result<microsoft::MinecraftSession, MicrosoftAuthError>,
+        renewal: Result<microsoft::Renewal, MicrosoftAuthError>,
     ) -> Result<CapturedAccount, AuthError> {
+        let (oauth, result) = match renewal {
+            Err(error) if error.kind() == microsoft::MicrosoftAuthErrorKind::GrantRefused => {
+                let _gate = self.mutation.lock().await;
+                self.credentials
+                    .delete(capture.account_id(), Some(fence.replaces()))
+                    .await?;
+                return Err(AuthError::SignInRequired);
+            }
+            renewal => renewal?,
+        };
         let (game, failure) = match result {
             Ok(game) => (game, None),
             // OAuth already rotated. Keep its replacement without extending game access.
@@ -378,7 +346,7 @@ impl AuthService {
                 && error.kind() != microsoft::MicrosoftAuthErrorKind::OwnershipMissing
         });
         let login = capture.login_id().ok_or(AuthError::SignInRequired)?;
-        let receipt = self.save_credentials(fence, credentials).await?;
+        let receipt = self.credentials.save(fence, credentials).await?;
         let identity = identity(profile, login, receipt.revision(), owned);
         let refreshed = self
             .directory
@@ -494,7 +462,7 @@ impl AuthService {
                     .directory
                     .remove_offline_with_preconditions(&account_id, expected)?
             } else {
-                // Delete also revokes an in-flight refresh's pending fence.
+                // Delete also revokes an in-flight refresh's fence.
                 let receipt = service.credentials.delete(&account_id, None).await?;
                 if receipt.cleanup_pending() {
                     return Err(CredentialError::CleanupPending.into());
@@ -651,6 +619,20 @@ mod tests {
         }
     }
 
+    async fn begin_refresh(service: &AuthService, capture: &CapturedAccount) -> CredentialFence {
+        service
+            .credentials
+            .begin_change(capture.account_id(), capture.credential_revision())
+            .await
+            .unwrap()
+    }
+
+    fn renewed(
+        session: MicrosoftMinecraftSession,
+    ) -> Result<microsoft::Renewal, MicrosoftAuthError> {
+        Ok((session.oauth, Ok(session.game)))
+    }
+
     const FIRST: &str = "12345678123442348234123456789abc";
     const SECOND: &str = "22345678123442348234123456789abc";
 
@@ -664,12 +646,12 @@ mod tests {
         let next = service
             .retain(async move {
                 let previous = worker.credentials(&original).await?;
-                let fence = worker.begin_refresh(&original).await?;
+                let fence = begin_refresh(&worker, &original).await;
                 worker.tasks.close_admission();
                 lose_ack();
                 let result = provider_result(FIRST, "PlayerOne", "rotated");
                 worker
-                    .finish_refresh(&original, &fence, &previous, result.oauth, Ok(result.game))
+                    .finish_refresh(&original, &fence, &previous, renewed(result))
                     .await
             })
             .await
@@ -883,7 +865,7 @@ mod tests {
         let service = service();
         let original = service.login_fixture(FIRST, "PlayerOne").await;
         let previous = service.credentials(&original).await.unwrap();
-        let fence = service.begin_refresh(&original).await.unwrap();
+        let fence = begin_refresh(&service, &original).await;
         let obsolete = provider_result(FIRST, "PlayerOne", "obsolete");
         service
             .remove_account(
@@ -900,13 +882,7 @@ mod tests {
         assert_ne!(original.login_id(), replacement.login_id());
         assert!(
             service
-                .finish_refresh(
-                    &original,
-                    &fence,
-                    &previous,
-                    obsolete.oauth,
-                    Ok(obsolete.game)
-                )
+                .finish_refresh(&original, &fence, &previous, renewed(obsolete))
                 .await
                 .is_err()
         );
@@ -933,12 +909,12 @@ mod tests {
         let service = service();
         let original = service.login_fixture(FIRST, "PlayerOne").await;
         let previous = service.credentials(&original).await.unwrap();
-        let fence = service.begin_refresh(&original).await.unwrap();
+        let fence = begin_refresh(&service, &original).await;
         let other = service.login_fixture(SECOND, "PlayerTwo").await;
         let result = provider_result(FIRST, "PlayerOne", "rotated");
         assert!(matches!(
             service
-                .finish_refresh(&original, &fence, &previous, result.oauth, Ok(result.game))
+                .finish_refresh(&original, &fence, &previous, renewed(result))
                 .await,
             Err(AuthError::Account(AccountError::StaleCapture))
         ));
@@ -965,7 +941,7 @@ mod tests {
         original.game.expires_at = 1;
         let capture = service.commit_login(0, original).await.unwrap();
         let previous = service.credentials(&capture).await.unwrap();
-        let fence = service.begin_refresh(&capture).await.unwrap();
+        let fence = begin_refresh(&service, &capture).await;
         let oauth = provider_result(FIRST, "PlayerOne", "rotated").oauth;
         let error = MicrosoftAuthError::upstream(
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
@@ -973,7 +949,7 @@ mod tests {
         );
         assert!(matches!(
             service
-                .finish_refresh(&capture, &fence, &previous, oauth, Err(error))
+                .finish_refresh(&capture, &fence, &previous, Ok((oauth, Err(error))))
                 .await,
             Err(AuthError::Provider(_))
         ));
@@ -995,24 +971,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_refresh_requires_explicit_reauthentication() {
+    async fn only_a_refusal_by_microsoft_ends_the_sign_in() {
         let service = service();
-        let capture = service.login_fixture(FIRST, "PlayerOne").await;
-        let _interrupted = service.begin_refresh(&capture).await.unwrap();
-        assert!(matches!(
-            service.credentials(&capture).await,
-            Err(AuthError::Credentials(CredentialError::Unresolved))
-        ));
+        let mut expired = provider_result(FIRST, "PlayerOne", "expired");
+        expired.game.expires_at = 1;
+        let capture = service.commit_login(0, expired).await.unwrap();
+        let previous = service.credentials(&capture).await.unwrap();
+        let step = microsoft::MicrosoftAuthStep::OAuthRefresh;
+        for status in [429, 503] {
+            let outage =
+                MicrosoftAuthError::upstream(reqwest::StatusCode::from_u16(status).unwrap(), step);
+            let fence = begin_refresh(&service, &capture).await;
+            assert!(matches!(
+                service
+                    .finish_refresh(&capture, &fence, &previous, Err(outage))
+                    .await,
+                Err(AuthError::Provider(_))
+            ));
+            assert_eq!(service.credentials(&capture).await.unwrap(), previous);
+            let readiness = active_account(&service).await.readiness;
+            assert!(readiness.refresh_action.enabled);
+        }
+
+        // Axial stops after the keyring took the renewal, before the directory did.
+        let fence = begin_refresh(&service, &capture).await;
+        let (renewal, _) = split_session(provider_result(FIRST, "PlayerOne", "renewed")).unwrap();
+        service.credentials.save(&fence, renewal).await.unwrap();
+        assert_eq!(service.refresh(capture.clone()).await.unwrap(), capture);
+        assert!(service.launch_credentials(&capture).await.is_ok());
+
+        let refusal = || {
+            let kind = microsoft::MicrosoftAuthErrorKind::GrantRefused;
+            Err(MicrosoftAuthError::new(kind, step))
+        };
+        // An answer to the older token never ends the renewed sign-in.
         assert!(matches!(
             service
-                .refresh(service.directory.capture_selected().unwrap())
+                .finish_refresh(&capture, &fence, &previous, refusal())
                 .await,
-            Err(AuthError::Credentials(CredentialError::Unresolved))
+            Err(AuthError::Credentials(CredentialError::Stale))
         ));
-        assert!(!active_account(&service).await.readiness.online_mode_ready);
-        let recovered = service.login_fixture(FIRST, "PlayerOne").await;
-        assert!(recovered.credential_revision() > capture.credential_revision());
-        assert!(service.launch_credentials(&recovered).await.is_ok());
+        let fence = begin_refresh(&service, &capture).await;
+        assert!(matches!(
+            service
+                .finish_refresh(&capture, &fence, &previous, refusal())
+                .await,
+            Err(AuthError::SignInRequired)
+        ));
+        assert!(
+            !active_account(&service)
+                .await
+                .readiness
+                .refresh_action
+                .enabled
+        );
+        let again = service.login_fixture(FIRST, "PlayerOne").await;
+        assert!(service.launch_credentials(&again).await.is_ok());
     }
 
     #[tokio::test]
@@ -1083,16 +1097,10 @@ mod tests {
                 .unwrap()
                 .contains("ownership")
         );
-        let fence = service.begin_refresh(&updated).await.unwrap();
+        let fence = begin_refresh(&service, &updated).await;
         let result = provider_result(FIRST, "UpdatedPlayer", "refreshed");
         let refreshed = service
-            .finish_refresh(
-                &updated,
-                &fence,
-                &credentials,
-                result.oauth,
-                Ok(result.game),
-            )
+            .finish_refresh(&updated, &fence, &credentials, renewed(result))
             .await
             .unwrap();
         assert!(refreshed.owns_minecraft_java());

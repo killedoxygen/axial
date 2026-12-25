@@ -14,22 +14,10 @@ pub const SKIN_CHANGE_DEBOUNCE: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug)]
 pub(crate) struct PendingSkin {
     pub account_id: String,
-    pub account_revision: u64,
-    pub credential_revision: u64,
-    pub profile_revision: u64,
     pub texture_key: String,
     pub skin_revision: u64,
     pub generation: u64,
     pub due: Instant,
-}
-
-impl PendingSkin {
-    pub fn matches_account(&self, account: &CapturedAccount) -> bool {
-        self.account_id == account.account_id()
-            && self.account_revision == account.account_revision()
-            && self.credential_revision == account.credential_revision()
-            && self.profile_revision == account.profile_revision()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -85,9 +73,6 @@ impl PendingSkins {
     ) -> PendingSkin {
         self.insert(PendingSkin {
             account_id: capture.account_id().to_owned(),
-            account_revision: capture.account_revision(),
-            credential_revision: capture.credential_revision(),
-            profile_revision: capture.profile_revision(),
             texture_key,
             skin_revision,
             generation: 0,
@@ -391,24 +376,6 @@ impl PendingSkins {
         }
     }
 
-    /// A provider completion may advance this account's profile revision while
-    /// a newer choice waits. Only choices captured from that exact account
-    /// incarnation are rebased; logout, refresh and unrelated accounts are not.
-    pub(crate) fn rebase_account(&self, before: &CapturedAccount, after: &CapturedAccount) {
-        let mut state = self.state.lock().expect("pending skin lock poisoned");
-        if let Some(entry) = state
-            .accounts
-            .get_mut(before.account_id())
-            .and_then(|slot| slot.queued.as_mut())
-        {
-            if entry.matches_account(before) {
-                entry.account_revision = after.account_revision();
-                entry.credential_revision = after.credential_revision();
-                entry.profile_revision = after.profile_revision();
-            }
-        }
-    }
-
     pub(crate) fn outcome(
         &self,
         account_id: &str,
@@ -470,9 +437,6 @@ mod tests {
     fn entry(account: &str, texture: &str) -> PendingSkin {
         PendingSkin {
             account_id: account.into(),
-            account_revision: 1,
-            credential_revision: 1,
-            profile_revision: 1,
             texture_key: texture.into(),
             skin_revision: 1,
             generation: 0,

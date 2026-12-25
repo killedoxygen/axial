@@ -77,30 +77,21 @@ impl MusicService {
     pub fn new(library: LibraryLifecycle, tasks: TaskOwner) -> Result<Self, MusicError> {
         let sources =
             MUSIC_SOURCES.map(|source| reqwest::Url::parse(source).expect("fixed music URL"));
-        let origins = [
-            "https://github.com/",
-            "https://release-assets.githubusercontent.com/",
-        ]
-        .into_iter()
-        .map(|origin| {
-            TransferOrigin::from_url(&reqwest::Url::parse(origin).expect("fixed music origin"))
-                .expect("fixed HTTPS music origin")
-        })
-        .collect();
-        Self::with_sources(library, tasks, sources, origins)
+        let origin = TransferOrigin::from_url(&sources[0]).expect("fixed HTTPS music origin");
+        Self::with_sources(library, tasks, sources, origin)
     }
 
     fn with_sources(
         library: LibraryLifecycle,
         tasks: TaskOwner,
         sources: [reqwest::Url; 2],
-        origins: Vec<TransferOrigin>,
+        origin: TransferOrigin,
     ) -> Result<Self, MusicError> {
         let config = TransferClientConfig::bounded(
             Duration::from_secs(10),
             Duration::from_secs(120),
             Duration::from_secs(120),
-            origins,
+            vec![origin],
         )
         .map_err(|_| MusicError::Unavailable)?;
         let client = TransferClient::build(config).map_err(|_| MusicError::Unavailable)?;

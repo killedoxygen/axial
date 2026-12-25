@@ -72,12 +72,12 @@ pub(super) fn session_error(error: SessionError) -> LaunchError {
         SessionError::Busy => LaunchError::InstanceBusy,
         SessionError::Closing => LaunchError::Closed,
         SessionError::AtCapacity => LaunchError::AtCapacity,
-        SessionError::NotFound => LaunchError::PreparationFailed,
+        SessionError::NotFound | SessionError::Unrecorded => LaunchError::PreparationFailed,
     }
 }
 
 /// Only bounded domain text can cross the transport boundary.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchError {
     #[error("The launch request is invalid.")]
@@ -86,18 +86,6 @@ pub enum LaunchError {
     InvalidIntent,
     #[error("This launch intent already belongs to a different request.")]
     IntentConflict,
-    #[error(
-        "This launch was interrupted. Its process outcome is not known; it will not be repeated."
-    )]
-    Interrupted,
-    #[error(
-        "The durable launch status is unavailable. Inspect the existing attempt before retrying."
-    )]
-    IntentUnavailable,
-    #[error(
-        "Launch history reconciliation is incomplete. Restart to continue. Existing files are preserved."
-    )]
-    RecoveryIncomplete,
     #[error("The launch request capacity is full. Wait for accepted work to finish.")]
     AtCapacity,
     #[error("Enter a username between 3 and 16 letters, numbers or underscores.")]
@@ -116,8 +104,6 @@ pub enum LaunchError {
     AccountUnavailable,
     #[error("Online launch requires a verified Minecraft Java account. Sign in again.")]
     OnlineAccountUnavailable,
-    #[error("The saved profile change could not be settled. Open Skins before retrying.")]
-    ProfileUnsettled,
     #[error("The selected library is unavailable. Reconnect it before launching.")]
     LibraryUnavailable,
     #[error("Could not verify installed versions. Check the library folder and try again.")]
@@ -141,7 +127,7 @@ pub enum LaunchError {
     #[error("The launch could not be prepared. Its status is retained for inspection.")]
     PreparationFailed,
     #[error("{0}")]
-    #[serde(untagged, skip_deserializing)]
+    #[serde(untagged)]
     #[ts(skip)]
     RuntimeFailure(#[serde(serialize_with = "serialize_runtime_failure")] JavaDiscoveryError),
 }
@@ -150,7 +136,7 @@ pub(super) fn serialize_runtime_failure<S: serde::Serializer>(
     _: &JavaDiscoveryError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    // The public code stays fixed; intent persistence retains the typed cause separately.
+    // The public code stays fixed.
     LaunchError::RuntimeUnavailable.serialize(serializer)
 }
 

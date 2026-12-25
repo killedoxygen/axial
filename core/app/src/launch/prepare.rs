@@ -84,11 +84,6 @@ impl PreparedSession {
         &self.instance
     }
 
-    pub(super) fn intent_binding(&self) -> Result<super::coordinator::IntentBinding, PrepareError> {
-        self.validate_context()?;
-        super::coordinator::IntentBinding::capture(&self.instance)
-    }
-
     pub(super) fn version_id(&self) -> &str {
         &self.version_id
     }
@@ -627,25 +622,13 @@ pub(super) mod tests {
             validate_before_spawn(&prepared).await.unwrap();
 
             let expected = if change_account {
-                let changed = prepared
+                prepared
                     .accounts
                     .create_offline_with_preconditions(
                         "Elsewhere",
                         crate::accounts::model::AccountPreconditions::default(),
                     )
                     .unwrap();
-                prepared
-                    .accounts
-                    .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                    .unwrap();
-                assert!(
-                    prepared
-                        .accounts
-                        .snapshot()
-                        .unwrap()
-                        .active_account_id
-                        .is_none()
-                );
                 LaunchError::AccountChanged
             } else {
                 prepared
@@ -664,26 +647,5 @@ pub(super) mod tests {
                 expected
             );
         }
-    }
-
-    #[tokio::test]
-    async fn acceptance_binding_uses_prepared_capabilities_and_rejects_replacement() {
-        let (root, prepared) = fixture().await;
-        let binding = prepared.intent_binding().unwrap();
-        let saved = serde_json::to_value(binding).unwrap();
-        assert_eq!(
-            saved["directory_name"],
-            prepared.instance.record().directory_name
-        );
-        let instance = root
-            .path()
-            .join("instances")
-            .join(&prepared.instance.record().directory_name);
-        std::fs::rename(&instance, root.path().join("displaced")).unwrap();
-        std::fs::create_dir(&instance).unwrap();
-        assert!(matches!(
-            prepared.intent_binding(),
-            Err(LaunchError::InstanceChanged)
-        ));
     }
 }

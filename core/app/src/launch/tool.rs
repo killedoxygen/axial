@@ -51,7 +51,7 @@ pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
     let (mut process, output) = match OwnedProcess::spawn(command) {
         Ok(started) => started,
         Err(SpawnError::BeforeSpawn(error)) => return Err(error),
-        Err(SpawnError::Unsettled(mut process, _, error)) => {
+        Err(SpawnError::Unsettled(mut process, error)) => {
             process.settle().await;
             return Err(error);
         }
@@ -61,13 +61,13 @@ pub(super) async fn run(command: Command, stop: &Stop) -> io::Result<Vec<u8>> {
             let (printed, reported) = tokio::join!(collect(output.stdout), collect(output.stderr));
             let status = process.wait().await?;
             let printed = printed?;
-            if status.success() {
+            if status.is_some_and(|status| status.success()) {
                 return Ok(printed);
             }
             // The VM splits its own reports over both.
             let report = [reported.unwrap_or_default(), printed].join(&b'\n');
             tracing::info!(
-                code = status.code(),
+                code = status.and_then(|status| status.code()),
                 reason = reason(&String::from_utf8_lossy(&report)),
                 "A preparation tool failed"
             );
