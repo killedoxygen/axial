@@ -109,7 +109,7 @@ def main(p,java,plan):
         count=Counter(); look=dict(renderClouds='"false"' if p.version in('1.20.1','1.21.1') else 'false',entityShadows='false',maxFps=30,overrideWidth=1280,overrideHeight=720); n=0
         while p.time.monotonic()-p.began<plan['crash']*60:
             for i,kind in enumerate(order):
-                t=f'{kind}.{n}.{i}'; ok,d,_=p.play(kind,t,'look',dict(debug=empty),steps('title','join debug',f'sleep {plan["stay"]}','stop'),300,distance=12,env=dict(LP_NO_RAST=None),settings=look)
+                t=f'{kind}.{n}.{i}'; ok,d,_=p.play(kind,t,'look',dict(debug=empty),steps('join debug',f'sleep {plan["stay"]}','stop'),300,distance=12,env=dict(LP_NO_RAST=None),settings=look)
                 count[kind,ok]+=1; shutil.rmtree(d/'saves/debug',ignore_errors=True)
                 if ok:
                     for f in p.out.glob(t+'.*'):f.unlink()

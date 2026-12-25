@@ -374,6 +374,8 @@ final class Digest extends World {
         Map<?, ?> all = (Map<?, ?>) G.get(G.call(game, "Minecraft.getSoundManager"), "SoundManager.registry");
         for (Map.Entry<?, ?> e : all.entrySet()) line(String.valueOf(e.getKey()), ((List<?>) G.get(e.getValue(), "WeighedSoundEvents.list")).size() + " " + Long.toHexString(deep.of(e.getValue())));
         line("count", all.size());
+        for (Map.Entry<?, ?> e : all.entrySet()) if (String.valueOf(e.getKey()).equals("minecraft:music.creative"))
+            try (PrintWriter trace = new PrintWriter(new OutputStreamWriter(new GZIPOutputStream(new FileOutputStream(Look.out + ".trace-music.txt.gz")), "UTF-8"))) { deep.traced(e.getValue(), trace); }
         if (G.has("SoundManager.soundCache")) {
             Map<?, ?> files = (Map<?, ?>) G.get(G.call(game, "Minecraft.getSoundManager"), "SoundManager.soundCache");
             line("files", files.size());
