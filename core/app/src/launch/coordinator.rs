@@ -366,7 +366,7 @@ impl LaunchCoordinator {
         // and reserved for this session's life in the same step.
         let work = axial_resource::process_physical_work();
         let (activity, max_memory_mb) =
-            super::resources::reserve_heap(&work, effective.heap, &host)?;
+            super::resources::reserve_heap(&work, effective.heap, &host);
         let mut options = launch_options(&effective, max_memory_mb)?;
         let library_operation = admitted
             .generation()

@@ -54,17 +54,13 @@ pub(super) fn reserve_heap(
     work: &axial_resource::PhysicalWorkOwner,
     choice: crate::settings::HeapChoice,
     host: &HostResources,
-) -> Result<(axial_resource::ActivityLease, i32), super::coordinator::LaunchError> {
-    let mut decision = None;
-    let lease = work.begin_activity(
-        |ledger| {
-            let decided = decide_heap(choice, host.capacity_mb, ledger.reserved_mib);
-            decision = Some(decided);
-            Ok(decided.max(0) as u64)
-        },
-        super::coordinator::LaunchError::AtCapacity,
-    )?;
-    Ok((lease, decision.expect("decided under the ledger lock")))
+) -> (axial_resource::ActivityLease, i32) {
+    let mut heap = 0;
+    let lease = work.begin_activity(|ledger| {
+        heap = decide_heap(choice, host.capacity_mb, ledger.reserved_mib);
+        heap.max(0) as u64
+    });
+    (lease, heap)
 }
 
 /// The load of the last minute.
@@ -255,10 +251,10 @@ mod tests {
         let host = HostResources::sample(9728, 0, None);
         let work = axial_resource::PhysicalWorkOwner::isolated_for_test();
         let automatic = crate::settings::HeapChoice::Automatic;
-        let (first, a) = reserve_heap(&work, automatic, &host).unwrap();
-        let (second, b) = reserve_heap(&work, automatic, &host).unwrap();
+        let (first, a) = reserve_heap(&work, automatic, &host);
+        let (second, b) = reserve_heap(&work, automatic, &host);
         assert_eq!((a, b), (4096, 4096));
-        let (third, c) = reserve_heap(&work, automatic, &host).unwrap();
+        let (third, c) = reserve_heap(&work, automatic, &host);
         assert_eq!(c, 512, "the third start sees both earlier reservations");
         assert_eq!(work.activity().reserved_mib, 4096 + 4096 + 512);
         drop(third);

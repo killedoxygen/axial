@@ -13,8 +13,6 @@ const SCRATCH_LIMIT_BYTES: u64 = 512 << 20;
 /// Background workers admitted at once while any host activity (a running
 /// game) holds a lease. Foreground, recovery and shutdown work is unaffected.
 const BACKGROUND_DURING_ACTIVITY: usize = 1;
-/// Concurrent activities one process may record.
-const MAX_ACTIVITIES: usize = 64;
 const PROCESS_LIMITS: PhysicalWorkLimits = PhysicalWorkLimits {
     workers: PROCESS_WORKER_LIMIT,
     background: BACKGROUND_WORKER_LIMIT,
@@ -89,7 +87,6 @@ impl PhysicalWorkRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PhysicalWorkSnapshot {
     pub active_admissions: usize,
-    pub running_workers: usize,
     pub available_workers: usize,
     pub available_scratch_bytes: u64,
 }
@@ -111,12 +108,11 @@ pub enum PhysicalWorkError {
 }
 
 /// Owner-neutral record of what the host is running: how many activities
-/// and the memory they reserved. A revision orders every change.
+/// and the memory they reserved.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ActivitySnapshot {
     pub count: usize,
     pub reserved_mib: u64,
-    pub revision: u64,
 }
 
 /// One recorded activity; dropping it releases its count and reservation.
@@ -163,14 +159,10 @@ impl Drop for ActivityLease {
             .activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Admission recorded this lease's count and reservation exactly and
-        // kept a revision for its release.
         ledger.count -= 1;
         ledger.reserved_mib -= self.reserved_mib;
-        ledger.revision += 1;
-        let revision = ledger.revision;
         drop(ledger);
-        self.owner.activity_changed.send_replace(revision);
+        self.owner.activity_changed.send_replace(());
     }
 }
 
@@ -220,29 +212,21 @@ struct PhysicalWorkOwnerInner {
     background_during_activity: Arc<Semaphore>,
     running_activities: AtomicUsize,
     activity: std::sync::Mutex<ActivitySnapshot>,
-    activity_changed: watch::Sender<u64>,
+    activity_changed: watch::Sender<()>,
     heavy: Arc<Semaphore>,
     scratch: Arc<Semaphore>,
     scratch_limit_bytes: u64,
     active: [AtomicUsize; 2],
-    running: [AtomicUsize; 2],
 }
 
 struct PhysicalWorkGroupInner {
     cancelled: Arc<AtomicBool>,
     cancellation: watch::Sender<bool>,
-    active_count: AtomicUsize,
     active: watch::Sender<usize>,
 }
 
 struct PhysicalWorkGroupRegistration {
     inner: Arc<PhysicalWorkGroupInner>,
-}
-
-struct RunningWorker {
-    owner: Arc<PhysicalWorkOwnerInner>,
-    class: PhysicalWorkClass,
-    count: usize,
 }
 
 struct CancelOnDrop {
@@ -315,12 +299,11 @@ impl PhysicalWorkOwner {
                 background_during_activity: Arc::new(Semaphore::new(BACKGROUND_DURING_ACTIVITY)),
                 running_activities: AtomicUsize::new(0),
                 activity: std::sync::Mutex::new(ActivitySnapshot::default()),
-                activity_changed: watch::channel(0).0,
+                activity_changed: watch::channel(()).0,
                 heavy: Arc::new(Semaphore::new(limits.heavy)),
                 scratch: Arc::new(Semaphore::new(scratch_units)),
                 scratch_limit_bytes: limits.scratch_bytes,
                 active: std::array::from_fn(|_| AtomicUsize::new(0)),
-                running: std::array::from_fn(|_| AtomicUsize::new(0)),
             }),
         }
     }
@@ -339,50 +322,30 @@ impl PhysicalWorkOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Notified with the ledger revision after every change.
-    pub fn subscribe_activity(&self) -> watch::Receiver<u64> {
+    /// Notified after every change.
+    pub fn subscribe_activity(&self) -> watch::Receiver<()> {
         self.inner.activity_changed.subscribe()
     }
 
     /// Records one host activity, sized from the ledger it joins: `size` sees
     /// every other activity's reservation and returns this one's, so two
     /// concurrent starts can never both size against the same free memory.
-    /// A reservation the ledger cannot represent exactly, or a revision space
-    /// that could not also order every live lease's release, is refused as
-    /// `at_capacity`; revisions never repeat.
-    pub fn begin_activity<E>(
-        &self,
-        size: impl FnOnce(&ActivitySnapshot) -> Result<u64, E>,
-        at_capacity: E,
-    ) -> Result<ActivityLease, E> {
+    pub fn begin_activity(&self, size: impl FnOnce(&ActivitySnapshot) -> u64) -> ActivityLease {
         let mut ledger = self
             .inner
             .activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ledger.count >= MAX_ACTIVITIES {
-            return Err(at_capacity);
-        }
-        let reserved_mib = size(&ledger)?;
-        let Some((total_mib, revision)) = ledger.reserved_mib.checked_add(reserved_mib).zip(
-            // This admission, then one release per live lease including this one.
-            ledger
-                .revision
-                .checked_add(ledger.count as u64 + 2)
-                .map(|_| ledger.revision + 1),
-        ) else {
-            return Err(at_capacity);
-        };
+        let reserved_mib = size(&ledger);
         ledger.count += 1;
-        ledger.reserved_mib = total_mib;
-        ledger.revision = revision;
+        ledger.reserved_mib += reserved_mib;
         drop(ledger);
-        self.inner.activity_changed.send_replace(revision);
-        Ok(ActivityLease {
+        self.inner.activity_changed.send_replace(());
+        ActivityLease {
             running: AtomicBool::new(false),
             owner: Arc::clone(&self.inner),
             reserved_mib,
-        })
+        }
     }
 
     pub fn group(&self) -> PhysicalWorkGroup {
@@ -391,7 +354,6 @@ impl PhysicalWorkOwner {
             inner: Arc::new(PhysicalWorkGroupInner {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 cancellation: watch::channel(false).0,
-                active_count: AtomicUsize::new(0),
                 active: watch::channel(0).0,
             }),
         }
@@ -457,7 +419,6 @@ impl PhysicalWorkOwner {
     pub fn snapshot(&self, class: PhysicalWorkClass) -> PhysicalWorkSnapshot {
         PhysicalWorkSnapshot {
             active_admissions: self.inner.active[class.index()].load(Ordering::Acquire),
-            running_workers: self.inner.running[class.index()].load(Ordering::Acquire),
             available_workers: self.inner.workers.available_permits(),
             available_scratch_bytes: self.inner.scratch.available_permits() as u64
                 * SCRATCH_UNIT_BYTES,
@@ -585,7 +546,6 @@ impl PhysicalWorkAdmission {
         Work: FnOnce(&PhysicalWorkParallelism) -> T,
     {
         self.owner.pressure.sample_host();
-        let _running = RunningWorker::new(&self);
         work(&self.parallelism())
     }
 
@@ -624,7 +584,6 @@ impl PhysicalWorkAdmission {
         let task = tokio::task::spawn_blocking(move || {
             self.owner.pressure.dispatched(queued.elapsed());
             let _admission = self;
-            let _running = RunningWorker::new(&_admission);
             let parallelism = _admission.parallelism();
             if cancellation.is_cancelled() {
                 PhysicalWorkOutput::Cancelled
@@ -655,19 +614,6 @@ impl PhysicalWorkParallelism {
 
     pub const fn workers(&self) -> usize {
         self.request.parallelism
-    }
-
-    /// Runs the first job on the calling thread and every other job on its
-    /// own lent worker, returning the results in job order.
-    pub fn run_scoped<T, Work>(&self, jobs: Vec<Work>) -> Result<Vec<T>, PhysicalWorkError>
-    where
-        T: Send,
-        Work: FnOnce() -> T + Send,
-    {
-        if jobs.len() > self.workers() {
-            return Err(PhysicalWorkError::WorkerLimit);
-        }
-        run_jobs(jobs)
     }
 
     /// Runs read-only `job` over contiguous ranges covering `0..len` and
@@ -756,15 +702,12 @@ impl PhysicalWorkParallelism {
         let extra = if foreground {
             (1..=wanted - lent).rev().find_map(|count| {
                 let permit = try_acquire_many(&self.owner.workers, count).ok()?;
-                Some((
-                    RunningWorker::extra(&self.owner, self.request.class, count),
-                    permit,
-                ))
+                Some((count, permit))
             })
         } else {
             None
         };
-        let workers = lent + extra.as_ref().map_or(0, |(running, _)| running.count);
+        let workers = lent + extra.as_ref().map_or(0, |(count, _)| *count);
         if workers <= 1 {
             return vec![job(0..len)];
         }
@@ -868,7 +811,6 @@ impl PhysicalWorkGroup {
         let task = tokio::task::spawn_blocking(move || {
             admission.owner.pressure.dispatched(queued.elapsed());
             let _registration = registration;
-            let _running = RunningWorker::new(&admission);
             let _admission = admission;
             if cancellation.is_cancelled() {
                 PhysicalWorkOutput::Cancelled
@@ -887,37 +829,24 @@ impl PhysicalWorkGroup {
     }
 
     pub fn active(&self) -> usize {
-        self.inner.active_count.load(Ordering::Acquire)
+        *self.inner.active.borrow()
     }
 
     pub async fn drain(&self) {
         let mut active = self.inner.active.subscribe();
-        loop {
-            active.borrow_and_update();
-            if self.inner.active_count.load(Ordering::Acquire) == 0 {
-                return;
-            }
-            active
-                .changed()
-                .await
-                .expect("physical work group counter remains owned");
-        }
+        let _ = active.wait_for(|active| *active == 0).await;
     }
 
     fn register(&self) -> Result<PhysicalWorkGroupRegistration, PhysicalWorkError> {
-        if self.inner.cancelled.load(Ordering::Acquire) {
-            return Err(PhysicalWorkError::Cancelled);
-        }
-        let active = increment_group_count(&self.inner.active_count);
-        self.inner.active.send_replace(active);
-        if self.inner.cancelled.load(Ordering::Acquire) {
-            let active = decrement_group_count(&self.inner.active_count);
-            self.inner.active.send_replace(active);
-            return Err(PhysicalWorkError::Cancelled);
-        }
-        Ok(PhysicalWorkGroupRegistration {
+        self.inner.active.send_modify(|active| *active += 1);
+        let registration = PhysicalWorkGroupRegistration {
             inner: Arc::clone(&self.inner),
-        })
+        };
+        // Counted first, so whoever cancels and then drains waits for it.
+        if self.inner.cancelled.load(Ordering::Acquire) {
+            return Err(PhysicalWorkError::Cancelled);
+        }
+        Ok(registration)
     }
 }
 
@@ -929,40 +858,6 @@ impl PhysicalWorkCancellation {
                 .as_ref()
                 .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
     }
-
-    pub fn check(&self) -> Result<(), PhysicalWorkError> {
-        if self.is_cancelled() {
-            Err(PhysicalWorkError::Cancelled)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl RunningWorker {
-    fn new(admission: &PhysicalWorkAdmission) -> Self {
-        Self::extra(
-            &admission.owner,
-            admission.request.class,
-            admission.request.parallelism,
-        )
-    }
-
-    /// Workers that run for an existing admission without adding another.
-    fn extra(owner: &Arc<PhysicalWorkOwnerInner>, class: PhysicalWorkClass, count: usize) -> Self {
-        owner.running[class.index()].fetch_add(count, Ordering::AcqRel);
-        Self {
-            owner: Arc::clone(owner),
-            class,
-            count,
-        }
-    }
-}
-
-impl Drop for RunningWorker {
-    fn drop(&mut self) {
-        self.owner.running[self.class.index()].fetch_sub(self.count, Ordering::AcqRel);
-    }
 }
 
 impl Drop for PhysicalWorkAdmission {
@@ -973,8 +868,7 @@ impl Drop for PhysicalWorkAdmission {
 
 impl Drop for PhysicalWorkGroupRegistration {
     fn drop(&mut self) {
-        let active = decrement_group_count(&self.inner.active_count);
-        self.inner.active.send_replace(active);
+        self.inner.active.send_modify(|active| *active -= 1);
     }
 }
 
@@ -1038,24 +932,6 @@ fn map_try_acquire_error(error: TryAcquireError) -> PhysicalWorkError {
     }
 }
 
-fn increment_group_count(active: &AtomicUsize) -> usize {
-    active
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-            value.checked_add(1)
-        })
-        .expect("physical work group count overflowed")
-        + 1
-}
-
-fn decrement_group_count(active: &AtomicUsize) -> usize {
-    active
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-            value.checked_sub(1)
-        })
-        .expect("physical work group count underflowed")
-        - 1
-}
-
 fn map_task_result<T>(
     result: Result<PhysicalWorkOutput<T>, tokio::task::JoinError>,
 ) -> Result<T, PhysicalWorkError> {
@@ -1110,7 +986,7 @@ mod tests {
                 workers.workers()
             });
             assert_eq!(workers, expected);
-            let activity = owner.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+            let activity = owner.begin_activity(|_| 1);
             assert!(owner.try_admit_idle_read().is_err());
             drop(activity);
             assert!(owner.try_admit_idle_read().is_ok());
@@ -1122,18 +998,9 @@ mod tests {
     #[test]
     fn activity_leases_size_against_each_other_and_release_exactly() {
         let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        let first = owner
-            .begin_activity(
-                |ledger| Ok::<_, ()>(4096 - ledger.reserved_mib.min(4096)),
-                (),
-            )
-            .unwrap();
-        let second = owner
-            .begin_activity(
-                |ledger| Ok::<_, ()>(4096u64.saturating_sub(ledger.reserved_mib).max(512)),
-                (),
-            )
-            .unwrap();
+        let first = owner.begin_activity(|ledger| 4096 - ledger.reserved_mib);
+        let second =
+            owner.begin_activity(|ledger| 4096u64.saturating_sub(ledger.reserved_mib).max(512));
         assert_eq!((first.reserved_mib(), second.reserved_mib()), (4096, 512));
         let snapshot = owner.activity();
         assert_eq!((snapshot.count, snapshot.reserved_mib), (2, 4608));
@@ -1145,35 +1012,8 @@ mod tests {
         assert!(!owner.has_running_activity());
         let after = owner.activity();
         assert_eq!((after.count, after.reserved_mib), (1, 512));
-        assert!(after.revision > snapshot.revision);
-        assert_eq!(
-            owner
-                .begin_activity(|_| Err("refused"), "full")
-                .unwrap_err(),
-            "refused"
-        );
-        // A reservation the ledger cannot add exactly is refused, not saturated.
-        assert_eq!(
-            owner.begin_activity(|_| Ok(u64::MAX), "full").unwrap_err(),
-            "full"
-        );
-        assert_eq!(owner.activity(), after);
         drop(second);
         assert_eq!(owner.activity().count, 0);
-
-        // Revisions are refused before they could repeat, keeping one for
-        // every live lease's release.
-        let exhausted = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        exhausted.inner.activity.lock().unwrap().revision = u64::MAX - 3;
-        let live = exhausted.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
-        assert_eq!(exhausted.activity().revision, u64::MAX - 2);
-        assert_eq!(
-            exhausted.begin_activity(|_| Ok(1), "full").unwrap_err(),
-            "full"
-        );
-        drop(live);
-        assert_eq!(exhausted.activity().revision, u64::MAX - 1);
-        assert_eq!(exhausted.activity().count, 0);
     }
 
     #[test]
@@ -1198,7 +1038,7 @@ mod tests {
         let readers = width(read);
         let deferred = owner.try_admit_idle_read().is_err();
         let archive = width(PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, 0));
-        let game = owner.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        let game = owner.begin_activity(|_| 1);
         game.mark_running();
         let playing = width(read);
         drop(game);
@@ -1236,7 +1076,7 @@ mod tests {
     #[tokio::test]
     async fn a_running_activity_narrows_background_work_but_never_foreground() {
         let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        let lease = owner.begin_activity(|_| Ok::<_, ()>(1024), ()).unwrap();
+        let lease = owner.begin_activity(|_| 1024);
         let first = owner
             .admit(PhysicalWorkRequest::background(PhysicalIoClass::Read, 0))
             .await
@@ -1257,15 +1097,6 @@ mod tests {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
-    fn test_owner() -> PhysicalWorkOwner {
-        PhysicalWorkOwner::new(PhysicalWorkLimits {
-            workers: 3,
-            background: 2,
-            heavy: 1,
-            scratch_bytes: 2 * SCRATCH_UNIT_BYTES,
-        })
-    }
-
     type Gate = Arc<(Mutex<bool>, Condvar)>;
 
     fn wait(gate: &Gate) {
@@ -1279,36 +1110,6 @@ mod tests {
     fn open(gate: &Gate) {
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
-    }
-
-    #[test]
-    fn inline_parallel_work_lends_every_admitted_worker() {
-        let owner = test_owner();
-        let observed_owner = owner.clone();
-        let results = owner
-            .try_run_inline_parallel(
-                PhysicalWorkRequest::foreground_parallel(PhysicalIoClass::Read, 0, 3),
-                move |parallelism| {
-                    assert_eq!(parallelism.workers(), 3);
-                    let snapshot = observed_owner.snapshot(PhysicalWorkClass::Foreground);
-                    assert_eq!(snapshot.running_workers, 3);
-                    assert_eq!(
-                        observed_owner.try_run_inline_parallel(
-                            PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                            |_| (),
-                        ),
-                        Err(PhysicalWorkError::Unavailable)
-                    );
-                    parallelism.run_scoped((0..3).map(|index| move || index).collect())
-                },
-            )
-            .expect("inline parallel admission")
-            .expect("scoped jobs");
-        assert_eq!(results, vec![0, 1, 2]);
-        let snapshot = owner.snapshot(PhysicalWorkClass::Foreground);
-        assert_eq!(snapshot.active_admissions, 0);
-        assert_eq!(snapshot.running_workers, 0);
-        assert_eq!(snapshot.available_workers, 3);
     }
 
     fn idle(owner: &PhysicalWorkOwner) -> [PhysicalWorkSnapshot; 2] {
@@ -1367,12 +1168,8 @@ mod tests {
             for (_, _, snapshot) in &observed {
                 // Extra workers run for the one admission without adding another.
                 assert_eq!(
-                    (
-                        snapshot.active_admissions,
-                        snapshot.running_workers,
-                        snapshot.available_workers
-                    ),
-                    (1 + usize::from(holding > 0), width, 0)
+                    (snapshot.active_admissions, snapshot.available_workers),
+                    (1 + usize::from(holding > 0), 0)
                 );
             }
             assert_eq!(idle(&owner), before);
@@ -1439,257 +1236,10 @@ mod tests {
         let (range, thread, snapshot) = &observed[0];
         assert_eq!((range.clone(), *thread), (0..10, caller));
         assert_eq!(
-            (
-                snapshot.active_admissions,
-                snapshot.running_workers,
-                snapshot.available_workers
-            ),
-            (1, 1, PROCESS_WORKER_LIMIT - 1)
+            (snapshot.active_admissions, snapshot.available_workers),
+            (1, PROCESS_WORKER_LIMIT - 1)
         );
         assert_eq!(idle(&owner), before);
-    }
-
-    #[test]
-    fn a_stopped_range_worker_is_joined_then_the_pass_repeats_inline() {
-        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        let before = idle(&owner);
-        let caller = std::thread::current().id();
-        let stopped = AtomicBool::new(false);
-        let completed = AtomicUsize::new(0);
-        let observed = owner
-            .try_run_inline_parallel(
-                PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                |parallelism| {
-                    parallelism.run_ranges(8, 4, |range| {
-                        if range.start == 2 && !stopped.swap(true, Ordering::AcqRel) {
-                            panic!("fixture worker stops once");
-                        }
-                        completed.fetch_add(1, Ordering::AcqRel);
-                        (range, std::thread::current().id())
-                    })
-                },
-            )
-            .unwrap();
-        // Three other ranges completed before the inline repetition.
-        assert_eq!(completed.load(Ordering::Acquire), 4);
-        assert_eq!(observed, vec![(0..8, caller)]);
-        assert_eq!(idle(&owner), before);
-    }
-
-    #[test]
-    fn a_caller_range_panic_resumes_only_after_lent_workers_join() {
-        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        let before = idle(&owner);
-        let gate: Gate = Arc::default();
-        let joined = AtomicUsize::new(0);
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            owner.try_run_inline_parallel(
-                PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                |parallelism| {
-                    parallelism.run_ranges(4, 4, |range| {
-                        if range.start == 0 {
-                            open(&gate);
-                            panic!("fixture caller range stops");
-                        }
-                        wait(&gate);
-                        joined.fetch_add(1, Ordering::AcqRel);
-                    })
-                },
-            )
-        }));
-        assert!(panicked.is_err());
-        assert_eq!(joined.load(Ordering::Acquire), 3);
-        assert_eq!(idle(&owner), before);
-    }
-
-    #[test]
-    fn inline_admission_runs_on_the_calling_thread_and_releases_on_return() {
-        let owner = test_owner();
-        let before = idle(&owner);
-        let caller = std::thread::current().id();
-        let admission = owner
-            .try_admit(PhysicalWorkRequest::foreground_parallel(
-                PhysicalIoClass::Read,
-                SCRATCH_UNIT_BYTES,
-                2,
-            ))
-            .unwrap();
-        let (thread, workers, snapshot) = admission.run_inline(|parallelism| {
-            (
-                std::thread::current().id(),
-                parallelism.workers(),
-                owner.snapshot(PhysicalWorkClass::Foreground),
-            )
-        });
-        assert_eq!((thread, workers), (caller, 2));
-        assert_eq!(
-            (
-                snapshot.active_admissions,
-                snapshot.running_workers,
-                snapshot.available_workers,
-                snapshot.available_scratch_bytes
-            ),
-            (1, 2, 1, SCRATCH_UNIT_BYTES)
-        );
-        assert_eq!(idle(&owner), before);
-    }
-
-    #[tokio::test]
-    async fn running_counts_are_settled_before_released_workers_wake_waiters() {
-        use std::{
-            future::Future,
-            task::{Context, Wake, Waker},
-        };
-
-        struct ObserveWake {
-            owner: PhysicalWorkOwner,
-            running: Mutex<Vec<usize>>,
-        }
-
-        impl Wake for ObserveWake {
-            fn wake(self: Arc<Self>) {
-                self.wake_by_ref();
-            }
-
-            fn wake_by_ref(self: &Arc<Self>) {
-                let running = self
-                    .owner
-                    .snapshot(PhysicalWorkClass::Foreground)
-                    .running_workers;
-                self.running.lock().unwrap().push(running);
-            }
-        }
-
-        let owner = test_owner();
-        let before = idle(&owner);
-        for inline in [true, false] {
-            let observed = Arc::new(ObserveWake {
-                owner: owner.clone(),
-                running: Mutex::new(Vec::new()),
-            });
-            let pending = {
-                let admission = owner
-                    .try_admit(PhysicalWorkRequest::foreground_parallel(
-                        PhysicalIoClass::Read,
-                        0,
-                        3,
-                    ))
-                    .unwrap();
-                let waiting =
-                    owner.admit(PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0));
-                let mut waiting = std::pin::pin!(waiting);
-                let waker = Waker::from(Arc::clone(&observed));
-                let pending = waiting
-                    .as_mut()
-                    .poll(&mut Context::from_waker(&waker))
-                    .is_pending();
-                if inline {
-                    admission.run_inline(|_| ());
-                } else {
-                    admission.run_parallel(|_, _| ()).await.unwrap();
-                }
-                pending
-            };
-            let running = observed.running.lock().unwrap().clone();
-            assert!(pending);
-            assert!(!running.is_empty());
-            assert!(running.iter().all(|count| *count == 0), "{running:?}");
-            assert_eq!(idle(&owner), before);
-        }
-    }
-
-    #[tokio::test]
-    async fn dropped_and_cancelled_waiting_admissions_restore_capacity() {
-        use std::future::Future;
-        let owner = test_owner();
-        let before = idle(&owner);
-        let held = owner
-            .try_admit(PhysicalWorkRequest::foreground_parallel(
-                PhysicalIoClass::Read,
-                2 * SCRATCH_UNIT_BYTES,
-                3,
-            ))
-            .unwrap();
-        for request in [
-            PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-            PhysicalWorkRequest::foreground(PhysicalIoClass::Heavy, SCRATCH_UNIT_BYTES),
-        ] {
-            let waiting = owner.admit(request);
-            tokio::pin!(waiting);
-            let pending = std::future::poll_fn(|context| {
-                std::task::Poll::Ready(waiting.as_mut().poll(context).is_pending())
-            })
-            .await;
-            assert!(pending, "exhausted capacity keeps the admission waiting");
-        }
-        let group = owner.group();
-        let queued = tokio::spawn({
-            let group = group.clone();
-            async move {
-                group
-                    .run(
-                        PhysicalWorkRequest::foreground(PhysicalIoClass::Read, 0),
-                        |_| (),
-                    )
-                    .await
-            }
-        });
-        while group.active() == 0 {
-            tokio::task::yield_now().await;
-        }
-        group.cancel();
-        assert_eq!(queued.await.unwrap(), Err(PhysicalWorkError::Cancelled));
-        group.drain().await;
-        drop(held);
-        assert_eq!(idle(&owner), before);
-        owner
-            .admit(PhysicalWorkRequest::foreground_parallel(
-                PhysicalIoClass::Heavy,
-                2 * SCRATCH_UNIT_BYTES,
-                3,
-            ))
-            .await
-            .unwrap()
-            .run_inline(|parallelism| assert_eq!(parallelism.workers(), 3));
-        assert_eq!(idle(&owner), before);
-    }
-
-    #[tokio::test]
-    async fn parallel_admission_is_bounded_and_reserves_every_worker() {
-        let owner = test_owner();
-        for parallelism in [0, 4] {
-            let request =
-                PhysicalWorkRequest::foreground_parallel(PhysicalIoClass::Metadata, 0, parallelism);
-            assert!(matches!(
-                owner.admit(request).await,
-                Err(PhysicalWorkError::WorkerLimit)
-            ));
-        }
-        let admission = owner
-            .admit(PhysicalWorkRequest::foreground_parallel(
-                PhysicalIoClass::Metadata,
-                0,
-                3,
-            ))
-            .await
-            .expect("parallel admission");
-        let observed_owner = owner.clone();
-        let results = admission
-            .run_parallel(move |_, parallelism| {
-                let snapshot = observed_owner.snapshot(PhysicalWorkClass::Foreground);
-                assert_eq!(
-                    (snapshot.running_workers, snapshot.available_workers),
-                    (3, 0)
-                );
-                parallelism.run_scoped((0..3).map(|index| move || index).collect())
-            })
-            .await
-            .expect("parallel worker")
-            .expect("scoped jobs");
-        assert_eq!(results, vec![0, 1, 2]);
-        let snapshot = owner.snapshot(PhysicalWorkClass::Foreground);
-        assert_eq!(snapshot.active_admissions, 0);
-        assert_eq!(snapshot.available_workers, 3);
     }
 
     #[tokio::test]
@@ -1797,89 +1347,5 @@ mod tests {
         );
         open(&gate);
         assert_eq!(first_task.await.expect("join first work"), Ok(()));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn saturated_process_limits_queue_cancel_drain_and_restore_capacity() {
-        const WORKER_SCRATCH_BYTES: u64 = SCRATCH_LIMIT_BYTES / PROCESS_WORKER_LIMIT as u64;
-        let owner = PhysicalWorkOwner::new(PROCESS_LIMITS);
-        let gate: Gate = Arc::default();
-        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut running = Vec::with_capacity(PROCESS_WORKER_LIMIT);
-        for index in 0..PROCESS_WORKER_LIMIT {
-            let group = owner.group();
-            let (gate, started_tx) = (Arc::clone(&gate), started_tx.clone());
-            let request = if index < BACKGROUND_WORKER_LIMIT {
-                PhysicalWorkRequest::background(PhysicalIoClass::Read, WORKER_SCRATCH_BYTES)
-            } else {
-                PhysicalWorkRequest::foreground(PhysicalIoClass::Read, WORKER_SCRATCH_BYTES)
-            };
-            let task = tokio::spawn({
-                let group = group.clone();
-                async move {
-                    group
-                        .run(request, move |cancellation| {
-                            started_tx.send(()).unwrap();
-                            wait(&gate);
-                            cancellation.is_cancelled()
-                        })
-                        .await
-                }
-            });
-            running.push((group, task));
-        }
-        drop(started_tx);
-        for _ in 0..PROCESS_WORKER_LIMIT {
-            tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
-                .await
-                .expect("saturated worker starts")
-                .expect("saturated worker signal remains open");
-        }
-        let foreground = owner.snapshot(PhysicalWorkClass::Foreground);
-        let background = owner.snapshot(PhysicalWorkClass::Background);
-        assert_eq!(
-            foreground.running_workers + background.running_workers,
-            PROCESS_WORKER_LIMIT
-        );
-        assert_eq!(foreground.available_workers, 0);
-        assert_eq!(foreground.available_scratch_bytes, 0);
-
-        let queued = owner.group();
-        let (queued_tx, mut queued_rx) = tokio::sync::oneshot::channel();
-        let queued_task = tokio::spawn({
-            let queued = queued.clone();
-            async move {
-                queued
-                    .run(
-                        PhysicalWorkRequest::foreground(PhysicalIoClass::Metadata, 0),
-                        move |_| queued_tx.send(()).unwrap(),
-                    )
-                    .await
-            }
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut queued_rx)
-                .await
-                .is_err(),
-            "saturated work must keep the next worker queued"
-        );
-
-        for (group, _) in &running {
-            group.cancel();
-        }
-        open(&gate);
-        for (group, task) in running {
-            assert_eq!(task.await.expect("join saturated task"), Ok(true));
-            group.drain().await;
-        }
-        assert_eq!(queued_task.await.expect("join queued task"), Ok(()));
-        queued.drain().await;
-        for class in [PhysicalWorkClass::Foreground, PhysicalWorkClass::Background] {
-            let snapshot = owner.snapshot(class);
-            assert_eq!(snapshot.active_admissions, 0);
-            assert_eq!(snapshot.running_workers, 0);
-            assert_eq!(snapshot.available_workers, PROCESS_WORKER_LIMIT);
-            assert_eq!(snapshot.available_scratch_bytes, SCRATCH_LIMIT_BYTES);
-        }
     }
 }

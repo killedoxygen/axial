@@ -725,8 +725,7 @@ impl SessionManager {
         let library = instance.generation().read_projection();
         let output = Output::open(&library.map_err(|_| SessionError::Busy)?, &game.session_id);
         let heap = game.scenario.requested_memory_mb.unwrap_or(0).max(0) as u64;
-        let activity = axial_resource::process_physical_work()
-            .begin_activity(|_| Ok(heap), SessionError::AtCapacity)?;
+        let activity = axial_resource::process_physical_work().begin_activity(|_| heap);
         activity.mark_running();
         let entry = SessionEntry::new(
             game,

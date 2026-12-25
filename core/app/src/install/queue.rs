@@ -3725,7 +3725,7 @@ pub(crate) mod tests {
         let queue =
             open_queue(storage, library.clone(), exclusions, owner.clone(), runtime).unwrap();
         let pin = library.admit().unwrap();
-        let activity = queue.work.begin_activity(|_| Ok::<_, ()>(1), ()).unwrap();
+        let activity = queue.work.begin_activity(|_| 1);
         assert!(queue.warm_version(&pin, version).await.is_none());
         drop(activity);
         let warmed = queue.warm_version(&pin, version).await.unwrap();
