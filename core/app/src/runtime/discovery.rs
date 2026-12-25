@@ -109,18 +109,9 @@ impl RuntimeDiscovery {
             )
             .await;
         }
-        if let Some(component) = id_hint
-            && !self.probe_options.is_empty()
-        {
-            return axial_minecraft::runtime::probe_java_with_options(
-                path,
-                component,
-                self.probe_options.clone(),
-                cancellation,
-            )
-            .await;
-        }
-        probe_java(path, id_hint, cancellation).await
+        let options = self.probe_options.clone();
+        axial_minecraft::runtime::probe_java_with_options(path, id_hint, options, cancellation)
+            .await
     }
 
     #[cfg(any(test, feature = "test-support"))]

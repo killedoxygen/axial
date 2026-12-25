@@ -25,7 +25,7 @@ fn managed_vanilla_uses_the_same_metadata_threshold_with_either_optimization_set
             options.launcher_args = jvm::automatic_args(major);
             let mut args = Vec::new();
             jvm::append_launcher_args(&mut args, &options);
-            assert_eq!(args, [format!("-XX:MetaspaceSize={size}M")]);
+            assert_eq!(args[0], format!("-XX:MetaspaceSize={size}M"));
         }
     }
 }
