@@ -75,13 +75,13 @@ public final class TestPlugins {
         Predicate<String> applies = "Game"::equals;
         Consumer<Set<String>> accepts = targets -> {};
         List<String> brings;
-        int asked;
+        int asked, accepted, brought;
 
         public void onLoad(String name) {}
         public String getRefMapperConfig() { return null; }
         public boolean shouldApplyMixin(String target, String mixin) { asked++; return applies.test(target); }
-        public void acceptTargets(Set<String> own, Set<String> others) { accepts.accept(others); }
-        public List<String> getMixins() { return brings; }
+        public void acceptTargets(Set<String> own, Set<String> others) { accepted++; accepts.accept(others); }
+        public List<String> getMixins() { brought++; return brings; }
         public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
         public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {}
     }
@@ -226,10 +226,11 @@ public final class TestPlugins {
         assert answers.length > 0;
         phases(processor(same, same), answers);
         var again = processor(same, same);
+        var plugins = again.waiting.stream().map(Config::plugin).filter(Objects::nonNull).toList();
         assert Plugins.repeat(new Environment(), again, answers);
         // Mixin can still prepare by itself, and nothing of it ran.
         assert again.currentEnvironment == null && again.pendingConfigs.size() == 3 && again.lock.held == 0;
-        assert again.pendingConfigs.stream().filter(config -> config.plugin() != null).allMatch(config -> ((Plugin) config.plugin()).asked == 2);
+        assert plugins.stream().allMatch(plugin -> ((Plugin) plugin).asked == 2);
         assert !Plugins.repeat(new Environment(), again, new byte[0]);
         var changes = List.<Consumer<Plugin>>of(
             plugin -> plugin.applies = target -> true,
@@ -254,6 +255,9 @@ public final class TestPlugins {
         Decisions.waiting = again;
         assert !Decisions.prepared();
         late(again);
+        // A plugin can do more than answer. Mixin has read its classes by now, and nobody was asked twice.
+        for (var plugin : plugins) assert ((Plugin) plugin).asked == 2 && ((Plugin) plugin).accepted == 1 && ((Plugin) plugin).brought == 1;
+        assert again.configs.stream().map(Config::plugin).filter(Objects::nonNull).toList().equals(plugins);
         assert Decisions.prepared();
     }
 }
