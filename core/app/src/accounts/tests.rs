@@ -316,7 +316,7 @@ async fn sync_stale_or_unpublished_completion_cannot_change_ownership() {
 }
 
 #[tokio::test]
-async fn credential_head_checks_refuse_pending_deleted_and_replaced_heads() {
+async fn credential_head_checks_follow_a_newer_save_and_refuse_a_deleted_head() {
     let f = fixture().await;
     let capture = f.directory.capture_selected().unwrap();
     let credentials = f.auth.launch_credentials(&capture).await.unwrap();
@@ -326,31 +326,15 @@ async fn credential_head_checks_refuse_pending_deleted_and_replaced_heads() {
         .await
         .unwrap();
 
-    // A refresh that has durably begun but not committed leaves a pending head.
-    let pending = f
+    // A save that the directory has not recorded yet belongs to the same account.
+    let fence = f
         .credentials
         .begin_change(capture.account_id(), capture.credential_revision())
         .await
         .unwrap();
-    assert!(matches!(
-        f.auth.credential_head_matches(&capture).await,
-        Err(AuthError::SignInRequired)
-    ));
-    assert!(matches!(
-        f.auth
-            .revalidate_launch_credentials(&capture, &credentials)
-            .await,
-        Err(AuthError::SignInRequired)
-    ));
-
-    // A newer published head with unchanged account metadata is refused too.
-    let replaced = f
-        .credentials
-        .save(&pending, f.bundle.clone())
-        .await
-        .unwrap();
+    let replaced = f.credentials.save(&fence, f.bundle.clone()).await.unwrap();
     assert_ne!(replaced.revision(), capture.credential_revision());
-    assert!(f.auth.credential_head_matches(&capture).await.is_err());
+    f.auth.credential_head_matches(&capture).await.unwrap();
 
     // A deleted head never reads as an absent-but-valid credential.
     f.credentials

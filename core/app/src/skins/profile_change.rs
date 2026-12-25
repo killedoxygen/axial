@@ -1190,9 +1190,6 @@ fn auth_error(error: AuthError) -> ProfileMediaError {
         AuthError::Credentials(crate::accounts::credential_store::CredentialError::Stale) => {
             ProfileMediaError::StaleIdentity
         }
-        AuthError::Credentials(crate::accounts::credential_store::CredentialError::Unresolved) => {
-            ProfileMediaError::AccountRequired
-        }
         _ => ProfileMediaError::Unavailable,
     }
 }
