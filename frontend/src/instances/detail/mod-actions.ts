@@ -27,7 +27,6 @@ import {
   type ModProvenance,
 } from './mod-provenance-cache';
 import { versionLabel, versionText } from './version-label';
-const CONTENT_INSTALL_BATCH_LIMIT = 40;
 
 type ModFile = Pick<InstanceModInfo, 'name' | 'enabled'>;
 
@@ -141,19 +140,8 @@ export async function installModVersions(
   done: string,
 ): Promise<void> {
   await runResourceMutation(inst.id, 'Queue mod updates', async () => {
-    let queuedCount = 0;
-    try {
-      for (let offset = 0; offset < versions.length; offset += CONTENT_INSTALL_BATCH_LIMIT) {
-        const batch = versions.slice(offset, offset + CONTENT_INSTALL_BATCH_LIMIT);
-        const accepted = await installContent(inst.id, batch);
-        queuedCount += batch.length;
-        if (queuedCount === versions.length) showInstallNotice(accepted);
-      }
-      toast(done, 'info');
-    } catch (err) {
-      const prefix = queuedCount > 0 ? `Queued ${queuedCount} of ${versions.length} updates. ` : '';
-      throw new Error(`${prefix}Could not confirm the remaining update requests: ${errMessage(err)}`);
-    }
+    showInstallNotice(await installContent(inst.id, versions));
+    toast(done, 'info');
   });
 }
 

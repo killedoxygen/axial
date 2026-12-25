@@ -171,12 +171,13 @@ export function ongoing(page: InterfaceRoute): Ongoing[] {
     });
   }
   for (const failure of downloadFailures.value) {
+    const { title, summary, detail, tone } = failure.viewModel;
     failed.push({
       key: `failed ${failure.operationId}`,
-      label: 'Download failed',
+      label: title,
       title: failure.displayName,
-      line: 'Download failed',
-      tone: 'err',
+      line: detail || summary,
+      tone,
       mood: 'rest',
       isHere: inDownloads || local?.failure?.operationId === failure.operationId,
       open: openDownloads,

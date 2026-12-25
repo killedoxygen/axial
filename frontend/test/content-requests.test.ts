@@ -177,7 +177,7 @@ function harness() {
   };
 }
 
-test('mod updates are sent in batches, and a lost answer ends them without repeating one', async (t) => {
+test('mod updates are sent together, and a lost answer is not repeated', async (t) => {
   const h = harness();
   t.after(h.dispose);
   const mods = h.load<typeof import('../src/instances/detail/mod-actions')>('instances/detail/mod-actions');
@@ -186,8 +186,7 @@ test('mod updates are sent in batches, and a lost answer ends them without repea
   h.io.post = async ([, path, body]) => {
     assert.equal(path, '/content/install');
     sent.push((body as { selections: ResolutionSelection[] }).selections.map((mod) => mod.version_id ?? ''));
-    if (sent.length === 2) throw new Error('Connection lost');
-    return { started_install: null, notice: null };
+    throw new Error('Connection lost');
   };
   const versions = Array.from({ length: 85 }, (_, index) => `new-${index}`);
   await mods.applyModUpdates(
@@ -201,10 +200,10 @@ test('mod updates are sent in batches, and a lost answer ends them without repea
       latest_version_number: 'new',
     })),
   );
-  assert.deepEqual(structuredClone(sent), [versions.slice(0, 40), versions.slice(40, 80)]);
+  assert.deepEqual(structuredClone(sent), [versions]);
   const state = bulk.resourceMutationState('instance-a');
   assert.ok(state.status === 'error');
-  assert.match(state.error, /Queued 40 of 85 updates\. .*Connection lost/);
+  assert.match(state.error, /Connection lost/);
 });
 
 function toggleFile(check: ViewNode): void {
