@@ -12,11 +12,9 @@ public final class Look {
     static synchronized void say(String text) { System.out.println("WATCH " + text + " @" + ms()); System.out.flush(); }
 
     public static void main(String[] a) throws Throwable {
-        // The file with the plan, whether this entry point has to hide itself, the entry point of the game and its arguments.
-        if (a[1].equals("hide")) {
-            String path = System.getProperty("java.class.path");
-            System.setProperty("java.class.path", path.substring(0, path.lastIndexOf(File.pathSeparatorChar)));
-        }
+        // The file with the plan, the entry point of the game and its arguments.
+        String path = System.getProperty("java.class.path");
+        System.setProperty("java.class.path", path.substring(0, path.lastIndexOf(File.pathSeparatorChar)));
         Thread observer = new Thread(() -> {
             try {
                 try (InputStream in = new FileInputStream(a[0])) { plan.load(new InputStreamReader(in, "UTF-8")); }
@@ -38,6 +36,6 @@ public final class Look {
         }, "Look");
         observer.setDaemon(true);
         observer.start();
-        Class.forName(a[2]).getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(a, 3, a.length));
+        Class.forName(a[1]).getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(a, 2, a.length));
     }
 }

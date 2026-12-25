@@ -23,18 +23,12 @@ def memory(pid,handle):
     return [int(v[k])>>10 for k in('VmRSS','VmHWM','RssAnon')] if len(v)==3 else None
 
 def build():
-    """Compiles the observer for the oldest Java and adds it to the entry point of Axial, whose place on the class path is free."""
+    """Compiles the observer for the oldest Java. It stands last on the class path and hides itself there before the game looks."""
     classes=work/'classes'; classes.mkdir(parents=True)
     sp.run([Path(os.environ['JAVA_HOME_21_X64'])/'bin'/('javac.exe' if host.win else 'javac'),'-nowarn','--release','8','-d',classes]+sorted((here/'look').glob('*.java')),check=True)
     names.write(game,(here/'look/classes.txt').read_text().split(),work/'names.txt')
-    for kind,value in kinds.items():
-        a=value['args']; path=a[at(a)+1].split(os.pathsep); value['jar']=work/f'{kind}.jar'
-        with zipfile.ZipFile(value['jar'],'w') as z:
-            if own(a):
-                with zipfile.ZipFile(path[-1]) as start:
-                    for n in start.namelist():
-                        if n.endswith('.class'):z.writestr(n,start.read(n))
-            for f in classes.rglob('*.class'):z.write(f,f.relative_to(classes).as_posix())
+    with zipfile.ZipFile(work/'look.jar','w') as z:
+        for f in classes.rglob('*.class'):z.write(f,f.relative_to(classes).as_posix())
 def at(a):return next(n for n,v in enumerate(a) if v in('-cp','-classpath'))
 def main(a):return next(n for n in range(at(a)+2,len(a)) if a[n] in MAINS)
 def own(a):return a[main(a)]=='axial.start.Main'
@@ -71,10 +65,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     old=(d/'options.txt').read_bytes() if (d/'options.txt').exists() else None; options(d,distance,**settings)
     file=work/f'{tag}.properties'; go_file=work/f'{tag}.go'; rows=dict(plan,mode=mode,out=(out/tag).as_posix(),go=go_file.as_posix(),loaded=(work/'loaded.txt').as_posix(),names=(work/'names.txt').as_posix(),version=version)
     file.write_text(''.join(f'{k}={v}\n' for k,v in rows.items()),encoding='utf8')
-    m=main(a); parts=a[at(a)+1].split(os.pathsep)
-    if own(a):parts[-1]=str(value['jar']); a[m+1:m+1]=['Look',str(file),'keep']
-    else:parts.append(str(value['jar'])); a[m:m]=['Look',str(file),'hide']
-    a[at(a)+1]=os.pathsep.join(parts)
+    m=main(a)+own(a); a[m:m]=['Look',str(file)]; a[at(a)+1]+=os.pathsep+str(work/'look.jar')
     drive=lambda p:re.sub('^[A-Za-z]:','',Path(p).as_posix())
     if value['java']>8:a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0']
     # Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
