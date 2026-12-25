@@ -174,6 +174,8 @@ pub enum InstallError {
     StorageFull,
     #[error("The game files could not be saved. Check the library folder and try again.")]
     Files,
+    #[error("The installation was interrupted. Try again.")]
+    Interrupted,
     #[error("The installation failed. Check your connection and try again.")]
     Failed,
 }
@@ -460,7 +462,7 @@ impl Status {
             let waiting = Waiting::ALL
                 .into_iter()
                 .find(|waiting| waiting.label() == view.view_model.label)
-                .ok_or(InstallError::Storage)?;
+                .unwrap_or(Waiting::Restarted);
             Phase::Queued(waiting)
         } else {
             Phase::SettlementRequired
@@ -557,18 +559,32 @@ impl InstallQueue {
             closed: false,
         };
         let pending: Vec<(String, String, String, String, String, String)> = storage.read(|db| {
-            let mut statement = db.prepare("SELECT id, library_id, request_json, target_json, status_json, phase FROM install_queue WHERE phase != 'terminal' ORDER BY accepted_at, rowid LIMIT 129")?;
+            let mut statement = db.prepare("SELECT id, library_id, request_json, target_json, status_json, phase FROM install_queue WHERE phase != 'terminal' ORDER BY accepted_at, rowid")?;
             statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))?
                 .collect::<Result<Vec<_>, _>>().map_err(InstallError::from)
         })?;
-        if pending.len() > 128 {
-            return Err(InstallError::AtCapacity);
-        }
         for (id, library_id, request, item, status, phase) in pending {
-            let request: InstallQueueRequest =
-                serde_json::from_str(&request).map_err(|_| InstallError::Storage)?;
-            let item = serde_json::from_str(&item).map_err(|_| InstallError::Storage)?;
-            let status = Status::restore(&status, &phase)?;
+            let item = serde_json::from_str::<InstallItem>(&item).ok();
+            let restored = serde_json::from_str::<InstallQueueRequest>(&request)
+                .ok()
+                .zip(Status::restore(&status, &phase).ok());
+            let (Some(item), Some((request, status))) = (&item, restored) else {
+                tracing::warn!("An install in the queue could not be read and was dropped.");
+                storage.transaction(|db| {
+                    db.execute("DELETE FROM install_queue WHERE id=?1", [&id])?;
+                    Ok::<_, InstallError>(())
+                })?;
+                if let Some(item) = item {
+                    state.failures.push_front(queue_failure(
+                        &id,
+                        OperationId::new(),
+                        item,
+                        failure_view(InstallError::Interrupted, None),
+                    ));
+                }
+                continue;
+            };
+            let item = item.clone();
             let pin = library
                 .admit()
                 .ok()
@@ -3476,14 +3492,8 @@ impl InstallQueue {
         let item = entry.item.clone();
         let failure = error
             .map(|error| failure_view(error, detail))
-            .map(|failure| InstallQueueFailureViewModel {
-                failed_at_ms: now_ms(),
-                queue_id: id.into(),
-                install_id: id.into(),
-                operation_id: entry.status.operation_id.clone(),
-                label: item_label(&item),
-                install_item: item.clone(),
-                failure_view_model: failure,
+            .map(|failure| {
+                queue_failure(id, entry.status.operation_id.clone(), item.clone(), failure)
             });
         // A terminal result for an item supersedes its earlier failure.
         state
@@ -4004,6 +4014,22 @@ fn failure_view(error: InstallError, detail: Option<String>) -> InstallFailureVi
             ..InstallActionViewModel::enabled("retry", "Retry")
         },
         dismiss_action: InstallActionViewModel::enabled("dismiss", "Dismiss"),
+    }
+}
+fn queue_failure(
+    id: &str,
+    operation_id: OperationId,
+    item: InstallItem,
+    failure: InstallFailureViewModel,
+) -> InstallQueueFailureViewModel {
+    InstallQueueFailureViewModel {
+        failed_at_ms: now_ms(),
+        queue_id: id.into(),
+        install_id: id.into(),
+        operation_id,
+        label: item_label(&item),
+        install_item: item,
+        failure_view_model: failure,
     }
 }
 fn publish(inner: &Inner, state: &mut State) {
@@ -6006,6 +6032,55 @@ pub(crate) mod tests {
             .shutdown(std::time::Duration::from_secs(1))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_entry_is_shown_as_failed_and_the_others_stay() {
+        let (_root, storage, library, exclusions, owner, queue) = fixture();
+        let pin = library.admit().unwrap();
+        let _blocker = exclusions
+            .try_acquire(
+                std::iter::empty::<String>(),
+                [library_artifact(&pin.library_id().to_string())],
+            )
+            .unwrap();
+        let mut ids = Vec::new();
+        for version in ["unreadable", "waiting"] {
+            let accepted = queue
+                .enqueue(InstallQueueRequest::Vanilla {
+                    version_id: version.into(),
+                })
+                .await
+                .unwrap();
+            ids.push(accepted.started_install.unwrap().install_id);
+        }
+        queue.close_admission();
+        queue.shutdown_queued().unwrap();
+        storage
+            .transaction(|db| {
+                db.execute(
+                    "UPDATE install_queue SET request_json='{\"kind\":\"unknown\"}' WHERE id=?1",
+                    [&ids[0]],
+                )?;
+                Ok::<_, InstallError>(())
+            })
+            .unwrap();
+        let restarted = open_queue(
+            storage,
+            library,
+            exclusions.clone(),
+            owner,
+            queue.inner.runtime.clone(),
+        )
+        .unwrap();
+        let view = restarted.snapshot();
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].install_item.version_id, "waiting");
+        assert_eq!(view.failures.len(), 1);
+        assert_eq!(view.failures[0].install_item.version_id, "unreadable");
+        assert_eq!(restarted.status(&ids[0]), Err(InstallError::NotFound));
+        restarted.close_admission();
+        restarted.shutdown_queued().unwrap();
     }
 
     #[tokio::test]
