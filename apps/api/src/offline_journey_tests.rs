@@ -1600,19 +1600,19 @@ async fn damaged_versions_do_not_stop_a_new_instance() {
     let other = root.join("versions/other");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("other.json"), b"{broken").unwrap();
-    let create = json!({"name":"New","selection_id":format!("vanilla|{VERSION}")});
+    let create = |name| json!({"name":name,"selection_id":format!("vanilla|{VERSION}")});
 
     let view = api
         .get("/api/v1/instances/create-view?source=vanilla")
         .await;
     assert_eq!(view["versions"][0]["download_state"], "full", "{view}");
-    let created = api.post("/api/v1/instances", create.clone()).await;
+    let created = api.post("/api/v1/instances", create("First")).await;
     assert!(created.get("install_queue").is_none(), "{created}");
 
     let own = root.join(format!("versions/{VERSION}/{VERSION}.json"));
     let right = std::fs::read(&own).unwrap();
     std::fs::write(&own, b"{broken").unwrap();
-    let created = api.post("/api/v1/instances", create).await;
+    let created = api.post("/api/v1/instances", create("Second")).await;
     install_terminal(&api, &created["install_queue"]).await;
     assert_eq!(std::fs::read(&own).unwrap(), right);
     let detail = format!("/api/v1/instances/{}", created["id"].as_str().unwrap());

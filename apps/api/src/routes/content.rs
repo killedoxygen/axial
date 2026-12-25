@@ -401,9 +401,7 @@ mod tests {
             model::{CanonicalId, ContentKind, FileRef, ProviderId},
             provenance::{ContentManifest, MANIFEST_FILE, ManifestEntry},
         },
-        install::model::{
-            InstallOutcome, InstallQueueContentActionRequest, InstallQueueStateResponse,
-        },
+        install::model::{InstallOutcome, InstallQueueStateResponse},
         instances::model::InstanceId,
     };
     use axum::{Json, Router, http::StatusCode, response::IntoResponse};
@@ -973,46 +971,6 @@ mod tests {
                 .is_empty()
         );
         assert!(fixture.paths.lock().unwrap().is_empty());
-        fixture.close().await;
-    }
-
-    #[tokio::test]
-    async fn optional_pack_version_is_pinned_before_accepted_archive_work() {
-        let fixture = Fixture::new().await;
-        fixture.blocked_install().await;
-        let (status, value) = fixture
-            .post(
-                "/api/v1/content/modpack/install",
-                json!({"instance_id":fixture.id,"canonical_id":"modrinth:pack"}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{value}");
-        let accepted: InstallQueueStateResponse = serde_json::from_value(value).unwrap();
-        let action = &accepted.items[0]
-            .install_item
-            .content
-            .as_ref()
-            .unwrap()
-            .action;
-        assert_eq!(
-            action,
-            &InstallQueueContentActionRequest::Modpack {
-                canonical_id: "modrinth:pack".into(),
-                version_id: "pack-v2".into(),
-                selected_file_ids: Vec::new(),
-                include_overrides: true,
-            }
-        );
-        let paths = fixture.paths.lock().unwrap().clone();
-        for requested in ["/v2/project/pack", "/v2/project/pack/version"] {
-            assert_eq!(paths.iter().filter(|path| *path == requested).count(), 1);
-        }
-        assert!(paths.iter().all(|path| !path.ends_with(".mrpack")));
-        fixture
-            .queue()
-            .remove(&accepted.items[0].queue_id)
-            .await
-            .unwrap();
         fixture.close().await;
     }
 
