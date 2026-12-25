@@ -46,9 +46,7 @@ impl From<worlds::WorldError> for ResourceError {
         match error {
             WorldError::InvalidName => Self::InvalidName,
             WorldError::IconNotFound => Self::NotFound,
-            WorldError::Changed => Self::Conflict,
             WorldError::Capacity => Self::Limit,
-            WorldError::UnsupportedEntry => Self::Unsupported,
             WorldError::Io => Self::Files,
         }
     }
@@ -100,6 +98,10 @@ pub struct InstanceLogTailResponse {
 pub struct InstanceResourcesResponse {
     pub worlds: Vec<worlds::InstanceWorldInfo>,
     pub mods: Vec<mods::InstanceModInfo>,
+    /// Why the mods could not be listed. The other lists don't depend on them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mods_error: Option<String>,
     pub screenshots: Vec<screenshots::InstanceScreenshotInfo>,
     pub logs: Vec<InstanceLogInfo>,
     pub worlds_count: usize,
@@ -171,7 +173,10 @@ impl ResourceService {
     pub fn resources(&self, id: &InstanceId) -> Result<InstanceResourcesResponse, ResourceError> {
         self.read_list(id, |game| {
             let worlds = worlds::list_worlds(game)?;
-            let mods = mods::list_mods(game)?;
+            let (mods, mods_error) = match mods::list_mods(game) {
+                Ok(mods) => (mods, None),
+                Err(error) => (Vec::new(), Some(ResourceError::from(error).to_string())),
+            };
             let screenshots = screenshots::list_screenshots(game)?;
             let logs = list_logs(game)?;
             Ok(InstanceResourcesResponse {
@@ -181,6 +186,7 @@ impl ResourceService {
                 logs_count: logs.len(),
                 worlds,
                 mods,
+                mods_error,
                 screenshots,
                 logs,
             })
@@ -979,12 +985,6 @@ fn list_logs(game: &ScopedDirectory) -> Result<Vec<InstanceLogInfo>, ResourceErr
     }
     let mut result = Vec::new();
     for entry in listing.entries() {
-        if matches!(
-            entry.kind(),
-            axial_fs::EntryKind::Link | axial_fs::EntryKind::Other
-        ) {
-            return Err(ResourceError::Unsupported);
-        }
         if entry.kind() != axial_fs::EntryKind::File {
             continue;
         }
@@ -1623,6 +1623,38 @@ mod tests {
             image
         );
         assert!(!service.has_unsettled_effects());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn odd_items_do_not_hide_the_worlds() {
+        use std::os::unix::fs::symlink;
+        let (root, service, id) = fixture().await;
+        let game = root.path().join("instances").join(id.as_str());
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(game.join("saves/Home/datapacks")).unwrap();
+        std::fs::write(game.join("saves/Home/level.dat"), b"world").unwrap();
+        symlink(elsewhere.path(), game.join("saves/Home/datapacks/mine")).unwrap();
+        std::fs::create_dir(game.join("saves/Odd ")).unwrap();
+        symlink(elsewhere.path(), game.join("saves/Shared")).unwrap();
+        symlink(elsewhere.path(), game.join("screenshots/linked.png")).unwrap();
+        symlink(elsewhere.path(), game.join("logs/linked.log")).unwrap();
+        symlink(elsewhere.path(), game.join("mods/linked.jar")).unwrap();
+        let resources = service.resources(&id).unwrap();
+        let worlds = resources
+            .worlds
+            .iter()
+            .map(|world| (world.name.as_str(), world.size, world.note.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            worlds,
+            [
+                ("Home", Some(5), false),
+                ("Odd ", None, true),
+                ("Shared", None, true)
+            ]
+        );
+        assert!(resources.mods_error.is_some());
     }
 
     #[tokio::test]

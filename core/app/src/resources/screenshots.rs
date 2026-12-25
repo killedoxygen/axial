@@ -95,12 +95,6 @@ pub(crate) fn list_screenshots(
     let mut names = std::collections::HashSet::new();
     let mut result = Vec::new();
     for entry in listing.entries() {
-        if matches!(
-            entry.kind(),
-            axial_fs::EntryKind::Link | axial_fs::EntryKind::Other
-        ) {
-            return Err(ScreenshotError::UnsupportedEntry);
-        }
         if entry.kind() != axial_fs::EntryKind::File {
             continue;
         }
