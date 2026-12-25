@@ -220,7 +220,18 @@ def starts(order,rounds):
             for kind in turn if n//len(order)%2==0 else turn[::-1]:
                 value=kinds[kind.split(':')[0]]; a=value['args']
                 if ':room' in kind:a=a[:1]+['-XX:+UnlockExperimentalVMOptions','-XX:SpecTrapLimitExtraEntries=0']+a[1:]
+                if ':free' in kind:a=[x for x in a if x!='axial.start.Main']
+                if ':log' in kind:
+                    log=out/f'{n}.{2 if some else 4}.jit'; a=a[:1]+['-Xlog:jit+compilation=debug:file='+re.sub('^[A-Za-z]:','',log.as_posix())+':uptime:filecount=0']+a[1:]
                 study.run(f'{kind.replace(":","-")}.{n}.{2 if some else 4}',a,value['atlases'],out,emit,limit=400)
+                if ':log' in kind and log.exists():
+                    # Methods and bytes that each level compiled, in every second.
+                    found={}
+                    for l in log.read_text(errors='replace').splitlines():
+                        m=re.match(r'\[([\d.]+)s.*?\] +\d+ (.{5}) +(\d) +(.*?) \((\d+) bytes\)$',l)
+                        if m:
+                            row=found.setdefault(m[3],{}).setdefault(int(float(m[1])),[0,0]); row[0]+=1; row[1]+=int(m[5])
+                    emit('levels',tag=f'{kind.replace(":","-")}.{n}.{2 if some else 4}',found=found,sample=log.read_text(errors='replace').splitlines()[1000:1004]); log.unlink()
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
     cores(False)
 
