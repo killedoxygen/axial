@@ -57,8 +57,11 @@ def crashes(d,tag,args):
     for n,file in enumerate(sorted(d.glob('replay_pid*.log'))):
         with gzip.open(out/f'{tag}.replay{n}.gz','wt',encoding='utf8') as f:f.write(text(file))
 
-def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={}):
-    value=kinds[kind]; a=list(value['args']); d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
+def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},free=False):
+    value=kinds[kind]; a=list(value['args'])
+    # Without the entry point that holds the thorough compiler back.
+    if free:a.remove('axial.start.Main')
+    d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
     for name,source in saves.items():
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
         if source:shutil.copytree(source,d/'saves'/name); (d/'saves'/name/'session.lock').unlink(missing_ok=True)
@@ -69,7 +72,7 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
     drive=lambda p:re.sub('^[A-Za-z]:','',Path(p).as_posix())
     if value['java']>8:a[1:1]=['-Xlog:gc,safepoint:file='+drive(out/f'{tag}.gc')+':uptime:filecount=0']
     # Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
-    if not own(a) and '-p' in a and value['java']>8:entry=value['args'][main(value['args'])].rsplit('.',1)[0]; a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
+    if not own(a) and '-p' in a and value['java']>8:entry=a[m+2].rsplit('.',1)[0]; a[1:1]=[f'--add-exports={entry}/{entry}=ALL-UNNAMED']
     a[1:1]=['-Daxial.diagnostics=true',*[x.replace('OUT',drive(out/tag)) for x in extra]]
     host_env=dict(os.environ,**(env or {})); lines=[]; marks=[]; samples=[]; started=time.monotonic(); now=lambda:int(1000*(time.monotonic()-started))
     p=sp.Popen(a,cwd=d,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.STDOUT,env={k:v for k,v in host_env.items() if v is not None}); use=study.Usage(p)
@@ -152,13 +155,13 @@ def speed(order,rounds,java,plan,old=False):
         plan=dict(plan,first=60,travel=0,rest=0,stand=0,capped=0); rounds*=2
     else:save=primed(world(work/'plain',f'level-seed={plan["seed"]}\n',['gamerule doWeatherCycle false','weather clear 1000000',*AREA,'save-all flush'],java),
         ['gamerule doWeatherCycle false','weather clear 1000000','gamemode creative @a','time set 1000','gamerule doDaylightCycle true'],java)
-    times=dict(y=HEIGHT,speed=10.9,**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
+    times=dict(y=HEIGHT,speed=10.9,stacks=plan.get('stacks',0),**{k:plan[k] for k in('wait','first','travel','rest','stand','capped')}); limit=sum(plan[k] for k in('wait','first','travel','rest','stand','capped'))+240
     for n in range(rounds):
         # Each kind comes first, second and so on equally often.
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
-            play(base,f'{kind.replace(":","-")}.{n}','speed',dict(studied=save),times,limit,env=env)
+            play(base,f'{kind.replace(":","-")}.{n}','speed',dict(studied=save),times,limit,env=env,free=':free' in kind)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
 

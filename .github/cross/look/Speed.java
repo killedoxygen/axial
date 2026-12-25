@@ -142,6 +142,7 @@ final class Speed extends World {
         until(first);
         account("travel");
         Look.say("travel");
+        if (number("stacks") > 0) { Thread stacks = new Thread(() -> stacks((long) (1000 * travel)), "Look stacks"); stacks.setDaemon(true); stacks.start(); }
         biome();
         for (double t = 20; t < travel; t += 20) { until(first + t); account("in travel"); biome(); }
         until(first + travel);
@@ -168,6 +169,41 @@ final class Speed extends World {
         notes.clear();
         account("collected");
         for (String line : notes) Look.say("memory " + line);
+    }
+
+    /** What the threads that make new land do: how often each method was at work, and how often old data was converted and for whom. */
+    private void stacks(long ms) {
+        Map<String, Integer> top = new HashMap<>(), own = new HashMap<>(), fixing = new HashMap<>();
+        int all = 0, fixes = 0;
+        for (long end = System.currentTimeMillis() + ms; System.currentTimeMillis() < end;) {
+            List<Long> ids = new ArrayList<>();
+            for (ThreadInfo info : threads.getThreadInfo(threads.getAllThreadIds())) if (info != null && info.getThreadName().contains("Worker-Main")) ids.add(info.getThreadId());
+            for (int i = 0; i < 40; i++) {
+                for (ThreadInfo info : threads.getThreadInfo(ids.stream().mapToLong(v -> v).toArray(), 200)) {
+                    if (info == null || info.getThreadState() != Thread.State.RUNNABLE || info.getStackTrace().length == 0) continue;
+                    all++;
+                    String game = null, fixed = null;
+                    boolean fixer = false;
+                    for (StackTraceElement frame : info.getStackTrace()) {
+                        String type = frame.getClassName(), name = type.replaceAll("[$/](\\$?Lambda|0x).*", "$") + "." + frame.getMethodName();
+                        boolean library = type.startsWith("java.") || type.startsWith("jdk.") || type.startsWith("sun.") || type.startsWith("it.unimi") || type.startsWith("com.google");
+                        if (game == null && !library) game = name;
+                        if (type.startsWith("com.mojang.datafixers.") && !type.startsWith("com.mojang.datafixers.util.")) { fixer = true; fixed = null; }
+                        else if (fixer && fixed == null && !library && !type.startsWith("com.mojang.")) fixed = name;
+                    }
+                    StackTraceElement first = info.getStackTrace()[0];
+                    top.merge(first.getClassName().replaceAll("[$/](\\$?Lambda|0x).*", "$") + "." + first.getMethodName(), 1, Integer::sum);
+                    if (game != null) own.merge(game, 1, Integer::sum);
+                    if (fixer) { fixes++; fixing.merge(String.valueOf(fixed), 1, Integer::sum); }
+                }
+                try { Thread.sleep(20); } catch (InterruptedException e) { return; }
+            }
+        }
+        Look.say("stacks all " + all + " fixing " + fixes);
+        for (Object[] each : new Object[][]{{"fixing", fixing}, {"own", own}, {"top", top}}) {
+            @SuppressWarnings("unchecked") Map<String, Integer> map = (Map<String, Integer>) each[1];
+            map.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(45).forEach(e -> Look.say("stacks " + each[0] + " " + e.getValue() + " " + e.getKey()));
+        }
     }
 
     /** What the path crosses. */
