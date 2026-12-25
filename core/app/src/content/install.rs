@@ -22,17 +22,19 @@ use crate::{
         model::InstanceId,
     },
     network::ProviderClient,
+    resources::ResourceError,
     storage::{
         MetadataStore, Migration, StorageError,
         rusqlite::{self, OptionalExtension, params},
     },
     tasks::{CancellationToken, TaskHandle, TaskOwner},
 };
+use axial_fs::FileTrouble;
 use axial_minecraft::{
     DownloadProgress,
     download::{
         ExpectedTransferDigests, ManagedTransferAuthority, TransferContract, TransferFailureKind,
-        WriteBudget, has_install_space, is_storage_full, transfer_cancellation_channel,
+        WriteBudget, has_install_space, transfer_cancellation_channel,
     },
     managed_path::*,
     portable_path::{managed_content_name_is_reserved, managed_content_name_key},
@@ -179,39 +181,41 @@ pub fn validate_planned_artifact(
 
 #[derive(Debug, thiserror::Error)]
 pub enum MutationError {
-    #[error("instance content changed; review a fresh plan")]
+    #[error("The content of this instance changed meanwhile. Try again.")]
     Changed,
-    #[error("content files conflict with existing user files")]
+    #[error("A file of your own is in the way. Move or rename it, then try again.")]
     Conflict,
-    #[error("content operation requires settlement before this instance can be used")]
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
-    #[error("content operation was cancelled before publication")]
+    #[error("The change was cancelled.")]
     Cancelled,
-    #[error("content exceeds the supported size limit")]
+    #[error("This is larger than Axial can install.")]
     Capacity,
-    #[error("content is still required by another installed project")]
+    #[error("Other installed content still needs this. Remove it too, or keep this installed.")]
     Required,
-    #[error("{0} is already in this instance")]
+    #[error("{0} is already in this instance.")]
     Duplicate(String),
-    #[error("content would stop the game from loading: {}", .0.join(" "))]
+    #[error("This would stop the game from loading. {}", .0.join(" "))]
     Incompatible(Vec<String>),
-    #[error("content not found")]
+    #[error("This isn't in the instance anymore.")]
     NotFound,
-    #[error("managed mods must be removed through content operations")]
+    #[error("Axial installed this. Remove it from the instance's content instead.")]
     Managed,
-    #[error("content is unavailable")]
+    #[error(
+        "The instance can't be changed right now. Wait for the game or the current change to finish."
+    )]
     Unavailable,
-    #[error("content payload failed integrity verification")]
+    #[error("The download failed. Check your connection and try again.")]
+    Download,
+    #[error("A downloaded file did not match its published checksum. Try again later.")]
     Integrity,
-    #[error("content files could not be updated")]
-    Files,
-    #[error("There is not enough disk space for this content. Free some space and try again.")]
-    StorageFull,
-    #[error("safe streaming content publication is unavailable on this filesystem")]
+    #[error(transparent)]
+    Files(FileTrouble),
+    #[error("The disk of this instance can't hold content that Axial adds. Use another disk.")]
     StreamingUnsupported,
-    #[error("content metadata could not be persisted")]
+    #[error("{}", .0.trouble())]
     Storage(#[from] StorageError),
-    #[error("content request could not be completed")]
+    #[error("The content couldn't be loaded. Check your connection and try again.")]
     Content(#[from] ContentError),
     #[error(transparent)]
     Pack(#[from] super::packs::PackError),
@@ -236,13 +240,13 @@ impl Proof {
     pub(super) fn read<'a>(
         open: impl FnOnce(u64) -> io::Result<axial_fs::FileReader<'a>>,
     ) -> Result<Self, MutationError> {
-        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(|_| MutationError::Files)?;
+        let refused = |error: io::Error| MutationError::Files(error.into());
+        let mut reader = open(MAX_CONTENT_FILE_BYTES).map_err(refused)?;
         let mut digest = Sha512::new();
         let mut size = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
-            let read =
-                io::Read::read(&mut reader, &mut buffer).map_err(|_| MutationError::Files)?;
+            let read = io::Read::read(&mut reader, &mut buffer).map_err(refused)?;
             if read == 0 {
                 break;
             }
@@ -447,12 +451,17 @@ pub struct MutationReceipt {
     pub changed_files: usize,
 }
 
+/// What else becomes true in the transaction that ends a complete change, so that no exit can come between them.
+pub(crate) type Completion =
+    Arc<dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ContentMutations {
     directories: InstanceDirectories,
     _client: ProviderClient,
     tasks: TaskOwner,
     progress: Option<Arc<dyn Fn(DownloadProgress) + Send + Sync>>,
+    completion: Option<Completion>,
     local_packs: LocalPacks,
     #[cfg(test)]
     /// Serves one recorded download URL from a loopback origin.
@@ -470,6 +479,7 @@ impl ContentMutations {
             _client: client,
             tasks,
             progress: None,
+            completion: None,
             local_packs: LocalPacks::default(),
             #[cfg(test)]
             transfer_fixture: None,
@@ -482,6 +492,12 @@ impl ContentMutations {
         callback: Arc<dyn Fn(DownloadProgress) + Send + Sync>,
     ) -> Self {
         self.progress = Some(callback);
+        self
+    }
+
+    /// Attach to an operation-local clone, like the progress.
+    pub(crate) fn with_completion(mut self, completion: Completion) -> Self {
+        self.completion = Some(completion);
         self
     }
 
@@ -778,11 +794,11 @@ impl ContentMutations {
             let directory = match instance.game_directory().open_directory(&portable(name)?) {
                 Ok(directory) => directory,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(MutationError::Files),
+                Err(error) => return Err(MutationError::Files(error.into())),
             };
             let listing = directory
                 .entries(50_000)
-                .map_err(|_| MutationError::Files)?;
+                .map_err(|error| MutationError::Files(error.into()))?;
             if listing.state() != axial_fs::DirectoryListingState::Complete {
                 return Err(MutationError::Capacity);
             }
@@ -1309,8 +1325,9 @@ impl ContentMutations {
         let raw = read_path(game, MANIFEST_FILE)?;
         let before = ContentManifest::decode_managed(raw.as_deref())?;
         let present = crate::resources::mods::list_mods(game).map_err(|error| match error {
-            crate::resources::mods::ModFilesError::ScanLimit => MutationError::Capacity,
-            _ => MutationError::Files,
+            ResourceError::Limit => MutationError::Capacity,
+            ResourceError::Files(trouble) => MutationError::Files(trouble),
+            _ => MutationError::Files(FileTrouble::Unknown),
         })?;
         let mut taken = present
             .iter()
@@ -1508,7 +1525,7 @@ impl ContentMutations {
             cancel,
         )
         .await;
-        self.clear_receipt(&receipt.instance_id)?;
+        self.clear_receipt(&receipt.instance_id, result.is_ok())?;
         result?;
         report_progress(self.progress.as_deref(), "content_commit", 1, 1, None);
         Ok(receipt.completed())
@@ -1526,7 +1543,7 @@ impl ContentMutations {
     }
 
     /// A record that cannot be removed keeps the instance fenced until the next start.
-    fn clear_receipt(&self, id: &InstanceId) -> Result<(), MutationError> {
+    fn clear_receipt(&self, id: &InstanceId, complete: bool) -> Result<(), MutationError> {
         self.directories
             .registry()
             .storage()
@@ -1535,6 +1552,9 @@ impl ContentMutations {
                     "DELETE FROM content_batches WHERE instance_id = ?1",
                     [id.as_str()],
                 )?;
+                if let Some(completion) = self.completion.as_ref().filter(|_| complete) {
+                    completion(tx)?;
+                }
                 Ok(())
             })
             .map_err(|_| MutationError::Pending)
@@ -1593,7 +1613,7 @@ impl ContentMutations {
                 let Ok(receipt) =
                     serde_json::from_str::<Receipt>(&raw.ok_or(MutationError::NotFound)?)
                 else {
-                    owner.clear_receipt(&id)?;
+                    owner.clear_receipt(&id, false)?;
                     return Err(MutationError::Cancelled);
                 };
                 let completed = receipt.completed();
@@ -1601,7 +1621,7 @@ impl ContentMutations {
                     tokio::task::spawn_blocking(move || settle_interrupted(&instance, &receipt))
                         .await
                         .unwrap_or(Err(MutationError::Pending))?;
-                owner.clear_receipt(&id)?;
+                owner.clear_receipt(&id, complete)?;
                 complete
                     .then_some(completed)
                     .ok_or(MutationError::Cancelled)
@@ -1878,7 +1898,7 @@ fn read_path(game: &ScopedDirectory, path: &str) -> Result<Option<Vec<u8>>, Muta
     match game.read_bounded(&path, limit) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(MutationError::Files),
+        Err(error) => Err(MutationError::Files(error.into())),
     }
 }
 
@@ -1904,7 +1924,7 @@ fn observe_path(game: &ScopedDirectory, path: &str) -> Result<Option<Proof>, Mut
     let file = match file {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(MutationError::Files),
+        Err(error) => return Err(MutationError::Files(error.into())),
     };
     Proof::read(|limit| file.reader(limit)).map(Some)
 }
@@ -2449,9 +2469,9 @@ fn transaction_root(
     let directory = instance.game_directory().capability();
     let effects = directory
         .create_effect_owner()
-        .map_err(|_| MutationError::Files)?;
+        .map_err(|error| MutationError::Files(error.into()))?;
     let tree = ManagedTreeRoot::from_directory(directory.clone(), effects)
-        .map_err(|_| MutationError::Files)?;
+        .map_err(|error| MutationError::Files(error.into()))?;
     let authority = Arc::new(ContentAuthority {
         _instance: instance.clone(),
         tree,
@@ -2459,9 +2479,11 @@ fn transaction_root(
     let operation = authority
         .tree
         .try_acquire()
-        .map_err(|_| MutationError::Files)?;
+        .map_err(|error| MutationError::Files(error.into()))?;
     let root = ManagedContentTransactionRoot::bind(
-        operation.directory().map_err(|_| MutationError::Files)?,
+        operation
+            .directory()
+            .map_err(|error| MutationError::Files(error.into()))?,
         ManagedTransferAuthority::retain(authority),
         receipt.operation_id,
     );
@@ -2494,7 +2516,9 @@ async fn transaction_outcome(
             ManagedContentTransactionOutcome::Failed(
                 ManagedContentTransactionFailure::ObservationDrift,
             ) => return Err(MutationError::Changed),
-            ManagedContentTransactionOutcome::Failed(_) => return Err(MutationError::Files),
+            ManagedContentTransactionOutcome::Failed(ManagedContentTransactionFailure::Files(
+                trouble,
+            )) => return Err(MutationError::Files(trouble)),
             ManagedContentTransactionOutcome::RecoveryRequired(recovery) => {
                 tokio::time::sleep(std::time::Duration::from_millis(DELAYS_MS[retry])).await;
                 retry = (retry + 1).min(DELAYS_MS.len() - 1);
@@ -2669,7 +2693,7 @@ async fn apply_streamed(
     })?;
     let available = || instance.game_directory().capability().available_bytes();
     if bytes_total > 0 && available().is_some_and(|free| !has_install_space(free, bytes_total)) {
-        return Err(MutationError::StorageFull);
+        return Err(MutationError::Files(FileTrouble::DiskFull));
     }
     let mut writes = WriteBudget::default();
     let mut completed = 0;
@@ -2703,7 +2727,8 @@ async fn apply_streamed(
                     return unwind_outcome(issued.cancel(), MutationError::Changed).await;
                 };
                 if writes.admit(size, available).is_err() {
-                    return unwind_outcome(issued.cancel(), MutationError::StorageFull).await;
+                    let full = MutationError::Files(FileTrouble::DiskFull);
+                    return unwind_outcome(issued.cancel(), full).await;
                 }
                 if completed == 0 {
                     report_progress(
@@ -2733,7 +2758,8 @@ async fn apply_streamed(
                     match issued.copy_external(io::Cursor::new(bytes), cancellation) {
                         Ok(settlement) => settlement,
                         Err(issued) => {
-                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
+                            let failed = MutationError::Files(FileTrouble::Unknown);
+                            return unwind_outcome(issued.cancel(), failed).await;
                         }
                     }
                 } else if issued.is_local() {
@@ -2753,7 +2779,7 @@ async fn apply_streamed(
                         Some((crate::network::transfer_client(&url)?, url))
                     };
                     let Some((client, url)) = transfer() else {
-                        return unwind_outcome(issued.cancel(), MutationError::Unavailable).await;
+                        return unwind_outcome(issued.cancel(), MutationError::Download).await;
                     };
                     let running = match issued.start(
                         client,
@@ -2763,7 +2789,8 @@ async fn apply_streamed(
                     ) {
                         Ok(running) => running,
                         Err(issued) => {
-                            return unwind_outcome(issued.cancel(), MutationError::Files).await;
+                            let failed = MutationError::Files(FileTrouble::Unknown);
+                            return unwind_outcome(issued.cancel(), failed).await;
                         }
                     };
                     let joined = running.join();
@@ -2775,20 +2802,21 @@ async fn apply_streamed(
                 };
                 let failure = match settlement.failure_report().map(|report| report.last()) {
                     Some(TransferFailureKind::Cancelled) => MutationError::Cancelled,
-                    Some(
-                        TransferFailureKind::StageCreate(kind)
-                        | TransferFailureKind::StageWrite(kind)
-                        | TransferFailureKind::StageSeal(kind),
-                    ) if is_storage_full(kind) => MutationError::StorageFull,
                     Some(TransferFailureKind::StageCreate(io::ErrorKind::Unsupported)) => {
                         MutationError::StreamingUnsupported
                     }
+                    Some(
+                        TransferFailureKind::SourceRead(kind)
+                        | TransferFailureKind::StageCreate(kind)
+                        | TransferFailureKind::StageWrite(kind)
+                        | TransferFailureKind::StageSeal(kind),
+                    ) => MutationError::Files(kind.into()),
                     Some(
                         TransferFailureKind::DigestMismatch(_)
                         | TransferFailureKind::SizeMismatch { .. }
                         | TransferFailureKind::ByteLimitExceeded { .. },
                     ) => MutationError::Integrity,
-                    _ => MutationError::Files,
+                    _ => MutationError::Download,
                 };
                 transfers = match settlement.advance() {
                     ManagedContentTransferAdvance::Continue(transfers) => transfers,
@@ -2819,7 +2847,8 @@ async fn apply_streamed(
                         transaction_outcome(ready.commit()).await
                     }
                     ManagedContentStageOutcome::Unwind(outcome) => {
-                        unwind_outcome(outcome, MutationError::Files).await
+                        let failed = MutationError::Files(FileTrouble::Unknown);
+                        unwind_outcome(outcome, failed).await
                     }
                 };
             }
@@ -3375,7 +3404,7 @@ pub(crate) mod tests {
         assert!(read.validate_current().is_err());
         assert!(owner.installed(&id).is_err());
         assert!(owner.instance_context(&id).is_err());
-        owner.clear_receipt(&id).unwrap();
+        owner.clear_receipt(&id, false).unwrap();
         read.validate_current().unwrap();
         let game = root.path().join("instances").join(id.as_str());
         let preserved = root.path().join("preserved-instance");
@@ -5053,7 +5082,13 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
 
-            let owner = open_crash_fixture(root.path(), library_id);
+            let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = completed.clone();
+            let owner =
+                open_crash_fixture(root.path(), library_id).with_completion(Arc::new(move |_| {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                }));
             let storage = owner.directories.registry().storage();
             storage
                 .transaction(|tx| {
@@ -5096,6 +5131,8 @@ pub(crate) mod tests {
                 .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
                 .collect();
             assert_eq!(found, expected, "step {stop}");
+            let completed = completed.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(completed, stop == 6, "step {stop}");
             // Play, delete and further changes are open again.
             let gone = if stop == 6 { "added" } else { "removed" };
             owner

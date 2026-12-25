@@ -9,9 +9,9 @@ use axial_fs::{
     EntryKind, ExpectedFileContent, FileCapability, FileCreateOutcome, FileMoveOutcome,
     FileMoveReceipt, FileMoveReceiptOutcome, FileParkOutcome, FilePromotionOutcome,
     FilePromotionReceipt, FilePromotionReceiptOutcome, FileRemovalOutcome, FileReplaceOutcome,
-    FileReplaceReceipt, FileReplaceReceiptOutcome, LeafName, ParkedDirectory, ParkedFile,
-    ROOT_LEASE_NAME, ReplaceDestination, RootSession, RootSessionAcquireOutcome, SealedStagedFile,
-    StageDiscardOutcome, StagedFile, SyncMode,
+    FileReplaceReceipt, FileReplaceReceiptOutcome, FileTrouble, LeafName, ParkedDirectory,
+    ParkedFile, ROOT_LEASE_NAME, ReplaceDestination, RootSession, RootSessionAcquireOutcome,
+    SealedStagedFile, StageDiscardOutcome, StagedFile, SyncMode,
 };
 use axial_resource::{PhysicalIoClass, PhysicalWorkRequest, process_physical_work};
 use sha1::{Digest as _, Sha1};
@@ -708,9 +708,17 @@ pub(crate) enum ManagedDirectoryMoveFailure {
 
 #[derive(Debug)]
 pub(crate) enum ManagedGuardedFileMoveFailure {
-    NoEffect,
+    NoEffect(FileTrouble),
     AppliedUnsettled,
     Indeterminate,
+}
+
+/// Why the system refused, as far as the error still says it.
+pub(crate) fn trouble(error: &LoaderError) -> FileTrouble {
+    match error {
+        LoaderError::Io(error) => error.into(),
+        _ => FileTrouble::Unknown,
+    }
 }
 
 /// Directories changed by moves that deferred parent sync. Each is synced once, before
@@ -3284,35 +3292,38 @@ impl ManagedDir {
         destination_name: &str,
         mut deferred: Option<&mut ManagedDeferredDirectorySyncs>,
     ) -> Result<(), ManagedGuardedFileMoveFailure> {
-        let source_name = leaf(name).map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
-        let destination_name =
-            leaf(destination_name).map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+        let source_name = leaf(name)
+            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect(FileTrouble::Unknown))?;
+        let destination_name = leaf(destination_name)
+            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect(FileTrouble::Unknown))?;
         if !Arc::ptr_eq(&self.inner.root, &destination.inner.root) {
-            return Err(ManagedGuardedFileMoveFailure::NoEffect);
+            return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                FileTrouble::Unknown,
+            ));
         }
         let root = self.inner.root.clone();
         let transition = root.transition();
         root.settle_locked(&transition)
             .map_err(|_| ManagedGuardedFileMoveFailure::Indeterminate)?;
         self.revalidate_locked(&transition)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(trouble(&error)))?;
         destination
             .revalidate_locked(&transition)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(trouble(&error)))?;
         let file = self
             .inner
             .directory
             .open_file(&source_name)
-            .map_err(LoaderError::from)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?;
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(error.into()))?;
         if !guard
             .identity
             .matches(&file)
-            .map_err(LoaderError::from)
-            .map_err(|_| ManagedGuardedFileMoveFailure::NoEffect)?
+            .map_err(|error| ManagedGuardedFileMoveFailure::NoEffect(error.into()))?
             || file.validate_revision(&guard.revision).is_err()
         {
-            return Err(ManagedGuardedFileMoveFailure::NoEffect);
+            return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                FileTrouble::Unknown,
+            ));
         }
         let outcome = if deferred.is_some() {
             file.move_no_replace_deferring_parent_sync(
@@ -3332,9 +3343,8 @@ impl ManagedDir {
                     .map_err(|()| ManagedGuardedFileMoveFailure::AppliedUnsettled)?;
             }
             FileMoveOutcome::NoEffect { error, item: file } => {
-                drop(error);
                 guard.identity.replace_capability(file);
-                return Err(ManagedGuardedFileMoveFailure::NoEffect);
+                return Err(ManagedGuardedFileMoveFailure::NoEffect(error.into()));
             }
             FileMoveOutcome::AppliedUnverified(obligation) => {
                 guard.identity.mark_unsettled();
@@ -3360,7 +3370,9 @@ impl ManagedDir {
                         guard.identity.replace_capability(file);
                         root.settle_locked(&transition)
                             .map_err(|_| ManagedGuardedFileMoveFailure::Indeterminate)?;
-                        return Err(ManagedGuardedFileMoveFailure::NoEffect);
+                        return Err(ManagedGuardedFileMoveFailure::NoEffect(
+                            FileTrouble::Unknown,
+                        ));
                     }
                     FileMoveReceiptOutcome::Pending(receipt) => {
                         root.retain_continuation_locked(

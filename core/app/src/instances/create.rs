@@ -478,7 +478,7 @@ impl InstanceService {
                 let (outcome, pin) = stage.discard().into_parts();
                 self.settle_effect(StageDiscard(outcome, pin))
             }
-            StageCreate(crate::files::StageCreateOutcome::NoEffect) => None,
+            StageCreate(crate::files::StageCreateOutcome::NoEffect(_)) => None,
             StageSeal(error) => {
                 let (outcome, pin) = error.into_staged().discard().into_parts();
                 self.settle_effect(StageDiscard(outcome, pin))
@@ -1009,9 +1009,7 @@ impl InstanceService {
             if cancel.is_cancelled() {
                 return Err(InstanceError::Cancelled);
             }
-            stage
-                .revalidate()
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
+            stage.revalidate()?;
             // Record that the stage is ready before promotion. Once ready wins,
             // complete publication even if cancellation arrives afterwards.
             self.creation_phase(&record, "ready")?;
@@ -1039,7 +1037,7 @@ impl InstanceService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.fresh_directory(&root, &name)
             }
-            Err(_) => Err(InstanceError::DirectoryUnavailable),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -1051,12 +1049,9 @@ impl InstanceService {
         let (outcome, pin) = parent.create_directory(name).into_parts();
         match outcome {
             axial_fs::DirectoryCreateOutcome::Created(directory) => {
-                ScopedDirectory::from_admitted(directory, pin)
-                    .map_err(|_| InstanceError::DirectoryUnavailable)
+                Ok(ScopedDirectory::from_admitted(directory, pin)?)
             }
-            axial_fs::DirectoryCreateOutcome::NoEffect(_) => {
-                Err(InstanceError::DirectoryUnavailable)
-            }
+            axial_fs::DirectoryCreateOutcome::NoEffect(error) => Err(error.into()),
             unresolved => {
                 self.retain(NativeEffect::DirectoryCreate(unresolved, pin));
                 Err(InstanceError::SettlementRequired)
@@ -1075,12 +1070,9 @@ impl InstanceService {
         let (outcome, pin) = stage.move_no_replace(parent, &name).into_parts();
         match outcome {
             axial_fs::DirectoryMoveOutcome::Applied(directory) => {
-                ScopedDirectory::from_admitted(directory, pin)
-                    .map_err(|_| InstanceError::DirectoryUnavailable)
+                Ok(ScopedDirectory::from_admitted(directory, pin)?)
             }
-            axial_fs::DirectoryMoveOutcome::NoEffect { .. } => {
-                Err(InstanceError::DirectoryUnavailable)
-            }
+            axial_fs::DirectoryMoveOutcome::NoEffect { error, .. } => Err(error.into()),
             unresolved => {
                 self.retain(NativeEffect::DirectoryMove(unresolved, pin));
                 Err(InstanceError::SettlementRequired)
@@ -1094,9 +1086,7 @@ impl InstanceService {
         parent: &ScopedDirectory,
     ) -> InstanceResult<()> {
         let id = &record.instance.id;
-        let plan = parent
-            .plan_park(&own_name("stage", id), &own_name("cancelled", id))
-            .map_err(|_| InstanceError::DirectoryUnavailable)?;
+        let plan = parent.plan_park(&own_name("stage", id), &own_name("cancelled", id))?;
         self.registry().storage().transaction(|tx| -> InstanceResult<()> {
             if tx.execute("UPDATE instance_creations SET phase='cancelling' WHERE instance_id=?1 AND phase IN ('building','cancelling')",
                 [id.as_str()])? != 1 {
@@ -1107,9 +1097,7 @@ impl InstanceService {
         let (park, pin) = plan.execute().into_parts();
         match park {
             axial_fs::DirectoryParkOutcome::Applied(parked) => self.remove_parked(parked, pin)?,
-            axial_fs::DirectoryParkOutcome::NoEffect { .. } => {
-                return Err(InstanceError::DirectoryUnavailable);
-            }
+            axial_fs::DirectoryParkOutcome::NoEffect { error, .. } => return Err(error.into()),
             unresolved => {
                 self.retain(NativeEffect::DirectoryPark(unresolved, pin));
                 return Err(InstanceError::SettlementRequired);
@@ -1174,7 +1162,7 @@ fn optional_directory(
     match parent.open_directory(&name) {
         Ok(directory) => Ok(Some(directory)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(InstanceError::DirectoryUnavailable),
+        Err(error) => Err(error.into()),
     }
 }
 

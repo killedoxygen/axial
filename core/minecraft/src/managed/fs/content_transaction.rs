@@ -1,6 +1,7 @@
 use super::{
     MAX_MANAGED_DIRECTORY_ENTRIES, ManagedCreateOnlyWriteFailure, ManagedDir,
-    ManagedExactChildCleanup, ManagedFileGuard, ManagedTreeDirectory,
+    ManagedExactChildCleanup, ManagedFileGuard, ManagedGuardedFileMoveFailure,
+    ManagedTreeDirectory,
 };
 use crate::download::{
     CreateOnlyTransferTarget, ManagedTransferAuthority, ManagedTransferTerminalAuthority,
@@ -18,7 +19,7 @@ use crate::portable_path::{
     managed_content_name_key,
 };
 use axial_fs::{
-    EntryKind, FileCapability, LeafName, TransientPublicationBatch,
+    EntryKind, FileCapability, FileTrouble, LeafName, TransientPublicationBatch,
     TransientPublicationBatchObligation, TransientPublicationBatchOutcome,
     TransientPublicationMember,
 };
@@ -2938,11 +2939,22 @@ impl ManagedContentReadyTransaction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedContentTransactionFailure {
     ObservationDrift,
-    ClaimFailed,
-    PayloadMoveFailed,
-    SyncFailed,
-    ManifestFailed,
-    CleanupFailed,
+    Files(FileTrouble),
+}
+
+impl From<LoaderError> for ManagedContentTransactionFailure {
+    fn from(error: LoaderError) -> Self {
+        Self::Files(super::trouble(&error))
+    }
+}
+
+impl From<ManagedGuardedFileMoveFailure> for ManagedContentTransactionFailure {
+    fn from(failure: ManagedGuardedFileMoveFailure) -> Self {
+        Self::Files(match failure {
+            ManagedGuardedFileMoveFailure::NoEffect(trouble) => trouble,
+            _ => FileTrouble::Unknown,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2992,7 +3004,7 @@ enum TransactionIntent {
     Fail,
 }
 
-fn materialize_transaction_parents(state: &mut TransactionState) -> Result<(), ()> {
+fn materialize_transaction_parents(state: &mut TransactionState) -> Result<(), LoaderError> {
     let mut missing = state
         .mutations
         .iter()
@@ -3031,11 +3043,10 @@ fn materialize_transaction_parents(state: &mut TransactionState) -> Result<(), (
             }
             let child = if index < first_missing {
                 parent
-                    .open_child_if_exists(segment)
-                    .map_err(|_| ())?
-                    .ok_or(())?
+                    .open_child_if_exists(segment)?
+                    .ok_or(io::Error::from(io::ErrorKind::NotFound))?
             } else {
-                let child = parent.create_child_new(segment).map_err(|_| ())?;
+                let child = parent.create_child_new(segment)?;
                 state.created_parents.push(CreatedTransactionParent {
                     parent: parent.clone(),
                     name: PortableFileName::new_exact(segment)
@@ -3087,8 +3098,8 @@ fn prepare_publication_prefix(state: &mut TransactionState) -> Result<(), ()> {
     if !revalidate_all(state) {
         return Err(());
     }
-    if materialize_transaction_parents(state).is_err() {
-        state.terminal_failure = ManagedContentTransactionFailure::ClaimFailed;
+    if let Err(error) = materialize_transaction_parents(state) {
+        state.terminal_failure = error.into();
         return Err(());
     }
     if !revalidate_all(state) {
@@ -3116,18 +3127,13 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
             .old_guard
             .as_mut()
             .expect("exact observation has a guard");
-        if mutation
-            .parent
-            .resolved()
-            .rename_guarded_file_no_replace(
-                mutation.name.as_str(),
-                guard,
-                &state.backup,
-                mutation.backup_name.as_str(),
-            )
-            .is_err()
-        {
-            state.terminal_failure = ManagedContentTransactionFailure::ClaimFailed;
+        if let Err(error) = mutation.parent.resolved().rename_guarded_file_no_replace(
+            mutation.name.as_str(),
+            guard,
+            &state.backup,
+            mutation.backup_name.as_str(),
+        ) {
+            state.terminal_failure = error.into();
             return recovery(state, TransactionIntent::Fail);
         }
         state.mutations[index].claimed = true;
@@ -3155,20 +3161,16 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
         let destination_parent = state.mutations[index].parent.resolved().clone();
         let destination_name = state.mutations[index].name.clone();
         let payload_name = state.payloads[payload_index].name.clone();
-        if state
-            .stage
-            .rename_guarded_file_no_replace(
-                payload_name.as_str(),
-                state.payloads[payload_index]
-                    .guard
-                    .as_mut()
-                    .expect("staged payload retains its exact guard"),
-                &destination_parent,
-                destination_name.as_str(),
-            )
-            .is_err()
-        {
-            state.terminal_failure = ManagedContentTransactionFailure::PayloadMoveFailed;
+        if let Err(error) = state.stage.rename_guarded_file_no_replace(
+            payload_name.as_str(),
+            state.payloads[payload_index]
+                .guard
+                .as_mut()
+                .expect("staged payload retains its exact guard"),
+            &destination_parent,
+            destination_name.as_str(),
+        ) {
+            state.terminal_failure = error.into();
             return recovery(state, TransactionIntent::Fail);
         }
         state.mutations[index].installed_guard = state.payloads[payload_index].guard.take();
@@ -3196,7 +3198,7 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
             && synced.insert(mutation.parent.resolved().inner.identity)
             && mutation.parent.resolved().sync().is_err()
         {
-            state.terminal_failure = ManagedContentTransactionFailure::SyncFailed;
+            state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
             return recovery(state, TransactionIntent::Fail);
         }
     }
@@ -3212,12 +3214,13 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
         return drive_rollback(state, false);
     }
     if let Some(guard) = state.manifest.guard.as_mut() {
-        if state
-            .root
-            .rename_guarded_file_no_replace(MANIFEST_NAME, guard, &state.backup, "manifest-old")
-            .is_err()
-        {
-            state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+        if let Err(error) = state.root.rename_guarded_file_no_replace(
+            MANIFEST_NAME,
+            guard,
+            &state.backup,
+            "manifest-old",
+        ) {
+            state.terminal_failure = error.into();
             return recovery(state, TransactionIntent::Fail);
         }
         state.manifest_claimed = true;
@@ -3242,18 +3245,18 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
         .write_new_exact_retained(MANIFEST_NAME, &state.manifest_body)
     {
         Ok(guard) => state.manifest_installed = Some(guard),
-        Err(ManagedCreateOnlyWriteFailure::BeforePromotion(_error)) => {
-            state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+        Err(ManagedCreateOnlyWriteFailure::BeforePromotion(error)) => {
+            state.terminal_failure = error.into();
             return drive_rollback(state, false);
         }
         Err(ManagedCreateOnlyWriteFailure::PromotionAttempted { final_guard }) => {
             state.manifest_installed = final_guard;
-            state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+            state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
             return recovery(state, TransactionIntent::Fail);
         }
     }
-    if state.root.sync().is_err() {
-        state.terminal_failure = ManagedContentTransactionFailure::SyncFailed;
+    if let Err(error) = state.root.sync() {
+        state.terminal_failure = error.into();
         return recovery(state, TransactionIntent::Fail);
     }
     state.manifest_committed = state.manifest_installed.as_ref().is_some_and(|guard| {
@@ -3263,7 +3266,7 @@ fn drive_commit(mut state: TransactionState) -> ManagedContentTransactionOutcome
             .is_ok_and(|body| body.as_slice() == state.manifest_body.as_ref())
     });
     if !state.manifest_committed {
-        state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+        state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
         return recovery(state, TransactionIntent::Fail);
     }
     cleanup_committed(state)
@@ -3563,7 +3566,7 @@ fn cleanup_committed(mut state: TransactionState) -> ManagedContentTransactionOu
             }
         };
         if removal_failed {
-            state.terminal_failure = ManagedContentTransactionFailure::CleanupFailed;
+            state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
             return recovery(state, TransactionIntent::Commit);
         }
         state.mutations[index].claimed = false;
@@ -3576,7 +3579,7 @@ fn cleanup_committed(mut state: TransactionState) -> ManagedContentTransactionOu
                 .is_err()
         });
         if removal_failed {
-            state.terminal_failure = ManagedContentTransactionFailure::CleanupFailed;
+            state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
             return recovery(state, TransactionIntent::Commit);
         }
         state.manifest_claimed = false;
@@ -3592,12 +3595,8 @@ fn drive_rollback(
         return cleanup_committed(state);
     }
     if let Some(guard) = state.manifest_installed.as_ref() {
-        if state
-            .root
-            .remove_guarded_file(MANIFEST_NAME, guard)
-            .is_err()
-        {
-            state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+        if let Err(error) = state.root.remove_guarded_file(MANIFEST_NAME, guard) {
+            state.terminal_failure = error.into();
             return recovery(
                 state,
                 if cancelled {
@@ -3615,12 +3614,13 @@ fn drive_rollback(
             .guard
             .as_mut()
             .expect("claimed manifest has an exact observation");
-        if state
-            .backup
-            .rename_guarded_file_no_replace("manifest-old", guard, &state.root, MANIFEST_NAME)
-            .is_err()
-        {
-            state.terminal_failure = ManagedContentTransactionFailure::ManifestFailed;
+        if let Err(error) = state.backup.rename_guarded_file_no_replace(
+            "manifest-old",
+            guard,
+            &state.root,
+            MANIFEST_NAME,
+        ) {
+            state.terminal_failure = error.into();
             return recovery(
                 state,
                 if cancelled {
@@ -3658,13 +3658,12 @@ fn drive_rollback(
                 .installed_guard
                 .as_ref()
                 .expect("installed mutation retains its exact guard");
-            if state.mutations[index]
+            if let Err(error) = state.mutations[index]
                 .parent
                 .resolved()
                 .remove_guarded_file(state.mutations[index].name.as_str(), guard)
-                .is_err()
             {
-                state.terminal_failure = ManagedContentTransactionFailure::PayloadMoveFailed;
+                state.terminal_failure = error.into();
                 return recovery(
                     state,
                     if cancelled {
@@ -3682,17 +3681,13 @@ fn drive_rollback(
                 .old_guard
                 .as_mut()
                 .expect("claimed mutation has an exact observation");
-            if state
-                .backup
-                .rename_guarded_file_no_replace(
-                    mutation.backup_name.as_str(),
-                    guard,
-                    mutation.parent.resolved(),
-                    mutation.name.as_str(),
-                )
-                .is_err()
-            {
-                state.terminal_failure = ManagedContentTransactionFailure::ClaimFailed;
+            if let Err(error) = state.backup.rename_guarded_file_no_replace(
+                mutation.backup_name.as_str(),
+                guard,
+                mutation.parent.resolved(),
+                mutation.name.as_str(),
+            ) {
+                state.terminal_failure = error.into();
                 return recovery(
                     state,
                     if cancelled {
@@ -3742,7 +3737,7 @@ fn finish_transaction_cleanup(
         || (intent != TransactionIntent::Commit
             && cleanup_created_transaction_parents(&mut state).is_err())
     {
-        state.terminal_failure = ManagedContentTransactionFailure::CleanupFailed;
+        state.terminal_failure = ManagedContentTransactionFailure::Files(FileTrouble::Unknown);
         state.read_preconditions.clear();
         return ManagedContentTransactionOutcome::RecoveryRequired(ManagedContentRecovery {
             state: Some(RecoveryState::TransactionCleanup { state, intent }),
@@ -3972,7 +3967,7 @@ impl ManagedContentRecovery {
                     }
                     Err(LoaderError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                         ManagedContentTransactionOutcome::Failed(
-                            ManagedContentTransactionFailure::CleanupFailed,
+                            ManagedContentTransactionFailure::Files(FileTrouble::Unknown),
                         )
                     }
                     Err(_) => ManagedContentTransactionOutcome::RecoveryRequired(
@@ -4009,7 +4004,7 @@ impl ManagedContentRecovery {
                 if matches!(&private, CleanupDirectoryState::Done) {
                     drop((authority, private_name));
                     ManagedContentTransactionOutcome::Failed(
-                        ManagedContentTransactionFailure::CleanupFailed,
+                        ManagedContentTransactionFailure::Files(FileTrouble::Unknown),
                     )
                 } else {
                     ManagedContentTransactionOutcome::RecoveryRequired(Self {
@@ -6202,7 +6197,9 @@ mod tests {
         std::fs::remove_file(&effect_path).expect("remove foreign effect");
         assert!(matches!(
             recovery.reconcile(),
-            ManagedContentTransactionOutcome::Failed(ManagedContentTransactionFailure::ClaimFailed)
+            ManagedContentTransactionOutcome::Failed(ManagedContentTransactionFailure::Files(
+                FileTrouble::Unknown
+            ))
         ));
         assert_eq!(std::fs::read(effect_path).expect("restored effect"), b"old");
         assert_eq!(

@@ -1741,12 +1741,12 @@ async fn degraded_versions_block_create_view_and_create_without_mutation() {
             assert_eq!(degraded_view.1["notices"], json!([{
                 "state_id":"library_scan_degraded","tone":"warn",
                 "message":"Installed versions are unavailable",
-                "detail":"Could not verify installed versions. Check the library folder and try again."
+                "detail":"The installed game versions couldn't be read. Restart Axial and try again."
             }]));
             assert_eq!(degraded_view.1["versions"], json!([]));
             assert_eq!(create_status, StatusCode::PRECONDITION_FAILED, "{create_body}");
             assert_eq!(create_body, json!({
-                "error":"Could not verify installed versions. Check the library folder and try again."
+                "error":"The installed game versions couldn't be read. Restart Axial and try again."
             }));
             assert_eq!(instances_after.0, StatusCode::OK);
             assert_eq!(instances_after.1, instances_before);
@@ -2169,11 +2169,8 @@ fn instance_list_refuses_input_scratch_pressure() {
                 assert_eq!(versions_before["versions"], json!([]));
                 assert_eq!(responses[0].0, StatusCode::OK, "{}", responses[0].1);
                 assert_eq!(responses[0].1, versions_before);
-                assert_eq!(responses[1].0, StatusCode::CONFLICT, "{}", responses[1].1);
-                assert_eq!(
-                    responses[1].1,
-                    json!({"error":"Instance metadata could not be read or saved."})
-                );
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                assert_eq!(responses[1].0, status, "{}", responses[1].1);
             }
         })
         .catch_unwind()

@@ -62,11 +62,11 @@ pub(crate) fn list_packs(
     let parent = match open_folder(game, folder) {
         Ok(parent) => parent,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(ResourceError::Files),
+        Err(error) => return Err(ResourceError::Files(error.into())),
     };
     let listing = parent
         .entries(PACK_SCAN_MAX_ENTRIES)
-        .map_err(|_| ResourceError::Files)?;
+        .map_err(|error| ResourceError::Files(error.into()))?;
     if listing.state() != axial_fs::DirectoryListingState::Complete {
         return Err(ResourceError::Limit);
     }
@@ -102,8 +102,12 @@ pub(crate) fn list_packs(
                 let Some(enabled) = archive_state(&name) else {
                     continue;
                 };
-                let file = parent.open_file(&name).map_err(|_| ResourceError::Files)?;
-                let revision = file.revision().map_err(|_| ResourceError::Files)?;
+                let file = parent
+                    .open_file(&name)
+                    .map_err(|error| ResourceError::Files(error.into()))?;
+                let revision = file
+                    .revision()
+                    .map_err(|error| ResourceError::Files(error.into()))?;
                 let metadata = match folder {
                     PackFolder::ResourcePacks => {
                         archive_metadata(&file, ArchiveKind::ResourcePack, &mut budget)

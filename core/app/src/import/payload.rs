@@ -166,9 +166,7 @@ impl Payload {
         for (folder, name) in switched_off {
             let file = self.kept_apart(name.as_str());
             let folder = stage.open_directory(&folder);
-            let (file, folder) = file
-                .and_then(|file| Ok((file, folder?)))
-                .map_err(|_| InstanceError::DirectoryUnavailable)?;
+            let (file, folder) = file.and_then(|file| Ok((file, folder?)))?;
             copier.write(&file, &folder, &name)?;
         }
         if let Some(manifest) = &self.manifest {

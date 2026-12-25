@@ -26,6 +26,7 @@ use crate::{
     },
     telemetry::{Telemetry, TelemetryErrorKind, TelemetryEvent},
 };
+use axial_fs::FileTrouble;
 #[cfg(feature = "test-support")]
 pub use axial_minecraft::download::InstallTestEndpoints;
 use axial_minecraft::download::{checkpoints::DownloadDraft, has_install_space};
@@ -110,11 +111,13 @@ pub enum InstallError {
     NotFound,
     #[error("The install queue is full. Wait for an installation to finish.")]
     AtCapacity,
-    #[error("The library is unavailable.")]
+    #[error(
+        "Axial can't open its own folder. Check that its disk is connected, then restart Axial."
+    )]
     LibraryUnavailable,
-    #[error("The library is in use. Wait for its current operation to finish.")]
+    #[error("Axial is still busy with another change. Wait until it is done.")]
     Busy,
-    #[error("Installation metadata could not be saved.")]
+    #[error("Axial couldn't save the installation. Restart Axial and try again.")]
     Storage,
     #[error(
         "The version is not fully installed or its files changed. Install it before launching."
@@ -152,13 +155,11 @@ pub enum InstallError {
     ContentTooLarge,
     #[error("The content provider returned files Axial cannot install.")]
     ContentInvalid,
-    #[error("Content files could not be updated. Check the instance folder and try again.")]
-    ContentFiles,
-    #[error("Content installation was interrupted. Review installed content before retrying.")]
-    ContentInterrupted,
     #[error(
-        "This installation requires publication settlement before another operation can begin."
+        "Axial was closed before this was done. Nothing was changed, so you can just try again."
     )]
+    ContentInterrupted,
+    #[error("An earlier installation isn't finished. Restart Axial to finish it.")]
     SettlementRequired,
     #[error("Installations are unavailable while the application is shutting down.")]
     Closed,
@@ -168,12 +169,8 @@ pub enum InstallError {
     RuntimeUnavailable,
     #[error("Loader preparation failed before installation could finish.")]
     LoaderProcessor,
-    #[error(
-        "There is not enough disk space to install this version. Free some space and try again."
-    )]
-    StorageFull,
-    #[error("The game files could not be saved. Check the library folder and try again.")]
-    Files,
+    #[error(transparent)]
+    Files(FileTrouble),
     #[error("The installation was interrupted. Try again.")]
     Interrupted,
     #[error("The installation failed. Check your connection and try again.")]
@@ -191,12 +188,7 @@ impl InstallFailureCause for DownloadError {
         match self {
             DownloadError::RuntimeUnavailableForPlatform { .. } => InstallError::RuntimeUnavailable,
             DownloadError::Cancelled => InstallError::Cancelled,
-            _ if self.file_failure_class()
-                == Some(axial_minecraft::DownloadFileFailureClass::StorageFull) =>
-            {
-                InstallError::StorageFull
-            }
-            DownloadError::FileOperation(_) => InstallError::Files,
+            DownloadError::FileOperation(error) => InstallError::Files(error.into()),
             _ => InstallError::Failed,
         }
     }
@@ -218,10 +210,7 @@ impl InstallFailureCause for axial_minecraft::LoaderError {
             Self::BaseInstallFailed { error, .. } => error.cause(),
             Self::Cancelled => InstallError::Cancelled,
             Self::ArtifactMissing(_) => InstallError::LoaderUnavailable,
-            Self::Io(error) if axial_minecraft::download::is_storage_full(error.kind()) => {
-                InstallError::StorageFull
-            }
-            Self::Io(_) => InstallError::Files,
+            Self::Io(error) => InstallError::Files(error.into()),
             Self::ProcessorFailed(_) => InstallError::LoaderProcessor,
             _ => InstallError::Failed,
         }
@@ -230,18 +219,14 @@ impl InstallFailureCause for axial_minecraft::LoaderError {
 impl From<StorageError> for InstallError {
     fn from(error: StorageError) -> Self {
         match error {
-            StorageError::Sqlite(error) => error.into(),
+            StorageError::Sqlite(_) => Self::Files(error.trouble()),
             _ => Self::Storage,
         }
     }
 }
 impl From<rusqlite::Error> for InstallError {
     fn from(error: rusqlite::Error) -> Self {
-        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
-            Self::StorageFull
-        } else {
-            Self::Storage
-        }
+        StorageError::from(error).into()
     }
 }
 
@@ -387,9 +372,10 @@ impl Phase {
         match self {
             Self::Queued(waiting) => plain("queued", waiting.label()),
             Self::Starting => plain("starting", "Preparing install"),
-            Self::SettlementRequired => {
-                plain("settlement_required", "Installation requires settlement")
-            }
+            Self::SettlementRequired => plain(
+                "settlement_required",
+                "This installation isn't finished yet",
+            ),
             Self::Running(event) => {
                 let label = match event.phase.as_str() {
                     "version_json" => "Preparing Minecraft",
@@ -768,8 +754,9 @@ impl InstallQueue {
                 fresh,
             )
             .await;
-            if result.is_err_and(|error| error.cause() == InstallError::StorageFull) {
-                return Err(InstallError::StorageFull);
+            let full = InstallError::Files(FileTrouble::DiskFull);
+            if result.is_err_and(|error| error.cause() == full) {
+                return Err(full);
             }
             if draft.buffered_bytes() == 0 {
                 return Ok(());
@@ -810,7 +797,7 @@ impl InstallQueue {
             .flatten()
             .any(|free| !has_install_space(free, 0))
         {
-            return Err(InstallError::StorageFull);
+            return Err(InstallError::Files(FileTrouble::DiskFull));
         }
         Ok(library)
     }
@@ -2911,6 +2898,7 @@ impl InstallQueue {
             return Err(WorkFailure::Failed(InstallError::ContentConflict));
         }
         let progress = self.content_progress(id);
+        let completion = self.completion(id).map_err(WorkFailure::Failed)?;
         if let Some(work) = setup {
             self.ready_version(
                 work.instance().generation(),
@@ -2918,7 +2906,7 @@ impl InstallQueue {
             )
             .await
             .map_err(WorkFailure::Failed)?;
-            return match work.execute(cancel, progress).await {
+            return match work.execute(cancel, progress, completion).await {
                 Ok(()) => Ok(InstallOutcome::Succeeded),
                 Err(crate::instances::model::InstanceError::Cancelled) => {
                     Ok(InstallOutcome::Cancelled)
@@ -2932,7 +2920,11 @@ impl InstallQueue {
                 Err(_) => Err(WorkFailure::Failed(InstallError::ContentConflict)),
             };
         }
-        let mutations = mutations.as_ref().clone().with_progress(progress);
+        let mutations = mutations
+            .as_ref()
+            .clone()
+            .with_progress(progress)
+            .with_completion(completion);
         let service = service.with_cancellation(cancel.clone());
         let result: Result<(), MutationError> = async {
             let task = match action {
@@ -3001,6 +2993,16 @@ impl InstallQueue {
         let queue = self.clone();
         let id = id.to_owned();
         Arc::new(move |event| queue.progress(&id, event))
+    }
+
+    /// Saves the success of a content change together with the change itself.
+    fn completion(&self, id: &str) -> Result<crate::content::install::Completion, InstallError> {
+        let state = self.inner.state.lock().expect("install queue lock");
+        let entry = state.entries.get(id).ok_or(InstallError::NotFound)?;
+        let mut status = entry.status.clone();
+        status.finish(InstallOutcome::Succeeded, None, None);
+        let row = StatusRow::new(id, &entry.request, &status)?;
+        Ok(Arc::new(move |tx| row.save(tx).map(drop)))
     }
 
     fn content_outcome(
@@ -3110,13 +3112,16 @@ impl InstallQueue {
             }
             publish(&self.inner, &mut state);
         }
-        let mutations = mutations
+        let mut mutations = mutations
             .as_ref()
             .clone()
             .with_progress(self.content_progress(id));
         let queue = self.clone();
         let worker_id = id.to_owned();
         let receiver = (|| -> Result<_, InstallError> {
+            if setup.is_none() {
+                mutations = mutations.with_completion(self.completion(id)?);
+            }
             let mut observers = self.observers()?;
             let task = self
                 .inner
@@ -3138,30 +3143,29 @@ impl InstallQueue {
                         let pending =
                             crate::content::install::has_pending(&queue.inner.storage, &instance)
                                 .unwrap_or(true);
-                        let result = if pending {
-                            let result = match mutations.resume(&instance) {
+                        let ended = if pending {
+                            match mutations.resume(&instance) {
                                 Ok(task) => task
                                     .join()
                                     .await
-                                    .map_err(|_| MutationError::Pending)
-                                    .and_then(|result| result)
-                                    .map(|_| ()),
+                                    .unwrap_or(Err(MutationError::Pending))
+                                    .map(drop),
                                 Err(error) => Err(error),
-                            };
-                            let result = queue.content_outcome(&instance, result, &cancel);
-                            if matches!(result, Ok(InstallOutcome::Succeeded)) && setup.is_some() {
+                            }
+                        } else {
+                            Err(MutationError::Cancelled)
+                        };
+                        let result = match ended {
+                            Ok(()) | Err(MutationError::Cancelled) if setup.is_some() => {
                                 queue
                                     .run_content(&worker_id, &instance_id, action, &cancel)
                                     .await
-                            } else {
-                                result
                             }
-                        } else if setup.is_some() {
-                            queue
-                                .run_content(&worker_id, &instance_id, action, &cancel)
-                                .await
-                        } else {
-                            Err(WorkFailure::Failed(InstallError::ContentInterrupted))
+                            // A complete change has saved its success, so nothing is left of this one.
+                            Err(MutationError::Cancelled) => {
+                                Err(WorkFailure::Failed(InstallError::ContentInterrupted))
+                            }
+                            ended => queue.content_outcome(&instance, ended, &cancel),
                         };
                         queue.finish_content(&worker_id, lease, result);
                     },
@@ -3931,18 +3935,37 @@ fn persist_status(
     request: &InstallQueueRequest,
     status: &Status,
 ) -> Result<(), InstallError> {
-    let encoded =
-        serde_json::to_string(&status.view(id, request)).map_err(|_| InstallError::Storage)?;
+    let row = StatusRow::new(id, request, status)?;
     storage.transaction(|db| {
-        let changed = db.execute(
-            "UPDATE install_queue SET status_json=?1, phase=?2 WHERE id=?3",
-            params![encoded, status.phase.column(), id],
-        )?;
-        if changed != 1 {
+        if row.save(db)? != 1 {
             return Err(InstallError::Storage);
         }
         Ok(())
     })
+}
+
+struct StatusRow {
+    id: String,
+    status_json: String,
+    phase: &'static str,
+}
+
+impl StatusRow {
+    fn new(id: &str, request: &InstallQueueRequest, status: &Status) -> Result<Self, InstallError> {
+        Ok(Self {
+            id: id.to_owned(),
+            status_json: serde_json::to_string(&status.view(id, request))
+                .map_err(|_| InstallError::Storage)?,
+            phase: status.phase.column(),
+        })
+    }
+
+    fn save(&self, db: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
+        db.execute(
+            "UPDATE install_queue SET status_json=?1, phase=?2 WHERE id=?3",
+            params![self.status_json, self.phase, self.id],
+        )
+    }
 }
 fn start_response(status: &InstallStatusResponse) -> InstallStartResponse {
     InstallStartResponse {
@@ -3972,9 +3995,9 @@ fn content_failure(error: &MutationError) -> InstallError {
         MutationError::Capacity | MutationError::Pack(PackError::TooLarge) => {
             InstallError::ContentTooLarge
         }
-        MutationError::Files | MutationError::StreamingUnsupported | MutationError::Storage(_) => {
-            InstallError::ContentFiles
-        }
+        MutationError::Files(trouble) => InstallError::Files(*trouble),
+        MutationError::Storage(error) => InstallError::Files(error.trouble()),
+        MutationError::StreamingUnsupported => InstallError::Files(FileTrouble::Unknown),
         MutationError::Content(
             ContentError::Parse(_) | ContentError::ProviderMetadataInvalid(_),
         )
@@ -3985,12 +4008,12 @@ fn content_failure(error: &MutationError) -> InstallError {
         | MutationError::Content(ContentError::Unavailable | ContentError::Invalid(_)) => {
             InstallError::ContentUnavailable
         }
-        MutationError::StorageFull => InstallError::StorageFull,
         MutationError::Pending => InstallError::SettlementRequired,
         MutationError::Cancelled | MutationError::Pack(PackError::Cancelled) => {
             InstallError::Cancelled
         }
         MutationError::Unavailable
+        | MutationError::Download
         | MutationError::Content(ContentError::Provider(_))
         | MutationError::Pack(PackError::Download | PackError::Provider) => InstallError::Failed,
     }
@@ -4065,7 +4088,7 @@ fn project(state: &State) -> InstallQueueStateResponse {
             install_item: entry.item.clone(),
             progress,
             retry_action: (!state.closed && retained_retry_eligible(entry))
-                .then(|| InstallActionViewModel::enabled("retry", "Retry settlement")),
+                .then(|| InstallActionViewModel::enabled("retry", "Finish it")),
         })
     });
     let total = state.queued.len();
@@ -4174,7 +4197,7 @@ pub(crate) mod tests {
             ),
             (
                 DownloadError::FileOperation(std::io::Error::from(std::io::ErrorKind::StorageFull)),
-                InstallError::StorageFull,
+                InstallError::Files(FileTrouble::DiskFull),
                 true,
             ),
             (
@@ -4182,7 +4205,7 @@ pub(crate) mod tests {
                     std::io::ErrorKind::WouldBlock,
                     "/private/path is unsettled",
                 )),
-                InstallError::Files,
+                InstallError::Files(FileTrouble::Unknown),
                 true,
             ),
             (
@@ -4253,8 +4276,10 @@ pub(crate) mod tests {
         for (error, expected) in [
             (MutationError::Required, InstallError::ContentRequired),
             (MutationError::Changed, InstallError::ContentConflict),
-            (MutationError::Files, InstallError::ContentFiles),
-            (MutationError::StorageFull, InstallError::StorageFull),
+            (
+                MutationError::Files(FileTrouble::InUse),
+                InstallError::Files(FileTrouble::InUse),
+            ),
             (MutationError::Integrity, InstallError::ContentIntegrity),
             (MutationError::Capacity, InstallError::ContentTooLarge),
             (
@@ -7713,10 +7738,7 @@ pub(crate) mod tests {
                 evidence_id: "fixture".into(),
                 contract_id: None,
             };
-            assert_eq!(
-                queue.persist_checkpoint(&id, &checkpoint),
-                Err(InstallError::Storage)
-            );
+            assert!(queue.persist_checkpoint(&id, &checkpoint).is_err());
             let saved: Option<Option<String>> = storage
                 .read(|db| {
                     db.query_row(

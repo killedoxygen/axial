@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use axial_fs::FileTrouble;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -111,12 +112,8 @@ pub enum SkinLibraryError {
     Capacity,
     #[error("Another saved skin update conflicts with this operation. Try again.")]
     Conflict,
-    #[error("Saved skin storage is full. Free disk space and try again.")]
-    StorageFull,
-    #[error("Saved skin storage access was denied. Check app data permissions and try again.")]
-    PermissionDenied,
-    #[error("Could not update saved skins. Try again.")]
-    Storage,
+    #[error(transparent)]
+    Files(FileTrouble),
     #[error(transparent)]
     Image(#[from] MediaError),
 }
@@ -455,8 +452,10 @@ impl SavedSkinLibrary {
     fn lock(&self) -> Result<MutexGuard<'_, ()>, SkinLibraryError> {
         self.root
             .revalidate()
-            .map_err(|_| SkinLibraryError::Storage)?;
-        self.admission.lock().map_err(|_| SkinLibraryError::Storage)
+            .map_err(|error| SkinLibraryError::Files(error.into()))?;
+        self.admission
+            .lock()
+            .map_err(|_| SkinLibraryError::Files(FileTrouble::Unknown))
     }
 
     fn notify(&self, change: &SkinLibraryChange) {
@@ -798,7 +797,7 @@ mod tests {
                 },
                 None,
             ),
-            Err(SkinLibraryError::Storage)
+            Err(SkinLibraryError::Files(FileTrouble::Unknown))
         );
         assert!(library.store.list(None).unwrap().is_empty());
         assert_eq!(

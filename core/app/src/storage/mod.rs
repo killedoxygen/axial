@@ -6,6 +6,7 @@
 //! are bounded independently. The application supplies an isolated, admitted
 //! metadata path; payload paths and file authority never belong in this owner.
 
+use axial_fs::FileTrouble;
 use std::{
     collections::HashSet,
     path::Path,
@@ -71,6 +72,22 @@ pub enum StorageError {
     InvalidLimits,
     #[error("metadata database failed: {0}")]
     Sqlite(rusqlite::Error),
+}
+
+impl StorageError {
+    /// What the player can do about it.
+    pub fn trouble(&self) -> FileTrouble {
+        let Self::Sqlite(error) = self else {
+            return FileTrouble::Unknown;
+        };
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => FileTrouble::DiskFull,
+            Some(rusqlite::ErrorCode::PermissionDenied | rusqlite::ErrorCode::ReadOnly) => {
+                FileTrouble::NotAllowed
+            }
+            _ => FileTrouble::Unknown,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for StorageError {

@@ -10,6 +10,7 @@ use crate::{
     },
     tasks::{CancellationToken, SpawnError, TaskOwner},
 };
+use axial_fs::FileTrouble;
 use std::{
     io,
     path::PathBuf,
@@ -32,21 +33,21 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum FolderError {
-    #[error("invalid instance folder")]
+    #[error("This folder can't be opened from here.")]
     InvalidFolder,
-    #[error("instance not found")]
+    #[error("The instance was not found.")]
     NotFound,
-    #[error("this instance is in use or unavailable")]
+    #[error("The instance is in use. Wait for the game or the current change to finish.")]
     Busy,
     #[error("Too many folder windows are still opening. Try again shortly.")]
     Capacity,
     #[error("Application shutdown is in progress. Try opening the folder again.")]
     Closed,
-    #[error("Could not prepare the instance folder. Check app data permissions and try again.")]
-    Prepare,
+    #[error(transparent)]
+    Prepare(FileTrouble),
     #[error("Could not open the instance folder. Check desktop permissions and try again.")]
     Spawn,
-    #[error("The folder operation requires settlement before this instance can be used.")]
+    #[error("An earlier change to this instance isn't finished. Restart Axial to finish it.")]
     Pending,
 }
 
@@ -62,12 +63,10 @@ impl AdmittedFolder {
     /// is a checked OS projection, not authority to reopen or mutate other files.
     /// Native adapters call this immediately before spawning the opener.
     pub fn checked_path(&self) -> Result<PathBuf, FolderError> {
-        self.instance
-            .validate_current()
-            .map_err(|_| FolderError::Prepare)?;
+        self.instance.validate_current().map_err(instance_error)?;
         self.directory
             .read_projection()
-            .map_err(|_| FolderError::Prepare)
+            .map_err(|error| FolderError::Prepare(error.into()))
     }
 }
 
@@ -174,7 +173,7 @@ impl FolderService {
                         let _ = ready.send(if valid {
                             Ok(())
                         } else {
-                            Err(FolderError::Prepare)
+                            Err(FolderError::Prepare(FileTrouble::Unknown))
                         });
                         own_process(lifetime, cancel, !valid).await;
                     }
@@ -192,7 +191,7 @@ impl FolderService {
             .map_err(|error| match error {
                 SpawnError::Closed => FolderError::Closed,
                 SpawnError::AtCapacity => FolderError::Capacity,
-                _ => FolderError::Prepare,
+                _ => FolderError::Prepare(FileTrouble::Unknown),
             })?;
         Ok(FolderOpen { ready: waiting })
     }
@@ -228,10 +227,10 @@ fn prepare_and_spawn(
                         );
                         return Err(FolderError::Pending);
                     }
-                    Err(_) => return Err(FolderError::Prepare),
+                    Err(error) => return Err(instance_error(error)),
                 }
             }
-            Err(_) => return Err(FolderError::Prepare),
+            Err(error) => return Err(FolderError::Prepare(error.into())),
         },
     };
     let folder = AdmittedFolder {
@@ -291,7 +290,8 @@ fn instance_error(error: InstanceError) -> FolderError {
         InstanceError::NotFound => FolderError::NotFound,
         InstanceError::Busy | InstanceError::LibraryUnavailable => FolderError::Busy,
         InstanceError::SettlementRequired => FolderError::Pending,
-        _ => FolderError::Prepare,
+        InstanceError::Files(trouble) => FolderError::Prepare(trouble),
+        _ => FolderError::Prepare(FileTrouble::Unknown),
     }
 }
 

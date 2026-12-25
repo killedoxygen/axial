@@ -482,38 +482,24 @@ fn validate_record(record: &SavedSkinRecord) -> Result<(), SkinLibraryError> {
 
 impl From<rusqlite::Error> for SkinLibraryError {
     fn from(error: rusqlite::Error) -> Self {
-        match &error {
-            rusqlite::Error::SqliteFailure(error, _) => match error.code {
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked => {
-                    Self::Conflict
-                }
-                rusqlite::ErrorCode::DiskFull => Self::StorageFull,
-                rusqlite::ErrorCode::PermissionDenied | rusqlite::ErrorCode::ReadOnly => {
-                    Self::PermissionDenied
-                }
-                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase => {
-                    Self::InvalidData
-                }
-                _ => Self::Storage,
-            },
-            rusqlite::Error::InvalidQuery
-            | rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::FromSqlConversionFailure(..) => Self::InvalidData,
-            _ => Self::Storage,
-        }
+        StorageError::from(error).into()
     }
 }
 
 impl From<StorageError> for SkinLibraryError {
     fn from(error: StorageError) -> Self {
         match error {
-            StorageError::Corrupt => Self::InvalidData,
+            StorageError::Corrupt
+            | StorageError::Sqlite(
+                rusqlite::Error::InvalidQuery
+                | rusqlite::Error::InvalidColumnType(..)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+                | rusqlite::Error::FromSqlConversionFailure(..),
+            ) => Self::InvalidData,
             StorageError::Busy | StorageError::Closed | StorageError::BudgetExceeded => {
                 Self::Conflict
             }
-            StorageError::Sqlite(error) => Self::from(error),
-            _ => Self::Storage,
+            error => Self::Files(error.trouble()),
         }
     }
 }
