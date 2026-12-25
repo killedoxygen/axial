@@ -166,7 +166,16 @@ pub(crate) fn refusals(
         }));
     let mut reasons = Vec::new();
     for (title, declared, candidate) in declarers {
-        if !declared.client {
+        // Two mods with one id never load together. Fabric leaves out the one that doesn't fit,
+        // such as Indium beside a Sodium that already does its work.
+        let left_out = target.loader == LoaderComponentId::Fabric
+            && declared.provided.first().is_some_and(|(id, _)| {
+                inventory
+                    .provided
+                    .get(id)
+                    .is_some_and(|provided| provided.len() > 1)
+            });
+        if !declared.client || left_out {
             continue;
         }
         let title = declared.name.as_deref().unwrap_or(title);
@@ -791,6 +800,20 @@ mod tests {
                     ("Sodium Extra".into(), extra)
                 ],
                 &replaced
+            )
+            .is_empty()
+        );
+        let indium =
+            serde_json::json!({"id":"indium","version":"1.0.35","depends":{"sodium":"0.5.11"}});
+        let successor = serde_json::json!({"id":"sodium","version":"0.6.0","provides":["indium"]});
+        assert!(
+            refusals(
+                &target,
+                &[
+                    ("Indium".into(), read(indium)),
+                    ("Sodium".into(), read(successor))
+                ],
+                &Inventory::new()
             )
             .is_empty()
         );
