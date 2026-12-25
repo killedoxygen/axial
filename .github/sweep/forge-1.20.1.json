@@ -13802,5 +13802,145 @@
     ]
    }
   ]
+ },
+ {
+  "id": "forge-1.20.1-r1",
+  "loader": "forge",
+  "minecraft": "1.20.1",
+  "asked": 8,
+  "mods": [
+   {
+    "file": "create-1.20.1-6.0.8.jar",
+    "version": "mc1.20.1-6.0.8",
+    "sha1": "b13d912b9247a38d66d11598c121442585a1c1e9",
+    "url": "https://cdn.modrinth.com/data/LNytGWDc/versions/8amzvn9x/create-1.20.1-6.0.8.jar",
+    "slug": "create",
+    "asked": true,
+    "ids": [
+     "create"
+    ],
+    "inner": [
+     "flywheel",
+     "mixinextras",
+     "ponder"
+    ],
+    "family": [
+     "create-1.20.1-6.0.8.jar"
+    ]
+   },
+   {
+    "file": "emi-1.1.24+1.20.1+forge.jar",
+    "version": "1.1.24+1.20.1+forge",
+    "sha1": "ea320200878e4a49196760234a22da763671520a",
+    "url": "https://cdn.modrinth.com/data/fRiHVvU7/versions/Axuu9I9R/emi-1.1.24%2B1.20.1%2Bforge.jar",
+    "slug": "emi",
+    "asked": true,
+    "ids": [
+     "emi"
+    ],
+    "inner": [],
+    "family": [
+     "emi-1.1.24+1.20.1+forge.jar"
+    ]
+   },
+   {
+    "file": "bettersearch-forge-1.20.1-1.6.4.jar",
+    "version": "1.6.4",
+    "sha1": "18634967d5acb37f475d8cebf5ed5788482a78fa",
+    "url": "https://cdn.modrinth.com/data/URxm65AM/versions/G87q0obH/bettersearch-forge-1.20.1-1.6.4.jar",
+    "slug": "bettersearch",
+    "asked": true,
+    "ids": [
+     "bettersearch"
+    ],
+    "inner": [],
+    "family": [
+     "bettersearch-forge-1.20.1-1.6.4.jar"
+    ]
+   },
+   {
+    "file": "Quark-4.0-462.jar",
+    "version": "1.20.1-4.0-462",
+    "sha1": "9b0fb82995622a0070c00827c698c43b49d9d14b",
+    "url": "https://cdn.modrinth.com/data/qnQsVE2z/versions/DijQLauD/Quark-4.0-462.jar",
+    "slug": "quark",
+    "asked": true,
+    "ids": [
+     "quark"
+    ],
+    "inner": [],
+    "family": [
+     "Quark-4.0-462.jar",
+     "Zeta-1.0-31.jar"
+    ]
+   },
+   {
+    "file": "StreamsReflowing-1.20.1-forge-2.17.5.jar",
+    "version": "2.17.5",
+    "sha1": "ef17f2e65210a99a929bf80d3faeafbc3edf5fab",
+    "url": "https://cdn.modrinth.com/data/oLS8HdJ1/versions/u6OCuSKK/StreamsReflowing-1.20.1-forge-2.17.5.jar",
+    "slug": "streams-reflowing",
+    "asked": true,
+    "ids": [
+     "streamsreflowing"
+    ],
+    "inner": [
+     "mixinextras"
+    ],
+    "family": [
+     "StreamsReflowing-1.20.1-forge-2.17.5.jar"
+    ]
+   },
+   {
+    "file": "Zeta-1.0-31.jar",
+    "version": "1.20.1-1.0-31",
+    "sha1": "8c4a8ef0444b53ff408d5b89126285031081d92f",
+    "url": "https://cdn.modrinth.com/data/MVARlG2f/versions/mSER3jBI/Zeta-1.0-31.jar",
+    "slug": "zeta",
+    "asked": true,
+    "ids": [
+     "zeta"
+    ],
+    "inner": [
+     "mixinextras"
+    ],
+    "family": [
+     "Zeta-1.0-31.jar"
+    ]
+   },
+   {
+    "file": "create_radar-0.4.6+mc1.20.1.jar",
+    "version": "0.4.5",
+    "sha1": "f48dcf8c018459b71ff3a254e5a30d9e9d1038c6",
+    "url": "https://cdn.modrinth.com/data/BLu2Yqfq/versions/ruxlsWci/create_radar-0.4.6%2Bmc1.20.1.jar",
+    "slug": "create-radars",
+    "asked": true,
+    "ids": [
+     "create_radar"
+    ],
+    "inner": [],
+    "family": [
+     "create-1.20.1-6.0.8.jar",
+     "create_radar-0.4.6+mc1.20.1.jar"
+    ]
+   },
+   {
+    "file": "modernfix-forge-5.29.1+mc1.20.1.jar",
+    "version": "5.29.1+mc1.20.1",
+    "sha1": "9e838f94428f055c6ffa312d0639c34ab71ee527",
+    "url": "https://cdn.modrinth.com/data/nmDcB62a/versions/3tOhOJc4/modernfix-forge-5.29.1%2Bmc1.20.1.jar",
+    "slug": "modernfix",
+    "asked": true,
+    "ids": [
+     "modernfix"
+    ],
+    "inner": [
+     "mixinextras"
+    ],
+    "family": [
+     "modernfix-forge-5.29.1+mc1.20.1.jar"
+    ]
+   }
+  ]
  }
 ]

@@ -31,6 +31,13 @@ def read(path):
                 key=known.get(key) or known.setdefault(key,same(key)); said=known.get(said) or known.setdefault(said,same(said)); row=all.setdefault(key,{}); row[said]=row.get(said,0)+int(n)
     return all
 
+# What changes classes itself has less to do in a prepared start, and Java's own objects say nothing about the game.
+TOOLS=re.compile(r'\[*L?(org\.spongepowered\.|net\.fabricmc\.(loader|tinyremapper|mappingio|accesswidener|classtweaker)|org\.quiltmc\.(loader|parsers)|org\.objectweb\.asm|com\.llamalad7\.mixinextras|com\.bawnorton\.mixinsquared|oshi\.|java\.|javax\.|sun\.|jdk\.|com\.sun\.|axial\.|cpw\.mods\.(modlauncher|securejarhandler|bootstraplauncher|jarhandling|cl|niofs)|net\.minecraft\.launchwrapper)|^\[*[BCDFIJSZ]$')
+def idle(kind,key,thing):
+    if key[0]!='#':return '$$Lambda' in key or bool(TOOLS.match(key))
+    # A class can be loaded earlier or stand ready in more places. Lambdas share classes there.
+    return key=='#loaded' or key=='#ready' and (kind=='more' or '$$Lambda' in thing) or bool(TOOLS.match(thing))
+
 def compare(a,b,other):
     """Rows of (what, class and field, thing, plain, other). Where the two plain starts agree, every difference counts; elsewhere only what is gone altogether."""
     rows=[]; noisy=0
@@ -42,7 +49,7 @@ def compare(a,b,other):
         for t in x.keys()|y.keys()|z.keys():
             p,q,n=x.get(t,0),y.get(t,0),z.get(t,0)
             if p!=q or p==n:continue
-            if firm or n==0:rows.append(('missing' if n<p else 'more',key,t,p,n))
+            if (firm or n==0) and not idle('missing' if n<p else 'more',key,t):rows.append(('missing' if n<p else 'more',key,t,p,n))
     return rows,noisy
 if __name__=='__main__':
     # kept.py <plain> <plain> <other>

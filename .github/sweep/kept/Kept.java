@@ -8,7 +8,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** Writes down what the classes of a running game have collected: every static field, and what lies within a few steps of it. It knows no names of the game, so it works for every version and every mod. The game is ended right after. */
 public final class Kept {
-    private static final int STEPS = 4, WIDE = 20000, SAID = 200000;
+    private static final int STEPS = 6, WIDE = 50000, SAID = 200000;
     private static Instrumentation inst;
     private static Object unsafe;
     private static Method asleep, moduleOf, redefine, named;

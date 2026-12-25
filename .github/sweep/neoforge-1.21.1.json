@@ -18915,5 +18915,191 @@
     ]
    }
   ]
+ },
+ {
+  "id": "neoforge-1.21.1-r1",
+  "loader": "neoforge",
+  "minecraft": "1.21.1",
+  "asked": 9,
+  "mods": [
+   {
+    "file": "heimlich-neoforge-1.21.1-1.0.1.jar",
+    "version": "1.0.1",
+    "sha1": "27bca3e86babdf341b06e7e87455e10edba7ea9e",
+    "url": "https://cdn.modrinth.com/data/DROJCr2s/versions/5rLujACG/heimlich-neoforge-1.21.1-1.0.1.jar",
+    "slug": "heimlich",
+    "asked": true,
+    "ids": [
+     "heimlich"
+    ],
+    "inner": [],
+    "family": [
+     "heimlich-neoforge-1.21.1-1.0.1.jar"
+    ]
+   },
+   {
+    "file": "create_radar-5.1.3-1.21.1.jar",
+    "version": "5.1.3-1.21.1",
+    "sha1": "97223db64a0521016b4e906be02dc919cb60019e",
+    "url": "https://cdn.modrinth.com/data/BLu2Yqfq/versions/ayKJWhGv/create_radar-5.1.3-1.21.1.jar",
+    "slug": "create-radars",
+    "asked": true,
+    "ids": [
+     "create_radar"
+    ],
+    "inner": [
+     "sablecompanion"
+    ],
+    "family": [
+     "create-1.21.1-6.0.10.jar",
+     "create_radar-5.1.3-1.21.1.jar",
+     "createbigcannons-5.11.7+mc.1.21.1.jar",
+     "ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "Quark-4.1-491.jar",
+    "version": "4.1-491",
+    "sha1": "8e2e6a0066ffe3202e538ae8a54cff6aa01b1ec8",
+    "url": "https://cdn.modrinth.com/data/qnQsVE2z/versions/ZVTWK6HS/Quark-4.1-491.jar",
+    "slug": "quark",
+    "asked": true,
+    "ids": [
+     "quark"
+    ],
+    "inner": [
+     "biolith"
+    ],
+    "family": [
+     "Quark-4.1-491.jar",
+     "Zeta-1.1-41.jar"
+    ]
+   },
+   {
+    "file": "StreamsReflowing-1.21.1-neoforge-2.17.5.jar",
+    "version": "2.17.5",
+    "sha1": "2f378b6569ce216126eec41dde35b4eaa8122e52",
+    "url": "https://cdn.modrinth.com/data/oLS8HdJ1/versions/9Phpmmh2/StreamsReflowing-1.21.1-neoforge-2.17.5.jar",
+    "slug": "streams-reflowing",
+    "asked": true,
+    "ids": [
+     "streamsreflowing"
+    ],
+    "inner": [],
+    "family": [
+     "StreamsReflowing-1.21.1-neoforge-2.17.5.jar"
+    ]
+   },
+   {
+    "file": "emi-1.1.24+1.21.1+neoforge.jar",
+    "version": "1.1.24+1.21.1+neoforge",
+    "sha1": "3fd494b37027dfbc7f78414d7cbf251c9eb6738a",
+    "url": "https://cdn.modrinth.com/data/fRiHVvU7/versions/5sIPA1To/emi-1.1.24%2B1.21.1%2Bneoforge.jar",
+    "slug": "emi",
+    "asked": true,
+    "ids": [
+     "emi"
+    ],
+    "inner": [],
+    "family": [
+     "emi-1.1.24+1.21.1+neoforge.jar"
+    ]
+   },
+   {
+    "file": "Zeta-1.1-41.jar",
+    "version": "1.1-41",
+    "sha1": "494fda38fd83341e5b72d026e79218e61c2d9212",
+    "url": "https://cdn.modrinth.com/data/MVARlG2f/versions/K1ud4eOu/Zeta-1.1-41.jar",
+    "slug": "zeta",
+    "asked": true,
+    "ids": [
+     "zeta"
+    ],
+    "inner": [],
+    "family": [
+     "Zeta-1.1-41.jar"
+    ]
+   },
+   {
+    "file": "modernfix-neoforge-5.29.1+mc1.21.1.jar",
+    "version": "5.29.1+mc1.21.1",
+    "sha1": "43820cc4c44b75bd3b932adb8452ae4d553a29c0",
+    "url": "https://cdn.modrinth.com/data/nmDcB62a/versions/ujMe59ec/modernfix-neoforge-5.29.1%2Bmc1.21.1.jar",
+    "slug": "modernfix",
+    "asked": true,
+    "ids": [
+     "modernfix"
+    ],
+    "inner": [],
+    "family": [
+     "modernfix-neoforge-5.29.1+mc1.21.1.jar"
+    ]
+   },
+   {
+    "file": "bettersearch-neoforge-1.21.1-1.6.4.jar",
+    "version": "1.6.4",
+    "sha1": "9fca31cfb41c132bca975f62ccea9135bce4834d",
+    "url": "https://cdn.modrinth.com/data/URxm65AM/versions/pgGNoNZc/bettersearch-neoforge-1.21.1-1.6.4.jar",
+    "slug": "bettersearch",
+    "asked": true,
+    "ids": [
+     "bettersearch"
+    ],
+    "inner": [],
+    "family": [
+     "bettersearch-neoforge-1.21.1-1.6.4.jar"
+    ]
+   },
+   {
+    "file": "create-1.21.1-6.0.10.jar",
+    "version": "6.0.10+mc1.21.1",
+    "sha1": "0e97e49837bed766e6f28a4c95b04885d6acc353",
+    "url": "https://cdn.modrinth.com/data/LNytGWDc/versions/UjX6dr61/create-1.21.1-6.0.10.jar",
+    "slug": "create",
+    "asked": true,
+    "ids": [
+     "create"
+    ],
+    "inner": [
+     "flywheel",
+     "ponder"
+    ],
+    "family": [
+     "create-1.21.1-6.0.10.jar"
+    ]
+   },
+   {
+    "file": "createbigcannons-5.11.7+mc.1.21.1.jar",
+    "version": "5.11.7",
+    "sha1": "c90ee0b2142e2c58d233e150cb3a24c7cb07eb2d",
+    "url": "https://cdn.modrinth.com/data/GWp4jCJj/versions/bOiDu0LS/createbigcannons-5.11.7%2Bmc.1.21.1.jar",
+    "slug": "GWp4jCJj",
+    "asked": false,
+    "ids": [
+     "createbigcannons"
+    ],
+    "inner": [],
+    "family": [
+     "create-1.21.1-6.0.10.jar",
+     "createbigcannons-5.11.7+mc.1.21.1.jar",
+     "ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar"
+    ]
+   },
+   {
+    "file": "ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar",
+    "version": "2.1.2",
+    "sha1": "ec2e4996f8bee8714173e603e379fef8a6901765",
+    "url": "https://cdn.modrinth.com/data/B3pb093D/versions/hZ6B2Z0x/ritchiesprojectilelib-2.1.2%2Bmc.1.21.1-neoforge.jar",
+    "slug": "B3pb093D",
+    "asked": false,
+    "ids": [
+     "ritchiesprojectilelib"
+    ],
+    "inner": [],
+    "family": [
+     "ritchiesprojectilelib-2.1.2+mc.1.21.1-neoforge.jar"
+    ]
+   }
+  ]
  }
 ]

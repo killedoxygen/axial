@@ -11761,5 +11761,173 @@
     ]
    }
   ]
+ },
+ {
+  "id": "fabric-1.21.1-r1",
+  "loader": "fabric",
+  "minecraft": "1.21.1",
+  "asked": 6,
+  "mods": [
+   {
+    "file": "Essential_1-5-3_fabric_1-21-1.jar",
+    "version": "1.5.3",
+    "sha1": "802cc65e0e4604767d1a9dc90ee8475d7e3f9d01",
+    "url": "https://cdn.modrinth.com/data/k2ZPuTBm/versions/oGgO8Mlk/Essential_1-5-3_fabric_1-21-1.jar",
+    "slug": "essential",
+    "asked": true,
+    "ids": [
+     "essential-container"
+    ],
+    "inner": [
+     "essential-loader"
+    ],
+    "family": [
+     "Essential_1-5-3_fabric_1-21-1.jar"
+    ]
+   },
+   {
+    "file": "modernfix-fabric-5.25.1+mc1.21.1.jar",
+    "version": "5.25.1+mc1.21.1",
+    "sha1": "4ab39e9c736e7204146792c545ec5b29fc0a3872",
+    "url": "https://cdn.modrinth.com/data/nmDcB62a/versions/NnNX8LBn/modernfix-fabric-5.25.1%2Bmc1.21.1.jar",
+    "slug": "modernfix",
+    "asked": true,
+    "ids": [
+     "modernfix"
+    ],
+    "inner": [],
+    "family": [
+     "modernfix-fabric-5.25.1+mc1.21.1.jar"
+    ]
+   },
+   {
+    "file": "bettersearch-fabric-1.21.1-1.6.4.jar",
+    "version": "1.6.4",
+    "sha1": "dbb7f2b460942da32180534ac348f2195344d025",
+    "url": "https://cdn.modrinth.com/data/URxm65AM/versions/OItGJPzu/bettersearch-fabric-1.21.1-1.6.4.jar",
+    "slug": "bettersearch",
+    "asked": true,
+    "ids": [
+     "bettersearch"
+    ],
+    "inner": [],
+    "family": [
+     "bettersearch-fabric-1.21.1-1.6.4.jar",
+     "fabric-api-0.116.19+1.21.1.jar"
+    ]
+   },
+   {
+    "file": "CustomSkinLoader_Universal-15.2.jar",
+    "version": "15.2-Universal",
+    "sha1": "3f9da8a0969866b264eab3519638e4a31c1e6c6f",
+    "url": "https://cdn.modrinth.com/data/idMHQ4n2/versions/MIqTJrm5/CustomSkinLoader_Universal-15.2.jar",
+    "slug": "customskinloader",
+    "asked": true,
+    "ids": [
+     "customskinloader-bootstrap"
+    ],
+    "inner": [],
+    "family": [
+     "CustomSkinLoader_Universal-15.2.jar"
+    ]
+   },
+   {
+    "file": "emi-1.1.24+1.21.1+fabric.jar",
+    "version": "1.1.24+1.21.1+fabric",
+    "sha1": "6abcf2a10a629e401bff73a8fd1ad328a72b1482",
+    "url": "https://cdn.modrinth.com/data/fRiHVvU7/versions/on5GT1qh/emi-1.1.24%2B1.21.1%2Bfabric.jar",
+    "slug": "emi",
+    "asked": true,
+    "ids": [
+     "emi"
+    ],
+    "inner": [],
+    "family": [
+     "emi-1.1.24+1.21.1+fabric.jar"
+    ]
+   },
+   {
+    "file": "StreamsReflowing-1.21.1-fabric-2.17.5.jar",
+    "version": "2.17.5",
+    "sha1": "df713e381abafbe3cffaa08ed7450f114e760d38",
+    "url": "https://cdn.modrinth.com/data/oLS8HdJ1/versions/rF5gb89d/StreamsReflowing-1.21.1-fabric-2.17.5.jar",
+    "slug": "streams-reflowing",
+    "asked": true,
+    "ids": [
+     "streamsreflowing"
+    ],
+    "inner": [],
+    "family": [
+     "StreamsReflowing-1.21.1-fabric-2.17.5.jar",
+     "fabric-api-0.116.19+1.21.1.jar"
+    ]
+   },
+   {
+    "file": "fabric-api-0.116.19+1.21.1.jar",
+    "version": "0.116.19+1.21.1",
+    "sha1": "4f99f687dd94ef664b6c43f7ad038f1cf861e8cf",
+    "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/xAFIszFy/fabric-api-0.116.19%2B1.21.1.jar",
+    "slug": "P7dR8mSH",
+    "asked": false,
+    "ids": [
+     "fabric-api",
+     "fabric"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-api-lookup-api-v1",
+     "fabric-biome-api-v1",
+     "fabric-block-api-v1",
+     "fabric-block-view-api-v2",
+     "fabric-blockrenderlayer-v1",
+     "fabric-client-tags-api-v1",
+     "fabric-command-api-v1",
+     "fabric-command-api-v2",
+     "fabric-commands-v0",
+     "fabric-content-registries-v0",
+     "fabric-convention-tags-v1",
+     "fabric-convention-tags-v2",
+     "fabric-crash-report-info-v1",
+     "fabric-data-attachment-api-v1",
+     "fabric-data-generation-api-v1",
+     "fabric-dimensions-v1",
+     "fabric-entity-events-v1",
+     "fabric-events-interaction-v0",
+     "fabric-game-rule-api-v1",
+     "fabric-item-api-v1",
+     "fabric-item-group-api-v1",
+     "fabric-key-binding-api-v1",
+     "fabric-keybindings-v0",
+     "fabric-lifecycle-events-v1",
+     "fabric-loot-api-v2",
+     "fabric-loot-api-v3",
+     "fabric-message-api-v1",
+     "fabric-model-loading-api-v1",
+     "fabric-networking-api-v1",
+     "fabric-object-builder-api-v1",
+     "fabric-particles-v1",
+     "fabric-recipe-api-v1",
+     "fabric-registry-sync-v0",
+     "fabric-renderer-api-v1",
+     "fabric-renderer-indigo",
+     "fabric-renderer-registries-v1",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-rendering-v0",
+     "fabric-rendering-v1",
+     "fabric-resource-conditions-api-v1",
+     "fabric-resource-loader-v0",
+     "fabric-screen-api-v1",
+     "fabric-screen-handler-api-v1",
+     "fabric-sound-api-v1",
+     "fabric-tag-api-v1",
+     "fabric-transfer-api-v1",
+     "fabric-transitive-access-wideners-v1"
+    ],
+    "family": [
+     "fabric-api-0.116.19+1.21.1.jar"
+    ]
+   }
+  ]
  }
 ]
