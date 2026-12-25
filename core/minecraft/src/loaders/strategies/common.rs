@@ -2657,9 +2657,6 @@ printf '%s' 'processor-terminal' > "$last"
         use crate::download::{
             TestProcessorMappingsTransport, verify_managed_install_reconstruction_checkpoint,
         };
-        use crate::loaders::forge_installer::{
-            BoundProcessorOutputExpectation, BoundProcessorOutputRole,
-        };
 
         let fixture_root = temp_dir("derived-neoforge-reconstruction");
         let root = fixture_root.join("managed");
@@ -2703,42 +2700,16 @@ printf '%s' 'processor-terminal' > "$last"
         )
         .await;
         let bound = bind_test_installer(source, &record);
-        let processors = bound
-            .processors()
-            .expect("recognized six-step NeoForge recipe");
-        assert_eq!(processors.steps.len(), 6);
-        assert!(
-            processors
-                .steps
-                .iter()
-                .flat_map(|step| &step.outputs)
-                .all(|output| {
-                    matches!(
-                        output.expectation,
-                        BoundProcessorOutputExpectation::Derived(_)
-                    )
-                })
-        );
-        let terminals = processors
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| matches!(output.role, BoundProcessorOutputRole::Terminal { .. }))
-            .map(|output| output.artifact.coordinate.as_str())
-            .collect::<Vec<_>>();
-        let terminal_coordinates = [
+        let terminal_paths = [
             "net.minecraft:client:1.21.1-20240808.144430:extra",
             "net.minecraft:client:1.21.1-20240808.144430:srg",
             "net.neoforged:neoforge:21.1.252:client",
-        ];
-        assert_eq!(terminals, terminal_coordinates);
-        let intermediate_paths = processors
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| matches!(output.role, BoundProcessorOutputRole::Intermediate))
-            .map(|output| output.artifact.relative_path.as_str().to_string())
-            .collect::<Vec<_>>();
+        ]
+        .map(|coordinate| {
+            crate::launch::maven_to_path(coordinate)
+                .to_string_lossy()
+                .replace('\\', "/")
+        });
         let installed = finish_test_processor_installer_with_runtime(
             library_root.operation(),
             &plan,
@@ -2753,11 +2724,6 @@ printf '%s' 'processor-terminal' > "$last"
             .activation_contract_id()
             .expect("installed contract");
         let installed = installed.into_activation_source().into_parts();
-        let terminal_paths = terminal_coordinates.map(|coordinate| {
-            crate::launch::maven_to_path(coordinate)
-                .to_string_lossy()
-                .replace('\\', "/")
-        });
         for path in &terminal_paths {
             let entry = installed
                 .1
@@ -2770,20 +2736,10 @@ printf '%s' 'processor-terminal' > "$last"
             );
             assert!(root.join("libraries").join(path).is_file());
         }
-        assert!(installed.1.entries().iter().all(|entry| {
-            !intermediate_paths
-                .iter()
-                .any(|path| path == entry.path().as_str())
-                && !entry.path().as_str().ends_with(".cache")
-        }));
-        assert!(
-            intermediate_paths
-                .iter()
-                .all(|path| !root.join("libraries").join(path).exists())
-        );
         assert!(snapshot_tree(&root).keys().all(|path| {
+            // Neither the names nor what the tools keep for themselves belong to the loader.
             path.extension()
-                .is_none_or(|extension| extension != "cache")
+                .is_none_or(|extension| extension != "cache" && extension != "txt")
         }));
         seed_reconstruction_sentinels(&root);
         let before = snapshot_tree(&root);
@@ -2876,8 +2832,8 @@ printf '%s' 'processor-terminal' > "$last"
     }
 
     #[tokio::test]
-    async fn outputless_neoforge_reconstruction_fails_before_vanilla_sources() {
-        let root = temp_dir("outputless-neoforge-reconstruction");
+    async fn a_missing_installer_tool_fails_the_reconstruction_before_vanilla_sources() {
+        let root = temp_dir("missing-tool-reconstruction");
         seed_reconstruction_sentinels(&root);
         let library_root = test_library_operation(&root);
         let before = snapshot_tree(&root);
@@ -2906,7 +2862,7 @@ printf '%s' 'processor-terminal' > "$last"
         let downloader = test_downloader(library_root.operation(), manifest);
 
         let error = match reconstruct_installer_with_downloader(&plan, &downloader).await {
-            Ok(_) => panic!("outputless NeoForge processor must stay unsupported"),
+            Ok(_) => panic!("a tool that no library provides cannot run"),
             Err(error) => error,
         };
 
@@ -6133,6 +6089,7 @@ shift 3
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --task) task=$2; shift 2 ;;
+    --key) shift 2 ;;
     --left) left=$2; shift 2 ;;
     --right) right=$2; shift 2 ;;
     --input|--clean) input=$2; shift 2 ;;
@@ -6146,7 +6103,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$tool" in
-  fixture.Merge) test "$task" = MERGE_MAPPING; cat "$left" "$right" > "$output" ;;
+  fixture.Merge)
+    case "$task" in
+      MCP_DATA) cp "$input" "$output" ;;
+      MERGE_MAPPING) cat "$left" "$right" > "$output" ;;
+      *) exit 9 ;;
+    esac ;;
   fixture.Split)
     test -s "$names"
     cp "$input" "$slim"; cp "$input" "$extra"
@@ -6611,7 +6573,7 @@ esac
                 .1
                 .entries()
                 .iter()
-                .all(|entry| entry.path().as_str() != intermediate_path)
+                .any(|entry| entry.path().as_str() == intermediate_path)
         );
         let terminal = reconstructed
             .1

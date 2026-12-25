@@ -106,8 +106,6 @@ pub enum ForgeInstallerError {
     ConflictingEmbeddedArtifact,
     #[error("installer contains conflicting declarations for library {name}")]
     ConflictingLibraryDeclaration { name: String },
-    #[error("installer contains an undeclared embedded Maven artifact: {name}")]
-    UndeclaredEmbeddedArtifact { name: String },
     #[error("installer contains portable case-fold path aliases")]
     PortablePathAlias,
     #[error("installer identity does not match the live loader build")]
@@ -130,12 +128,8 @@ pub enum ForgeInstallerError {
     ForgeProcessorDataEntryTooLarge,
     #[error("Forge processor installer data exceeds the aggregate size limit")]
     ForgeProcessorDataTooLarge,
-    #[error("Forge client processor does not declare authenticated outputs")]
-    MissingForgeProcessorOutputs,
     #[error("Forge processor output declaration is invalid")]
     InvalidForgeProcessorOutput,
-    #[error("multiple Forge processors declare the same output")]
-    MultipleForgeProcessorProducers,
     #[error("Forge processor declarations contain a portable case-fold alias")]
     ForgeProcessorPortableAlias,
     #[error("Forge processor input does not have an authenticated artifact contract")]
@@ -161,7 +155,6 @@ impl ForgeInstallerError {
             Self::MissingDeclaredEntry { .. } => "missing_declared_entry",
             Self::ConflictingEmbeddedArtifact => "conflicting_embedded_artifact",
             Self::ConflictingLibraryDeclaration { .. } => "conflicting_library_declaration",
-            Self::UndeclaredEmbeddedArtifact { .. } => "undeclared_embedded_artifact",
             Self::PortablePathAlias => "portable_path_alias",
             Self::IdentityMismatch => "identity_mismatch",
             Self::TooManyForgeProcessors => "too_many_processors",
@@ -173,9 +166,7 @@ impl ForgeInstallerError {
             Self::MissingForgeProcessorData => "missing_processor_data",
             Self::ForgeProcessorDataEntryTooLarge => "processor_data_entry_too_large",
             Self::ForgeProcessorDataTooLarge => "processor_data_too_large",
-            Self::MissingForgeProcessorOutputs => "missing_processor_outputs",
             Self::InvalidForgeProcessorOutput => "invalid_processor_output",
-            Self::MultipleForgeProcessorProducers => "multiple_processor_producers",
             Self::ForgeProcessorPortableAlias => "processor_portable_alias",
             Self::InvalidForgeProcessorArtifactContract => "invalid_processor_artifact_contract",
             Self::InvalidForgeProcessorFinalOutput => "invalid_processor_final_output",
@@ -279,11 +270,9 @@ impl BoundForgeInstallExecution {
         let required_execution_inputs = match &execution {
             Self::Run(execution) => execution
                 .plan
-                .input_artifacts
+                .inputs
                 .iter()
-                .filter(|(_, contract)| {
-                    matches!(contract.source, BoundProcessorInputSource::Download)
-                })
+                .filter(|(_, source)| matches!(source, BoundProcessorInputSource::Download))
                 .map(|(path, _)| path.clone())
                 .collect(),
             Self::Continue(_) => BTreeSet::new(),
@@ -378,34 +367,40 @@ pub(crate) struct BoundProcessorPlan {
     pub(super) steps: Vec<BoundProcessorStep>,
     pub(super) data: BTreeMap<String, BoundProcessorData>,
     pub(super) installer_data: BTreeMap<PortableRelativePath, Vec<u8>>,
-    pub(super) input_artifacts: BTreeMap<PortableRelativePath, BoundProcessorInputContract>,
+    pub(super) inputs: BTreeMap<PortableRelativePath, BoundProcessorInputSource>,
+    /// All files that the steps make.
+    pub(super) generated: BTreeSet<PortableRelativePath>,
+    /// The generated files that belong to the installed loader.
+    pub(super) runtime: Vec<GeneratedRuntimeFile>,
 }
 
-pub(super) struct BoundProcessorStep {
-    pub(super) action: BoundProcessorAction,
+pub(super) enum BoundProcessorStep {
+    Java(BoundJavaStep),
+    DownloadMojmaps(PortableRelativePath),
+}
+
+pub(super) struct BoundJavaStep {
     pub(super) jar: BoundProcessorArtifact,
     pub(super) classpath: Vec<BoundProcessorArtifact>,
     pub(super) args: Vec<BoundProcessorArgument>,
-    pub(super) outputs: Vec<BoundProcessorOutput>,
+    /// The files whose digest the installer declares.
+    pub(super) outputs: BTreeMap<PortableRelativePath, [u8; 20]>,
 }
 
-#[derive(Clone)]
-pub(super) enum BoundProcessorAction {
-    Java,
-    ExtractMcpMappings { input: BoundProcessorArtifact },
-    DownloadMojmaps,
+pub(super) struct GeneratedRuntimeFile {
+    pub(super) path: PortableRelativePath,
+    pub(super) expectation: BoundProcessorOutputExpectation,
+    pub(super) expected_size: Option<u64>,
 }
 
 pub(super) enum BoundProcessorArgument {
     Artifact(BoundProcessorArtifact),
-    OutputArtifact(BoundProcessorArtifact),
     Template(Vec<BoundProcessorArgumentPart>),
 }
 
 pub(super) enum BoundProcessorArgumentPart {
     Literal(String),
     DataToken(String),
-    OutputToken(String),
     BuiltinToken(ProcessorBuiltinToken),
 }
 
@@ -429,12 +424,6 @@ pub(super) enum BoundProcessorData {
     Artifact(BoundProcessorArtifact),
     InstallerData(PortableRelativePath),
     Literal(String),
-}
-
-pub(super) struct BoundProcessorOutput {
-    pub(super) artifact: BoundProcessorArtifact,
-    pub(super) expectation: BoundProcessorOutputExpectation,
-    pub(super) role: BoundProcessorOutputRole,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -461,13 +450,6 @@ impl ProcessorDerivation {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct BoundProcessorInputContract {
-    pub(super) sha1: [u8; 20],
-    pub(super) size: Option<u64>,
-    pub(super) source: BoundProcessorInputSource,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum BoundProcessorInputSource {
     Download,
@@ -477,12 +459,6 @@ pub(super) enum BoundProcessorInputSource {
 pub(super) enum BoundProcessorNetworkInput {
     Retained(crate::download::library_source::RetainedLibrarySourceReplay),
     ReconstructionWorkspace,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum BoundProcessorOutputRole {
-    Intermediate,
-    Terminal { expected_size: Option<u64> },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -588,15 +564,13 @@ impl BoundForgeInstallerPlan {
         let terminal_outputs = self
             .processors
             .iter()
-            .flat_map(|plan| &plan.steps)
-            .flat_map(|step| &step.outputs)
-            .filter_map(|output| match output.role {
-                BoundProcessorOutputRole::Intermediate => None,
-                BoundProcessorOutputRole::Terminal { expected_size } => Some((
-                    output.artifact.relative_path.clone(),
-                    output.expectation.clone(),
-                    expected_size,
-                )),
+            .flat_map(|plan| &plan.runtime)
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    file.expectation.clone(),
+                    file.expected_size,
+                )
             })
             .collect();
         let library_declarations = bind_installer_library_declarations(
@@ -628,27 +602,14 @@ impl BoundForgeInstallerPlan {
 
 impl BoundForgeProcessorExecution {
     fn has_exact_terminal_declarations(&self) -> bool {
-        let mut saw_terminal = false;
-        for output in self.plan.steps.iter().flat_map(|step| &step.outputs) {
-            if matches!(output.role, BoundProcessorOutputRole::Terminal { .. })
-                && matches!(
-                    output.expectation,
-                    BoundProcessorOutputExpectation::Derived(_)
-                )
-            {
-                return false;
-            }
-            match output.role {
-                BoundProcessorOutputRole::Intermediate => {}
-                BoundProcessorOutputRole::Terminal {
-                    expected_size: Some(_),
-                } => saw_terminal = true,
-                BoundProcessorOutputRole::Terminal {
-                    expected_size: None,
-                } => return false,
-            }
-        }
-        saw_terminal
+        !self.plan.runtime.is_empty()
+            && self.plan.runtime.iter().all(|file| {
+                file.expected_size.is_some()
+                    && matches!(
+                        file.expectation,
+                        BoundProcessorOutputExpectation::ProviderSha1(_)
+                    )
+            })
     }
 
     pub(super) fn into_parts(self) -> (BoundForgeInstallerContinuation, BoundProcessorPlan) {
@@ -1021,6 +982,12 @@ struct ProcessorDeclaration {
     outputs: BTreeMap<String, String>,
 }
 
+impl ProcessorDeclaration {
+    fn runs_for_client(&self) -> bool {
+        self.sides.is_empty() || self.sides.iter().any(|side| side == "client")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ProcessorDataDeclaration {
     #[serde(default)]
@@ -1144,7 +1111,6 @@ pub(crate) fn plan_authenticated_installer(
             .map(|info| info.libraries.as_slice())
             .unwrap_or(&[]),
     )?;
-    let mut allowed = declared_embedded_maven_paths(&libraries, install_info.as_ref())?;
     let legacy_profile = install_profile_json
         .as_deref()
         .and_then(|profile| serde_json::from_slice::<LegacyInstallProfile>(profile).ok());
@@ -1152,16 +1118,10 @@ pub(crate) fn plan_authenticated_installer(
         .as_ref()
         .map(legacy_root_artifact_path)
         .transpose()?;
-    if let Some(path) = legacy_path.as_ref() {
-        insert_portable_path(&mut allowed, path)?;
-    }
 
     let mut embedded = BTreeMap::new();
     let mut embedded_total = 0_u64;
     for (index, path, source_name) in embedded_candidates {
-        if !allowed.contains_key(&portable_path_key(&path)) {
-            return Err(ForgeInstallerError::UndeclaredEmbeddedArtifact { name: source_name });
-        }
         let mut entry = archive.by_index(index)?;
         let bytes = read_embedded_entry(&mut entry, &source_name, &mut embedded_total)?;
         embedded.insert(path, bytes);
@@ -1305,15 +1265,14 @@ pub(crate) fn bind_authenticated_installer_plan(
             .as_ref()
             .ok_or(ForgeInstallerError::IdentityMismatch)?;
         validate_processor_bounds(profile)?;
-        let mut has_client_work = false;
-        for processor in &profile.processors {
-            has_client_work |= validate_processor_sides(&processor.sides)?;
-        }
-        if has_client_work {
+        if profile
+            .processors
+            .iter()
+            .any(ProcessorDeclaration::runs_for_client)
+        {
             processors = Some(bind_forge_processor_plan(
                 authenticated.source.bytes(),
-                record,
-                &authenticated.version,
+                &record.minecraft_version,
                 profile,
                 &mut authenticated.libraries,
                 &authenticated.embedded_maven_artifacts,
@@ -1327,634 +1286,278 @@ pub(crate) fn bind_authenticated_installer_plan(
     })
 }
 
-struct ForgeRecipeStep {
-    action: BoundProcessorAction,
-    outputs: Vec<(BoundProcessorArtifact, BoundProcessorOutputExpectation)>,
+/// The values that an installer gives its client steps, read when a step names them.
+struct ClientData<'a> {
+    declared: &'a BTreeMap<String, ProcessorDataDeclaration>,
+    values: BTreeMap<String, BoundProcessorData>,
 }
 
-struct ForgeRecipe {
-    /// One per client processor. There is no work in one that makes only a folder or a file that nothing reads.
-    steps: Vec<Option<ForgeRecipeStep>>,
-    /// Generated files that the loader reads when it starts.
-    runtime: BTreeSet<String>,
-}
-
-enum ClientAction {
-    ExtractMappings,
-    DownloadMojmaps,
-    Java,
-    MakeFolder,
-}
-
-/// A step of the official installers: its tool, its exact arguments and the files it makes. `$VERSION` is the release
-/// and `$MAPPINGS` the published archive that names the release's parameters and members.
-struct ClientStep(
-    ClientAction,
-    &'static str,
-    &'static str,
-    &'static [&'static str],
-);
-
-#[rustfmt::skip]
-const CLIENT_STEPS: &[ClientStep] = &[
-    ClientStep(ClientAction::ExtractMappings, "installertools",
-        "--task MCP_DATA --input $MAPPINGS --output {MAPPINGS} --key mappings", &["MAPPINGS"]),
-    ClientStep(ClientAction::MakeFolder, "installertools", "--task CREATE_PARENTS --target {MC_SRG}", &[]),
-    ClientStep(ClientAction::DownloadMojmaps, "installertools",
-        "--task DOWNLOAD_MOJMAPS --version $VERSION --side {SIDE} --output {MOJMAPS}", &["MOJMAPS"]),
-    // The next tool reads the published form as well, and its own result has a digest.
-    ClientStep(ClientAction::DownloadMojmaps, "installertools",
-        "--task DOWNLOAD_MOJMAPS --sanitize --version $VERSION --side {SIDE} --output {MOJMAPS}", &["MOJMAPS"]),
-    ClientStep(ClientAction::Java, "installertools",
-        "--task MERGE_MAPPING --left {MAPPINGS} --right {MOJMAPS} --output {MERGED_MAPPINGS} --classes --reverse-right",
-        &["MERGED_MAPPINGS"]),
-    ClientStep(ClientAction::Java, "installertools",
-        "--task MERGE_MAPPING --left {MAPPINGS} --right {MOJMAPS} --output {MERGED_MAPPINGS} --classes --fields --methods --reverse-right",
-        &["MERGED_MAPPINGS"]),
-    ClientStep(ClientAction::Java, "installertools",
-        "--task MERGE_MAPPING --merge {MAPPINGS} --base {MOJMAPS} --output {MERGED_MAPPINGS} --reverse-base",
-        &["MERGED_MAPPINGS"]),
-    ClientStep(ClientAction::Java, "jarsplitter",
-        "--input {MINECRAFT_JAR} --slim {MC_SLIM} --extra {MC_EXTRA} --srg {MAPPINGS}", &["MC_SLIM", "MC_EXTRA"]),
-    ClientStep(ClientAction::Java, "jarsplitter",
-        "--input {MINECRAFT_JAR} --slim {MC_SLIM} --extra {MC_EXTRA} --srg {MERGED_MAPPINGS}", &["MC_SLIM", "MC_EXTRA"]),
-    ClientStep(ClientAction::Java, "SpecialSource",
-        "--in-jar {MC_SLIM} --out-jar {MC_SRG} --srg-in {MAPPINGS}", &["MC_SRG"]),
-    ClientStep(ClientAction::Java, "vignette",
-        "--jar-in {MC_SLIM} --jar-out {MC_SRG} --mapping-format tsrg2 --mappings {MERGED_MAPPINGS} --create-inits --fix-param-annotations --fernflower-meta",
-        &["MC_SRG"]),
-    ClientStep(ClientAction::Java, "AutoRenamingTool",
-        "--input {MC_SLIM} --output {MC_SRG} --names {MERGED_MAPPINGS} --ann-fix --ids-fix --src-fix --record-fix", &["MC_SRG"]),
-    ClientStep(ClientAction::Java, "AutoRenamingTool",
-        "--input {MINECRAFT_JAR} --output {MC_SRG} --names {MERGED_MAPPINGS} --ann-fix --ids-fix --src-fix --record-fix --strip-sigs",
-        &["MC_SRG"]),
-    ClientStep(ClientAction::Java, "AutoRenamingTool",
-        "--input {MINECRAFT_JAR} --output {MC_OFF} --names {MOJMAPS} --ann-fix --ids-fix --src-fix --record-fix --strip-sigs --reverse",
-        &["MC_OFF"]),
-    ClientStep(ClientAction::Java, "binarypatcher", "--clean {MC_SRG} --output {PATCHED} --apply {BINPATCH}", &["PATCHED"]),
-    ClientStep(ClientAction::Java, "binarypatcher",
-        "--clean {MC_SRG} --output {PATCHED} --apply {BINPATCH} --data --unpatched", &["PATCHED"]),
-    ClientStep(ClientAction::Java, "binarypatcher",
-        "--clean {MC_OFF} --output {PATCHED} --apply {BINPATCH} --data --unpatched", &["PATCHED"]),
-    ClientStep(ClientAction::Java, "installertools",
-        "--task PROCESS_MINECRAFT_JAR --input {MINECRAFT_JAR} --input-mappings {MOJMAPS} --output {PATCHED} --extract-libraries-to {ROOT}/libraries/ --neoform-data $MAPPINGS --apply-patches {BINPATCH}",
-        &["PATCHED"]),
-    ClientStep(ClientAction::Java, "installertools",
-        "--task PROCESS_MINECRAFT_JAR --no-mod-manifest --input {MINECRAFT_JAR} --output {PATCHED} --extract-libraries-to {ROOT}/libraries/ --apply-patches {BINPATCH}",
-        &["PATCHED"]),
-];
-
-/// The identities that the files and arguments of one installer share.
-struct ClientIdentity<'a> {
-    minecraft: &'a str,
-    loader: &'a str,
-    neoforge: bool,
-    /// The release and the revision of its published mappings. Later loaders need none.
-    mappings: Option<String>,
-}
-
-impl ClientIdentity<'_> {
-    fn mappings_root(&self) -> &'static str {
-        if self.neoforge {
-            "net.neoforged:neoform"
-        } else {
-            "de.oceanlabs.mcp:mcp_config"
+impl ClientData<'_> {
+    fn get(&mut self, token: &str) -> Result<&BoundProcessorData, ForgeInstallerError> {
+        if !self.values.contains_key(token) {
+            let declared = self
+                .declared
+                .get(token)
+                .ok_or(ForgeInstallerError::InvalidForgeProcessorData)?;
+            self.values
+                .insert(token.to_string(), parse_processor_data(&declared.client)?);
         }
+        Ok(&self.values[token])
     }
+}
 
-    fn published_mappings(&self, arg: &str) -> Option<String> {
-        let version = exact_delimited(arg, '[', ']')?
-            .strip_prefix(self.mappings_root())?
-            .strip_prefix(':')?;
-        let version = version
-            .strip_suffix("@zip")
-            .or_else(|| version.strip_suffix(":mappings@tsrg.lzma"))?;
-        self.revision(version)?;
-        Some(version.to_owned())
-    }
+/// A file that the client steps make.
+struct GeneratedFile {
+    coordinate: String,
+    sha1: Option<[u8; 20]>,
+    steps: BTreeSet<usize>,
+}
 
-    fn revision<'v>(&self, version: &'v str) -> Option<&'v str> {
-        version
-            .strip_prefix(self.minecraft)?
-            .strip_prefix('-')
-            .filter(|revision| !revision.is_empty() && !revision.contains(':'))
-    }
+/// The files that the client steps name. What an installer brings along or downloads is an input, and the steps
+/// themselves make the rest.
+struct ClientFiles {
+    listed: BTreeMap<PortableRelativePath, (Option<[u8; 20]>, Option<u64>)>,
+    sources: BTreeMap<PortableRelativePath, BoundProcessorInputSource>,
+    inputs: BTreeMap<PortableRelativePath, BoundProcessorInputSource>,
+    generated: BTreeMap<PortableRelativePath, GeneratedFile>,
+    spellings: HashMap<PortablePathKey, String>,
+}
 
-    /// Later installers share files of the release itself between builds of the loader.
-    fn names(&self, token: &str, coordinate: &str) -> bool {
-        let mappings = self.mappings.as_deref();
-        let release = |classifier: &str| {
-            std::iter::once(self.minecraft)
-                .chain(mappings)
-                .any(|version| coordinate == format!("net.minecraft:client:{version}:{classifier}"))
-        };
-        let text = |classifier: &str| {
-            ["txt", "tsrg"].into_iter().any(|extension| {
-                mappings.is_some_and(|version| {
-                    coordinate
-                        == format!(
-                            "{}:{version}:{classifier}@{extension}",
-                            self.mappings_root()
-                        )
-                })
-            })
-        };
-        match token {
-            "MAPPINGS" => text("mappings"),
-            "MERGED_MAPPINGS" => text("mappings-merged"),
-            "MOJMAPS" => release("mappings@txt") || release("mappings@tsrg"),
-            "MC_SLIM" => release("slim") || release("slim-stable"),
-            "MC_EXTRA" => release("extra") || release("extra-stable"),
-            "MC_SRG" => release("srg"),
-            "MC_OFF" => release("official"),
-            "PATCHED" if self.neoforge => {
-                coordinate == format!("net.neoforged:neoforge:{}:client", self.loader)
-                    || coordinate
-                        == format!("net.neoforged:minecraft-client-patched:{}", self.loader)
-            }
-            "PATCHED" => {
-                coordinate
-                    == format!(
-                        "net.minecraftforge:forge:{}-{}:client",
-                        self.minecraft, self.loader
-                    )
-            }
-            _ => false,
-        }
-    }
-
-    /// The installed profile starts this loader and no other.
-    fn validate_arguments(
-        &self,
-        version: &LoaderProfileFragment,
-        spec: Option<i32>,
+impl ClientFiles {
+    fn of(
         libraries: &[Library],
-    ) -> Result<(), ForgeInstallerError> {
-        let arguments = version
-            .arguments
-            .as_ref()
-            .filter(|arguments| arguments.game.iter().all(|arg| arg.rules.is_empty()))
-            .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
-        let revision = self
-            .mappings
-            .as_deref()
-            .and_then(|version| self.revision(version));
-        let mut fml = libraries.iter().filter_map(|library| {
-            library
-                .name
-                .strip_prefix("net.neoforged.fancymodloader:loader:")
-                .map(|version| version.strip_suffix("@jar").unwrap_or(version))
-        });
-        let fml = fml.next().filter(|version| {
-            !version.is_empty() && !version.contains([':', '@']) && fml.next().is_none()
-        });
-        let identities = if self.neoforge {
-            [
-                ("--fml.neoForgeVersion", Some(self.loader)),
-                ("--fml.mcVersion", Some(self.minecraft)),
-                ("--fml.neoFormVersion", revision),
-                ("--fml.fmlVersion", fml),
-            ]
-        } else {
-            [
-                ("--fml.forgeVersion", Some(self.loader)),
-                ("--fml.mcVersion", Some(self.minecraft)),
-                ("--fml.mcpVersion", revision),
-                ("--fml.forgeGroup", Some("net.minecraftforge")),
-            ]
+        embedded: &[AuthenticatedEmbeddedMavenArtifact],
+    ) -> Result<Self, ForgeInstallerError> {
+        let invalid = || ForgeInstallerError::InvalidForgeProcessorArtifactContract;
+        let mut files = Self {
+            listed: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            generated: BTreeMap::new(),
+            spellings: HashMap::new(),
         };
-        // The newest loaders read their identity from their own archives.
-        let expected = match (self.neoforge, version.main_class.as_str()) {
-            (false, "cpw.mods.modlauncher.Launcher") if spec == Some(0) => 4,
-            (false, "cpw.mods.bootstraplauncher.BootstrapLauncher") if spec == Some(1) => 4,
-            (false, "net.minecraftforge.bootstrap.BootstrapLauncher") if spec == Some(1) => 4,
-            (false, "net.minecraftforge.bootstrap.ForgeBootstrap") if spec == Some(1) => 0,
-            (true, "cpw.mods.bootstraplauncher.BootstrapLauncher") => 4,
-            (true, "net.neoforged.fml.startup.Client") => 3,
-            _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
-        };
-        let mut found = HashSet::new();
-        let mut args = arguments.game.iter().flat_map(|arg| arg.value.iter());
-        while let Some(arg) = args.next() {
-            let known = match arg.as_str() {
-                "--launchTarget" => args.next().is_some_and(|target| {
-                    matches!(
-                        target.as_str(),
-                        "fmlclient" | "forgeclient" | "forge_client" | "neoforgeclient"
-                    )
-                }),
-                flag if flag.starts_with("--fml.") => {
-                    let value = args.next().map(String::as_str);
-                    let own = |(name, identity): &(&str, Option<&str>)| {
-                        *name == flag && identity.is_some() && *identity == value
-                    };
-                    identities.iter().any(own) && found.insert(flag)
-                }
-                _ => true,
+        let plans =
+            library_artifact_plans_for(libraries, &default_environment()).map_err(|_| invalid())?;
+        for plan in plans {
+            insert_portable_path(&mut files.spellings, &plan.relative_path)?;
+            let sha1 = match plan.expected.sha1.as_deref() {
+                Some(value) => Some(decode_sha1(value).ok_or_else(invalid)?),
+                None => None,
             };
-            if !known {
-                return Err(ForgeInstallerError::InvalidForgeProcessor);
+            if plan.source_url.is_some() {
+                files.sources.insert(
+                    plan.relative_path.clone(),
+                    BoundProcessorInputSource::Download,
+                );
+            }
+            files
+                .listed
+                .insert(plan.relative_path, (sha1, plan.expected.size));
+        }
+        for artifact in embedded {
+            insert_portable_path(&mut files.spellings, artifact.relative_path())?;
+            files.sources.insert(
+                artifact.relative_path().clone(),
+                BoundProcessorInputSource::Embedded,
+            );
+        }
+        for (path, (sha1, _)) in &files.listed {
+            if !files.sources.contains_key(path) {
+                files.generated.insert(
+                    path.clone(),
+                    GeneratedFile {
+                        coordinate: String::new(),
+                        sha1: *sha1,
+                        steps: BTreeSet::new(),
+                    },
+                );
             }
         }
-        if found.len() != expected {
-            return Err(ForgeInstallerError::InvalidForgeProcessor);
-        }
+        Ok(files)
+    }
+
+    fn input(&mut self, artifact: &BoundProcessorArtifact) -> Result<(), ForgeInstallerError> {
+        insert_portable_path(&mut self.spellings, &artifact.relative_path)?;
+        let source = self
+            .sources
+            .get(&artifact.relative_path)
+            .ok_or(ForgeInstallerError::InvalidForgeProcessorArtifactContract)?;
+        self.inputs.insert(artifact.relative_path.clone(), *source);
         Ok(())
     }
-}
 
-/// Reads what each client step of an official installer makes. Older installers declare few of their files.
-fn bind_client_recipe(
-    record: &LoaderBuildRecord,
-    version: &LoaderProfileFragment,
-    profile: &InstallProfileDeclarations,
-    data: &BTreeMap<String, BoundProcessorData>,
-    libraries: &mut Vec<Library>,
-) -> Result<ForgeRecipe, ForgeInstallerError> {
-    let neoforge = match (record.component_id, record.strategy) {
-        (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeModern) => false,
-        (LoaderComponentId::NeoForge, LoaderInstallStrategy::NeoForgeModern) => true,
-        _ => return Err(ForgeInstallerError::InvalidForgeProcessor),
-    };
-    let mut client = Vec::new();
-    for processor in &profile.processors {
-        if validate_processor_sides(&processor.sides)? {
-            client.push(processor);
-        }
-    }
-    let mut identity = ClientIdentity {
-        minecraft: &record.minecraft_version,
-        loader: &record.loader_version,
-        neoforge,
-        mappings: None,
-    };
-    let published: BTreeSet<_> = client
-        .iter()
-        .flat_map(|processor| &processor.args)
-        .filter_map(|arg| identity.published_mappings(arg))
-        .collect();
-    let declared = match data.get("MCP_VERSION") {
-        Some(BoundProcessorData::Literal(revision)) if neoforge => Some(revision.clone()),
-        Some(BoundProcessorData::Literal(revision)) => {
-            Some(format!("{}-{revision}", record.minecraft_version))
-        }
-        Some(_) => return Err(ForgeInstallerError::InvalidForgeProcessorData),
-        None => None,
-    };
-    identity.mappings = published.first().cloned().or_else(|| declared.clone());
-    if published.len() > 1
-        || declared.is_some_and(|declared| {
-            identity.revision(&declared).is_none() || Some(&declared) != identity.mappings.as_ref()
-        })
-    {
-        return Err(ForgeInstallerError::InvalidForgeProcessorData);
-    }
-    identity.validate_arguments(version, profile.spec, libraries)?;
-    if !matches!(data.get("BINPATCH"), Some(BoundProcessorData::InstallerData(path))
-        if path.as_str() == "data/client.lzma")
-    {
-        return Err(ForgeInstallerError::InvalidForgeProcessorData);
-    }
-
-    let matches = |step: &ClientStep, processor: &ProcessorDeclaration| {
-        let mut parts = processor.jar.split(':');
-        let vendor = matches!(
-            parts.next(),
-            Some(
-                "net.minecraftforge"
-                    | "net.minecraftforge.lex"
-                    | "net.md-5"
-                    | "net.neoforged"
-                    | "net.neoforged.installertools"
-            )
-        );
-        let tool = parts.next().unwrap_or_default();
-        let bundle = matches!(parts.nth(1), None | Some("all" | "fatjar"));
-        vendor
-            && bundle
-            && parts.next().is_none()
-            && tool.strip_prefix("Forge").unwrap_or(tool) == step.1
-            && step.2.split(' ').count() == processor.args.len()
-            && step
-                .2
-                .split(' ')
-                .zip(&processor.args)
-                .all(|(expected, arg)| match expected {
-                    "$VERSION" => *arg == record.minecraft_version,
-                    "$MAPPINGS" => identity.published_mappings(arg).is_some(),
-                    _ => arg == expected,
-                })
-    };
-    let derivation = ProcessorDerivation(Arc::new(()));
-    let splits = client.iter().any(|processor| {
-        CLIENT_STEPS
-            .iter()
-            .any(|step| step.3.contains(&"MC_EXTRA") && matches(step, processor))
-    });
-    let mut runtime = BTreeSet::new();
-    let mut steps = Vec::with_capacity(client.len());
-    let mut repeatable = true;
-    for processor in &client {
-        let step = CLIENT_STEPS
-            .iter()
-            .find(|step| matches(step, processor))
-            .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
-        let unread = step.3 == ["MAPPINGS"]
-            && !client.iter().any(|reader| {
-                !std::ptr::eq(*reader, *processor)
-                    && reader.args.iter().any(|arg| arg == "{MAPPINGS}")
+    fn output(
+        &mut self,
+        artifact: &BoundProcessorArtifact,
+        step: usize,
+    ) -> Result<&mut GeneratedFile, ForgeInstallerError> {
+        insert_portable_path(&mut self.spellings, &artifact.relative_path)?;
+        let listed = self.listed.get(&artifact.relative_path);
+        let file = self
+            .generated
+            .entry(artifact.relative_path.clone())
+            .or_insert_with(|| GeneratedFile {
+                coordinate: artifact.coordinate.clone(),
+                sha1: listed.and_then(|(sha1, _)| *sha1),
+                steps: BTreeSet::new(),
             });
-        if unread {
-            steps.push(None);
-            continue;
-        }
-        let mut authored = BTreeMap::new();
-        for (target, digest) in &processor.outputs {
-            let artifact = resolve_processor_output_artifact(target, data)?;
-            let sha1 = resolve_processor_output_sha1(digest, data)?;
-            if authored.insert(artifact.relative_path, sha1).is_some() {
-                return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-            }
-        }
-        if !authored.is_empty() && authored.len() != step.3.len() {
-            return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-        }
-        let declares = !authored.is_empty();
-        let mut outputs = Vec::with_capacity(step.3.len());
-        for token in step.3 {
-            let artifact = resolve_processor_output_artifact(&format!("{{{token}}}"), data)?;
-            if !identity.names(token, &artifact.coordinate) {
-                return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-            }
-            // Vignette writes classes in any order. The published digest of what is made from them is then of one run.
-            repeatable &= step.1 != "vignette";
-            let digest = format!("{token}_SHA");
-            let mut sha1 = (repeatable && data.contains_key(&digest))
-                .then(|| resolve_processor_output_sha1(&format!("{{{digest}}}"), data))
-                .transpose()?;
-            if declares {
-                let own = authored
-                    .remove(&artifact.relative_path)
-                    .ok_or(ForgeInstallerError::InvalidForgeProcessorOutput)?;
-                if sha1.is_some_and(|expected| expected != own) {
-                    return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-                }
-                sha1 = Some(own);
-            }
-            if processor.args.iter().any(|arg| arg == "--sanitize") {
-                sha1 = None;
-            }
-            // A loader that splits the game reads all of its parts.
-            if *token == "PATCHED" || splits && matches!(*token, "MC_SRG" | "MC_EXTRA") {
-                sha1 = bind_generated_runtime_library(libraries, &artifact, sha1)?;
-                runtime.insert(artifact.coordinate.clone());
-            }
-            let expectation = sha1
-                .map(BoundProcessorOutputExpectation::ProviderSha1)
-                .unwrap_or_else(|| BoundProcessorOutputExpectation::Derived(derivation.clone()));
-            outputs.push((artifact, expectation));
-        }
-        let action = match step.0 {
-            ClientAction::MakeFolder => {
-                steps.push(None);
-                continue;
-            }
-            ClientAction::ExtractMappings => {
-                let version = identity.mappings.as_deref();
-                let version = version.ok_or(ForgeInstallerError::InvalidForgeProcessorData)?;
-                let input = format!("{}:{version}@zip", identity.mappings_root());
-                BoundProcessorAction::ExtractMcpMappings {
-                    input: parse_processor_artifact(&input)?,
-                }
-            }
-            ClientAction::DownloadMojmaps => BoundProcessorAction::DownloadMojmaps,
-            ClientAction::Java => BoundProcessorAction::Java,
-        };
-        steps.push(Some(ForgeRecipeStep { action, outputs }));
+        file.steps.insert(step);
+        Ok(file)
     }
-    let parts = if splits { 3 } else { 1 };
-    if runtime.len() != parts {
-        return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
-    }
-    Ok(ForgeRecipe { steps, runtime })
-}
 
-fn bind_generated_runtime_library(
-    libraries: &mut Vec<Library>,
-    artifact: &BoundProcessorArtifact,
-    mut sha1: Option<[u8; 20]>,
-) -> Result<Option<[u8; 20]>, ForgeInstallerError> {
-    if let Some(library) = libraries
-        .iter()
-        .find(|library| library.name == artifact.coordinate)
-    {
-        let plans =
-            library_artifact_plans_for(std::slice::from_ref(library), &default_environment())
-                .map_err(|_| ForgeInstallerError::InvalidForgeProcessorFinalOutput)?;
-        if plans.len() != 1
-            || plans[0].relative_path != artifact.relative_path
-            || plans[0].is_native
-        {
-            return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
+    /// An argument can name a file to read or to make.
+    fn argument(
+        &mut self,
+        artifact: &BoundProcessorArtifact,
+        step: usize,
+    ) -> Result<(), ForgeInstallerError> {
+        let path = &artifact.relative_path;
+        if self.sources.contains_key(path) && !self.generated.contains_key(path) {
+            self.input(artifact)
+        } else {
+            self.output(artifact, step).map(drop)
         }
-        if let Some(declared) = plans[0].expected.sha1.as_deref() {
-            let declared = decode_sha1(declared)
-                .ok_or(ForgeInstallerError::InvalidForgeProcessorFinalOutput)?;
-            if sha1.is_some_and(|expected| expected != declared) {
-                return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
-            }
-            sha1 = Some(declared);
-        }
-    } else {
-        libraries.push(Library {
-            name: artifact.coordinate.clone(),
-            downloads: Some(LibraryDownload {
-                artifact: Some(LibraryArtifact {
-                    path: artifact.relative_path.as_str().to_string(),
-                    sha1: sha1.map(hex::encode).unwrap_or_default(),
+    }
+
+    /// Loaders find these files by rules of their own. So every archive stays, and of the other files only those that
+    /// no further step reads.
+    fn bind_runtime(&mut self, libraries: &mut Vec<Library>) -> Vec<GeneratedRuntimeFile> {
+        let derivation = ProcessorDerivation(Arc::new(()));
+        let mut runtime = Vec::new();
+        for (path, file) in &self.generated {
+            let listed = self.listed.get(path);
+            let archive = [".jar", ".zip"]
+                .iter()
+                .any(|extension| path.as_str().ends_with(extension));
+            if listed.is_none() {
+                if !archive && file.steps.len() > 1 {
+                    continue;
+                }
+                libraries.push(Library {
+                    name: file.coordinate.clone(),
+                    downloads: Some(LibraryDownload {
+                        artifact: Some(LibraryArtifact {
+                            path: path.as_str().to_string(),
+                            sha1: file.sha1.map(hex::encode).unwrap_or_default(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+                });
+            }
+            runtime.push(GeneratedRuntimeFile {
+                path: path.clone(),
+                expectation: file
+                    .sha1
+                    .map(BoundProcessorOutputExpectation::ProviderSha1)
+                    .unwrap_or_else(|| {
+                        BoundProcessorOutputExpectation::Derived(derivation.clone())
+                    }),
+                expected_size: listed.and_then(|(_, size)| *size),
+            });
+        }
+        runtime
     }
-    Ok(sha1)
 }
 
+/// The client steps run as the installer names them, so that a new tool or argument needs no change here.
 fn bind_forge_processor_plan(
     installer: &[u8],
-    record: &LoaderBuildRecord,
-    version: &LoaderProfileFragment,
+    minecraft_version: &str,
     profile: &InstallProfileDeclarations,
     libraries: &mut Vec<Library>,
     embedded: &[AuthenticatedEmbeddedMavenArtifact],
 ) -> Result<BoundProcessorPlan, ForgeInstallerError> {
-    validate_processor_data_keys(&profile.data)?;
-    let mut referenced_data = referenced_client_processor_data(profile)?;
-    let recipe_candidate = matches!(
-        (record.component_id, record.strategy),
-        (LoaderComponentId::Forge, LoaderInstallStrategy::ForgeModern)
-            | (
-                LoaderComponentId::NeoForge,
-                LoaderInstallStrategy::NeoForgeModern
-            )
-    ) && profile.processors.iter().any(|processor| {
-        (processor.sides.is_empty() || processor.sides.iter().any(|side| side == "client"))
-            && (processor.outputs.is_empty()
-                || processor.args.iter().any(|arg| arg == "DOWNLOAD_MOJMAPS"))
-    });
-    if recipe_candidate {
-        let digests: Vec<_> = referenced_data
-            .iter()
-            .map(|key| format!("{key}_SHA"))
-            .chain(["MCP_VERSION".to_owned()])
-            .filter(|key| profile.data.contains_key(key))
-            .collect();
-        referenced_data.extend(digests);
-    }
-    let data = referenced_data
-        .into_iter()
-        .map(|key| {
-            let declaration = profile
-                .data
-                .get(&key)
-                .ok_or(ForgeInstallerError::InvalidForgeProcessorData)?;
-            parse_processor_data(&declaration.client).map(|value| (key, value))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    let recipe = if recipe_candidate {
-        Some(bind_client_recipe(
-            record, version, profile, &data, libraries,
-        )?)
-    } else {
-        None
+    let mut data = ClientData {
+        declared: &profile.data,
+        values: BTreeMap::new(),
     };
-    let artifact_contracts = resolved_processor_artifact_contracts(libraries, embedded)?;
+    let mut files = ClientFiles::of(libraries, embedded)?;
+    let client: Vec<_> = profile
+        .processors
+        .iter()
+        .filter(|processor| processor.runs_for_client())
+        .collect();
+    let mut declared = Vec::with_capacity(client.len());
+    for (index, processor) in client.iter().enumerate() {
+        let mappings = published_mappings_output(&processor.args, minecraft_version)
+            .and_then(|output| resolve_processor_output_artifact(output, &mut data).ok());
+        let mut outputs = BTreeMap::new();
+        if let Some(mappings) = &mappings {
+            files.output(mappings, index)?;
+        } else {
+            for (target, digest) in &processor.outputs {
+                let artifact = resolve_processor_output_artifact(target, &mut data)?;
+                let sha1 = resolve_processor_output_sha1(digest, &mut data)?;
+                files.output(&artifact, index)?.sha1 = Some(sha1);
+                outputs.insert(artifact.relative_path, sha1);
+            }
+        }
+        declared.push((mappings, outputs));
+    }
+    let mut steps = Vec::with_capacity(client.len());
+    for ((index, processor), (mappings, outputs)) in client.iter().enumerate().zip(declared) {
+        if let Some(mappings) = mappings {
+            steps.push(BoundProcessorStep::DownloadMojmaps(mappings.relative_path));
+            continue;
+        }
+        let jar = parse_processor_artifact(&processor.jar)?;
+        let classpath = processor
+            .classpath
+            .iter()
+            .map(|coordinate| parse_processor_artifact(coordinate))
+            .collect::<Result<Vec<_>, _>>()?;
+        for artifact in std::iter::once(&jar).chain(&classpath) {
+            files.input(artifact)?;
+        }
+        let args = processor
+            .args
+            .iter()
+            .map(|arg| parse_processor_argument(arg, index, &mut data, &mut files))
+            .collect::<Result<Vec<_>, _>>()?;
+        steps.push(BoundProcessorStep::Java(BoundJavaStep {
+            jar,
+            classpath,
+            args,
+            outputs,
+        }));
+    }
     let requested_data = data
+        .values
         .values()
         .filter_map(|value| match value {
             BoundProcessorData::InstallerData(path) => Some(path.clone()),
             BoundProcessorData::Artifact(_) | BoundProcessorData::Literal(_) => None,
         })
         .collect::<BTreeSet<_>>();
-    let installer_data = extract_authenticated_processor_data(installer, &requested_data)?;
-
-    let mut steps = Vec::new();
-    let mut producers = HashMap::<PortablePathKey, (String, usize)>::new();
-    let mut dependencies = Vec::<BTreeMap<PortablePathKey, String>>::new();
-    let mut recipe_steps = recipe.iter().flat_map(|recipe| &recipe.steps);
-    for declaration in &profile.processors {
-        let is_client = validate_processor_sides(&declaration.sides)?;
-        if !is_client {
-            continue;
-        }
-        let recipe_step = match recipe_steps.next() {
-            Some(None) => continue,
-            Some(Some(step)) => Some(step),
-            None => None,
-        };
-        if declaration.outputs.is_empty() && recipe_step.is_none() {
-            return Err(ForgeInstallerError::MissingForgeProcessorOutputs);
-        }
-
-        let jar = parse_processor_artifact(&declaration.jar)?;
-        let classpath = declaration
-            .classpath
-            .iter()
-            .map(|coordinate| parse_processor_artifact(coordinate))
-            .collect::<Result<Vec<_>, _>>()?;
-        let step_index = steps.len();
-        let declared_outputs = match recipe_step {
-            Some(step) => step.outputs.clone(),
-            None => declaration
-                .outputs
-                .iter()
-                .map(|(target, sha1)| {
-                    Ok((
-                        resolve_processor_output_artifact(target, &data)?,
-                        BoundProcessorOutputExpectation::ProviderSha1(
-                            resolve_processor_output_sha1(sha1, &data)?,
-                        ),
-                    ))
-                })
-                .collect::<Result<Vec<_>, ForgeInstallerError>>()?,
-        };
-        let mut outputs = Vec::with_capacity(declared_outputs.len());
-        let mut current_outputs = BTreeMap::new();
-        for (artifact, expectation) in declared_outputs {
-            let portable = portable_path_key(&artifact.relative_path);
-            let output = BoundProcessorOutput {
-                artifact,
-                expectation,
-                role: BoundProcessorOutputRole::Intermediate,
-            };
-            match producers.get(&portable) {
-                Some((existing, _)) if existing == output.artifact.relative_path.as_str() => {
-                    return Err(ForgeInstallerError::MultipleForgeProcessorProducers);
-                }
-                Some(_) => return Err(ForgeInstallerError::ForgeProcessorPortableAlias),
-                None => {
-                    producers.insert(
-                        portable.clone(),
-                        (
-                            output.artifact.relative_path.as_str().to_string(),
-                            step_index,
-                        ),
-                    );
-                }
-            }
-            current_outputs.insert(portable, output.artifact.relative_path.as_str().to_string());
-            outputs.push(output);
-        }
-
-        let mut consumed = BTreeMap::new();
-        record_processor_dependency(&mut consumed, &jar)?;
-        for artifact in &classpath {
-            record_processor_dependency(&mut consumed, artifact)?;
-        }
-        let args = declaration
-            .args
-            .iter()
-            .map(|arg| parse_processor_argument(arg, &data, &current_outputs, &mut consumed))
-            .collect::<Result<Vec<_>, _>>()?;
-        dependencies.push(consumed);
-        steps.push(BoundProcessorStep {
-            action: match recipe_step {
-                Some(step) => step.action.clone(),
-                None => BoundProcessorAction::Java,
-            },
-            jar,
-            classpath,
-            args,
-            outputs,
-        });
-    }
-
-    let (input_artifacts, consumed_outputs) = bind_processor_dependency_contracts(
-        &dependencies,
-        &producers,
-        &artifact_contracts.external_inputs,
-    )?;
-    classify_processor_outputs(
-        &mut steps,
-        &consumed_outputs,
-        &artifact_contracts.final_inventory,
-    )?;
-    if let Some(recipe) = &recipe
-        && steps.iter().flat_map(|step| &step.outputs).any(|output| {
-            recipe.runtime.contains(&output.artifact.coordinate)
-                != matches!(output.role, BoundProcessorOutputRole::Terminal { .. })
-        })
-    {
-        return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
-    }
     Ok(BoundProcessorPlan {
         steps,
-        data,
-        installer_data,
-        input_artifacts,
+        data: data.values,
+        installer_data: extract_authenticated_processor_data(installer, &requested_data)?,
+        runtime: files.bind_runtime(libraries),
+        inputs: files.inputs,
+        generated: files.generated.into_keys().collect(),
     })
+}
+
+/// Names the output of a step that only downloads the published names of the release. Axial downloads them itself,
+/// under Mojang's digest, and later steps read them with or without the changes that `--sanitize` makes.
+fn published_mappings_output<'a>(args: &'a [String], minecraft_version: &str) -> Option<&'a str> {
+    let mut downloads = false;
+    let mut output = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--task" if args.next()? == "DOWNLOAD_MOJMAPS" => downloads = true,
+            "--version" if [minecraft_version, "{MINECRAFT_VERSION}"].contains(&args.next()?) => {}
+            "--side" if ["client", "{SIDE}"].contains(&args.next()?) => {}
+            "--output" => output = Some(args.next()?),
+            "--sanitize" => {}
+            _ => return None,
+        }
+    }
+    output.filter(|_| downloads)
 }
 
 fn validate_processor_bounds(
@@ -1992,7 +1595,6 @@ fn validate_processor_bounds(
     for processor in &profile.processors {
         if processor.classpath.len() > MAX_FORGE_PROCESSOR_CLASSPATH
             || processor.args.len() > MAX_FORGE_PROCESSOR_ARGS
-            || processor.sides.len() > 3
         {
             return Err(ForgeInstallerError::ForgeProcessorDeclarationsTooLarge);
         }
@@ -2017,239 +1619,7 @@ fn validate_processor_bounds(
     Ok(())
 }
 
-struct ResolvedProcessorArtifactContracts {
-    external_inputs: HashMap<PortablePathKey, ExactProcessorInputContract>,
-    final_inventory: HashMap<PortablePathKey, ExactProcessorFinalContract>,
-}
-
-#[derive(Clone)]
-struct ExactProcessorInputContract {
-    path: PortableRelativePath,
-    contract: BoundProcessorInputContract,
-}
-
-struct ExactProcessorFinalContract {
-    path: PortableRelativePath,
-    sha1: Option<[u8; 20]>,
-    size: Option<u64>,
-}
-
-fn resolved_processor_artifact_contracts(
-    libraries: &[Library],
-    embedded: &[AuthenticatedEmbeddedMavenArtifact],
-) -> Result<ResolvedProcessorArtifactContracts, ForgeInstallerError> {
-    let plans = library_artifact_plans_for(libraries, &default_environment())
-        .map_err(|_| ForgeInstallerError::InvalidForgeProcessorArtifactContract)?;
-    let mut external_inputs = HashMap::new();
-    let mut final_inventory = HashMap::new();
-    for plan in plans {
-        let sha1 = match plan.expected.sha1.as_deref() {
-            Some(value) => Some(
-                decode_sha1(value)
-                    .ok_or(ForgeInstallerError::InvalidForgeProcessorArtifactContract)?,
-            ),
-            None => None,
-        };
-        if let Some(sha1) = sha1
-            && plan.source_url.is_some()
-        {
-            let input = ExactProcessorInputContract {
-                path: plan.relative_path.clone(),
-                contract: BoundProcessorInputContract {
-                    sha1,
-                    size: plan.expected.size,
-                    source: BoundProcessorInputSource::Download,
-                },
-            };
-            insert_exact_input_contract(&mut external_inputs, input)?;
-        }
-        insert_exact_final_contract(
-            &mut final_inventory,
-            ExactProcessorFinalContract {
-                path: plan.relative_path,
-                sha1,
-                size: plan.expected.size,
-            },
-        )?;
-    }
-    for artifact in embedded {
-        let mut sha1 = [0_u8; 20];
-        sha1.copy_from_slice(&Sha1::digest(artifact.bytes()));
-        let embedded_contract = ExactProcessorInputContract {
-            path: artifact.relative_path().clone(),
-            contract: BoundProcessorInputContract {
-                sha1,
-                size: Some(artifact.bytes().len() as u64),
-                source: BoundProcessorInputSource::Embedded,
-            },
-        };
-        let portable = portable_path_key(&embedded_contract.path);
-        if let Some(final_contract) = final_inventory.get(&portable)
-            && (final_contract.path != embedded_contract.path
-                || final_contract
-                    .sha1
-                    .is_some_and(|sha1| sha1 != embedded_contract.contract.sha1)
-                || final_contract
-                    .size
-                    .is_some_and(|size| Some(size) != embedded_contract.contract.size))
-        {
-            return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-        }
-        if let Some(existing) = external_inputs.get(&portable) {
-            if existing.path != embedded_contract.path
-                || existing.contract.sha1 != embedded_contract.contract.sha1
-                || existing
-                    .contract
-                    .size
-                    .is_some_and(|size| Some(size) != embedded_contract.contract.size)
-            {
-                return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-            }
-            external_inputs.insert(portable, embedded_contract);
-        } else {
-            insert_exact_input_contract(&mut external_inputs, embedded_contract)?;
-        }
-    }
-    Ok(ResolvedProcessorArtifactContracts {
-        external_inputs,
-        final_inventory,
-    })
-}
-
-fn insert_exact_input_contract(
-    contracts: &mut HashMap<PortablePathKey, ExactProcessorInputContract>,
-    contract: ExactProcessorInputContract,
-) -> Result<(), ForgeInstallerError> {
-    let portable = portable_path_key(&contract.path);
-    match contracts.get(&portable) {
-        Some(existing) if existing.path != contract.path => {
-            Err(ForgeInstallerError::ForgeProcessorPortableAlias)
-        }
-        Some(existing)
-            if existing.contract.sha1 != contract.contract.sha1
-                || existing.contract.size != contract.contract.size =>
-        {
-            Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract)
-        }
-        Some(_) => Ok(()),
-        None => {
-            contracts.insert(portable, contract);
-            Ok(())
-        }
-    }
-}
-
-fn insert_exact_final_contract(
-    contracts: &mut HashMap<PortablePathKey, ExactProcessorFinalContract>,
-    contract: ExactProcessorFinalContract,
-) -> Result<(), ForgeInstallerError> {
-    let portable = portable_path_key(&contract.path);
-    match contracts.get(&portable) {
-        Some(existing) if existing.path != contract.path => {
-            Err(ForgeInstallerError::ForgeProcessorPortableAlias)
-        }
-        Some(existing) if existing.sha1 != contract.sha1 || existing.size != contract.size => {
-            Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract)
-        }
-        Some(_) => Ok(()),
-        None => {
-            contracts.insert(portable, contract);
-            Ok(())
-        }
-    }
-}
-
-fn validate_processor_data_keys(
-    data: &BTreeMap<String, ProcessorDataDeclaration>,
-) -> Result<(), ForgeInstallerError> {
-    let mut casefold = HashSet::new();
-    for key in data.keys() {
-        if !valid_processor_token(key)
-            || processor_builtin_token(key)
-            || !casefold.insert(key.to_ascii_lowercase())
-        {
-            return Err(ForgeInstallerError::InvalidForgeProcessorData);
-        }
-    }
-    Ok(())
-}
-
-fn referenced_client_processor_data(
-    profile: &InstallProfileDeclarations,
-) -> Result<BTreeSet<String>, ForgeInstallerError> {
-    let mut referenced = BTreeSet::new();
-    for processor in &profile.processors {
-        if !validate_processor_sides(&processor.sides)? {
-            continue;
-        }
-        for value in processor.outputs.keys().chain(processor.outputs.values()) {
-            if let Some(token) = exact_delimited(value, '{', '}') {
-                if !valid_processor_token(token) {
-                    return Err(ForgeInstallerError::InvalidForgeProcessor);
-                }
-                referenced.insert(token.to_string());
-            }
-        }
-        for arg in &processor.args {
-            collect_processor_argument_tokens(arg, &mut referenced)?;
-        }
-    }
-    referenced.retain(|token| !processor_builtin_token(token));
-    Ok(referenced)
-}
-
-fn collect_processor_argument_tokens(
-    arg: &str,
-    referenced: &mut BTreeSet<String>,
-) -> Result<(), ForgeInstallerError> {
-    let mut chars = arg.chars().peekable();
-    let mut quoted = false;
-    while let Some(character) = chars.next() {
-        match character {
-            '\\' => {
-                chars
-                    .next()
-                    .ok_or(ForgeInstallerError::InvalidForgeProcessor)?;
-            }
-            '\'' => quoted = !quoted,
-            '{' if !quoted => {
-                let mut token = String::new();
-                loop {
-                    match chars.next() {
-                        Some('}') => break,
-                        Some('{' | '[' | ']') | None => {
-                            return Err(ForgeInstallerError::InvalidForgeProcessor);
-                        }
-                        Some(value) => token.push(value),
-                    }
-                }
-                if !valid_processor_token(&token) {
-                    return Err(ForgeInstallerError::InvalidForgeProcessor);
-                }
-                referenced.insert(token);
-            }
-            _ => {}
-        }
-    }
-    if quoted {
-        return Err(ForgeInstallerError::InvalidForgeProcessor);
-    }
-    Ok(())
-}
-
-fn valid_processor_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 64
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn processor_builtin_token(token: &str) -> bool {
-    processor_builtin_token_kind(token).is_some()
-}
-
-fn processor_builtin_token_kind(token: &str) -> Option<ProcessorBuiltinToken> {
+fn processor_builtin_token(token: &str) -> Option<ProcessorBuiltinToken> {
     match token {
         "MINECRAFT_JAR" => Some(ProcessorBuiltinToken::MinecraftJar),
         "SIDE" => Some(ProcessorBuiltinToken::Side),
@@ -2283,17 +1653,6 @@ fn parse_processor_data(value: &str) -> Result<BoundProcessorData, ForgeInstalle
     Ok(BoundProcessorData::Literal(literal.to_string()))
 }
 
-fn validate_processor_sides(sides: &[String]) -> Result<bool, ForgeInstallerError> {
-    let mut seen = HashSet::new();
-    for side in sides {
-        if !matches!(side.as_str(), "client" | "server" | "extract") || !seen.insert(side.as_str())
-        {
-            return Err(ForgeInstallerError::InvalidForgeProcessor);
-        }
-    }
-    Ok(sides.is_empty() || seen.contains("client"))
-}
-
 fn parse_processor_artifact(
     coordinate: &str,
 ) -> Result<BoundProcessorArtifact, ForgeInstallerError> {
@@ -2325,27 +1684,17 @@ fn parse_processor_artifact(
 
 fn parse_processor_argument(
     arg: &str,
-    data: &BTreeMap<String, BoundProcessorData>,
-    current_outputs: &BTreeMap<PortablePathKey, String>,
-    consumed: &mut BTreeMap<PortablePathKey, String>,
+    step: usize,
+    data: &mut ClientData<'_>,
+    files: &mut ClientFiles,
 ) -> Result<BoundProcessorArgument, ForgeInstallerError> {
-    if arg.is_empty() || arg.chars().any(char::is_control) {
-        return Err(ForgeInstallerError::InvalidForgeProcessor);
-    }
     if let Some(coordinate) = exact_delimited(arg, '[', ']') {
         let artifact = parse_processor_artifact(coordinate)?;
-        let portable = portable_path_key(&artifact.relative_path);
-        if let Some(expected) = current_outputs.get(&portable) {
-            if expected != artifact.relative_path.as_str() {
-                return Err(ForgeInstallerError::ForgeProcessorPortableAlias);
-            }
-            return Ok(BoundProcessorArgument::OutputArtifact(artifact));
-        }
-        record_processor_dependency(consumed, &artifact)?;
+        files.argument(&artifact, step)?;
         return Ok(BoundProcessorArgument::Artifact(artifact));
     }
 
-    let mut chars = arg.chars().peekable();
+    let mut chars = arg.chars();
     let mut quoted = false;
     let mut literal = String::new();
     let mut parts = Vec::new();
@@ -2358,45 +1707,26 @@ fn parse_processor_argument(
                         .ok_or(ForgeInstallerError::InvalidForgeProcessor)?,
                 );
             }
-            '\'' => {
-                quoted = !quoted;
-            }
+            '\'' => quoted = !quoted,
             '{' if !quoted => {
                 push_processor_literal(&mut parts, &mut literal);
                 let mut token = String::new();
                 loop {
                     match chars.next() {
                         Some('}') => break,
-                        Some('{' | '[' | ']') | None => {
-                            return Err(ForgeInstallerError::InvalidForgeProcessor);
-                        }
                         Some(value) => token.push(value),
+                        None => return Err(ForgeInstallerError::InvalidForgeProcessor),
                     }
                 }
-                if !valid_processor_token(&token) {
-                    return Err(ForgeInstallerError::InvalidForgeProcessor);
-                }
-                if let Some(value) = data.get(&token) {
-                    if let BoundProcessorData::Artifact(artifact) = value {
-                        let portable = portable_path_key(&artifact.relative_path);
-                        if let Some(expected) = current_outputs.get(&portable) {
-                            if expected != artifact.relative_path.as_str() {
-                                return Err(ForgeInstallerError::ForgeProcessorPortableAlias);
-                            }
-                            parts.push(BoundProcessorArgumentPart::OutputToken(token));
-                            continue;
+                parts.push(match processor_builtin_token(&token) {
+                    Some(builtin) => BoundProcessorArgumentPart::BuiltinToken(builtin),
+                    None => {
+                        if let BoundProcessorData::Artifact(artifact) = data.get(&token)? {
+                            files.argument(artifact, step)?;
                         }
-                        record_processor_dependency(consumed, artifact)?;
+                        BoundProcessorArgumentPart::DataToken(token)
                     }
-                    parts.push(BoundProcessorArgumentPart::DataToken(token));
-                } else if let Some(token) = processor_builtin_token_kind(&token) {
-                    parts.push(BoundProcessorArgumentPart::BuiltinToken(token));
-                } else {
-                    return Err(ForgeInstallerError::InvalidForgeProcessor);
-                }
-            }
-            '}' | '[' | ']' if !quoted => {
-                return Err(ForgeInstallerError::InvalidForgeProcessor);
+                });
             }
             value => literal.push(value),
         }
@@ -2405,9 +1735,6 @@ fn parse_processor_argument(
         return Err(ForgeInstallerError::InvalidForgeProcessor);
     }
     push_processor_literal(&mut parts, &mut literal);
-    if parts.is_empty() {
-        return Err(ForgeInstallerError::InvalidForgeProcessor);
-    }
     Ok(BoundProcessorArgument::Template(parts))
 }
 
@@ -2419,18 +1746,17 @@ fn push_processor_literal(parts: &mut Vec<BoundProcessorArgumentPart>, literal: 
 
 fn resolve_processor_output_artifact(
     value: &str,
-    data: &BTreeMap<String, BoundProcessorData>,
+    data: &mut ClientData<'_>,
 ) -> Result<BoundProcessorArtifact, ForgeInstallerError> {
     if let Some(coordinate) = exact_delimited(value, '[', ']') {
         return parse_processor_artifact(coordinate)
             .map_err(|_| ForgeInstallerError::InvalidForgeProcessorOutput);
     }
-    let token = exact_delimited(value, '{', '}')
-        .filter(|token| valid_processor_token(token))
-        .ok_or(ForgeInstallerError::InvalidForgeProcessorOutput)?;
-    match data.get(token) {
-        Some(BoundProcessorData::Artifact(artifact)) => Ok(artifact.clone()),
-        Some(BoundProcessorData::InstallerData(_) | BoundProcessorData::Literal(_)) | None => {
+    let token =
+        exact_delimited(value, '{', '}').ok_or(ForgeInstallerError::InvalidForgeProcessorOutput)?;
+    match data.get(token)? {
+        BoundProcessorData::Artifact(artifact) => Ok(artifact.clone()),
+        BoundProcessorData::InstallerData(_) | BoundProcessorData::Literal(_) => {
             Err(ForgeInstallerError::InvalidForgeProcessorOutput)
         }
     }
@@ -2438,15 +1764,12 @@ fn resolve_processor_output_artifact(
 
 fn resolve_processor_output_sha1(
     value: &str,
-    data: &BTreeMap<String, BoundProcessorData>,
+    data: &mut ClientData<'_>,
 ) -> Result<[u8; 20], ForgeInstallerError> {
     let declared = if let Some(token) = exact_delimited(value, '{', '}') {
-        if !valid_processor_token(token) {
-            return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
-        }
-        match data.get(token) {
-            Some(BoundProcessorData::Literal(value)) => value.as_str(),
-            Some(BoundProcessorData::Artifact(_) | BoundProcessorData::InstallerData(_)) | None => {
+        match data.get(token)? {
+            BoundProcessorData::Literal(value) => value.as_str(),
+            BoundProcessorData::Artifact(_) | BoundProcessorData::InstallerData(_) => {
                 return Err(ForgeInstallerError::InvalidForgeProcessorOutput);
             }
         }
@@ -2462,97 +1785,6 @@ fn exact_delimited(value: &str, open: char, close: char) -> Option<&str> {
         .strip_prefix(open)?
         .strip_suffix(close)
         .filter(|inner| !inner.is_empty() && !inner.contains(open) && !inner.contains(close))
-}
-
-fn bind_processor_dependency_contracts(
-    dependencies: &[BTreeMap<PortablePathKey, String>],
-    producers: &HashMap<PortablePathKey, (String, usize)>,
-    external: &HashMap<PortablePathKey, ExactProcessorInputContract>,
-) -> Result<
-    (
-        BTreeMap<PortableRelativePath, BoundProcessorInputContract>,
-        HashSet<PortablePathKey>,
-    ),
-    ForgeInstallerError,
-> {
-    let mut input_contracts = BTreeMap::new();
-    let mut consumed_outputs = HashSet::new();
-    for (consumer, inputs) in dependencies.iter().enumerate() {
-        for (input, exact) in inputs {
-            match producers.get(input) {
-                Some((produced, _)) if produced != exact => {
-                    return Err(ForgeInstallerError::ForgeProcessorPortableAlias);
-                }
-                Some((_, producer)) if *producer >= consumer => {
-                    return Err(ForgeInstallerError::InvalidForgeProcessor);
-                }
-                Some(_) => {
-                    consumed_outputs.insert(input.clone());
-                }
-                None if external
-                    .get(input)
-                    .is_some_and(|contract| contract.path.as_str() == exact) =>
-                {
-                    let contract = external
-                        .get(input)
-                        .ok_or(ForgeInstallerError::InvalidForgeProcessorArtifactContract)?;
-                    input_contracts.insert(contract.path.clone(), contract.contract.clone());
-                }
-                None if external.contains_key(input) => {
-                    return Err(ForgeInstallerError::ForgeProcessorPortableAlias);
-                }
-                None => {
-                    return Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract);
-                }
-            }
-        }
-    }
-    Ok((input_contracts, consumed_outputs))
-}
-
-fn classify_processor_outputs(
-    steps: &mut [BoundProcessorStep],
-    consumed_outputs: &HashSet<PortablePathKey>,
-    final_inventory: &HashMap<PortablePathKey, ExactProcessorFinalContract>,
-) -> Result<(), ForgeInstallerError> {
-    for output in steps.iter_mut().flat_map(|step| &mut step.outputs) {
-        let portable = portable_path_key(&output.artifact.relative_path);
-        let consumed_by_later_step = consumed_outputs.contains(&portable);
-        if let Some(contract) = final_inventory.get(&portable) {
-            if contract.path != output.artifact.relative_path
-                || contract.sha1.is_some_and(|sha1| {
-                    output.expectation != BoundProcessorOutputExpectation::ProviderSha1(sha1)
-                })
-            {
-                return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
-            }
-            output.role = BoundProcessorOutputRole::Terminal {
-                expected_size: contract.size,
-            };
-        } else if consumed_by_later_step {
-            output.role = BoundProcessorOutputRole::Intermediate;
-        } else {
-            return Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput);
-        }
-    }
-    Ok(())
-}
-
-fn record_processor_dependency(
-    dependencies: &mut BTreeMap<PortablePathKey, String>,
-    artifact: &BoundProcessorArtifact,
-) -> Result<(), ForgeInstallerError> {
-    let portable = portable_path_key(&artifact.relative_path);
-    match dependencies.get(&portable) {
-        Some(existing) if existing != artifact.relative_path.as_str() => {
-            Err(ForgeInstallerError::ForgeProcessorPortableAlias)
-        }
-        Some(_) => Ok(()),
-        None => {
-            dependencies.insert(portable, artifact.relative_path.as_str().to_string());
-            Ok(())
-        }
-    }
 }
 
 fn extract_authenticated_processor_data(
@@ -2880,71 +2112,6 @@ fn library_covers(first: &Library, repeated: &Library) -> bool {
         && adds_nothing(&first.sha256, &repeated.sha256)
         && adds_nothing(&first.checksums, &repeated.checksums)
         && adds_nothing(&first.size, &repeated.size)
-}
-
-fn declared_embedded_maven_paths(
-    libraries: &[Library],
-    install_profile: Option<&InstallProfileDeclarations>,
-) -> Result<HashMap<PortablePathKey, String>, ForgeInstallerError> {
-    let mut allowed = HashMap::new();
-    for library in libraries {
-        insert_coordinate_path(&mut allowed, &library.name)?;
-        if let Some(downloads) = library.downloads.as_ref() {
-            if let Some(artifact) = downloads.artifact.as_ref()
-                && !artifact.path.trim().is_empty()
-            {
-                insert_declared_path(&mut allowed, &artifact.path)?;
-            }
-            for artifact in downloads.classifiers.values() {
-                if !artifact.path.trim().is_empty() {
-                    insert_declared_path(&mut allowed, &artifact.path)?;
-                }
-            }
-        }
-    }
-    if let Some(profile) = install_profile {
-        for processor in &profile.processors {
-            insert_coordinate_path(&mut allowed, &processor.jar)?;
-            for coordinate in &processor.classpath {
-                insert_coordinate_path(&mut allowed, coordinate)?;
-            }
-        }
-        for data in profile.data.values() {
-            let value = data.client.trim();
-            if let Some(coordinate) = value
-                .strip_prefix('[')
-                .and_then(|value| value.strip_suffix(']'))
-            {
-                insert_coordinate_path(&mut allowed, coordinate)?;
-            }
-        }
-    }
-    Ok(allowed)
-}
-
-fn insert_coordinate_path(
-    paths: &mut HashMap<PortablePathKey, String>,
-    coordinate: &str,
-) -> Result<(), ForgeInstallerError> {
-    if coordinate.trim().is_empty() {
-        return Ok(());
-    }
-    let path = maven_to_path(coordinate);
-    if path.as_os_str().is_empty() {
-        return Err(ForgeInstallerError::InvalidEntryPath);
-    }
-    let path = PortableRelativePath::from_path(&path)
-        .map_err(|_| ForgeInstallerError::InvalidEntryPath)?;
-    insert_portable_path(paths, &path).map(|_| ())
-}
-
-fn insert_declared_path(
-    paths: &mut HashMap<PortablePathKey, String>,
-    path: &str,
-) -> Result<(), ForgeInstallerError> {
-    let portable =
-        PortableRelativePath::new_exact(path).map_err(|_| ForgeInstallerError::InvalidEntryPath)?;
-    insert_portable_path(paths, &portable).map(|_| ())
 }
 
 fn insert_portable_path(
@@ -3417,269 +2584,12 @@ mod tests {
         .expect("authenticated Forge processor plan");
         let processor_plan = typed_plan(&bound);
         assert_eq!(processor_plan.steps.len(), 1);
-        assert!(matches!(
-            processor_plan.steps[0].action,
-            super::BoundProcessorAction::Java
-        ));
-        assert_eq!(processor_plan.steps[0].outputs.len(), 1);
+        assert_eq!(processor_plan.runtime.len(), 1);
         assert_eq!(processor_plan.installer_data.len(), 1);
     }
 
     #[test]
-    fn official_forge_client_recipe_binds_native_preparation_and_all_runtime_outputs() {
-        let (record, version, install) = official_forge_client_fixture();
-        let bound = bind_modern_fixture_with_entries(
-            &record,
-            &version,
-            &install,
-            &[("data/client.lzma", b"patches")],
-        )
-        .expect("official client recipe");
-        let plan = typed_plan(&bound);
-        assert_eq!(plan.steps.len(), 6);
-        assert!(matches!(
-            plan.steps[0].action,
-            super::BoundProcessorAction::ExtractMcpMappings { .. }
-        ));
-        assert!(matches!(
-            plan.steps[1].action,
-            super::BoundProcessorAction::DownloadMojmaps
-        ));
-        assert!(matches!(
-            plan.steps[3].action,
-            super::BoundProcessorAction::Java
-        ));
-        assert!(
-            [2, 4, 5]
-                .into_iter()
-                .all(|index| matches!(plan.steps[index].action, super::BoundProcessorAction::Java))
-        );
-        let terminals = plan
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| {
-                matches!(
-                    output.role,
-                    super::BoundProcessorOutputRole::Terminal { .. }
-                )
-            })
-            .map(|output| (output.artifact.coordinate.as_str(), &output.expectation))
-            .collect::<Vec<_>>();
-        assert_eq!(terminals.len(), 3);
-        assert_eq!(
-            terminals
-                .iter()
-                .map(|(coordinate, _)| *coordinate)
-                .collect::<Vec<_>>(),
-            [
-                "net.minecraft:client:1.20.1-20230612.114412:extra",
-                "net.minecraft:client:1.20.1-20230612.114412:srg",
-                "net.minecraftforge:forge:1.20.1-47.4.10:client",
-            ]
-        );
-        assert!(matches!(
-            terminals[0].1,
-            super::BoundProcessorOutputExpectation::ProviderSha1(_)
-        ));
-        assert!(matches!(
-            terminals[1].1,
-            super::BoundProcessorOutputExpectation::Derived(_)
-        ));
-        assert!(matches!(
-            terminals[2].1,
-            super::BoundProcessorOutputExpectation::ProviderSha1(_)
-        ));
-        assert_eq!(
-            plan.steps[0].outputs[0].expectation,
-            plan.steps[4].outputs[0].expectation
-        );
-        assert_eq!(
-            plan.steps[0].outputs[0].artifact.relative_path.as_str(),
-            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412-mappings.txt"
-        );
-        assert!(plan.input_artifacts.keys().any(|path| {
-            path.as_str()
-                .ends_with("mcp_config-1.20.1-20230612.114412.zip")
-        }));
-        let BoundForgeInstallExecution::Run(execution) = bound
-            .into_install_execution()
-            .expect("terminal library declarations")
-        else {
-            panic!("runnable Forge client recipe");
-        };
-        assert!(execution.into_declared_reconstruction().is_err());
-    }
-
-    #[test]
-    fn official_forge_recipe_rejects_tool_argument_coordinate_and_output_drift() {
-        let (record, version, install) = official_forge_client_fixture();
-        let mut cases = Vec::new();
-        for (field, value) in [
-            ("jar", serde_json::json!("other:installertools:1.4.1")),
-            ("args", serde_json::json!(["--task", "UNKNOWN"])),
-            (
-                "outputs",
-                serde_json::json!({"[other:artifact:1]":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"}),
-            ),
-        ] {
-            let mut changed = install.clone();
-            changed["processors"][0][field] = value;
-            cases.push(changed);
-        }
-        for token in [
-            "MCP_VERSION",
-            "MAPPINGS",
-            "MOJMAPS",
-            "MERGED_MAPPINGS",
-            "MC_SLIM",
-            "MC_EXTRA",
-            "MC_SRG",
-            "PATCHED",
-            "BINPATCH",
-        ] {
-            let mut changed = install.clone();
-            changed["data"][token]["client"] = if token == "MCP_VERSION" {
-                "'wrong'".into()
-            } else {
-                "[other:artifact:1]".into()
-            };
-            cases.push(changed);
-        }
-        let mut changed = install.clone();
-        changed["processors"][5]["outputs"] = serde_json::json!({
-            "{PATCHED}":"'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"
-        });
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"][4]["outputs"] = serde_json::json!({
-            "{MC_SRG}":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
-            "{PATCHED}":"{PATCHED_SHA}"
-        });
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"].as_array_mut().unwrap().remove(2);
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"].as_array_mut().unwrap().swap(2, 4);
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["libraries"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({
-                "name":"net.minecraft:client:1.20.1-20230612.114412:extra",
-                "sha1":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-            }));
-        cases.push(changed);
-        for changed in cases {
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")],
-                )
-                .is_err()
-            );
-        }
-        let mut changed = version;
-        changed["arguments"]["game"][9] = "wrong-mcp".into();
-        assert!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &changed,
-                &install,
-                &[("data/client.lzma", b"patches")],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn official_forge_recipe_rejects_source_listed_intermediates_as_runtime_libraries() {
-        let (record, version, install) = official_forge_client_fixture();
-        for coordinate in [
-            "de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings@txt",
-            "net.minecraft:client:1.20.1-20230612.114412:mappings@txt",
-            "de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings-merged@txt",
-            "net.minecraft:client:1.20.1-20230612.114412:slim",
-        ] {
-            let path = PortableRelativePath::from_path(&crate::launch::maven_to_path(coordinate))
-                .expect("portable intermediate path");
-            let mut changed = install.clone();
-            changed["libraries"]
-                .as_array_mut()
-                .unwrap()
-                .push(serde_json::json!({
-                    "name":coordinate,
-                    "downloads":{"artifact":{
-                        "path":path.as_str(),
-                        "url":""
-                    }}
-                }));
-            assert!(matches!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")],
-                ),
-                Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput)
-            ));
-        }
-    }
-
-    #[test]
-    fn official_srg_forge_recipe_binds_exact_identity_and_generated_outputs() {
-        let (record, mut version, mut install) = srg_forge_client_fixture();
-        let entries = embed_small_roots(&mut version, &mut install);
-        let bound =
-            bind_modern_fixture_with_entries(&record, &version, &install, &borrow(&entries))
-                .expect("official Forge 36.2.34 client recipe");
-        let plan = typed_plan(&bound);
-        assert_eq!(plan.steps.len(), 4);
-        assert!(matches!(
-            plan.steps[0].action,
-            super::BoundProcessorAction::ExtractMcpMappings { .. }
-        ));
-        assert!(matches!(
-            plan.steps[1].action,
-            super::BoundProcessorAction::Java
-        ));
-        assert!(matches!(
-            plan.steps[0].outputs[0].expectation,
-            super::BoundProcessorOutputExpectation::Derived(_)
-        ));
-        assert!(matches!(
-            plan.steps[2].outputs[0].expectation,
-            super::BoundProcessorOutputExpectation::Derived(_)
-        ));
-        assert_eq!(
-            plan.steps[3].outputs[0].expectation,
-            super::BoundProcessorOutputExpectation::ProviderSha1(
-                crate::download::decode_sha1("f0b1ece7b16290e61d1cd76b67b94ae499ecdd9a").unwrap()
-            )
-        );
-        assert_eq!(
-            plan.steps
-                .iter()
-                .flat_map(|step| &step.outputs)
-                .filter(|output| matches!(
-                    output.role,
-                    super::BoundProcessorOutputRole::Terminal { .. }
-                ))
-                .count(),
-            3
-        );
-        assert!(matches!(
-            bound.into_install_execution().unwrap(),
-            BoundForgeInstallExecution::Run(_)
-        ));
-    }
-
-    #[test]
-    fn official_installers_of_every_generation_bind_their_client_recipe() {
+    fn installers_of_every_generation_keep_the_files_that_their_loader_reads() {
         let fixtures: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../tests/fixtures/installer-recipes.json"))
                 .unwrap();
@@ -3701,518 +2611,92 @@ mod tests {
             );
             let (mut version, mut install) = (fixture["version"].take(), fixture["install"].take());
             let entries = embed_small_roots(&mut version, &mut install);
-            let bind = |version: &serde_json::Value, install: &serde_json::Value| {
-                bind_modern_fixture_with_entries(&record, version, install, &borrow(&entries))
-            };
-            let plan = bind(&version, &install).expect(&record.version_id);
-            let outputs = typed_plan(&plan)
-                .steps
-                .iter()
-                .flat_map(|step| &step.outputs);
-            let (runtime, unproven): (Vec<_>, Vec<_>) = outputs
-                .filter(|output| {
-                    matches!(
-                        output.role,
-                        super::BoundProcessorOutputRole::Terminal { .. }
-                    )
-                })
-                .partition(|output| {
-                    matches!(
-                        output.expectation,
-                        super::BoundProcessorOutputExpectation::ProviderSha1(_)
-                    )
-                });
-            bound.push((
-                format!("{} {}", record.component_name, record.minecraft_version),
-                typed_plan(&plan).steps.len(),
-                runtime.len(),
-                unproven.len(),
-            ));
-
-            // This installer declares all that it makes, so its step can be any program.
-            if record.minecraft_version == "26.1" {
-                continue;
-            }
-            let last = install["processors"].as_array().unwrap().len() - 1;
-            let mut changed = install.clone();
-            changed["processors"][last]["args"][0] = "--unknown".into();
-            assert!(bind(&version, &changed).is_err());
-            let mut changed = install.clone();
-            changed["data"]["PATCHED"]["client"] = "[foreign:artifact:1]".into();
-            assert!(bind(&version, &changed).is_err());
-            let mut changed = version.clone();
-            changed["mainClass"] = "foreign.Main".into();
-            assert!(bind(&changed, &install).is_err());
-            let mut changed = version.clone();
-            let game = changed["arguments"]["game"].as_array_mut().unwrap();
-            game.extend(["--fml.mcVersion".into(), "1.0".into()]);
-            assert!(bind(&changed, &install).is_err());
-        }
-        let expected = [
-            ("Forge 1.13.2", 4, 2, 1),
-            ("Forge 1.14.4", 4, 2, 1),
-            ("Forge 1.17.1", 6, 1, 2),
-            ("Forge 1.20.3", 5, 1, 0),
-            ("Forge 1.20.6", 3, 1, 0),
-            ("Forge 1.21.11", 3, 1, 0),
-            ("Forge 26.1", 1, 1, 0),
-            ("NeoForge 1.20.3", 6, 0, 3),
-            ("NeoForge 1.21.9", 6, 0, 3),
-            ("NeoForge 1.21.11", 2, 0, 1),
-            ("NeoForge 26.4.1", 1, 0, 1),
-        ];
-        assert_eq!(
-            bound,
-            expected.map(|(name, steps, proven, derived)| (
-                name.to_owned(),
-                steps,
-                proven,
-                derived
-            ))
-        );
-    }
-
-    #[test]
-    fn official_srg_forge_recipe_rejects_identity_tools_and_output_drift() {
-        let (record, version, install) = srg_forge_client_fixture();
-        for (field, value) in [
-            ("path", "net.minecraftforge:forge:1.16.5-36.2.34:shim"),
-            ("minecraft", "1.16.4"),
-            ("version", "1.16.5-forge-36.2.35"),
-        ] {
-            let mut changed = install.clone();
-            changed[field] = value.into();
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")]
-                )
-                .is_err()
-            );
-        }
-        let mut cases = Vec::new();
-        let mut changed = install.clone();
-        changed.as_object_mut().unwrap().remove("path");
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["spec"] = 1.into();
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"][2]["jar"] =
-            "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all".into();
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"][2]["args"][0] = "--input".into();
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"][1]["outputs"]["{MC_EXTRA}"] =
-            "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'".into();
-        cases.push(changed);
-        for changed in cases {
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")]
-                )
-                .is_err()
-            );
-        }
-        for (field, value) in [
-            ("mainClass", "cpw.mods.bootstraplauncher.BootstrapLauncher"),
-            ("inheritsFrom", "1.16.4"),
-        ] {
-            let mut changed = version.clone();
-            changed[field] = value.into();
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &changed,
-                    &install,
-                    &[("data/client.lzma", b"patches")]
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn official_forge_recipe_preserves_provider_hashes_and_scopes_derivation_to_binding() {
-        let (record, version, install) = official_forge_client_fixture();
-        let bind = |install: &serde_json::Value| {
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                install,
-                &[("data/client.lzma", b"patches")],
-            )
-            .expect("official client recipe")
-        };
-        let first = bind(&install);
-        let second = bind(&install);
-        assert_ne!(
-            typed_plan(&first).steps[4].outputs[0].expectation,
-            typed_plan(&second).steps[4].outputs[0].expectation
-        );
-        let mut declared = install.clone();
-        declared["data"]["MC_SRG_SHA"] =
-            serde_json::json!({"client":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"});
-        let bound = bind(&declared);
-        assert_eq!(
-            typed_plan(&bound).steps[4].outputs[0].expectation,
-            super::BoundProcessorOutputExpectation::ProviderSha1([0xaa; 20])
-        );
-        declared["processors"][4]["outputs"] = serde_json::json!({
-            "{MC_SRG}":"'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"
-        });
-        assert!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                &declared,
-                &[("data/client.lzma", b"patches")],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn official_neoforge_recipe_binds_derived_outputs_and_exact_runtime_inventory() {
-        let (record, version, install) = official_neoforge_client_fixture();
-        let bind = || {
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                &install,
-                &[("data/client.lzma", b"patches")],
-            )
-            .expect("official NeoForge recipe")
-        };
-        let bound = bind();
-        let plan = typed_plan(&bound);
-        assert_eq!(plan.steps.len(), 6);
-        assert!(matches!(
-            plan.steps[0].action,
-            super::BoundProcessorAction::ExtractMcpMappings { .. }
-        ));
-        assert!(matches!(
-            plan.steps[1].action,
-            super::BoundProcessorAction::DownloadMojmaps
-        ));
-        assert!(matches!(
-            plan.steps[3].action,
-            super::BoundProcessorAction::Java
-        ));
-        assert!(
-            [2, 4, 5]
-                .into_iter()
-                .all(|index| matches!(plan.steps[index].action, super::BoundProcessorAction::Java))
-        );
-        let expected = &plan.steps[0].outputs[0].expectation;
-        assert!(matches!(
-            expected,
-            super::BoundProcessorOutputExpectation::Derived(_)
-        ));
-        assert!(
-            plan.steps
-                .iter()
-                .flat_map(|step| &step.outputs)
-                .all(|output| &output.expectation == expected)
-        );
-        assert_ne!(
-            expected,
-            &typed_plan(&bind()).steps[0].outputs[0].expectation
-        );
-        let terminals = plan
-            .steps
-            .iter()
-            .flat_map(|step| &step.outputs)
-            .filter(|output| {
-                matches!(
-                    output.role,
-                    super::BoundProcessorOutputRole::Terminal { .. }
-                )
-            })
-            .map(|output| output.artifact.coordinate.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            terminals,
-            [
-                "net.minecraft:client:1.21.1-20240808.144430:extra",
-                "net.minecraft:client:1.21.1-20240808.144430:srg",
-                "net.neoforged:neoforge:21.1.252:client",
-            ]
-        );
-        assert!(plan.input_artifacts.keys().any(|path| {
-            path.as_str()
-                .ends_with("neoform-1.21.1-20240808.144430.zip")
-        }));
-        let BoundForgeInstallExecution::Run(execution) = bound
-            .into_install_execution()
-            .expect("runtime declarations")
-        else {
-            panic!("runnable NeoForge recipe");
-        };
-        assert!(execution.into_declared_reconstruction().is_err());
-    }
-
-    #[test]
-    fn official_neoforge_recipe_rejects_cross_family_tools_arguments_and_data() {
-        let (record, version, install) = official_neoforge_client_fixture();
-        let (_, _, forge) = official_forge_client_fixture();
-        let mut cases = Vec::new();
-        for index in 0..6 {
-            let mut changed = install.clone();
-            changed["processors"][index]["jar"] = forge["processors"][index]["jar"].clone();
-            cases.push(changed);
-            let mut changed = install.clone();
-            changed["processors"][index]["args"]
-                .as_array_mut()
-                .unwrap()
-                .push("--unknown".into());
-            cases.push(changed);
-        }
-        for token in [
-            "MCP_VERSION",
-            "MAPPINGS",
-            "MOJMAPS",
-            "MERGED_MAPPINGS",
-            "MC_SLIM",
-            "MC_EXTRA",
-            "MC_SRG",
-            "PATCHED",
-            "BINPATCH",
-        ] {
-            let mut changed = install.clone();
-            changed["data"][token]["client"] = if token == "MCP_VERSION" {
-                "'20240808.144430'".into()
-            } else {
-                "[foreign:artifact:1]".into()
-            };
-            cases.push(changed);
-        }
-        let mut changed = install.clone();
-        changed["processors"][5]["jar"] = "net.neoforged.installertools:binarypatcher:2.1.2".into();
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"][5]["outputs"] =
-            serde_json::json!({"{MC_SRG}":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"});
-        cases.push(changed);
-        let mut changed = install.clone();
-        changed["processors"].as_array_mut().unwrap().swap(2, 4);
-        cases.push(changed);
-        for (index, changed) in cases.into_iter().enumerate() {
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")]
-                )
-                .is_err(),
-                "case {index}"
-            );
-        }
-        let mut incomplete = install;
-        incomplete["processors"].as_array_mut().unwrap().remove(2);
-        assert!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                &incomplete,
-                &[("data/client.lzma", b"patches")],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn official_neoforge_recipe_rejects_profile_and_runtime_identity_drift() {
-        let (record, version, install) = official_neoforge_client_fixture();
-        for (field, value) in [
-            ("profile", "forge"),
-            ("version", "neoforge-21.1.251"),
-            ("minecraft", "1.21"),
-            ("path", "net.neoforged:neoforge:21.1.252"),
-        ] {
-            let mut changed = install.clone();
-            changed[field] = value.into();
-            assert!(matches!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")]
-                ),
-                Err(ForgeInstallerError::IdentityMismatch)
-            ));
-        }
-        let mut cases = Vec::new();
-        for index in [1, 3, 5, 7, 9] {
-            let mut changed = version.clone();
-            changed["arguments"]["game"][index] = "wrong".into();
-            cases.push(changed);
-        }
-        let mut changed = version.clone();
-        changed["arguments"]["game"]
-            .as_array_mut()
-            .unwrap()
-            .extend(["--fml.neoFormVersion".into(), "20240808.144430".into()]);
-        cases.push(changed);
-        let mut changed = version.clone();
-        changed["libraries"] = serde_json::json!([]);
-        cases.push(changed);
-        let mut changed = version.clone();
-        changed["libraries"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({"name":"net.neoforged.fancymodloader:loader:4.0.43"}));
-        cases.push(changed);
-        for field in ["id", "inheritsFrom", "mainClass"] {
-            let mut changed = version.clone();
-            changed[field] = "wrong".into();
-            cases.push(changed);
-        }
-        for changed in cases {
-            assert!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &changed,
-                    &install,
-                    &[("data/client.lzma", b"patches")]
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn official_neoforge_recipe_rejects_intermediate_runtime_promotion() {
-        let (record, version, install) = official_neoforge_client_fixture();
-        for coordinate in [
-            "net.neoforged:neoform:1.21.1-20240808.144430:mappings@txt",
-            "net.minecraft:client:1.21.1-20240808.144430:mappings@txt",
-            "net.neoforged:neoform:1.21.1-20240808.144430:mappings-merged@txt",
-            "net.minecraft:client:1.21.1-20240808.144430:slim",
-        ] {
-            let path = PortableRelativePath::from_path(&crate::launch::maven_to_path(coordinate))
-                .expect("portable output path");
-            let mut changed = install.clone();
-            changed["libraries"].as_array_mut().unwrap().push(serde_json::json!({"name":coordinate,"downloads":{"artifact":{"path":path.as_str(),"url":""}}}));
-            assert!(matches!(
-                bind_modern_fixture_with_entries(
-                    &record,
-                    &version,
-                    &changed,
-                    &[("data/client.lzma", b"patches")]
-                ),
-                Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput)
-            ));
-        }
-    }
-
-    #[test]
-    fn official_neoforge_recipe_preserves_authored_hashes_without_bypassing_actions() {
-        let (record, version, mut install) = official_neoforge_client_fixture();
-        for (index, tokens) in [
-            vec!["MAPPINGS"],
-            vec!["MOJMAPS"],
-            vec!["MERGED_MAPPINGS"],
-            vec!["MC_SLIM", "MC_EXTRA"],
-            vec!["MC_SRG"],
-            vec!["PATCHED"],
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            install["processors"][index]["outputs"] = serde_json::Value::Object(
-                tokens
-                    .into_iter()
-                    .map(|token| {
-                        (
-                            format!("{{{token}}}"),
-                            "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'".into(),
-                        )
+            let bind = |install: &serde_json::Value| {
+                let bound =
+                    bind_modern_fixture_with_entries(&record, &version, install, &borrow(&entries))
+                        .expect(&record.version_id);
+                let kept: Vec<_> = typed_plan(&bound)
+                    .runtime
+                    .iter()
+                    .map(|file| {
+                        let name = file.path.as_str().rsplit('/').next().unwrap();
+                        let proven = matches!(
+                            file.expectation,
+                            super::BoundProcessorOutputExpectation::ProviderSha1(_)
+                        );
+                        (name.to_owned(), proven)
                     })
-                    .collect(),
-            );
+                    .collect();
+                assert_installer_declaration_transition(bound);
+                kept
+            };
+            let kept = bind(&install);
+
+            // The next build may come with another tool and other arguments.
+            for step in install["processors"].as_array_mut().unwrap() {
+                let args = step["args"].as_array_mut().unwrap();
+                args.insert(0, "--new=[a-z]".into());
+                args.push("'{literal}'".into());
+            }
+            assert_eq!(bind(&install), kept);
+            bound.push(kept);
         }
-        let bound = bind_modern_fixture_with_entries(
-            &record,
-            &version,
-            &install,
-            &[("data/client.lzma", b"patches")],
-        )
-        .expect("provider-authored recipe outputs");
-        let plan = typed_plan(&bound);
-        assert!(matches!(
-            plan.steps[0].action,
-            super::BoundProcessorAction::ExtractMcpMappings { .. }
-        ));
-        assert!(matches!(
-            plan.steps[1].action,
-            super::BoundProcessorAction::DownloadMojmaps
-        ));
-        assert!(matches!(
-            plan.steps[3].action,
-            super::BoundProcessorAction::Java
-        ));
-        assert!(
-            plan.steps
+        let expected: [&[(&str, bool)]; 11] = [
+            &[
+                ("client-1.13.2-20190213.203750-srg.jar", false),
+                ("client-1.13.2-extra.jar", true),
+                ("client-1.13.2-slim.jar", true),
+                ("forge-1.13.2-25.0.223-client.jar", true),
+            ],
+            &[
+                ("client-1.14.4-20190829.143755-srg.jar", false),
+                ("client-1.14.4-extra-stable.jar", true),
+                ("client-1.14.4-slim-stable.jar", true),
+                ("forge-1.14.4-28.2.26-client.jar", true),
+            ],
+            &[
+                ("client-1.17.1-20210706.113038-extra.jar", true),
+                ("client-1.17.1-20210706.113038-slim.jar", true),
+                ("client-1.17.1-20210706.113038-srg.jar", false),
+                ("forge-1.17.1-37.1.1-client.jar", false),
+            ],
+            &[
+                ("client-1.20.3-20231205.124940-srg.jar", true),
+                ("forge-1.20.3-49.0.2-client.jar", true),
+            ],
+            &[
+                ("mcp_config-1.20.6-20240429.135109-mappings.tsrg", true),
+                ("client-1.20.6-official.jar", true),
+                ("forge-1.20.6-50.2.17-client.jar", true),
+            ],
+            &[
+                ("client-1.21.11-official.jar", true),
+                ("forge-1.21.11-61.2.6-client.jar", true),
+            ],
+            &[("forge-26.1-62.0.9-client.jar", true)],
+            &[
+                ("client-1.20.3-20231205.165107-extra.jar", false),
+                ("client-1.20.3-20231205.165107-slim.jar", false),
+                ("client-1.20.3-20231205.165107-srg.jar", false),
+                ("neoforge-20.3.8-beta-client.jar", false),
+            ],
+            &[
+                ("client-1.21.9-20250930.151910-extra.jar", false),
+                ("client-1.21.9-20250930.151910-slim.jar", false),
+                ("client-1.21.9-20250930.151910-srg.jar", false),
+                ("neoforge-21.9.16-beta-client.jar", false),
+            ],
+            &[("minecraft-client-patched-21.11.48.jar", false)],
+            &[("minecraft-client-patched-26.4.1.5-beta.jar", false)],
+        ];
+        for (kept, expected) in bound.iter().zip(expected) {
+            let kept: Vec<_> = kept
                 .iter()
-                .flat_map(|step| &step.outputs)
-                .all(|output| output.expectation
-                    == super::BoundProcessorOutputExpectation::ProviderSha1([0xaa; 20]))
-        );
-        install["data"]["PATCHED_SHA"] =
-            serde_json::json!({"client":"'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"});
-        assert!(matches!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                &install,
-                &[("data/client.lzma", b"patches")]
-            ),
-            Err(ForgeInstallerError::InvalidForgeProcessorOutput)
-        ));
-        install["data"]["PATCHED_SHA"]["client"] =
-            "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'".into();
-        install["processors"][2]["args"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        assert!(matches!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &version,
-                &install,
-                &[("data/client.lzma", b"patches")]
-            ),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
-    }
-
-    #[test]
-    fn forge_binding_rejects_runnable_processor_without_outputs() {
-        let record = binding_record(
-            LoaderComponentId::Forge,
-            LoaderInstallStrategy::ForgeModern,
-            "1.21.5",
-            "55.0.0",
-        );
-        let (version, mut install) = modern_binding_profiles(&record);
-        install["processors"] = serde_json::json!([{
-            "jar": "net.minecraftforge:binarypatcher:1.1.1:fatjar",
-            "sides": ["client"]
-        }]);
-
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &install, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
+                .map(|(name, proven)| (name.as_str(), *proven))
+                .collect();
+            assert_eq!(kept, expected);
+        }
+        assert_eq!(bound.len(), expected.len());
     }
 
     #[test]
@@ -4348,7 +2832,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_zero_forge_binds_outputs_while_an_unknown_neoforge_step_is_refused() {
+    fn an_installer_without_a_shim_can_make_files_too() {
         let forge = binding_record(
             LoaderComponentId::Forge,
             LoaderInstallStrategy::ForgeLegacyInstaller,
@@ -4375,21 +2859,6 @@ mod tests {
         let bound = bind_modern_fixture_with_entries(&forge, &version, &install, &[])
             .expect("spec-zero Forge authority");
         assert!(bound.processors().is_some());
-
-        let neo = binding_record(
-            LoaderComponentId::NeoForge,
-            LoaderInstallStrategy::NeoForgeModern,
-            "1.21.5",
-            "21.5.74",
-        );
-        let (version, mut install) = modern_binding_profiles(&neo);
-        install["processors"] = serde_json::json!([{
-            "jar": "net.neoforged.installertools:installertools:2.1.3"
-        }]);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&neo, &version, &install, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
     }
 
     #[test]
@@ -4405,7 +2874,7 @@ mod tests {
     }
 
     #[test]
-    fn processor_binding_rejects_bad_outputs_sides_and_argument_tokens() {
+    fn processor_binding_rejects_bad_outputs_and_argument_tokens() {
         let (record, version, install) = forge_processor_fixture();
         let mut cases = Vec::new();
 
@@ -4416,15 +2885,9 @@ mod tests {
         unquoted_digest["processors"][0]["outputs"]["{PATCHED}"] =
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
         cases.push(unquoted_digest);
-        let mut unknown_side = install.clone();
-        unknown_side["processors"][0]["sides"] = serde_json::json!(["client", "unknown"]);
-        cases.push(unknown_side);
         let mut unknown_token = install.clone();
         unknown_token["processors"][0]["args"] = serde_json::json!(["{UNKNOWN}"]);
         cases.push(unknown_token);
-        let mut embedded_artifact = install.clone();
-        embedded_artifact["processors"][0]["args"] = serde_json::json!(["prefix[g:a:1]"]);
-        cases.push(embedded_artifact);
         let mut unquoted_data = install.clone();
         unquoted_data["data"]["PATCHED_SHA"]["client"] = "raw-literal".into();
         cases.push(unquoted_data);
@@ -4470,38 +2933,12 @@ mod tests {
             }}
         });
 
-        let mut sha256_only = install.clone();
-        *sha256_only["libraries"]
-            .as_array_mut()
-            .expect("installer libraries")
-            .last_mut()
-            .expect("processor library") = serde_json::json!({
-            "name":"example:processor:1.0",
-            "sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        });
-
-        for invalid in [rule_excluded, divergent_path, sha256_only] {
+        for invalid in [rule_excluded, divergent_path] {
             assert!(matches!(
                 bind_modern_fixture_with_entries(&record, &version, &invalid, &[]),
                 Err(ForgeInstallerError::InvalidForgeProcessorArtifactContract)
             ));
         }
-    }
-
-    #[test]
-    fn processor_binding_accepts_downloader_verified_legacy_maven_sha1() {
-        let (record, version, mut install) = forge_processor_fixture();
-        *install["libraries"]
-            .as_array_mut()
-            .expect("installer libraries")
-            .last_mut()
-            .expect("processor library") = serde_json::json!({
-            "name":"example:processor:1.0",
-            "sha1":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        });
-
-        bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("legacy Maven SHA-1 is part of the downloader contract");
     }
 
     #[test]
@@ -4524,225 +2961,10 @@ mod tests {
         )
         .expect("embedded processor input contract");
         let plan = typed_plan(&bound);
-        let contract = plan
-            .input_artifacts
-            .values()
-            .next()
-            .expect("bound input contract");
         assert!(matches!(
-            contract.source,
+            plan.inputs.values().next().expect("bound input"),
             super::BoundProcessorInputSource::Embedded
         ));
-        assert_eq!(contract.size, Some(9));
-    }
-
-    #[test]
-    fn processor_binding_rejects_non_inventory_and_conflicting_terminal_outputs() {
-        let (record, version, install) = forge_processor_fixture();
-
-        let mut non_inventory = install.clone();
-        non_inventory["data"]["PATCHED"]["client"] = "[example:unmanaged:1.0]".into();
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &non_inventory, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput)
-        ));
-
-        let mut conflicting_version = version;
-        conflicting_version["libraries"][1]["sha1"] =
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
-        let mut conflicting_digest = install;
-        conflicting_digest["data"]["PATCHED_SHA"]["client"] =
-            "'cccccccccccccccccccccccccccccccccccccccc'".into();
-        assert!(matches!(
-            bind_modern_fixture_with_entries(
-                &record,
-                &conflicting_version,
-                &conflicting_digest,
-                &[],
-            ),
-            Err(ForgeInstallerError::InvalidForgeProcessorFinalOutput)
-        ));
-    }
-
-    #[test]
-    fn processor_output_digest_authenticates_checksumless_selected_final_library() {
-        let (record, version, install) = forge_processor_fixture();
-
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("processor output supplies final SHA-1 authority");
-        let plan = typed_plan(&bound);
-        assert!(matches!(
-            plan.steps[0].outputs[0].role,
-            super::BoundProcessorOutputRole::Terminal {
-                expected_size: None,
-            }
-        ));
-    }
-
-    #[test]
-    fn processor_binding_classifies_consumed_outputs_as_intermediate_only() {
-        let (record, version, mut install) = forge_processor_fixture();
-        install["data"]["INTERMEDIATE"] =
-            serde_json::json!({"client":"[example:intermediate:1.0]"});
-        install["data"]["INTERMEDIATE_SHA"] = serde_json::json!({
-            "client":"'cccccccccccccccccccccccccccccccccccccccc'"
-        });
-        install["processors"] = serde_json::json!([
-            {
-                "jar":"example:processor:1.0",
-                "args":["{INTERMEDIATE}"],
-                "outputs":{"{INTERMEDIATE}":"{INTERMEDIATE_SHA}"}
-            },
-            {
-                "jar":"example:processor:1.0",
-                "args":["{INTERMEDIATE}","{PATCHED}"],
-                "outputs":{"{PATCHED}":"{PATCHED_SHA}"}
-            }
-        ]);
-
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("bound processor chain");
-        let plan = typed_plan(&bound);
-        assert!(matches!(
-            plan.steps[0].outputs[0].role,
-            super::BoundProcessorOutputRole::Intermediate
-        ));
-        assert!(matches!(
-            plan.steps[1].outputs[0].role,
-            super::BoundProcessorOutputRole::Terminal {
-                expected_size: None,
-            }
-        ));
-        let execution = bound.into_install_execution().expect("install execution");
-        let (_, jobs) = execution
-            .into_network_install()
-            .expect("classified network install")
-            .into_parts();
-        assert!(!jobs.iter().any(|classified| {
-            classified.job().relative_path
-                == crate::portable_path::PortableRelativePath::new(
-                    "example/intermediate/1.0/intermediate-1.0.jar",
-                )
-                .expect("intermediate path")
-        }));
-        assert!(!jobs.iter().any(|classified| {
-            classified.job().relative_path
-                == crate::portable_path::PortableRelativePath::new(
-                    "net/minecraftforge/forge/1.21.5-55.0.0/forge-1.21.5-55.0.0-client.jar",
-                )
-                .expect("terminal path")
-        }));
-    }
-
-    #[test]
-    fn processor_output_can_be_both_final_inventory_and_a_later_input() {
-        let (record, version, mut install) = forge_processor_fixture();
-        install["data"]["FIRST"] = serde_json::json!({"client":"[example:first:1.0]"});
-        install["data"]["FIRST_SHA"] = serde_json::json!({
-            "client":"'cccccccccccccccccccccccccccccccccccccccc'"
-        });
-        install["libraries"]
-            .as_array_mut()
-            .expect("installer libraries")
-            .push(serde_json::json!({
-                "name":"example:first:1.0",
-                "sha1":"cccccccccccccccccccccccccccccccccccccccc",
-                "size":2
-            }));
-        install["processors"] = serde_json::json!([
-            {
-                "jar":"example:processor:1.0",
-                "args":["{FIRST}"],
-                "outputs":{"{FIRST}":"{FIRST_SHA}"}
-            },
-            {
-                "jar":"example:processor:1.0",
-                "args":["{FIRST}","{PATCHED}"],
-                "outputs":{"{PATCHED}":"{PATCHED_SHA}"}
-            }
-        ]);
-
-        let bound = bind_modern_fixture_with_entries(&record, &version, &install, &[])
-            .expect("output with final and dependency roles");
-        let plan = typed_plan(&bound);
-        assert!(matches!(
-            plan.steps[0].outputs[0].role,
-            super::BoundProcessorOutputRole::Terminal {
-                expected_size: Some(2),
-            }
-        ));
-        let execution = bound.into_install_execution().expect("install execution");
-        let (_, jobs) = execution
-            .into_network_install()
-            .expect("classified network install")
-            .into_parts();
-        assert!(!jobs.iter().any(|classified| {
-            classified.job().relative_path
-                == crate::portable_path::PortableRelativePath::new(
-                    "example/first/1.0/first-1.0.jar",
-                )
-                .expect("terminal final path")
-        }));
-    }
-
-    #[test]
-    fn processor_binding_rejects_aliases_multiple_producers_and_dependency_cycles() {
-        let (record, version, install) = forge_processor_fixture();
-
-        let mut multiple = install.clone();
-        let duplicate = multiple["processors"][0].clone();
-        multiple["processors"]
-            .as_array_mut()
-            .expect("processors")
-            .push(duplicate);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &multiple, &[]),
-            Err(ForgeInstallerError::MultipleForgeProcessorProducers)
-        ));
-
-        let mut alias = install.clone();
-        alias["processors"][0]["outputs"] = serde_json::json!({
-            "[Example:Output:1.0]": "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
-            "[example:output:1.0]": "'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"
-        });
-        alias["processors"][0]["args"] = serde_json::json!([]);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &alias, &[]),
-            Err(ForgeInstallerError::ForgeProcessorPortableAlias)
-        ));
-
-        let cycle = cyclic_processor_fixture(&install, true);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &cycle, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
-        let forward = cyclic_processor_fixture(&install, false);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &forward, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
-
-        let mut self_dependency = install.clone();
-        self_dependency["processors"][0]["args"] = serde_json::json!([]);
-        self_dependency["processors"][0]["outputs"] = serde_json::json!({
-            "[example:processor:1.0]":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"
-        });
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &self_dependency, &[]),
-            Err(ForgeInstallerError::InvalidForgeProcessor)
-        ));
-
-        let mut prior = cyclic_processor_fixture(&install, true);
-        prior["processors"][0]["args"] = serde_json::json!(["{A}"]);
-        prior["processors"][1]["args"] = serde_json::json!(["{A}", "{B}"]);
-        bind_modern_fixture_with_entries(&record, &version, &prior, &[])
-            .expect("prior authenticated processor output");
-
-        let mut direct_digest = install.clone();
-        direct_digest["processors"][0]["outputs"]["{PATCHED}"] =
-            "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'".into();
-        bind_modern_fixture_with_entries(&record, &version, &direct_digest, &[])
-            .expect("quoted direct output digest");
     }
 
     #[test]
@@ -4757,11 +2979,7 @@ mod tests {
             panic!("case-drifted processor jar was accepted");
         };
         assert!(
-            matches!(
-                jar_alias_error,
-                ForgeInstallerError::PortablePathAlias
-                    | ForgeInstallerError::ForgeProcessorPortableAlias
-            ),
+            matches!(jar_alias_error, ForgeInstallerError::PortablePathAlias),
             "unexpected static error variant: {jar_alias_error:?}"
         );
 
@@ -4777,7 +2995,6 @@ mod tests {
         assert!(matches!(
             bind_modern_fixture_with_entries(&record, &version, &classpath_alias, &[]),
             Err(ForgeInstallerError::PortablePathAlias)
-                | Err(ForgeInstallerError::ForgeProcessorPortableAlias)
         ));
 
         let mut current_output_alias = install.clone();
@@ -4788,18 +3005,6 @@ mod tests {
         assert!(matches!(
             bind_modern_fixture_with_entries(&record, &version, &current_output_alias, &[]),
             Err(ForgeInstallerError::PortablePathAlias)
-                | Err(ForgeInstallerError::ForgeProcessorPortableAlias)
-        ));
-
-        let mut prior_output_alias = cyclic_processor_fixture(&install, true);
-        prior_output_alias["data"]["A_ALIAS"] =
-            serde_json::json!({"client":"[Example:generated-a:1.0]"});
-        prior_output_alias["processors"][0]["args"] = serde_json::json!(["{A}"]);
-        prior_output_alias["processors"][1]["args"] = serde_json::json!(["{A_ALIAS}", "{B}"]);
-        assert!(matches!(
-            bind_modern_fixture_with_entries(&record, &version, &prior_output_alias, &[]),
-            Err(ForgeInstallerError::PortablePathAlias)
-                | Err(ForgeInstallerError::ForgeProcessorPortableAlias)
         ));
     }
 
@@ -5261,7 +3466,7 @@ mod tests {
             }
         }"#;
         let oversized = vec![b'j'; (MAX_INSTALLER_EMBEDDED_ENTRY_BYTES + 1) as usize];
-        let cases: [(&str, Vec<u8>, fn(&ForgeInstallerError) -> bool); 9] = [
+        let cases: [(&str, Vec<u8>, fn(&ForgeInstallerError) -> bool); 8] = [
             (
                 "duplicate separator alias",
                 zip_with_entries(&[
@@ -5278,19 +3483,6 @@ mod tests {
                     ("maven/../outside.jar", b"outside"),
                 ]),
                 |error| matches!(error, ForgeInstallerError::InvalidEntryPath),
-            ),
-            (
-                "undeclared artifact",
-                zip_with_entries(&[
-                    ("version.json", declared),
-                    ("maven/example/other/1.0/other-1.0.jar", b"undeclared"),
-                ]),
-                |error| {
-                    matches!(
-                        error,
-                        ForgeInstallerError::UndeclaredEmbeddedArtifact { .. }
-                    )
-                },
             ),
             (
                 "portable alias",
@@ -5587,156 +3779,6 @@ mod tests {
             .iter()
             .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
             .collect()
-    }
-
-    fn srg_forge_client_fixture() -> (LoaderBuildRecord, serde_json::Value, serde_json::Value) {
-        // Official 36.2.34 identities, client recipe and hashes; unrelated libraries
-        // and tool classpaths are omitted from this binding-only fixture.
-        let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/forge-1.16.5-36.2.34.json"
-        ))
-        .unwrap();
-        (
-            binding_record(
-                LoaderComponentId::Forge,
-                LoaderInstallStrategy::ForgeModern,
-                "1.16.5",
-                "36.2.34",
-            ),
-            fixture["version"].take(),
-            fixture["install"].take(),
-        )
-    }
-
-    fn official_forge_client_fixture() -> (LoaderBuildRecord, serde_json::Value, serde_json::Value)
-    {
-        let record = binding_record(
-            LoaderComponentId::Forge,
-            LoaderInstallStrategy::ForgeModern,
-            "1.20.1",
-            "47.4.10",
-        );
-        // Client declarations from official 47.4.10; unrelated download libraries
-        // and server-only processors are omitted from this bounded binding fixture.
-        let version = serde_json::json!({
-            "id":"1.20.1-forge-47.4.10", "inheritsFrom":"1.20.1", "type":"release",
-            "mainClass":"cpw.mods.bootstraplauncher.BootstrapLauncher", "logging":{}, "libraries":[],
-            "arguments":{"game":["--launchTarget","forgeclient","--fml.forgeVersion","47.4.10","--fml.mcVersion","1.20.1","--fml.forgeGroup","net.minecraftforge","--fml.mcpVersion","20230612.114412"]}
-        });
-        let install = serde_json::json!({
-            "spec":1,"profile":"forge","version":"1.20.1-forge-47.4.10","minecraft":"1.20.1","path":null,
-            "libraries":[
-                {"name":"net.minecraftforge:forge:1.20.1-47.4.10:universal","sha1":"41747347bacead85302e07082073fb46c2f69361"},
-                {"name":"net.minecraftforge:installertools:1.4.1","sha1":"e28bc43bc9bef8a1620460938effc5b12684d825"},
-                {"name":"net.minecraftforge:jarsplitter:1.1.4","sha1":"57ce2d6564c1176b23a911ef57127ff3c45bffb3"},
-                {"name":"net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all","sha1":"0b337aca253a6fe63f9c39d4e6272ca1b2e7cfd8"},
-                {"name":"net.minecraftforge:binarypatcher:1.1.1","sha1":"23176c4f9fd7a8db961dc0b2ec32ad97ab08513c"},
-                {"name":"de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412@zip","sha1":"c7d29380ddb38becad7c0819b5b325e43bca23f0"}
-            ],
-            "data":{
-                "MAPPINGS":{"client":"[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings@txt]"},
-                "MOJMAPS":{"client":"[net.minecraft:client:1.20.1-20230612.114412:mappings@txt]"},
-                "MERGED_MAPPINGS":{"client":"[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings-merged@txt]"},
-                "BINPATCH":{"client":"/data/client.lzma"},
-                "MC_SLIM":{"client":"[net.minecraft:client:1.20.1-20230612.114412:slim]"},
-                "MC_SLIM_SHA":{"client":"'de86b035d2da0f78940796bb95c39a932ed84834'"},
-                "MC_EXTRA":{"client":"[net.minecraft:client:1.20.1-20230612.114412:extra]"},
-                "MC_EXTRA_SHA":{"client":"'8c5a95cbce940cfdb304376ae9fea47968d02587'"},
-                "MC_SRG":{"client":"[net.minecraft:client:1.20.1-20230612.114412:srg]"},
-                "PATCHED":{"client":"[net.minecraftforge:forge:1.20.1-47.4.10:client]"},
-                "PATCHED_SHA":{"client":"'4d8a9a63dc16a45d7fc5c54c627234f601d0cc17'"},
-                "MCP_VERSION":{"client":"'20230612.114412'"}
-            },
-            "processors":[
-                {"jar":"net.minecraftforge:installertools:1.4.1","args":["--task","MCP_DATA","--input","[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412@zip]","--output","{MAPPINGS}","--key","mappings"]},
-                {"jar":"net.minecraftforge:installertools:1.4.1","args":["--task","DOWNLOAD_MOJMAPS","--version","1.20.1","--side","{SIDE}","--output","{MOJMAPS}"]},
-                {"jar":"net.minecraftforge:installertools:1.4.1","args":["--task","MERGE_MAPPING","--left","{MAPPINGS}","--right","{MOJMAPS}","--output","{MERGED_MAPPINGS}","--classes","--reverse-right"]},
-                {"jar":"net.minecraftforge:jarsplitter:1.1.4","sides":["client"],"args":["--input","{MINECRAFT_JAR}","--slim","{MC_SLIM}","--extra","{MC_EXTRA}","--srg","{MERGED_MAPPINGS}"],"outputs":{"{MC_SLIM}":"{MC_SLIM_SHA}","{MC_EXTRA}":"{MC_EXTRA_SHA}"}},
-                {"jar":"net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all","args":["--input","{MC_SLIM}","--output","{MC_SRG}","--names","{MERGED_MAPPINGS}","--ann-fix","--ids-fix","--src-fix","--record-fix"]},
-                {"jar":"net.minecraftforge:binarypatcher:1.1.1","args":["--clean","{MC_SRG}","--output","{PATCHED}","--apply","{BINPATCH}"]}
-            ]
-        });
-        (record, version, install)
-    }
-
-    fn official_neoforge_client_fixture()
-    -> (LoaderBuildRecord, serde_json::Value, serde_json::Value) {
-        let record = binding_record(
-            LoaderComponentId::NeoForge,
-            LoaderInstallStrategy::NeoForgeModern,
-            "1.21.1",
-            "21.1.252",
-        );
-        // Official 21.1.252 client declarations: path, outputs and hashes are absent.
-        // Unrelated libraries, tool classpaths and server-only steps are omitted.
-        let version = serde_json::json!({
-            "id":"neoforge-21.1.252", "inheritsFrom":"1.21.1", "type":"release",
-            "mainClass":"cpw.mods.bootstraplauncher.BootstrapLauncher", "logging":{},
-            "libraries":[{"name":"net.neoforged.fancymodloader:loader:4.0.44","downloads":{"artifact":{"path":"net/neoforged/fancymodloader/loader/4.0.44/loader-4.0.44.jar","sha1":"63433608b68302a442e3dba87880e54f42ea0583","size":505708,"url":"https://maven.neoforged.net/releases/net/neoforged/fancymodloader/loader/4.0.44/loader-4.0.44.jar"}}}],
-            "arguments":{"game":["--fml.neoForgeVersion","21.1.252","--fml.fmlVersion","4.0.44","--fml.mcVersion","1.21.1","--fml.neoFormVersion","20240808.144430","--launchTarget","forgeclient"]}
-        });
-        let install = serde_json::json!({
-            "spec":1,"profile":"NeoForge","version":"neoforge-21.1.252","minecraft":"1.21.1",
-            "libraries":[
-                {"name":"net.neoforged:neoforge:21.1.252:universal","downloads":{"artifact":{"path":"net/neoforged/neoforge/21.1.252/neoforge-21.1.252-universal.jar","sha1":"46e02e17d558bad6b67a5a2985f6b3aaf5870bf0","size":3551386,"url":"https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.252/neoforge-21.1.252-universal.jar"}}},
-                {"name":"net.neoforged.installertools:installertools:2.1.2","downloads":{"artifact":{"path":"net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar","sha1":"72524c0362f812d8aa4cdb4c03e9b45e2b71ae3b","size":83543,"url":"https://maven.neoforged.net/releases/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar"}}},
-                {"name":"net.neoforged.installertools:jarsplitter:2.1.2","downloads":{"artifact":{"path":"net/neoforged/installertools/jarsplitter/2.1.2/jarsplitter-2.1.2.jar","sha1":"8a7916be0a0e589897beab7c839072631067e48e","size":7790,"url":"https://maven.neoforged.net/releases/net/neoforged/installertools/jarsplitter/2.1.2/jarsplitter-2.1.2.jar"}}},
-                {"name":"net.neoforged:AutoRenamingTool:2.0.3:all","downloads":{"artifact":{"path":"net/neoforged/AutoRenamingTool/2.0.3/AutoRenamingTool-2.0.3-all.jar","sha1":"d9890c71b4366f886c2b1006782043a6a6816eb6","size":746919,"url":"https://maven.neoforged.net/releases/net/neoforged/AutoRenamingTool/2.0.3/AutoRenamingTool-2.0.3-all.jar"}}},
-                {"name":"net.neoforged.installertools:binarypatcher:2.1.2:fatjar","downloads":{"artifact":{"path":"net/neoforged/installertools/binarypatcher/2.1.2/binarypatcher-2.1.2-fatjar.jar","sha1":"759b63ef393ed80418ec1ea4d233cd6152d02637","size":624217,"url":"https://maven.neoforged.net/releases/net/neoforged/installertools/binarypatcher/2.1.2/binarypatcher-2.1.2-fatjar.jar"}}},
-                {"name":"net.neoforged:neoform:1.21.1-20240808.144430@zip","downloads":{"artifact":{"path":"net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip","sha1":"811e2bd86fa2cda2812e5e8e51d718ea8bd6d3f4","size":1683830,"url":"https://maven.neoforged.net/releases/net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"}}}
-            ],
-            "data":{
-                "MAPPINGS":{"client":"[net.neoforged:neoform:1.21.1-20240808.144430:mappings@txt]"},
-                "MOJMAPS":{"client":"[net.minecraft:client:1.21.1-20240808.144430:mappings@txt]"},
-                "MERGED_MAPPINGS":{"client":"[net.neoforged:neoform:1.21.1-20240808.144430:mappings-merged@txt]"},
-                "BINPATCH":{"client":"/data/client.lzma"},
-                "MC_UNPACKED":{"client":"[net.minecraft:client:1.21.1-20240808.144430:unpacked]"},
-                "MC_SLIM":{"client":"[net.minecraft:client:1.21.1-20240808.144430:slim]"},
-                "MC_EXTRA":{"client":"[net.minecraft:client:1.21.1-20240808.144430:extra]"},
-                "MC_SRG":{"client":"[net.minecraft:client:1.21.1-20240808.144430:srg]"},
-                "PATCHED":{"client":"[net.neoforged:neoforge:21.1.252:client]"},
-                "MCP_VERSION":{"client":"'1.21.1-20240808.144430'"}
-            },
-            "processors":[
-                {"jar":"net.neoforged.installertools:installertools:2.1.2","args":["--task","MCP_DATA","--input","[net.neoforged:neoform:1.21.1-20240808.144430@zip]","--output","{MAPPINGS}","--key","mappings"]},
-                {"jar":"net.neoforged.installertools:installertools:2.1.2","args":["--task","DOWNLOAD_MOJMAPS","--version","1.21.1","--side","{SIDE}","--output","{MOJMAPS}"]},
-                {"jar":"net.neoforged.installertools:installertools:2.1.2","args":["--task","MERGE_MAPPING","--left","{MAPPINGS}","--right","{MOJMAPS}","--output","{MERGED_MAPPINGS}","--classes","--fields","--methods","--reverse-right"]},
-                {"jar":"net.neoforged.installertools:jarsplitter:2.1.2","sides":["client"],"args":["--input","{MINECRAFT_JAR}","--slim","{MC_SLIM}","--extra","{MC_EXTRA}","--srg","{MERGED_MAPPINGS}"]},
-                {"jar":"net.neoforged:AutoRenamingTool:2.0.3:all","args":["--input","{MC_SLIM}","--output","{MC_SRG}","--names","{MERGED_MAPPINGS}","--ann-fix","--ids-fix","--src-fix","--record-fix"]},
-                {"jar":"net.neoforged.installertools:binarypatcher:2.1.2:fatjar","args":["--clean","{MC_SRG}","--output","{PATCHED}","--apply","{BINPATCH}"]}
-            ]
-        });
-        (record, version, install)
-    }
-
-    fn cyclic_processor_fixture(base: &serde_json::Value, close_cycle: bool) -> serde_json::Value {
-        let mut install = base.clone();
-        install["libraries"]
-            .as_array_mut()
-            .expect("installer libraries")
-            .push(serde_json::json!({
-                "name":"example:generated-b:1.0",
-                "sha1":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-            }));
-        install["data"] = serde_json::json!({
-            "A": {"client":"[example:generated-a:1.0]"},
-            "B": {"client":"[example:generated-b:1.0]"},
-            "SHA_A": {"client":"'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"},
-            "SHA_B": {"client":"'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"}
-        });
-        install["processors"] = serde_json::json!([
-            {
-                "jar":"example:processor:1.0",
-                "args":["{B}","{A}"],
-                "outputs":{"{A}":"{SHA_A}"}
-            },
-            {
-                "jar":"example:processor:1.0",
-                "args": if close_cycle {serde_json::json!(["{A}","{B}"])} else {serde_json::json!(["{B}"])},
-                "outputs":{"{B}":"{SHA_B}"}
-            }
-        ]);
-        install
     }
 
     fn legacy_binding_profile(record: &LoaderBuildRecord) -> serde_json::Value {
