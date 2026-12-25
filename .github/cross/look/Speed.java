@@ -185,14 +185,14 @@ final class Speed extends World {
                     String game = null, fixed = null;
                     boolean fixer = false;
                     for (StackTraceElement frame : info.getStackTrace()) {
-                        String type = frame.getClassName(), name = type.replaceAll("[$/](\\$?Lambda|0x).*", "$") + "." + frame.getMethodName();
+                        String type = frame.getClassName(), name = type.replaceAll("[$/](\\$?Lambda|0x).*", "~") + "." + frame.getMethodName();
                         boolean library = type.startsWith("java.") || type.startsWith("jdk.") || type.startsWith("sun.") || type.startsWith("it.unimi") || type.startsWith("com.google");
                         if (game == null && !library) game = name;
                         if (type.startsWith("com.mojang.datafixers.") && !type.startsWith("com.mojang.datafixers.util.")) { fixer = true; fixed = null; }
                         else if (fixer && fixed == null && !library && !type.startsWith("com.mojang.")) fixed = name;
                     }
                     StackTraceElement first = info.getStackTrace()[0];
-                    top.merge(first.getClassName().replaceAll("[$/](\\$?Lambda|0x).*", "$") + "." + first.getMethodName(), 1, Integer::sum);
+                    top.merge(first.getClassName().replaceAll("[$/](\\$?Lambda|0x).*", "~") + "." + first.getMethodName(), 1, Integer::sum);
                     if (game != null) own.merge(game, 1, Integer::sum);
                     if (fixer) { fixes++; fixing.merge(String.valueOf(fixed), 1, Integer::sum); }
                 }
