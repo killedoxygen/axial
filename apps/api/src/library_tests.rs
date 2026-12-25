@@ -11,7 +11,7 @@ use axial_app::{
     },
     library::{AdmissionState, LibraryMode},
     storage::{
-        StorageError,
+        MetadataStore, StorageError,
         rusqlite::{self, types::Value as SqlValue},
     },
 };

@@ -8,9 +8,11 @@ mod frontend;
 mod library_tests;
 #[cfg(all(test, unix))]
 mod offline_journey_tests;
-mod open_folder;
+mod player_programs;
 pub mod routes;
 pub mod transport;
+
+pub use player_programs::open_link;
 
 use axial_app::{
     accounts::{
@@ -36,7 +38,6 @@ use axial_app::{
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
-    storage::{MetadataStore, StorageError},
     tasks::{Exclusions, TaskOwner, retry_until_settled},
     telemetry::{CollectorConfig, Telemetry, TelemetryEnvironment, TelemetryEvent},
     update::UpdateService,
@@ -522,7 +523,7 @@ async fn start_profile_inner(
         extra_origin,
     )?;
     let telemetry_for_init = telemetry.clone();
-    let (profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
+    let (profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints) = tokio::task::spawn_blocking(move || {
         let profile = Profile::admit(&profile_root)?;
         let library_id = LibraryId::parse(&profile.id().to_string()).map_err(|_| "The profile identity is invalid.")?;
         let library = match LibraryLifecycle::open_with_id(profile.root(), library_id) {
@@ -544,31 +545,14 @@ async fn start_profile_inner(
         (|| {
         library.restore_startup_selection(library_id)
             .map_err(|error| error.to_string())?;
-        let metadata = Arc::new(MetadataStore::open(profile.root().join("metadata.sqlite"))
-            .map_err(|error| match error {
-                StorageError::Busy => "Profile metadata is in use. Close other profile tools and try again.",
-                StorageError::BudgetExceeded => "The profile metadata check exceeded its limit. Try again when the disk is less busy.",
-                StorageError::Corrupt => "Profile metadata failed its integrity check. Existing data has been preserved.",
-                StorageError::WrongApplication => "The selected folder contains metadata for a different application.",
-                _ => "Could not open profile metadata. Existing data has been preserved.",
-            }.to_string())?);
-        metadata.migrate(axial_app::storage::SCHEMA)
-            .map_err(|error| match error {
-                StorageError::InvalidMigration(_) => format!(
-                    "This profile was made by another version of Axial and cannot be opened.\n\nTo start fresh, close Axial, move this folder somewhere else and open Axial again:\n{}",
-                    profile.root().display(),
-                ),
-                _ => "Could not set up profile metadata. Existing data has been preserved.".to_string(),
-            })?;
-        let settings = Arc::new(SettingsStore::new_with_telemetry_identity(metadata.clone(), telemetry_for_init.export_configured())
-            .map_err(|error| error.to_string())?);
-        let accounts = Arc::new(AccountDirectory::new(metadata.clone()).map_err(|error| error.to_string())?);
+        let axial_app::rescue::Records { metadata, settings, accounts, warnings } =
+            axial_app::rescue::open(&profile, &library, telemetry_for_init.export_configured())?;
         let consent = settings.current().map_err(|error| error.to_string())?.telemetry_enabled;
         let identity = settings.telemetry_identity().map_err(|error| error.to_string())?;
         let inspector_override = settings.list_flags().map_err(|error| error.to_string())?.flags.iter()
             .any(|flag| flag.key == axial_app::settings::STATE_INSPECTOR_FLAG && flag.enabled != flag.default_enabled);
         let checkpoints = axial_app::install::checkpoints::open(&profile, library.clone());
-        Ok::<_, String>((profile, library, metadata, settings, accounts, consent, identity, inspector_override, checkpoints))
+        Ok::<_, String>((profile, library, metadata, settings, accounts, warnings, consent, identity, inspector_override, checkpoints))
         })().map_err(|message| StartupError::with_library(message, retained_library))
     }).await.map_err(|_| "Profile initialization was interrupted.".to_string())??;
     // Recovery can commit real feature outcomes. It must observe the persisted
@@ -814,10 +798,14 @@ async fn start_profile_inner(
     let folders = Arc::new(FolderService::new(
         instances.clone(),
         tasks.clone(),
-        Arc::new(open_folder::PlatformFolderOpener),
+        Arc::new(player_programs::PlatformFolderOpener),
     ));
     let router = Router::new()
-        .merge(routes::status_router(settings.clone(), library.clone()))
+        .merge(routes::status_router(
+            settings.clone(),
+            library.clone(),
+            warnings,
+        ))
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
         .merge(routes::telemetry::router(telemetry.clone()))

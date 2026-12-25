@@ -2820,11 +2820,9 @@ fn validate_runtime_download_checksum(
     ))
 }
 
+/// Not `Interrupted`: everything that reads or writes in a loop would try again forever.
 fn runtime_cancellation_io_error() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::Interrupted,
-        "runtime staging was cancelled",
-    )
+    std::io::Error::other("runtime staging was cancelled")
 }
 
 #[cfg(test)]
@@ -3410,6 +3408,42 @@ mod lzma_failure_classification_tests {
         lzma_rs::lzma_compress(&mut Cursor::new(b"runtime bytes"), &mut compressed)
             .expect("compress runtime fixture");
         compressed
+    }
+
+    #[test]
+    fn cancelling_ends_the_unpacking() {
+        struct Cancelling(Cursor<Vec<u8>>, crate::cancellation::Canceller);
+        impl Read for Cancelling {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buffer)
+            }
+        }
+        impl BufRead for Cancelling {
+            // Asked before each step, which then reads on.
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                self.1.cancel();
+                self.0.fill_buf()
+            }
+            fn consume(&mut self, amount: usize) {
+                self.0.consume(amount);
+            }
+        }
+
+        let (canceller, cancellation) = crate::cancellation::channel();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let input = Cancelling(Cursor::new(compressed_fixture()), canceller);
+            let mut input = RuntimeInstallReader::with_cancellation(input, cancellation.thread());
+            let component = RuntimeId::from("java-runtime-gamma");
+            let mut output =
+                RuntimeIntegrityWriter::new(Vec::new(), component.clone(), evidence(13), "java");
+            let _ = done.send(decompress_lzma_stream(&component, &mut input, &mut output));
+        });
+        let ended = ended.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(matches!(
+            ended.expect("a cancelled unpacker ends"),
+            Err(JavaRuntimeLookupError::Install(_))
+        ));
     }
 
     #[test]

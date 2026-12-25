@@ -6,15 +6,48 @@
 //! tree settled, and a group ID is never signalled after it has been seen gone.
 
 use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 
+/// Gives a program the player's own environment. An AppImage puts its folders
+/// into `LD_LIBRARY_PATH`, `PATH` and others for Axial's window, and whatever
+/// comes from outside must not load libraries from there.
+pub fn leave_own_libraries_out(command: &mut std::process::Command) {
+    let Some(own) = std::env::var_os("APPDIR")
+        .filter(|own| cfg!(target_os = "linux") && Path::new(own).is_absolute())
+    else {
+        return;
+    };
+    for (name, value) in std::env::vars_os() {
+        match without_folder(&value, Path::new(&own)) {
+            None => continue,
+            Some(rest) if rest.is_empty() => command.env_remove(name),
+            Some(rest) => command.env(name, rest),
+        };
+    }
+}
+
+/// What a list of paths is without those in `folder`; nothing if it has none.
+fn without_folder(paths: &OsStr, folder: &Path) -> Option<OsString> {
+    if !std::env::split_paths(paths).any(|path| path.starts_with(folder)) {
+        return None;
+    }
+    // An empty part would stand for the folder that the program starts in.
+    std::env::join_paths(
+        std::env::split_paths(paths)
+            .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(folder)),
+    )
+    .ok()
+}
+
 /// A VM without the options that others can give it through variables.
 pub fn java(program: &Path) -> Command {
     let mut command = Command::new(program);
+    leave_own_libraries_out(command.as_std_mut());
     for key in [
         "JAVA_TOOL_OPTIONS",
         "_JAVA_OPTIONS",
@@ -725,6 +758,20 @@ impl Tree {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    #[test]
+    fn a_program_from_outside_gets_only_what_the_player_had_set() {
+        let rest = |paths: &str| {
+            without_folder(OsStr::new(paths), Path::new("/tmp/.mount_axial"))
+                .map(|rest| rest.into_string().unwrap())
+        };
+        assert_eq!(
+            rest("/tmp/.mount_axial/usr/lib/:/tmp/.mount_axial/lib:/opt/mine:"),
+            Some("/opt/mine".into())
+        );
+        assert_eq!(rest("/tmp/.mount_axial//usr/lib:"), Some(String::new()));
+        assert_eq!(rest("/usr/bin::/tmp/.mount_axial-other"), None);
+    }
 
     async fn spawn_ready(script: &str) -> (OwnedProcess, ProcessOutput) {
         let mut command = Command::new("/bin/sh");

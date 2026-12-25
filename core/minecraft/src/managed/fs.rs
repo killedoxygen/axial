@@ -795,9 +795,14 @@ impl ManagedRoot {
         Ok(())
     }
 
+    /// Clears first what an earlier call left. One refused file fails its own install, not
+    /// everything after it.
     fn require_settled(self: &Arc<Self>) -> Result<(), LoaderError> {
         let transition = self.transition();
-        self.require_settled_locked(&transition)
+        if self.require_settled_locked(&transition).is_ok() {
+            return Ok(());
+        }
+        self.settle_locked(&transition)
     }
 
     fn require_settled_locked(
@@ -3850,31 +3855,6 @@ impl ManagedDir {
         Ok(bytes)
     }
 
-    pub(crate) fn read_relative_authenticated(
-        &self,
-        relative: &PortableRelativePath,
-        expected_size: Option<u64>,
-        expected_sha1: &[u8; 20],
-    ) -> Result<Vec<u8>, LoaderError> {
-        let mut segments = relative.as_str().split('/').peekable();
-        let mut directory = self.clone();
-        while let Some(segment) = segments.next() {
-            if segments.peek().is_none() {
-                let bytes = directory.read_authenticated(segment, expected_size, None)?;
-                if <[u8; 20]>::from(Sha1::digest(&bytes)) != *expected_sha1 {
-                    return Err(LoaderError::Verify(
-                        "managed relative file failed integrity verification".to_string(),
-                    ));
-                }
-                return Ok(bytes);
-            }
-            directory = directory.open_child(segment)?;
-        }
-        Err(LoaderError::Verify(
-            "managed relative path has no file name".to_string(),
-        ))
-    }
-
     pub(crate) async fn import_relative_authenticated<R>(
         &self,
         relative: &PortableRelativePath,
@@ -6807,16 +6787,6 @@ pub(crate) struct ManagedFileFact {
     sha1: [u8; 20],
 }
 
-impl ManagedFileFact {
-    pub(crate) fn size(&self) -> u64 {
-        self.size
-    }
-
-    pub(crate) fn sha1(&self) -> &[u8; 20] {
-        &self.sha1
-    }
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ManagedTreeSnapshot {
     files: BTreeMap<PortableRelativePath, ManagedFileFact>,
@@ -6855,80 +6825,6 @@ impl ManagedTreeSnapshot {
 
     pub(crate) fn directories(&self) -> &BTreeSet<PortableRelativePath> {
         &self.directories
-    }
-
-    pub(crate) fn diff(&self, after: &Self) -> ManagedTreeDiff {
-        let added_files = after
-            .files
-            .iter()
-            .filter(|(path, _)| !self.files.contains_key(*path))
-            .map(|(path, fact)| (path.clone(), fact.clone()))
-            .collect();
-        let removed_files = self
-            .files
-            .iter()
-            .filter(|(path, _)| !after.files.contains_key(*path))
-            .map(|(path, fact)| (path.clone(), fact.clone()))
-            .collect();
-        let modified_files = self
-            .files
-            .iter()
-            .filter_map(|(path, before)| {
-                after
-                    .files
-                    .get(path)
-                    .filter(|after| *after != before)
-                    .map(|after| (path.clone(), (before.clone(), after.clone())))
-            })
-            .collect();
-        ManagedTreeDiff {
-            added_files,
-            removed_files,
-            modified_files,
-            added_directories: after
-                .directories
-                .difference(&self.directories)
-                .cloned()
-                .collect(),
-            removed_directories: self
-                .directories
-                .difference(&after.directories)
-                .cloned()
-                .collect(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ManagedTreeDiff {
-    added_files: BTreeMap<PortableRelativePath, ManagedFileFact>,
-    removed_files: BTreeMap<PortableRelativePath, ManagedFileFact>,
-    modified_files: BTreeMap<PortableRelativePath, (ManagedFileFact, ManagedFileFact)>,
-    added_directories: BTreeSet<PortableRelativePath>,
-    removed_directories: BTreeSet<PortableRelativePath>,
-}
-
-impl ManagedTreeDiff {
-    pub(crate) fn added_files(&self) -> &BTreeMap<PortableRelativePath, ManagedFileFact> {
-        &self.added_files
-    }
-
-    pub(crate) fn removed_files(&self) -> &BTreeMap<PortableRelativePath, ManagedFileFact> {
-        &self.removed_files
-    }
-
-    pub(crate) fn modified_files(
-        &self,
-    ) -> &BTreeMap<PortableRelativePath, (ManagedFileFact, ManagedFileFact)> {
-        &self.modified_files
-    }
-
-    pub(crate) fn added_directories(&self) -> &BTreeSet<PortableRelativePath> {
-        &self.added_directories
-    }
-
-    pub(crate) fn removed_directories(&self) -> &BTreeSet<PortableRelativePath> {
-        &self.removed_directories
     }
 }
 
@@ -8517,7 +8413,7 @@ mod library_lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn retained_root_refuses_displaced_bindings_and_unsettled_effects() {
+    async fn retained_root_refuses_displaced_bindings_and_clears_what_is_left() {
         for ancestor in [false, true] {
             let temporary = tempfile::tempdir_in(crate::test_temp_root()).unwrap();
             let parent = temporary.path().join("parent");
@@ -8568,14 +8464,14 @@ mod library_lifecycle_tests {
                     },
                 );
             }
-            assert!(root.revalidate().is_err());
-            assert!(operation.revalidate().is_err());
+            root.revalidate().unwrap();
+            operation.revalidate().unwrap();
+            assert!(!path.join("stage").exists());
             let witness = root.witness();
             drop((stage, directory, file, operation));
             root.settle().unwrap();
             drop(root);
             assert!(witness.try_acquire().is_err());
-            assert!(!path.join("stage").exists());
             assert_eq!(
                 std::fs::read(path.join("artifact.bin")).unwrap(),
                 b"original"

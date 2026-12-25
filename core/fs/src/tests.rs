@@ -5897,6 +5897,48 @@ fn stable_park_header_reserves_names_during_file_record_checkout() {
     assert_eq!(admission_error, io::ErrorKind::AlreadyExists);
 }
 
+/// Linux gives the number of a file that is gone to the next one, which can be any file.
+#[test]
+fn a_new_file_may_have_the_number_of_one_that_is_gone() {
+    let temporary = crate::test_tempdir().expect("temporary root");
+    let session = acquire_test_root(temporary.path());
+    let root = session.root().expect("root capability");
+    let authority = root.authority().expect("root authority");
+    let destination = root
+        .admit_transient_destination(LeafName::new("java").unwrap())
+        .expect("destination of the other file");
+    let TransientStageCreateOutcome::Created(other) = destination.create_stage() else {
+        panic!("the other file")
+    };
+    drop(other);
+
+    let name = LeafName::new("library").unwrap();
+    let operation = authority.enter().unwrap();
+    let reservation = authority
+        .reserve_stage_create(&operation, &root, &name)
+        .unwrap();
+    let created = crate::stage::execute_stage_create(
+        &root,
+        &name,
+        &authority,
+        &operation,
+        reservation,
+        |parent, name| {
+            let file = platform::create_file(parent, name)?;
+            for record in authority.state().unwrap().transients.values_mut() {
+                record.identity = Some(platform::file_identity(&file).unwrap());
+            }
+            Ok(file)
+        },
+    );
+    let FileCreateOutcome::Created(created) = created else {
+        panic!("the new file was refused: {created:?}")
+    };
+    assert!(matches!(created.discard(), StageDiscardOutcome::Discarded));
+    drop((operation, authority, root));
+    assert!(matches!(session.revoke(), RootRevokeOutcome::Revoked));
+}
+
 #[test]
 fn stable_headers_reserve_checked_out_creates_and_directory_parks() {
     let temporary = crate::test_tempdir().expect("temporary root");

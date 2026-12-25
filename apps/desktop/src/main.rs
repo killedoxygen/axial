@@ -172,7 +172,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .manage(content_files)
         .manage(services.import.clone())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             auth::microsoft_sign_in,
             native_skin::pick_skin_file,
@@ -183,6 +182,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             native_import::choose_import_folder,
             bootstrap::api_transport_bootstrap,
             window::desktop_chrome,
+            window::open_link,
             window::window_minimize,
             window::window_toggle_maximize,
             window::window_is_maximized,
