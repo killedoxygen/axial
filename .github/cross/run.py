@@ -93,6 +93,23 @@ class Launcher:
             msg=err.read().decode(errors='replace')[:320]
             raise RuntimeError(f'{method} {path} {err.code} {msg}') from None
 
+CDB=r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+dumps=root.parent/'dumps'; dumps.mkdir()
+analysing=[]
+script=root.parent/'script.txt'; script.write_text('.echo AXIAL-DEAD\n.lastevent\nr\n.symopt+0x40\n.reload /f jvm.dll\nkn 80\nub @rip L12\nu @rip L8\ndps @rsp L200\n!address @rip\n!address @rsp\n~*kn 60\nlmf\nq\n')
+if os.environ.get('PART')=='dump':
+    # Windows writes a dump of whatever dies, unless the parent told it not to.
+    import ctypes,winreg
+    old=ctypes.windll.kernel32.SetErrorMode(0)
+    base=r'SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,base) as k:
+        for name,value in (('Disabled',0),('DontShowUI',1)):winreg.SetValueEx(k,name,0,winreg.REG_DWORD,value)
+    for name in ('javaw.exe','python.exe'):
+        with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,base+'\\LocalDumps\\'+name) as k:
+            winreg.SetValueEx(k,'DumpFolder',0,winreg.REG_EXPAND_SZ,str(dumps)); winreg.SetValueEx(k,'DumpType',0,winreg.REG_DWORD,2 if name[0]=='j' else 1); winreg.SetValueEx(k,'DumpCount',0,winreg.REG_DWORD,9)
+    sp.run('sc start WerSvc',shell=True,capture_output=True)
+    tried=sp.run([sys.executable,'-c','import faulthandler;faulthandler._sigsegv()'],capture_output=True,timeout=120); sleep(3)
+    emit('error_mode',old=old,code=tried.returncode,dumps=[f.name for f in dumps.glob('*')])
 app=Launcher()
 replay={}
 def call(*args):
@@ -241,6 +258,7 @@ def play(label,world=False,change=False):
         if not pid and s.get('pid'):
             pid=s['pid']
             seen['spawn']=elapsed()
+            if label=='first' and os.environ.get('PART')=='attach':analysing.append(sp.Popen([CDB,'-p',str(pid),'-g','-G','-xd','av','-logo',str(out/'first.log'),'-cf',str(script)],stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL))
             if label=='first':
                 try:replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=1)
                 except Exception as e:emit('no_replay',message=str(e)[:200])
@@ -316,21 +334,21 @@ try:
     (root.parent/'compiled').mkdir()
     for f in (root/'compiled').iterdir():
         if f.is_file():shutil.copy2(f,root.parent/'compiled'/f.name)
-    if os.environ.get('PART')=='first':
-        import winreg
-        script=root.parent/'script.txt'; script.write_text('.echo AXIAL-DEAD\n.lastevent\nr\n.symopt+0x40\n.reload /f jvm.dll\nkn 80\nub @rip L12\nu @rip L8\ndps @rsp L200\n!address @rip\n!address @rsp\n~*kn 60\nlmf\nq\n')
-        key=r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\javaw.exe'
-        with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE,key) as k:winreg.SetValueEx(k,'Debugger',0,winreg.REG_SZ,rf'"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -g -G -hd -xd av -logo {out}\first.log -cf {script}')
-        import subprocess
-        java=next((root/'runtime').rglob('javaw.exe')); tried=subprocess.run([java,'-version'],capture_output=True,timeout=120); emit('debugger',code=tried.returncode,out=tried.stdout[-700:].decode(errors='replace'),err=tried.stderr[-300:].decode(errors='replace'))
-    mark=play('first')
-    if os.environ.get('PART')=='first':winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,key)
-    emit('left',files=[str(f)[-120:] for d in (game,Path(os.environ['TEMP']),Path(os.environ.get('SystemRoot','C:/Windows'))/'Temp') for f in d.glob('*') if 'hs_err' in f.name or f.suffix in('.mdmp','.dmp')])
-    for f in game.glob('hs_err*'):
-        if f.suffix=='.log':shutil.copy2(f,out/f.name)
-        else:
-            import subprocess
-            done=subprocess.run([r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe','-z',f,'-c','.symopt+0x40;.reload /f jvm.dll;.ecxr;r;kn 80;ub @rip L12;u @rip L8;dps @rsp L200;!address @rip;~*kn 60;lmf;q'],capture_output=True,timeout=900); (out/'dump.txt').write_bytes(done.stdout)
+    PART=os.environ.get('PART')
+    if PART=='loop':
+        for turn in range(12):
+            mark=play('first')
+            app.close()
+            shutil.rmtree(root/'compiled'); shutil.copytree(root.parent/'compiled',root/'compiled')
+            if turn%2:shutil.rmtree(game); shutil.copytree(root.parent/'fresh',game)
+            app=Launcher(); app.open()
+    else:mark=play('first')
+    for _ in range(600):
+        if not analysing or analysing[0].poll()!=None:break
+        sleep(1)
+    found=sorted(dumps.glob('*.dmp')); emit('dumps',names=[f'{f.name} {f.stat().st_size>>20}' for f in found])
+    for f in found[:3]:
+        if f.name.startswith('java'):(out/(f.name+'.txt')).write_bytes(sp.run([CDB,'-z',f,'-c','.symopt+0x40;.reload /f jvm.dll;.ecxr;r;kn 80;ub @rip L12;u @rip L8;dps @rsp L200;!address @rip;!address @rsp;~*kn 60;lmf;q'],capture_output=True,timeout=1200).stdout)
     if kind!='off':settle(mark,240)
     play('second')
     app.close()
