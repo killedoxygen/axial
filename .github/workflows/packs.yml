@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        pack: ["adrenaline", "adrenaline-quilt", "sodiumplus", "additive"]
+        pack: ["cobbleverse"]
     name: ${{ matrix.pack }}
     runs-on: windows-2025
     env:
@@ -24,6 +24,8 @@ jobs:
       ALSOFT_DRIVERS: 'null'
       GALLIUM_DRIVER: llvmpipe
       KIND: new
+      REPEAT: '20'
+      LP_NO_RAST: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,7 +43,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pack-${{ matrix.pack }}
+          name: pack-${{ matrix.pack }}-8db3e8a0
           path: results/
           retention-days: 5
           if-no-files-found: warn

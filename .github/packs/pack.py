@@ -345,6 +345,23 @@ try:
     begun=len(app.lines)
     call('launch/prepare/'+iid,'POST')
     prepared=settle(0)
+    if os.environ.get('REPEAT'):
+        # Only the linked start, many times. Windows writes down what a damaged process was doing.
+        from collections import Counter
+        ends=Counter(); dumps=out/'dumps'; dumps.mkdir(exist_ok=True)
+        if host.win:
+            for name in('java.exe','javaw.exe'):
+                for v in(['DumpFolder','REG_EXPAND_SZ',str(dumps)],['DumpType','REG_DWORD','1'],['DumpCount','REG_DWORD','8']):sp.run(['reg','add','HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\'+name,'/v',v[0],'/t',v[1],'/d',v[2],'/f'],capture_output=True)
+        for n in range(int(os.environ['REPEAT'])):
+            for _ in range(1200):
+                if not javas() and not (root/'compiled/workspace').is_dir():break
+                sleep(.5)
+            _,ended=play(f'linked{n}'); how=json.loads((out/f'linked{n}.json').read_text(encoding='utf8')); how=next((x['result'] for x in how.get('stages',[]) if x['stage']=='runtime_selection'),None)
+            ends[f'{how} {ended}']+=1; emit('count',n=n,ends=dict(ends),dumps=sorted(p.name for p in dumps.iterdir()))
+            if ended=='came up' and n:
+                for f in out.glob(f'linked{n}.*'):f.unlink()
+            if monotonic()-start>5000:break
+        emit('result',id=pack['id'],prepared=prepared,ends=dict(ends)); app.close(); sys.exit(0)
     mark,ended=play('linked')
     result=dict(prepared=prepared,linked=ended)
     if ended!='came up':
