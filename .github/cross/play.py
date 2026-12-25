@@ -42,7 +42,7 @@ def own(a):return a[main(a)]=='axial.start.Main'
 DATA={'1.16.5':2586,'1.18.2':2975,'1.20.1':3465,'1.21.1':3955}
 def options(folder,distance,**more):
     rows=dict(version=DATA[version],onboardAccessibility='false',renderDistance=distance,simulationDistance=8,pauseOnLostFocus='false',tutorialStep='none',enableVsync='false',maxFps=260,
-        fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false',**more)
+        fullscreen='false',skipMultiplayerWarning='true',joinedFirstServer='true',autosaveIndicator='false'); rows.update(more)
     (folder/'options.txt').write_text(''.join(f'{k}:{v}\n' for k,v in rows.items()))
 
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={}):
@@ -155,6 +155,8 @@ def prepare():
 
 if __name__=='__main__':
     out.mkdir(exist_ok=True); plan=json.loads((here/'plan.json').read_text())
+    # These worlds have land all along the path.
+    plan['seed']=7 if version=='1.16.5' else 22
     if host.win:cpu=sp.run(['powershell','-NoProfile','-Command','(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed|ConvertTo-Json -Compress)'],capture_output=True).stdout.decode().strip()
     else:cpu=sp.run('lscpu | grep -E "Model name|Core|Thread|MHz"',shell=True,capture_output=True).stdout.decode()
     emit('machine',cpu=cpu,mode=os.environ['MODE']); prepare(); java=kinds['off']['args'][0]
