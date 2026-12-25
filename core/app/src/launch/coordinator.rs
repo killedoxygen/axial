@@ -59,7 +59,6 @@ use crate::{
         directory::{InstanceDirectories, ReadInstance, RegisteredInstance},
         model::InstanceError,
     },
-    library::GenerationPin,
     runtime::{
         discovery::{RuntimeDiscovery, RuntimeObservation, RuntimeProjection},
         model::JavaDiscoveryError,

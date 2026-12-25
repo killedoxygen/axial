@@ -817,7 +817,6 @@ pub(crate) struct InventoryRetention {
 
 struct RetainedInventory {
     library: crate::library::LibraryId,
-    generation: crate::library::GenerationId,
     /// SHA-256 of the exact `inventory_json` record this inspection verified.
     record: [u8; 32],
     guards: Arc<Vec<FileGuard>>,
@@ -831,10 +830,7 @@ struct RetainedInventory {
 
 impl RetainedInventory {
     fn matches(&self, pin: &GenerationPin, version_id: &str, record: &[u8; 32]) -> bool {
-        self.library == pin.library_id()
-            && self.generation == pin.generation()
-            && self.version.id == version_id
-            && self.record == *record
+        self.library == pin.library_id() && self.version.id == version_id && self.record == *record
     }
 }
 
@@ -862,11 +858,7 @@ impl InventoryRetention {
             .lock()
             .unwrap()
             .iter()
-            .find(|entry| {
-                entry.library == pin.library_id()
-                    && entry.generation == pin.generation()
-                    && entry.version.id == version_id
-            })
+            .find(|entry| entry.library == pin.library_id() && entry.version.id == version_id)
             .map(|entry| (entry.version.java_for(base), entry.launch.clone()))
     }
 
@@ -976,7 +968,6 @@ impl InventoryRetention {
         let retained = Arc::new(RetainedInventory {
             launch: receipt.launch.clone(),
             library: pin.library_id(),
-            generation: pin.generation(),
             record: *record,
             guards: receipt.evidence.guards.clone(),
             version: receipt.version.clone(),
@@ -1141,19 +1132,15 @@ impl InventoryEvidence {
     }
 
     /// Adjacent versions often share libraries. Only reuse a check within this
-    /// pass and for the same binding, path and observed file revision.
+    /// pass and for the same path and observed file revision.
     pub(crate) fn revalidate_group<'a>(
         inventories: impl Iterator<Item = &'a Self>,
         workers: &PhysicalWorkParallelism,
     ) -> Result<(), super::queue::InstallError> {
         let mut previous = None;
         for inventory in inventories {
-            let prior = previous.filter(|other: &&Self| {
-                other.pin.generation() == inventory.pin.generation()
-                    && other.pin.library_id() == inventory.pin.library_id()
-            });
             inventory.revalidate_files(workers, |guard| {
-                prior.and_then(|prior| prior.guard(guard.0.as_str())) != Some(guard)
+                previous.and_then(|prior: &Self| prior.guard(guard.0.as_str())) != Some(guard)
             })?;
             previous = Some(inventory);
         }

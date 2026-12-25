@@ -6,7 +6,6 @@ import type { FlagsResponse } from '../generated/FlagsResponse';
 import type { InterfacePreferencesReceipt } from '../generated/InterfacePreferencesReceipt';
 import type { InterfacePreferencesSnapshot } from '../generated/InterfacePreferencesSnapshot';
 import type { InterfacePreferencesUpdate } from '../generated/InterfacePreferencesUpdate';
-import type { SetupStatusResponse } from '../generated/SetupStatusResponse';
 import type { SystemResourceResponse } from '../generated/SystemResourceResponse';
 
 export function getConfig(): Promise<ConfigView> {
@@ -38,11 +37,6 @@ export function setFlag(key: string, enabled: boolean | null, expectedRevision: 
 
 export function applicationStatus(): Promise<ApplicationStatus> {
   return request('GET', '/status');
-}
-
-/** Creates the managed library on first run. */
-export function initializeSetup(): Promise<SetupStatusResponse> {
-  return request('POST', '/setup/init');
 }
 
 export function systemResources(): Promise<SystemResourceResponse> {

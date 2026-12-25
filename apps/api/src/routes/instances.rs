@@ -59,24 +59,13 @@ pub fn router(
         .layer(DefaultBodyLimit::max(32 * 1024))
         .with_state(Services {
             instances,
-            setup: setup.clone(),
+            setup,
             sessions,
         })
-        .merge(
-            Router::new()
-                .route("/api/v1/setup/init", post(initialize))
-                .with_state(setup),
-        )
 }
 
 fn identity(value: &str) -> Result<InstanceId, InstanceError> {
     value.parse()
-}
-
-async fn initialize(
-    State(setup): State<Arc<SetupService>>,
-) -> ApiResult<axial_app::instances::setup::SetupStatusResponse> {
-    Ok(Json(setup.initialize().await?))
 }
 
 async fn list(State(services): State<Services>) -> ApiResult<ListResponse> {

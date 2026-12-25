@@ -554,8 +554,6 @@ async fn start_profile_inner(
         }
         let retained_library = library.clone();
         (|| {
-        library.restore_startup_selection(library_id)
-            .map_err(|error| error.to_string())?;
         let metadata = Arc::new(MetadataStore::open(profile.root().join("metadata.sqlite"))
             .map_err(|error| match error {
                 StorageError::Busy => "Profile metadata is in use. Close other profile tools and try again.",
@@ -717,9 +715,7 @@ async fn start_profile_inner(
                     mutations: content_mutations.as_ref().clone(),
                     queue: installs.clone(),
                 });
-                let root_pin = library
-                    .admit_application_root()
-                    .map_err(|error| error.to_string())?;
+                let root_pin = library.admit().map_err(|error| error.to_string())?;
                 let skin_library = Arc::new(SavedSkinLibrary::new(
                     SavedSkinStore::new(metadata.clone()),
                     root_pin.clone(),
@@ -851,7 +847,7 @@ async fn start_profile_inner(
         Arc::new(open_folder::PlatformFolderOpener),
     ));
     let router = Router::new()
-        .merge(routes::status_router(settings.clone(), library.clone()))
+        .merge(routes::status_router())
         .merge(routes::settings::router(settings_service))
         .merge(routes::accounts::router(auth.clone(), native_login))
         .merge(routes::telemetry::router(telemetry.clone()))

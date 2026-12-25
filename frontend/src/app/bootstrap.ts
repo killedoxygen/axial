@@ -1,7 +1,7 @@
 import { followActivity } from '../activity/state';
 import { initializeApiBase } from '../platform/transport';
 import { preloadDeferredViews } from './App';
-import { applicationStatus, getConfig, initializeSetup, systemResources } from '../settings/api';
+import { applicationStatus, getConfig, systemResources } from '../settings/api';
 import { musicStatus } from '../music/api';
 import { listSessions } from '../launch/api';
 import { refreshAccountsData } from '../accounts/state';
@@ -18,7 +18,7 @@ import { config, systemInfo } from '../settings/state';
 import { instances } from '../instances/state';
 import { launchSessions, liveSessions } from '../launch/state';
 import { applyConfigTheme, applyTheme } from './theme';
-import { toast, errMessage } from './toast';
+import { errMessage } from './toast';
 import { route, showOnboardingOverlay } from './route';
 import { scheduleAutoUpdateCheck } from '../update/updater';
 import { warmHome } from '../home/HomeView';
@@ -106,8 +106,6 @@ async function runApplicationBootstrap(): Promise<void> {
   devMode.value = statusRes.dev_mode;
   Music.setFileCount(musicStatusRes?.count);
 
-  if (statusRes.setup_required) await initializeSetup();
-
   const [sessionsRes] = await Promise.all([
     listSessions().then((response) => liveSessions(response.sessions)),
     refreshInstallQueue({ connectActive: true, requireInstalledState: true }),
@@ -132,8 +130,6 @@ async function runApplicationBootstrap(): Promise<void> {
   bootstrapError.value = null;
   bootstrapState.value = 'ready';
   preloadDeferredViews();
-
-  for (const warning of statusRes.warnings) toast(warning, 'warn');
 
   if (configRes.onboarding_done === false) {
     showOnboardingOverlay.value = true;

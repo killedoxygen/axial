@@ -649,36 +649,6 @@ impl SetupService {
         release_setup_admissions(&self.instances, &self.pending, receipt)
     }
 
-    pub async fn initialize(self: &Arc<Self>) -> InstanceResult<SetupStatusResponse> {
-        let pin = self.admit_library()?;
-        let service = Arc::clone(self);
-        let task = self
-            .instances
-            .tasks
-            .try_spawn(pin.clone(), move |cancel| async move {
-                tokio::task::spawn_blocking(move || {
-                    if cancel.is_cancelled() {
-                        return Err(InstanceError::Cancelled);
-                    }
-                    service.instances.ensure_parent(&pin)?;
-                    pin.managed_library()
-                        .map_err(|_| InstanceError::LibraryUnavailable)?;
-                    Ok(SetupStatusResponse { status: "ok" })
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    if error.is_panic() {
-                        std::panic::resume_unwind(error.into_panic());
-                    }
-                    Err(InstanceError::Cancelled)
-                })
-            })
-            .map_err(|_| InstanceError::Closed)?;
-        task.join()
-            .await
-            .map_err(|_| InstanceError::SettlementRequired)?
-    }
-
     fn admit_selection(&self, selection: &str) -> InstanceResult<crate::library::GenerationPin> {
         if selection.trim().len() > 2048 {
             return Err(InstanceError::InvalidInput);
@@ -1194,7 +1164,7 @@ impl SetupService {
         let rows_started = measured.then(Instant::now);
         let rows: Vec<_> = enriched.into_iter().map(|(_, instance, preflight)| {
             let current = scan.clone().and_then(|_| self.launch
-                .validate_projection_target(&projection, &instance));
+                .validate_projection_target(&instance));
             let preflight = match &current {
                 Ok(()) => preflight,
                 Err(error) if preflight.launchable || preflight.error.as_ref().is_some_and(|error|
@@ -1481,12 +1451,9 @@ impl SetupService {
                 .collect()
         };
         installed
-            .revalidate_for(&pin)
+            .revalidate()
             .map_err(|_| InstanceError::VersionUnavailable)?;
-        let current = self.admit_library()?;
-        if !installed.generation_matches(&current) {
-            return Err(InstanceError::LibraryUnavailable);
-        }
+        self.admit_library()?;
         let config = self
             .settings
             .current()
@@ -1642,10 +1609,7 @@ impl SetupService {
                 .collect(),
         };
         admission.validate()?;
-        let current = self.admit_library()?;
-        if !admission.scan().generation_matches(&current) {
-            return Err(InstanceError::LibraryUnavailable);
-        }
+        self.admit_library()?;
         Ok(view)
     }
 }
@@ -1819,10 +1783,6 @@ fn preferred_build(builds: Vec<LoaderBuildRecord>) -> Option<LoaderBuildRecord> 
     Some(compatible.remove(index))
 }
 
-#[derive(Serialize, TS)]
-pub struct SetupStatusResponse {
-    pub status: &'static str,
-}
 #[derive(Serialize, TS)]
 pub struct CreateInstanceResponse {
     #[serde(flatten)]

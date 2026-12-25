@@ -516,7 +516,7 @@ test('bootstrap retains its visible retry state until native hydration succeeds 
   const deferredCalls: string[] = [];
   const response: Record<string, unknown> = {
     '/config': config({ theme: 'nether' }),
-    '/status': { version: '0.4.0-rc.2', dev_mode: false, setup_required: false, warnings: [] },
+    '/status': { version: '0.4.0-rc.2', dev_mode: false },
     '/system': {},
     '/music/status': { count: 0 },
     '/versions': { versions: [] },

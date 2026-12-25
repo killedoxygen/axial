@@ -35,60 +35,11 @@ const INTERRUPTED_CHILD_INTENT: &str = "AXIAL_TEST_INTERRUPTED_GAME_INTENT";
 const INTERRUPTED_CLEANUP_PORT: &str = "AXIAL_TEST_INTERRUPTED_GAME_CLEANUP_PORT";
 const INTERRUPTED_CLEANUP_TOKEN: &str = "AXIAL_TEST_INTERRUPTED_GAME_CLEANUP_TOKEN";
 const INTERRUPTED_CHILD_EXIT: i32 = 75;
-const EXTERNAL_CANARY: &[u8] = b"external user file survives launch and profile reopen";
+const CANARY: &[u8] = b"a user file that Axial must leave alone";
 // Journey fixtures share this binary's process-wide physical-work owner, whose
 // installed-version inspection refuses rather than waits while every worker is
 // held. Each fixture holds this so one test's installs cannot refuse another's reads.
 static PROCESS_WORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn configure_external(profile: &std::path::Path) -> (axial_app::library::LibraryId, PathBuf) {
-    let admitted = super::admit_profile(profile).unwrap();
-    let external = admitted.root.parent().unwrap().join("external");
-    std::fs::create_dir(&external).unwrap();
-    let external = std::fs::canonicalize(external).unwrap();
-    std::fs::write(external.join("user-canary.bin"), EXTERNAL_CANARY).unwrap();
-    let library_id = axial_app::library::LibraryId::new();
-    std::fs::write(
-        admitted.root.join("library.json"),
-        serde_json::to_vec(&json!({
-            "mode":"existing", "library_id":library_id.to_string(), "path":external,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    (library_id, external)
-}
-
-fn assert_external_library(
-    services: &DesktopServices,
-    profile: &std::path::Path,
-    selection: &(axial_app::library::LibraryId, PathBuf),
-) {
-    let (id, external) = selection;
-    let pin = services.library.admit().unwrap();
-    assert_eq!(pin.library_id(), *id);
-    assert_eq!(pin.read_projection().unwrap(), *external);
-    assert_eq!(
-        services.library.snapshot().current.unwrap().mode,
-        axial_app::library::LibraryMode::Existing
-    );
-    assert_eq!(
-        services
-            .library
-            .admit_application_root()
-            .unwrap()
-            .read_projection()
-            .unwrap(),
-        profile
-    );
-    let runtime = services.installs.runtime_cache().root();
-    assert!(runtime.starts_with(profile));
-    assert!(!runtime.starts_with(external));
-    assert_eq!(
-        std::fs::read(external.join("user-canary.bin")).unwrap(),
-        EXTERNAL_CANARY
-    );
-}
 
 fn sha1(bytes: &[u8]) -> String {
     hex::encode(Sha1::digest(bytes))
@@ -912,27 +863,13 @@ async fn ping_fixture_channels(channels: &mut [tokio::net::TcpStream]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_interrupted_launch_keeps_its_instance_until_the_game_ends() {
     let _process_work = PROCESS_WORK.lock().await;
-    for (case, existing) in [
-        ("managed library launch", false),
-        ("external library launch", true),
-    ] {
-        eprintln!("interrupted launch case: {case}");
-        interrupted_launch_preservation_journey(existing).await;
-    }
-}
-
-async fn interrupted_launch_preservation_journey(existing: bool) {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
-    let external = existing.then(|| configure_external(&profile));
     let provider = Provider::start(false).await;
     let services = provider.open_profile(&profile).await;
-    if let Some(selection) = &external {
-        assert_external_library(&services, &profile, selection);
-    }
     let api = Api::new(&services);
     configure_offline(&api, json!({"java_path_override":""})).await;
     install_vanilla(&api).await;
@@ -1028,9 +965,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
         )
     };
     let accepted: Value = serde_json::from_slice(&payload).unwrap();
-    if let Some((id, _)) = &external {
-        assert_eq!(accepted["binding"]["library_id"], id.to_string());
-    }
     assert_eq!(accepted["request"]["intent_key"], intent);
     let intent = accepted["request"]["intent_key"].as_str().unwrap();
     let session = accepted["session_id"].as_str().unwrap();
@@ -1050,9 +984,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
 
     for _ in 0..2 {
         let reopened = start_in_profile(profile.clone(), None).await.unwrap();
-        if let Some(selection) = &external {
-            assert_external_library(&reopened, &profile, selection);
-        }
         let api = Api::new(&reopened);
         ping_fixture_channels(&mut channels).await;
         let status = api.get(&format!("/api/v1/launch/intents/{intent}")).await;
@@ -1120,12 +1051,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
         assert!(reopened.server.is_shutdown_settled());
         ping_fixture_channels(&mut channels).await;
         drop(reopened);
-        if let Some((_, root)) = &external {
-            assert_eq!(
-                std::fs::read(root.join("user-canary.bin")).unwrap(),
-                EXTERNAL_CANARY
-            );
-        }
     }
 
     // Only the test closes its channels. This cannot mint an application proof.
@@ -1161,12 +1086,6 @@ async fn interrupted_launch_preservation_journey(existing: bool) {
     assert_eq!(status["state"], "interrupted");
     reopened.server.shutdown().await.unwrap();
     drop(reopened);
-    if let Some((_, root)) = &external {
-        assert_eq!(
-            std::fs::read(root.join("user-canary.bin")).unwrap(),
-            EXTERNAL_CANARY
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2516,7 +2435,6 @@ fn instance_list_refuses_input_scratch_pressure() {
             let versions_before = api.get("/api/v1/versions").await;
             let records_before = initial.instances.registry().list().unwrap();
             let selection_before = initial.instances.registry().last_instance_id().unwrap();
-            let library_before = initial.library.snapshot().current.unwrap();
             let requests_before = provider.state.requests.lock().unwrap().clone();
 
             let physical = process_physical_work();
@@ -2547,7 +2465,6 @@ fn instance_list_refuses_input_scratch_pressure() {
             let restored = api.get("/api/v1/instances").await;
             let records_after = initial.instances.registry().list().unwrap();
             let selection_after = initial.instances.registry().last_instance_id().unwrap();
-            let library_after = initial.library.snapshot().current.unwrap();
             let requests_after = provider.state.requests.lock().unwrap().clone();
             let pending = api.get("/api/v1/instances/pending").await;
             let queue = api.get("/api/v1/install/queue").await;
@@ -2559,9 +2476,6 @@ fn instance_list_refuses_input_scratch_pressure() {
                 assert_eq!(records_before.len(), 2);
                 assert_eq!(selection_after, selection_before);
                 assert!(selection_before.is_none());
-                assert_eq!(library_after.generation, library_before.generation);
-                assert_eq!(library_after.library_id, library_before.library_id);
-                assert_eq!(library_after.mode, library_before.mode);
                 assert_eq!(requests_after, requests_before);
                 assert!(requests_before.is_empty());
                 assert_eq!(pending, json!({"creations":[],"deletions":[]}));
@@ -3267,13 +3181,10 @@ async fn preflight_reports_missing_java_override_without_launching() {
 #[test]
 fn real_offline_vanilla_install_launch_stop_and_restart() {
     let _process_work = PROCESS_WORK.blocking_lock();
-    for (case, existing) in [("managed library", false), ("external library", true)] {
-        eprintln!("offline vanilla case: {case}");
-        run_retaining_journey(async {
-            offline_vanilla_journey(existing).await;
-            Ok(())
-        });
-    }
+    run_retaining_journey(async {
+        offline_vanilla_journey().await;
+        Ok(())
+    });
 }
 
 #[test]
@@ -3686,18 +3597,14 @@ async fn missing_default_runtime_after_reopen() {
     }
 }
 
-async fn offline_vanilla_journey(existing: bool) {
+async fn offline_vanilla_journey() {
     use futures_util::FutureExt;
 
     let temporary = temporary_profile();
     let profile = temporary.path().join("profile");
     let result = std::panic::AssertUnwindSafe(async {
-    let external = existing.then(|| configure_external(&profile));
     let provider = Provider::start(false).await;
     let services = provider.open_profile(&profile).await;
-    if let Some(selection) = &external {
-        assert_external_library(&services, &profile, selection);
-    }
     let api = Api::new(&services);
     assert_installed(&api, false).await;
     let (account, config) = configure_offline(&api, json!({"java_path_override":""})).await;
@@ -3769,9 +3676,6 @@ async fn offline_vanilla_journey(existing: bool) {
 
     // No endpoint hook, live provider, injected ready state, or Java override.
     let reopened = start_in_profile(profile.clone(), None).await.unwrap();
-    if let Some(selection) = &external {
-        assert_external_library(&reopened, &profile, selection);
-    }
     let restarted_api = Api::new(&reopened);
     assert_ne!(api.capability, restarted_api.capability);
     assert_eq!(
@@ -3796,12 +3700,6 @@ async fn offline_vanilla_journey(existing: bool) {
     );
     reopened.server.shutdown().await.unwrap();
     assert!(reopened.server.is_shutdown_settled());
-    if let Some((_, root)) = &external {
-        assert_eq!(
-            std::fs::read(root.join("user-canary.bin")).unwrap(),
-            EXTERNAL_CANARY
-        );
-    }
     })
     .catch_unwind()
     .await;
@@ -4149,7 +4047,7 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
         let artifact = library_artifact(&pin.library_id().to_string());
         drop(pin);
         let canary = library.join("materialization-canary.bin");
-        std::fs::write(&canary, EXTERNAL_CANARY).unwrap();
+        std::fs::write(&canary, CANARY).unwrap();
         let marker = profile.join(super::PROFILE_MARKER);
         let marker_bytes = std::fs::read(&marker).unwrap();
         let start = api
@@ -4176,7 +4074,6 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
             "Original held-materialization shutdown: {held_shutdown:?}; receipt={held_receipt}"
         );
         let after = api.install_status(&status_path).await;
-        let held_pins = initial.library.snapshot().current.unwrap().pins;
         let exclusion = initial
             .instances
             .directories()
@@ -4324,8 +4221,8 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
             for ((_, bytes), observed) in expected.iter().zip(&published) {
                 assert_eq!(observed, bytes);
             }
-            assert_eq!(canary_while_held, EXTERNAL_CANARY);
-            assert_eq!(published[paths.len() - 2], EXTERNAL_CANARY);
+            assert_eq!(canary_while_held, CANARY);
+            assert_eq!(published[paths.len() - 2], CANARY);
             assert_eq!(published[paths.len() - 1], marker_bytes);
             assert_eq!(requests_after_reopen, requests_before_reopen);
             assert_eq!(
@@ -4348,7 +4245,7 @@ async fn shutdown_refuses_held_materialization_then_installation_survives_reopen
             );
             assert!(refusal.work.closing && !refusal.work.running.is_empty());
             assert!(refusal.work.unsettled.is_empty());
-            assert!(!held_receipt && held_pins > 0 && version_absent);
+            assert!(!held_receipt && version_absent);
             assert_eq!(exclusion, Err(ExclusionError::Busy));
             for held in [before, after] {
                 assert_eq!(held["install_id"], id);
@@ -4536,7 +4433,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
             let library = pin.read_projection().unwrap();
             drop(pin);
             let canary = library.join("artifact-failure-canary.bin");
-            std::fs::write(&canary, EXTERNAL_CANARY).unwrap();
+            std::fs::write(&canary, CANARY).unwrap();
             let request = json!({
                 "kind":"loader","component_id":"net.fabricmc.fabric-loader",
                 "build_id":build_id_for(LoaderComponentId::Fabric, VERSION, "0.16.14")
@@ -4608,7 +4505,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
                 for (path, bytes) in &retained_bytes {
                     assert_eq!(std::fs::read(path).unwrap(), *bytes);
                 }
-                assert_eq!(std::fs::read(&canary).unwrap(), EXTERNAL_CANARY);
+                assert_eq!(std::fs::read(&canary).unwrap(), CANARY);
                 assert_eq!(std::fs::read(library.join(format!(
                     "libraries/net/fabricmc/intermediary/{VERSION}/intermediary-{VERSION}.jar"
                 ))).unwrap(), provider.state.routes["GET /artifacts/intermediary.jar"]);
@@ -4700,7 +4597,7 @@ fn queued_fabric_artifact_failure_preserves_safe_provider_diagnostic() {
             assert!(requests.iter().any(|request| request == "GET /artifacts/intermediary.jar"),
                 "the designated persistent HTTP 503 must be reached before checking diagnostics");
             assert!(base_ready && runtime_ready && !loader_ready);
-            assert_eq!(std::fs::read(canary).unwrap(), EXTERNAL_CANARY);
+            assert_eq!(std::fs::read(canary).unwrap(), CANARY);
             assert_eq!(terminal["outcome"], "failed");
             assert_eq!(terminal["view_model"]["failed"], true);
             assert_eq!(queue["items"], json!([]));

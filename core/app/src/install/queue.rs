@@ -1476,10 +1476,10 @@ impl InstallQueue {
         {
             let existing = state.entries.get(&existing_id).expect("existing install");
             if existing.item != item
-                || !existing.pin.as_ref().is_some_and(|existing| {
-                    existing.library_id() == pin.library_id()
-                        && existing.generation() == pin.generation()
-                })
+                || !existing
+                    .pin
+                    .as_ref()
+                    .is_some_and(|existing| existing.library_id() == pin.library_id())
             {
                 return Err(InstallError::LibraryUnavailable);
             }
@@ -4457,7 +4457,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let before = tree_contents(root.path());
-        let generation = library.snapshot().current.unwrap();
+        let pins = library.pins();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
             "http://{}/v2/versions/loader/1.21.4",
@@ -4579,7 +4579,7 @@ pub(crate) mod tests {
                 .active
                 .expect("accepted worker was not active");
             let accepted = owner.status();
-            let pinned = library.snapshot().current.unwrap();
+            let pinned = library.pins();
             let excluded = matches!(
                 exclusions.try_acquire(
                     std::iter::empty::<String>(),
@@ -4604,9 +4604,7 @@ pub(crate) mod tests {
                 assert_eq!(active.queue_id, started.install_id);
                 assert_eq!(active.install_item.loader.unwrap().build_id, build_id);
                 assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert_eq!(pinned.generation, generation.generation);
-                assert_eq!(pinned.library_id, generation.library_id);
-                assert!(pinned.pins > generation.pins && excluded && held && body_still_held);
+                assert!(pinned > pins && excluded && held && body_still_held);
                 assert!(unchanged_while_held);
                 (held_shutdown, receipted, after_shutdown)
             }
@@ -4810,21 +4808,21 @@ pub(crate) mod tests {
             )
             .unwrap()
             .with_test_endpoints(endpoints);
-            let generation = library.snapshot().current.unwrap();
+            let pins = library.pins();
             (
                 runtime,
                 library_id,
                 before,
                 listener,
                 queue,
-                generation,
+                pins,
                 manifest,
                 refused_metadata,
             )
         })
         .catch_unwind()
         .await;
-        let (runtime, library_id, before, listener, queue, generation, manifest, refused_metadata) =
+        let (runtime, library_id, before, listener, queue, pins, manifest, refused_metadata) =
             match preparation {
                 Ok(prepared) => prepared,
                 Err(panic) => {
@@ -4937,7 +4935,7 @@ pub(crate) mod tests {
                 .active
                 .expect("accepted worker was not active");
             let accepted = owner.status();
-            let pinned = library.snapshot().current.unwrap();
+            let pinned = library.pins();
             let excluded = matches!(
                 exclusions.try_acquire(
                     std::iter::empty::<String>(),
@@ -4964,9 +4962,7 @@ pub(crate) mod tests {
                 assert_eq!(active.install_item.version_id, "1.21.4");
                 assert!(active.install_item.loader.is_none());
                 assert!(accepted.unsettled.is_empty() && accepted.running.len() == 1);
-                assert_eq!(pinned.generation, generation.generation);
-                assert_eq!(pinned.library_id, generation.library_id);
-                assert!(pinned.pins > generation.pins && excluded && held && body_still_held);
+                assert!(pinned > pins && excluded && held && body_still_held);
                 assert!(unchanged_while_held);
                 (held_shutdown, receipted, after_shutdown)
             }

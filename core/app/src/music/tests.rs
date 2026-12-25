@@ -154,7 +154,7 @@ fn local_music(library: LibraryLifecycle, tasks: TaskOwner, source: reqwest::Url
 async fn missing_cache_admits_and_cancels_an_exact_transient_destination() {
     let provider = Provider::start().await;
     let fixture = Fixture::new(provider.source.clone());
-    let pin = fixture.library.admit_application_root().unwrap();
+    let pin = fixture.library.admit().unwrap();
     assert!(cache::read(&pin, 0).unwrap().is_none());
     let directory = cache::prepare_directory(&fixture.music, &pin).unwrap();
     let destination = directory

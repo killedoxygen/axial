@@ -94,7 +94,7 @@ async fn preflight_fixture_with_credentials(
         credentials,
         tasks.clone(),
     ));
-    let root_pin = directories.library().admit_application_root().unwrap();
+    let root_pin = directories.library().admit().unwrap();
     let skins = ProfileMedia::new(
         Arc::new(SavedSkinLibrary::new(
             SavedSkinStore::new(storage),
@@ -890,8 +890,8 @@ async fn preflight_projection_reuses_verified_install_but_ordinary_reads_stay_fr
 
 #[cfg(unix)]
 #[tokio::test]
-async fn seeded_preflight_refuses_inherited_inputs_and_reselected_generation_before_inspection() {
-    for change in ["json", "jar", "generation"] {
+async fn seeded_preflight_refuses_inherited_inputs_before_inspection() {
+    for change in ["json", "jar"] {
         let (root, coordinator, id) = preflight_fixture().await;
         std::fs::write(root.path().join("probe-release"), b"release").unwrap();
         let child = root.path().join("versions/inherited");
@@ -913,17 +913,10 @@ async fn seeded_preflight_refuses_inherited_inputs_and_reselected_generation_bef
         );
         let mut projection =
             coordinator.preflight_projection(Some(Arc::new(scan)), InventoryBudget::projection());
-        if change == "generation" {
-            let mut selection = library.begin_switch().unwrap();
-            selection.prepare_managed(pin.library_id()).unwrap();
-            let after = selection.commit_after_persistence().unwrap();
-            assert_ne!(pin.generation(), after);
-        } else {
-            let path = root.path().join(format!("versions/1.20.1/1.20.1.{change}"));
-            let bytes = std::fs::read(&path).unwrap();
-            std::fs::rename(&path, root.path().join("original-input")).unwrap();
-            std::fs::write(&path, bytes).unwrap();
-        }
+        let path = root.path().join(format!("versions/1.20.1/1.20.1.{change}"));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::rename(&path, root.path().join("original-input")).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let preflight = coordinator
             .preflight_with_projection(id, &mut projection)
             .await;
@@ -1204,7 +1197,7 @@ fn summary_projection_rejects_repaired_negative_evidence_before_publication() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn preflight_projection_rechecks_publication_lane_and_exact_generation() {
+async fn preflight_projection_rechecks_publication_lane() {
     let (root, coordinator, id) = preflight_fixture().await;
     let lane = root.path().join(".axial-publication");
     std::fs::rename(&lane, root.path().join("previous-publication")).unwrap();
@@ -1234,47 +1227,6 @@ async fn preflight_projection_rechecks_publication_lane_and_exact_generation() {
             .preflight_with_projection(id.clone(), &mut projection)
             .await
             .launchable
-    );
-    let before = pin.generation();
-    let mut change = library.begin_switch().unwrap();
-    change.prepare_managed(pin.library_id()).unwrap();
-    let after = change.commit_after_persistence().unwrap();
-    assert_ne!(before, after);
-    drop((operation, pin));
-    let reselected = coordinator
-        .preflight_with_projection(id.clone(), &mut projection)
-        .await;
-    assert_eq!(
-        reselected.error.unwrap().code,
-        LaunchError::LibraryUnavailable
-    );
-    assert!(
-        coordinator
-            .finish_preflight_projection(&projection)
-            .await
-            .is_err()
-    );
-    drop(projection);
-    let mut projection = coordinator.preflight_projection(None, InventoryBudget::projection());
-    let reselected = coordinator
-        .preflight_with_projection(id, &mut projection)
-        .await;
-    assert!(reselected.launchable, "{reselected:?}");
-    assert_eq!(
-        coordinator
-            .fresh_install_checks
-            .load(std::sync::atomic::Ordering::Relaxed),
-        3
-    );
-    assert_eq!(
-        projection
-            .current
-            .as_ref()
-            .unwrap()
-            .inventory
-            .pin
-            .generation(),
-        after
     );
 }
 
@@ -1690,7 +1642,6 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
         ("absent_account", true, Some(LaunchError::AccountChanged)),
         ("foreground", false, Some(LaunchError::InstanceBusy)),
         ("foreground", true, Some(LaunchError::InstanceBusy)),
-        ("generation", false, Some(LaunchError::LibraryUnavailable)),
         (
             "capacity_foreground",
             false,
@@ -1805,21 +1756,6 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
                     budget
                         .reserve_checks(1_000_000)
                         .map_err(install_read_error)?;
-                }
-                "generation" => {
-                    let library = coordinator.instances.library();
-                    let pin = library
-                        .admit()
-                        .map_err(|_| LaunchError::LibraryUnavailable)?;
-                    let mut change = library
-                        .begin_switch()
-                        .map_err(|_| LaunchError::LibraryUnavailable)?;
-                    change
-                        .prepare_managed(pin.library_id())
-                        .map_err(|_| LaunchError::LibraryUnavailable)?;
-                    change
-                        .commit_after_persistence()
-                        .map_err(|_| LaunchError::LibraryUnavailable)?;
                 }
                 "none" => {}
                 _ => unreachable!(),
@@ -3272,7 +3208,12 @@ async fn an_interrupted_launch_keeps_its_instance_only_while_the_game_runs() {
 
     let intents = restore(&storage, &directories);
     assert!(directories.admit(&request.instance_id).is_err());
-    assert!(directories.library().begin_switch().is_err());
+    assert!(
+        directories
+            .library()
+            .ensure_no_interrupted_launch()
+            .is_err()
+    );
     let artifact = crate::install::queue::library_artifact(&binding.library_id);
     let exclusions = directories.exclusions();
     assert!(
@@ -3317,7 +3258,12 @@ async fn unreadable_interrupted_launch_refuses_startup_and_leaves_lifecycle_fenc
     let reports = super::super::reports::LaunchReportStore::new(storage.clone()).unwrap();
     let tasks = TaskOwner::new(1).unwrap();
     assert!(LaunchIntents::restore(storage, reports, &directories, &tasks).is_err());
-    assert!(directories.library().begin_switch().is_err());
+    assert!(
+        directories
+            .library()
+            .ensure_no_interrupted_launch()
+            .is_err()
+    );
 }
 
 #[tokio::test]

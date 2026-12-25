@@ -17,7 +17,7 @@ use crate::{
         selection::CapturedAccount,
         session::{AuthError, AuthService},
     },
-    library::ApplicationRootPin,
+    library::GenerationPin,
     media::{SkinVariant, texture_key},
     tasks::TaskOwner,
 };
@@ -68,7 +68,7 @@ pub struct ProfileMedia {
     provider: ProfileProvider,
     pending: Arc<PendingSkins>,
     tasks: TaskOwner,
-    root: ApplicationRootPin,
+    root: GenerationPin,
     admission: Mutex<Admission>,
     changed: Notify,
 }
@@ -79,7 +79,7 @@ impl ProfileMedia {
         accounts: Arc<AccountDirectory>,
         auth: Arc<AuthService>,
         tasks: TaskOwner,
-        root: ApplicationRootPin,
+        root: GenerationPin,
     ) -> Result<Arc<Self>, SkinError> {
         Self::with_clients(
             library,
@@ -97,7 +97,7 @@ impl ProfileMedia {
         accounts: Arc<AccountDirectory>,
         auth: Arc<AuthService>,
         tasks: TaskOwner,
-        root: ApplicationRootPin,
+        root: GenerationPin,
         delivery: TextureDelivery,
         provider: ProfileProvider,
     ) -> Result<Arc<Self>, SkinError> {
@@ -1286,7 +1286,7 @@ mod tests {
             LibraryOpenOutcome::Ready(roots) => roots,
             _ => panic!("isolated root"),
         };
-        let root = roots.admit_application_root().unwrap();
+        let root = roots.admit().unwrap();
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         let accounts = Arc::new(AccountDirectory::new(metadata.clone()).unwrap());
         metadata.migrate(&[MIGRATION]).unwrap();

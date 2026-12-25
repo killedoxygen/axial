@@ -1210,8 +1210,6 @@ const handlers: Record<string, Handler> = {
     return configFixture;
   },
   'GET /status': (): ApplicationStatus => ({
-    warnings: [],
-    setup_required: false,
     version: 'mock-dev',
     dev_mode: true,
   }),

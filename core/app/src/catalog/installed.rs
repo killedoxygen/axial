@@ -42,26 +42,15 @@ impl InstalledSnapshot {
         target_admitted(&self.snapshot.report, target)
     }
 
-    pub(crate) fn generation_matches(&self, pin: &GenerationPin) -> bool {
-        self.pin.generation() == pin.generation() && self.pin.library_id() == pin.library_id()
-    }
-
-    pub(crate) fn revalidate_for(&self, pin: &GenerationPin) -> Result<(), CatalogError> {
-        if !self.generation_matches(pin) {
-            return Err(CatalogError::InstalledUnavailable);
-        }
+    pub(crate) fn revalidate(&self) -> Result<(), CatalogError> {
         self.pin
             .revalidate()
-            .map_err(|_| CatalogError::InstalledUnavailable)?;
-        pin.revalidate()
             .map_err(|_| CatalogError::InstalledUnavailable)?;
         if !self.snapshot.dependencies().is_revalidated() {
             return Err(CatalogError::InstalledUnavailable);
         }
         self.pin
             .revalidate()
-            .map_err(|_| CatalogError::InstalledUnavailable)?;
-        pin.revalidate()
             .map_err(|_| CatalogError::InstalledUnavailable)
     }
 }

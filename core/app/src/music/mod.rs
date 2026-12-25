@@ -3,7 +3,7 @@
 mod cache;
 
 use crate::{
-    library::{ApplicationRootPin, LibraryLifecycle},
+    library::{GenerationPin, LibraryLifecycle},
     tasks::{CancellationToken, RetainedEffects, TaskOwner},
 };
 use axial_minecraft::download::{
@@ -112,7 +112,7 @@ impl MusicService {
         let pin = self
             .shared
             .library
-            .admit_application_root()
+            .admit()
             .map_err(|_| MusicError::Unavailable)?;
         let worker_pin = pin.clone();
         let task = self
@@ -152,7 +152,7 @@ impl MusicService {
                 let pin = self
                     .shared
                     .library
-                    .admit_application_root()
+                    .admit()
                     .map_err(|_| MusicError::Unavailable)?;
                 let (completion, receiver) = watch::channel(None);
                 let service = self.clone();
@@ -206,7 +206,7 @@ impl MusicService {
 
     async fn load_track(
         &self,
-        pin: ApplicationRootPin,
+        pin: GenerationPin,
         index: usize,
         cancellation: CancellationToken,
     ) -> Result<MusicTrackBytes, MusicError> {
@@ -264,7 +264,7 @@ impl MusicService {
         .expect("music cache settlement was interrupted")
     }
 
-    fn retain_effect(&self, pin: ApplicationRootPin, effect: cache::Effect) {
+    fn retain_effect(&self, pin: GenerationPin, effect: cache::Effect) {
         self.shared
             .effects
             .lock()

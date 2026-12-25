@@ -1747,36 +1747,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn read_pin_survives_library_switch_and_blocks_root_retirement() {
-        let (_root, service, id) = fixture().await;
-        let read = service.directories.admit_read(&id).unwrap();
-        let library = service.directories.library();
-        let mut change = library.begin_switch().unwrap();
-        change
-            .prepare_managed(crate::library::LibraryId::new())
-            .unwrap();
-        change.commit_after_persistence().unwrap();
-        read.validate_current().unwrap();
-        assert!(matches!(service.resources(&id), Err(ResourceError::Busy)));
-        assert!(!library.collect_retired());
-        library.close_admission();
-        assert!(matches!(
-            library.take_reset_session(),
-            Err(crate::library::LibraryError::RetirementPending)
-        ));
-        read.validate_current().unwrap();
-        drop(read);
-        library
-            .wait_for_pins(std::time::Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert!(matches!(
-            library.revoke_application_root().unwrap(),
-            axial_fs::RootRevokeOutcome::Revoked
-        ));
-    }
-
     const BACKUP_CRASH_ROOT: &str = "AXIAL_WORLD_BACKUP_CRASH_ROOT";
     const BACKUP_CRASH_LIBRARY: &str = "AXIAL_WORLD_BACKUP_CRASH_LIBRARY";
 
@@ -2014,13 +1984,7 @@ mod tests {
             service.directories.admit(&id),
             Err(crate::instances::model::InstanceError::Busy)
         );
-        let pins = service
-            .directories
-            .library()
-            .snapshot()
-            .current
-            .unwrap()
-            .pins;
+        let pins = service.directories.library().pins();
         drop(service);
 
         assert!(matches!(

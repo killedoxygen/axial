@@ -1,7 +1,7 @@
 use super::{
     MUSIC_FILES, MUSIC_MAX_BYTES, MusicError, MusicService, MusicStatusResponse, MusicTrackStatus,
 };
-use crate::library::ApplicationRootPin;
+use crate::library::GenerationPin;
 use crate::tasks::CancellationToken;
 use axial_fs::{
     Directory, DirectoryCreateObligation, DirectoryCreateOutcome, DirectoryCreatePreservation,
@@ -21,7 +21,7 @@ fn music_name() -> LeafName {
     LeafName::new("music").expect("fixed music directory")
 }
 
-fn directory(pin: &ApplicationRootPin) -> Result<Option<Directory>, MusicError> {
+fn directory(pin: &GenerationPin) -> Result<Option<Directory>, MusicError> {
     let root = pin.directory().map_err(|_| MusicError::Unavailable)?;
     match root.open_directory(&music_name()) {
         Ok(directory) => Ok(Some(directory)),
@@ -30,7 +30,7 @@ fn directory(pin: &ApplicationRootPin) -> Result<Option<Directory>, MusicError> 
     }
 }
 
-pub(super) fn status(pin: &ApplicationRootPin) -> MusicStatusResponse {
+pub(super) fn status(pin: &GenerationPin) -> MusicStatusResponse {
     let directory = directory(pin).ok().flatten();
     let tracks = MUSIC_FILES
         .iter()
@@ -55,7 +55,7 @@ pub(super) fn status(pin: &ApplicationRootPin) -> MusicStatusResponse {
     }
 }
 
-pub(super) fn read(pin: &ApplicationRootPin, index: usize) -> Result<Option<Vec<u8>>, MusicError> {
+pub(super) fn read(pin: &GenerationPin, index: usize) -> Result<Option<Vec<u8>>, MusicError> {
     let Some(directory) = directory(pin)? else {
         return Ok(None);
     };
@@ -77,7 +77,7 @@ pub(super) fn read(pin: &ApplicationRootPin, index: usize) -> Result<Option<Vec<
 
 pub(super) fn prepare_directory(
     service: &MusicService,
-    pin: &ApplicationRootPin,
+    pin: &GenerationPin,
 ) -> Result<Directory, MusicError> {
     let _creation = service
         .shared
@@ -113,7 +113,7 @@ fn exact_binding(directory: &Directory, name: &LeafName) -> io::Result<bool> {
 
 pub(super) fn finish(
     service: &MusicService,
-    pin: &ApplicationRootPin,
+    pin: &GenerationPin,
     index: usize,
     outcome: TransferOutcome<VerifiedCreateOnly>,
     cancellation: &CancellationToken,
@@ -171,7 +171,7 @@ pub(super) fn finish(
 
 fn discard(
     service: &MusicService,
-    pin: ApplicationRootPin,
+    pin: GenerationPin,
     outcome: VerifiedTransferDiscardOutcome,
 ) -> Result<(), MusicError> {
     match discard_pending(outcome) {
@@ -194,7 +194,7 @@ fn discard_pending(outcome: VerifiedTransferDiscardOutcome) -> Option<Effect> {
 }
 
 pub(super) struct RetainedEffect {
-    pub pin: ApplicationRootPin,
+    pub pin: GenerationPin,
     pub effect: Effect,
 }
 

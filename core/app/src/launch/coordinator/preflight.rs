@@ -43,7 +43,6 @@ pub(super) struct PreflightArtifacts {
 }
 
 pub(super) struct PreflightInventory {
-    pub(super) pin: GenerationPin,
     pub(super) _lease: ExclusionLease,
     pub(super) bundle: axial_minecraft::VersionBundleReadGuard,
     pub(super) evidence: Arc<InventoryEvidence>,
@@ -390,7 +389,6 @@ impl LaunchCoordinator {
 
     pub(crate) fn validate_projection_target(
         &self,
-        projection: &PreflightProjection,
         instance: &crate::instances::model::Instance,
     ) -> Result<(), LaunchError> {
         let target = self
@@ -402,14 +400,7 @@ impl LaunchCoordinator {
             .instances
             .admit_read(&instance.id)
             .map_err(instance_error)?;
-        let pin = admitted.game_directory().pin();
-        if projection.scan.as_ref().is_some_and(|scan| {
-            scan.as_ref()
-                .is_ok_and(|scan| !scan.generation_matches(pin))
-        }) {
-            return Err(LaunchError::LibraryUnavailable);
-        }
-        self.validate_library(pin)?;
+        self.validate_library()?;
         let mut captured = instance.clone();
         captured.java_selection = None;
         if admitted.record().instance != captured {
@@ -434,22 +425,16 @@ impl LaunchCoordinator {
         if current.instance.settings != admitted.record().instance.settings {
             return Err(LaunchError::InstanceChanged);
         }
-        self.validate_library(admitted.game_directory().pin())?;
+        self.validate_library()?;
         Ok(target)
     }
 
-    fn validate_library(&self, captured: &GenerationPin) -> Result<(), LaunchError> {
-        let current = self
-            .instances
+    fn validate_library(&self) -> Result<(), LaunchError> {
+        self.instances
             .library()
             .admit()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        if current.generation() != captured.generation()
-            || current.library_id() != captured.library_id()
-        {
-            return Err(LaunchError::LibraryUnavailable);
-        }
-        Ok(())
+            .map(drop)
+            .map_err(|_| LaunchError::LibraryUnavailable)
     }
 
     pub(super) async fn revalidate_scan(
@@ -457,24 +442,12 @@ impl LaunchCoordinator {
         scan: Arc<crate::catalog::InstalledSnapshot>,
     ) -> Result<(), LaunchError> {
         let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
-        let pin = self
-            .instances
-            .library()
-            .admit()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
         let checked = scan.clone();
-        tokio::task::spawn_blocking(move || checked.revalidate_for(&pin))
+        tokio::task::spawn_blocking(move || checked.revalidate())
             .await
             .map_err(|_| LaunchError::PreparationFailed)?
             .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let current = self
-            .instances
-            .library()
-            .admit()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        if !scan.generation_matches(&current) {
-            return Err(LaunchError::LibraryUnavailable);
-        }
+        self.validate_library()?;
         if let Some(started) = started {
             tracing::debug!(
                 stage = "readiness_scan", entries = scan.entry_count(),
@@ -498,17 +471,11 @@ impl LaunchCoordinator {
             .map_err(install_read_error)?;
         let admitted = Arc::new(self.instances.admit_read(id).map_err(instance_error)?);
         let pin = admitted.game_directory().pin().clone();
-        if projection.scan.as_ref().is_some_and(|scan| {
-            scan.as_ref()
-                .is_ok_and(|scan| !scan.generation_matches(&pin))
-        }) {
-            return Err(LaunchError::LibraryUnavailable);
-        }
-        if projection.current.as_ref().is_some_and(|proof| {
-            proof.inventory.pin.generation() != pin.generation()
-                || proof.inventory.pin.library_id() != pin.library_id()
-                || proof.version.id != admitted.record().instance.version_id
-        }) {
+        if projection
+            .current
+            .as_ref()
+            .is_some_and(|proof| proof.version.id != admitted.record().instance.version_id)
+        {
             projection.current = None;
         }
         // The current row owns even a newly created proof if its waiter disappears
@@ -649,7 +616,6 @@ impl LaunchCoordinator {
                             Err(error) => return Err(install_read_error(error)),
                         };
                         let inventory = Arc::new(PreflightInventory {
-                            pin,
                             _lease: artifacts,
                             bundle: bundle_guard.take().unwrap(),
                             evidence,
@@ -872,7 +838,6 @@ impl LaunchCoordinator {
                         .lock()
                         .unwrap()
                         .push(Arc::new(PreflightInventory {
-                            pin: admitted.game_directory().pin().clone(),
                             _lease: damage_lease,
                             bundle: bundle_guard.take().unwrap(),
                             evidence,

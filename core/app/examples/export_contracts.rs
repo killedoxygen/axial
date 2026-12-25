@@ -24,7 +24,7 @@ use axial_app::{
         model::{EnrichedInstance, InstancePatch, JavaSelection},
         setup::{
             CreateInstanceResponse, CreateLoaderBuildsView, CreateView, InstanceSetupPlanResponse,
-            ListResponse, SetupStatusResponse,
+            ListResponse,
         },
     },
     launch::{
@@ -106,7 +106,7 @@ fn export(destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
         JavaRuntimesResponse, UpdateInfo, UpdateFlow, UpdateSnapshot,
         // Instances
         ListResponse, EnrichedInstance, InstancePatch, CreateInstanceRequest, JavaSelection, CreateView, CreateLoaderBuildsView,
-        CreateInstanceResponse, InstanceSetupPlanResponse, SetupStatusResponse,
+        CreateInstanceResponse, InstanceSetupPlanResponse,
         PendingInstancesResponse, DeletionSnapshot, DeletionResponse, VersionsResponse,
         // Resources
         InstanceResourcesResponse, InstanceLogTailResponse, InstanceModMetadata, InstancePackInfo,

@@ -894,7 +894,7 @@ function bootstrapHarness({
   /** @type {Record<string, unknown>} */
   const values = {
     '/config': { onboarding_done: true },
-    '/status': { version: '0.4.0-rc.2', dev_mode: true, setup_required: false, warnings: [] },
+    '/status': { version: '0.4.0-rc.2', dev_mode: true },
     '/system': {},
     '/music/status': { count: 0 },
     '/versions': { versions: [] },

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::library::ApplicationRootPin;
+use crate::library::GenerationPin;
 use crate::media::{MediaError, SkinVariant, normalize_skin_png};
 
 use super::store::SavedSkinStore;
@@ -155,13 +155,13 @@ pub struct ReplaceSkinOptions {
 #[derive(Clone)]
 pub struct SavedSkinLibrary {
     store: SavedSkinStore,
-    root: ApplicationRootPin,
+    root: GenerationPin,
     admission: Arc<Mutex<()>>,
     observer: Arc<OnceLock<SkinLibraryObserver>>,
 }
 
 impl SavedSkinLibrary {
-    pub fn new(store: SavedSkinStore, root: ApplicationRootPin) -> Self {
+    pub fn new(store: SavedSkinStore, root: GenerationPin) -> Self {
         Self {
             store,
             root,
@@ -591,10 +591,7 @@ mod tests {
             .unwrap();
         let bob = accounts.capture_selected().unwrap();
         metadata.migrate(&[MIGRATION]).unwrap();
-        let library = SavedSkinLibrary::new(
-            SavedSkinStore::new(metadata),
-            roots.admit_application_root().unwrap(),
-        );
+        let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
         let pending = Arc::new(PendingSkins::default());
         let observer = pending.clone();
         library
@@ -661,11 +658,8 @@ mod tests {
         let metadata = Arc::new(MetadataStore::in_memory().unwrap());
         AccountDirectory::new(metadata.clone()).unwrap();
         metadata.migrate(&[MIGRATION]).unwrap();
-        let library = SavedSkinLibrary::new(
-            SavedSkinStore::new(metadata),
-            roots.admit_application_root().unwrap(),
-        );
-        let retained = roots.admit_application_root().unwrap();
+        let library = SavedSkinLibrary::new(SavedSkinStore::new(metadata), roots.admit().unwrap());
+        let retained = roots.admit().unwrap();
         retained.revalidate().unwrap();
         std::fs::rename(&path, parent.join("original-profile")).unwrap();
         std::fs::create_dir(&path).unwrap();
