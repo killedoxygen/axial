@@ -84,7 +84,7 @@ pub enum LaunchError {
     InvalidMemory,
     #[error("The instance was not found.")]
     InstanceNotFound,
-    #[error("The instance is busy. Wait for its current operation to finish.")]
+    #[error("Axial is still busy with another change. Wait until it is done.")]
     InstanceBusy,
     #[error("The instance changed while launch was being prepared. Try again.")]
     InstanceChanged,
