@@ -2,16 +2,11 @@
 //! thorough compiler back while the game loads, which leaves a slow computer
 //! about half of its processor time.
 
-use super::{
-    compiler,
-    linking::{LAST_KNOWN_JAVA, class_path},
-};
-use axial_minecraft::{
-    launch::PATH_SEPARATOR,
-    managed_path::{ManagedLibraryOperation, PublishedUse},
-};
+use super::{compiler, linking::LAST_KNOWN_JAVA};
+use axial_minecraft::managed_path::{ManagedLibraryOperation, PublishedUse};
+use sha2::{Digest, Sha256};
 use std::{
-    io::{Cursor, Read},
+    io::{self, Cursor, Read},
     path::Path,
     sync::LazyLock,
 };
@@ -33,8 +28,31 @@ static JAR: LazyLock<Vec<u8>> = LazyLock::new(|| {
     read().unwrap_or_default()
 });
 
+static NAME: LazyLock<String> =
+    LazyLock::new(|| format!("{}.jar", hex::encode(Sha256::digest(&*JAR))));
+
+pub(super) fn name() -> &'static str {
+    &NAME
+}
+
+pub(super) fn publish(op: &ManagedLibraryOperation) -> io::Result<()> {
+    op.publish_compiled(&JAR, "jar").map(drop)
+}
+
+/// Where `publish` left the entry point.
+pub(super) fn path(library: &Path) -> io::Result<String> {
+    compiler::java_path(&library.join("compiled").join(name()))
+}
+
+/// Adds the entry point to the classes of Java itself. The game never sees it there,
+/// and Java opens no archive of the game to find it. A class image only suits a
+/// start with the same option.
+pub(super) fn option(path: &str) -> String {
+    format!("-Xbootclasspath/a:{path}")
+}
+
 pub(crate) struct Start {
-    path: String,
+    option: String,
     java: u32,
     main: String,
     /// The game opens this file as it starts.
@@ -51,49 +69,44 @@ impl Start {
         if !(8..=LAST_KNOWN_JAVA).contains(&java) {
             return None;
         }
-        let (sha256, _) = op.publish_compiled(&JAR, "jar").ok()?;
-        let name = format!("{}.jar", hex::encode(sha256));
+        publish(op).ok()?;
         Some(Self {
-            path: compiler::java_path(&library.join("compiled").join(&name)).ok()?,
+            option: option(&path(library).ok()?),
             java,
             main: main.to_owned(),
-            _published: op.use_published([name]).ok()?,
+            _published: op.use_published([name().to_owned()]).ok()?,
         })
     }
 
     /// The last change to a command.
     pub(super) fn apply(&self, args: &mut Vec<String>) {
-        enter(args, &self.main, &self.path, self.java);
+        enter(args, &self.main, &self.option, self.java);
     }
 }
 
-fn enter(args: &mut Vec<String>, main: &str, jar: &str, java: u32) {
-    let at = args.iter().position(|arg| arg == main);
-    let (Some(path), Some(at)) = (class_path(args), at) else {
+fn enter(args: &mut Vec<String>, main: &str, own: &str, java: u32) {
+    let Some(at) = args.iter().position(|arg| arg == main) else {
         return;
     };
-    if args[path].is_empty() {
-        return;
-    }
     args.insert(at, MAIN.into());
-    args[path] = format!("{}{PATH_SEPARATOR}{jar}", args[path]);
     let mut options = [
+        own,
         // A Java without these starts all the same.
         "-XX:+IgnoreUnrecognizedVMOptions",
         "-XX:+UnlockDiagnosticVMOptions",
         "-XX:+WhiteBoxAPI",
         "-XX:-DisplayVMOutput",
+        // The log goes to Axial, never to a terminal that NeoForge could draw in.
+        "-Dterminal.jline=false",
     ]
     .map(str::to_owned)
     .to_vec();
-    if java > 8 {
-        options.push("--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED".into());
-        // Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
-        if let (true, Some((module, _))) =
-            (args.iter().any(|arg| arg == "-p"), main.rsplit_once('.'))
-        {
-            options.push(format!("--add-exports={module}/{module}=ALL-UNNAMED"));
-        }
+    // Forge for 1.17 and 1.18 starts in a module that only Java itself may enter.
+    if let (true, Some((module, _))) = (
+        java > 8 && args.iter().any(|arg| arg == "-p"),
+        main.rsplit_once('.'),
+    ) {
+        options.push(format!("--add-exports={module}/{module}=ALL-UNNAMED"));
     }
     args.splice(0..0, options);
 }
@@ -106,25 +119,25 @@ mod tests {
     fn the_game_starts_behind_the_entry_point_of_axial() {
         let start = |java, args: &[&str]| {
             let mut args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-            enter(&mut args, "Game", "start.jar", java);
+            enter(&mut args, "cpw.Launcher", "own", java);
             args
         };
-        let path = format!("a.jar{PATH_SEPARATOR}start.jar");
-        let args = start(
-            8,
-            &["-cp", "a.jar", "-DEmu= Game ", "Game", "--name", "Game"],
-        );
+        let plain = ["-cp", "a.jar", "cpw.Launcher", "--name", "cpw.Launcher"];
+        let args = start(17, &plain);
+        assert_eq!(args[0], "own");
         assert_eq!(
-            args[4..],
-            ["-cp", &path, "-DEmu= Game ", MAIN, "Game", "--name", "Game"]
+            args[6..],
+            [
+                "-cp",
+                "a.jar",
+                MAIN,
+                "cpw.Launcher",
+                "--name",
+                "cpw.Launcher"
+            ]
         );
-        assert!(start(17, &["-cp", "a.jar", "Game"])[4].starts_with("--add-exports="));
-        assert_eq!(start(17, &["-cp", "", "Game"]), ["-cp", "", "Game"]);
-
-        let mut forge = ["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]
-            .map(str::to_owned)
-            .to_vec();
-        enter(&mut forge, "cpw.Launcher", "start.jar", 17);
-        assert_eq!(forge[5], "--add-exports=cpw/cpw=ALL-UNNAMED");
+        assert_eq!(start(8, &plain), args);
+        let forge = start(17, &["-cp", "a.jar", "-p", "b.jar", "cpw.Launcher"]);
+        assert_eq!(forge[6], "--add-exports=cpw/cpw=ALL-UNNAMED");
     }
 }

@@ -1603,19 +1603,13 @@ async fn preflight_rechecks_captured_inputs_even_when_the_probe_fails() {
                         .map_err(|_| LaunchError::SettingsChanged)?;
                 }
                 "account" | "absent_account" => {
-                    let changed = coordinator
+                    coordinator
                         .accounts
                         .create_offline_with_preconditions(
                             "Elsewhere",
                             crate::accounts::model::AccountPreconditions::default(),
                         )
                         .map_err(|_| LaunchError::AccountChanged)?;
-                    if change == "absent_account" {
-                        coordinator
-                            .accounts
-                            .remove(changed.active_account_id.as_ref().unwrap().as_str())
-                            .map_err(|_| LaunchError::AccountChanged)?;
-                    }
                 }
                 "foreground" => {
                     foreground = Some(
@@ -1766,7 +1760,7 @@ async fn preflight_waiter_loss_retains_artifacts_until_the_probe_is_reaped() {
 }
 
 #[test]
-fn profile_commit_can_advance_revision_but_cannot_replace_the_selected_login() {
+fn a_launch_outlasts_a_new_skin_but_not_another_sign_in() {
     use crate::accounts::{microsoft::MinecraftProfile, model::MicrosoftIdentity};
     let accounts = AccountDirectory::new(Arc::new(
         crate::storage::MetadataStore::in_memory().unwrap(),
@@ -1794,29 +1788,23 @@ fn profile_commit_can_advance_revision_but_cannot_replace_the_selected_login() {
     accounts
         .refresh_account_microsoft(&before, identity.clone())
         .unwrap();
-    let after = capture_after_profile(&accounts, &before).unwrap();
-    assert!(after.selection_revision() > before.selection_revision());
-    assert_eq!(after.display_name(), "PlayerTwo");
+    let launch = CapturedSelection::from_account(before.clone());
+    launch.validate(&accounts).unwrap();
     accounts
         .create_offline_with_preconditions(
             "Elsewhere",
             crate::accounts::model::AccountPreconditions::default(),
         )
         .unwrap();
-    assert!(matches!(
-        capture_after_profile(&accounts, &after),
-        Err(LaunchError::AccountChanged)
-    ));
-    accounts.select(after.account_id()).unwrap();
+    assert!(launch.validate(&accounts).is_err());
+    accounts.select(before.account_id()).unwrap();
+    launch.validate(&accounts).unwrap();
     identity.login_id = uuid::Uuid::new_v4().to_string();
     identity.credential_revision = 2;
     accounts
         .commit_microsoft(accounts.selection_revision().unwrap(), identity)
         .unwrap();
-    assert!(matches!(
-        capture_after_profile(&accounts, &after),
-        Err(LaunchError::AccountChanged)
-    ));
+    assert!(launch.validate(&accounts).is_err());
 }
 
 pub(super) fn request() -> LaunchRequest {

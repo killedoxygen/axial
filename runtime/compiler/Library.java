@@ -1,0 +1,161 @@
+package axial;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import org.objectweb.asm.*;
+import org.objectweb.asm.commons.*;
+import org.objectweb.asm.tree.*;
+
+import static org.objectweb.asm.Opcodes.*;
+
+/**
+ * Classes of a loader that its patched archive does not hold. The table serves them with these edits, which take
+ * what the run that linked them kept. A class with another shape stays as it is.
+ */
+final class Library {
+    private static final String LOAD = "axial/load/", OBJECT = "Ljava/lang/Object;", LIST = "Ljava/util/List;", PATH = "Ljava/nio/file/Path;";
+
+    private interface Edit { boolean apply(ClassNode type, String helper); }
+
+    private record Part(String type, String helper, Edit edit) {}
+
+    private static final List<Part> PARTS = List.of(
+        new Part("net/neoforged/fml/loading/modscan/Scanner", "Scans", Library::scanner),
+        new Part("net/neoforged/fml/loading/moddiscovery/Scanner", "Scans", Library::scanner),
+        new Part("net/minecraftforge/fml/loading/moddiscovery/Scanner", "Scans", Library::scanner),
+        new Part("net/neoforged/fml/loading/BackgroundWaiter", "Waits", Library::waits),
+        new Part("net/minecraftforge/fml/loading/BackgroundWaiter", "Waits", Library::waits),
+        new Part("net/minecraftforge/coremod/CoreModEngine", "Scripts", Library::scripts),
+        new Part("net/minecraftforge/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses),
+        new Part("net/neoforged/accesstransformer/parser/AccessTransformerList", "Accesses", Library::accesses));
+
+    private Library() {}
+
+    /** Every edited class and its helpers, each with another class of its archive. */
+    static Map<String, String> edit(Map<String, byte[]> classes, Set<String> plain) throws IOException {
+        var edited = new HashMap<String, String>();
+        for (var part : PARTS) {
+            byte[] original = classes.get(part.type);
+            if (original == null || !plain.contains(part.type)) continue;
+            String folder = part.type.substring(0, part.type.lastIndexOf('/') + 1), prefix = folder + "Axial";
+            var type = new ClassNode();
+            new ClassReader(original).accept(type, 0);
+            if (!part.edit.apply(type, prefix + part.helper)) continue;
+            var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            type.accept(writer);
+            var neighbor = Facts.named(new ClassReader(original)).stream().filter(name -> name.startsWith(folder) && !name.startsWith(part.type)
+                && name.indexOf('/', folder.length()) < 0).sorted().findFirst();
+            // No other package of a loader is open to its helpers.
+            var helpers = new ArrayDeque<>(List.of(LOAD + part.helper));
+            while (!helpers.isEmpty()) {
+                String helper = helpers.pop(), own = prefix + helper.substring(LOAD.length());
+                if (classes.containsKey(own)) continue;
+                try (var source = Library.class.getResourceAsStream("/" + helper + ".class")) {
+                    byte[] bytes = source.readAllBytes();
+                    classes.put(own, renamed(bytes, prefix));
+                    helpers.addAll(Loaders.helpers(bytes));
+                }
+                plain.add(own);
+                neighbor.ifPresent(name -> edited.put(own, name));
+            }
+            classes.put(part.type, writer.toByteArray());
+            neighbor.ifPresent(name -> edited.put(part.type, name));
+        }
+        return edited;
+    }
+
+    /** A copy for another package. */
+    static byte[] renamed(byte[] helper, String prefix) {
+        var writer = new ClassWriter(0);
+        new ClassReader(helper).accept(new ClassRemapper(writer, new Remapper(ASM9) {
+            @Override public String map(String name) { return name.startsWith(LOAD) ? prefix + name.substring(LOAD.length()) : name; }
+        }), 0);
+        return writer.toByteArray();
+    }
+
+    /** It looks for annotations in every class of every mod. */
+    private static boolean scanner(ClassNode type, String helper) {
+        String find = "(Ljava/util/function/Consumer;)V", open = "(" + PATH + "[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;";
+        int finds = 0, opens = 0;
+        for (var method : type.methods) for (var node : method.instructions) {
+            if (!(node instanceof MethodInsnNode call)) continue;
+            if (call.name.equals("scanFile") && call.desc.equals(find)) {
+                finds++;
+                call.setOpcode(INVOKESTATIC);
+                call.name = "scan";
+                call.desc = find.replace("(", "(" + OBJECT);
+            } else if (call.owner.equals("java/nio/file/Files") && call.name.equals("newInputStream") && call.desc.equals(open)) {
+                opens++;
+                call.name = "open";
+            } else continue;
+            call.owner = helper;
+            call.itf = false;
+        }
+        return finds == 1 && opens == 1;
+    }
+
+    /** It looks only now and then whether the game is ready to start. */
+    private static boolean waits(ClassNode type, String helper) {
+        for (var method : type.methods) {
+            VarInsnNode work = null;
+            for (var node : method.instructions) if (node instanceof MethodInsnNode call) {
+                if (call.name.equals("submit") && call.desc.endsWith(")Ljava/util/concurrent/Future;") && call.getNext() instanceof VarInsnNode kept) work = kept;
+                if (work == null || !call.owner.equals("java/lang/Thread") || !call.name.equals("sleep") || !call.desc.equals("(J)V")) continue;
+                method.instructions.insertBefore(call, new VarInsnNode(ALOAD, work.var));
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, helper, "sleep", "(JLjava/util/concurrent/Future;)V", false));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean scripts(ClassNode type, String helper) {
+        int loads = 0, asks = 0;
+        for (var method : type.methods) {
+            if (method.name.equals("loadCoreMod") && method.desc.endsWith(")V") && Type.getArgumentCount(method.desc) == 1) {
+                loads++;
+                unless(method, new VarInsnNode(ALOAD, 1), new MethodInsnNode(INVOKESTATIC, helper, "later", "(" + OBJECT + ")Z", false));
+            } else if (method.name.equals("initializeCoreMods") && method.desc.equals("()" + LIST)) {
+                asks++;
+                var own = new LabelNode();
+                var known = new InsnList();
+                for (var node : List.of(new VarInsnNode(ALOAD, 0), new MethodInsnNode(INVOKESTATIC, helper, "known", "(" + OBJECT + ")" + LIST, false),
+                    new InsnNode(DUP), new JumpInsnNode(IFNULL, own), new InsnNode(ARETURN), own, new FrameNode(F_SAME1, 0, null, 1, new Object[]{"java/util/List"}),
+                    new InsnNode(POP), new InsnNode(NOP))) known.add(node);
+                method.instructions.insert(known);
+            }
+        }
+        return loads == 1 && asks == 1;
+    }
+
+    /** Files wait for the first question. Every other public method asks one, or changes what the next file means. */
+    private static boolean accesses(ClassNode type, String helper) {
+        int loads = 0;
+        for (var method : type.methods) {
+            if ((method.access & (ACC_PUBLIC | ACC_STATIC)) != ACC_PUBLIC || method.name.startsWith("<")) continue;
+            if (!method.name.equals("loadFromPath")) {
+                method.instructions.insert(new MethodInsnNode(INVOKESTATIC, helper, "now", "(" + OBJECT + ")V", false));
+                method.instructions.insert(new VarInsnNode(ALOAD, 0));
+                continue;
+            }
+            int count = Type.getArgumentCount(method.desc);
+            if (!method.desc.startsWith("(" + PATH) || !method.desc.endsWith(")V") || count > 2) return false;
+            loads++;
+            var file = new ArrayList<AbstractInsnNode>(List.of(new VarInsnNode(ALOAD, 0), new InsnNode(ICONST_0 + count), new TypeInsnNode(ANEWARRAY, "java/lang/Object")));
+            for (int i = 0; i < count; i++) file.addAll(List.of(new InsnNode(DUP), new InsnNode(ICONST_0 + i), new VarInsnNode(ALOAD, i + 1), new InsnNode(AASTORE)));
+            file.add(new MethodInsnNode(INVOKESTATIC, helper, "later", "(" + OBJECT + "[" + OBJECT + ")Z", false));
+            unless(method, file.toArray(AbstractInsnNode[]::new));
+        }
+        return loads == 1;
+    }
+
+    /** Leave a method when a helper says so. */
+    private static void unless(MethodNode method, AbstractInsnNode... asks) {
+        var own = new LabelNode();
+        var start = new InsnList();
+        for (var node : asks) start.add(node);
+        for (var node : List.of(new JumpInsnNode(IFEQ, own), new InsnNode(RETURN), own, new FrameNode(F_SAME, 0, null, 0, null), new InsnNode(NOP))) start.add(node);
+        method.instructions.insert(start);
+    }
+}

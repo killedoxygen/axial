@@ -61,6 +61,9 @@ public final class TestPreparation {
     private static void glyphs() throws Throwable {
         for (int i = 0; i < 256; i++)
             assert Glyphs.digit((byte)i) == "0123456789ABCDEF".indexOf(i);
+        var pages = Glyphs.keep("first", null, 0x1ff);
+        assert Glyphs.page(null, 0) == null && Glyphs.page(pages, 0xff) == null && Glyphs.page(pages, 0x100).equals("first");
+        assert Glyphs.page(pages, -1) == null && Glyphs.page(Glyphs.keep("far", pages, 0x10000), 0x10000) == null;
         assert Glyphs.loaded(List.of(1, 2), null, Byte.class, Integer.class);
         assert !Glyphs.loaded(List.of(1, "custom"), null, Byte.class, Integer.class);
         var unwrap = MethodHandles.lookup().findVirtual(Optional.class, "get", MethodType.methodType(Object.class));
@@ -287,17 +290,17 @@ public final class TestPreparation {
         Object state = new Object();
         try {
             Preparation.active = new Preparation();
-            var first = Models.compile(condition, state, Condition.class, compile);
-            assert first == Models.compile(condition, state, Condition.class, compile);
+            var first = Models.compile(condition, state, new Class<?>[]{Condition.class}, compile);
+            assert first == Models.compile(condition, state, new Class<?>[]{Condition.class}, compile);
             assert condition.calls == 1;
-            Models.compile(condition, new Object(), Condition.class, compile);
-            Models.compile(condition, state, Object.class, compile);
+            Models.compile(condition, new Object(), new Class<?>[]{Condition.class}, compile);
+            Models.compile(condition, state, new Class<?>[]{Object.class}, compile);
             assert condition.calls == 3;
         } finally {
             Preparation.active = null;
         }
-        Models.compile(condition, state, Condition.class, compile);
-        Models.compile(condition, state, Condition.class, compile);
+        Models.compile(condition, state, new Class<?>[]{Condition.class}, compile);
+        Models.compile(condition, state, new Class<?>[]{Condition.class}, compile);
         assert condition.calls == 5;
     }
 
@@ -314,8 +317,46 @@ public final class TestPreparation {
         engine.destroy();
     }
 
+    private static final class Alone {}
+
+    // Whatever gets ready first, a listener finishes after all those before it. One that stands alone finishes sooner.
+    private static void order() {
+        for (int seed = 0; seed < 200; seed++) {
+            var random = new Random(seed);
+            Preparation.active = new Preparation();
+            int count = 6;
+            var main = new ArrayDeque<Runnable>();
+            var done = new ArrayList<Integer>();
+            var ready = new ArrayList<Integer>();
+            var all = new CompletableFuture<Void>();
+            var left = new int[]{count};
+            var prepared = new ArrayList<CompletableFuture<Integer>>();
+            var alone = new boolean[count];
+            CompletableFuture<?> last = CompletableFuture.completedFuture(null);
+            for (int i = 0; i < count; i++) {
+                alone[i] = random.nextBoolean();
+                Object listener = alone[i] ? new Alone() : new Object[0];
+                var previous = last;
+                Order.threads(Runnable::run, listener, String.class);
+                prepared.add(new CompletableFuture<>());
+                last = prepared.get(i).thenCompose(own -> {
+                    main.add(() -> { if (--left[0] == 0) all.complete(null); });
+                    return Order.hold(all, previous, (others, before) -> own, listener, new Class<?>[]{Alone.class});
+                }).thenAcceptAsync(done::add, main::add);
+                ready.add(i);
+            }
+            Collections.shuffle(ready, random);
+            while (!ready.isEmpty() || !main.isEmpty())
+                if (main.isEmpty() || !ready.isEmpty() && random.nextBoolean()) prepared.get(ready.get(0)).complete(ready.remove(0)); else main.poll().run();
+            assert done.size() == count : done;
+            for (int i = 0; i < count; i++) if (!alone[i]) for (int before = 0; before < i; before++) assert done.indexOf(before) < done.indexOf(i) : done;
+        }
+        Preparation.active = null;
+    }
+
     public static void verify() throws Throwable {
         predicates();
+        order();
         narration();
         lifetime();
         glyphs();

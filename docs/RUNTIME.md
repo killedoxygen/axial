@@ -354,32 +354,37 @@ Counts cover the 105 cataloged releases. Outside its range, a client has no matc
 |---|---:|---|
 | `archive_index` | 105 | 1.0–26.4.1 |
 | `texture_io`, including mipmap blending | 52 | 1.0–1.12.2 |
-| `asset_lookup` | 53 | 1.6.1–1.16.5 |
+| `atlas_slots` | 91 | 1.5.1–26.4.1 |
+| `asset_lookup` | 61 | 1.6.1–1.19.2 |
 | `startup` | 89 | 1.6.1–26.4.1 |
 | `state_construction` | 77 | 1.8–26.4.1 |
+| `processor_name` | 67 | 1.8.8–26.3 |
 | `speech` | 56 | 1.12–26.4.1 |
 | `lazy_dfu` | 26 | 1.13–1.19.3 |
+| `glyph_pages` | 25 | 1.13–1.19.2 |
 | `audio_init` | 50 | 1.14–26.4.1 |
-| `splash_exit`, `initial_title`, `first_reload` | 50 | 1.14–26.4.1 |
-| `multipart_predicates` | 36 | 1.14–1.21.4 |
+| `splash_exit`, `initial_title`, `first_reload`, `model_priority`, `reload_barrier` | 50 | 1.14–26.4.1 |
+| `model_roots` | 50 | 1.14–26.4.1 |
 | `state_geometry` | 47 | 1.14.3–26.4.1 |
 | `wall_geometry` | 42 | 1.16–26.4.1 |
+| `reload_frames` | 38 | 1.15–1.21.11 |
 | `face_support` | 40 | 1.16.2–26.4.1 |
 | `screen_narration` | 36 | 1.17–26.4.1 |
 | `palette_storage` | 34 | 1.18–26.4.1 |
-| `preparation_cache` | 28 | 1.19.3–26.4.1 |
-| `model_roots` | 27 | 1.19.3–26.4.1, except 1.21.4 |
+| `preparation_cache`, `pack_reads` | 28 | 1.19.3–26.4.1 |
 | `glyph_warmup`, `glyph_digits` | 26 | 1.20–26.4.1 |
 | `parent_chains` | 14 | 1.21.5–26.4.1 |
 | `atlas_upload` | 8 | 1.21.11–26.4.1 |
 | `cutout_coverage` | 8 | 1.21.11–26.4.1 |
 | `shader_stages` | 2 | 26.4–26.4.1 |
 
+`model_roots` holds all edits of the block models. Each one applies where a release has its code: conditions and parts of multipart models and model dependencies (1.14–1.21.4), materials (1.14–1.19.2), variants, states and their colours (1.14–1.21.4), and faces that idle threads bake ahead (1.15–1.21.1).
+
 #### Added in the second stage
 
 - **Startup overlap.** The entry point's classes are defined and linked on another thread. Initializers run there only where the compiler can prove that they touch nothing the main thread is using. Everything else keeps its original order. A full `Bootstrap` beside window creation failed that proof because it replaces the output streams and reads options that the window also needs. It stays sequential.
 - **Edits that survive Mixins.** A call edit now depends on the call and its operands instead of the whole method. The [guard](../runtime/link/Members.java) repeats it in the final method and declines it when that code changed.
-- **Data fixers on 1.13–1.13.2.** The held-back optimization now starts when the game's own start returns, because these clients have no later title signal.
+- **Data fixers on 1.13–1.13.2.** The held-back work starts when the game's own start returns, because these clients have no later title signal.
 
 The previous guard could link `speech` on Fabric or Quilt while silently removing a MixinExtras `@WrapOperation` around the same call. ModernFix has one. The guard now runs after every other Mixin extension and declines that edit.
 
@@ -543,7 +548,6 @@ Managed vanilla launches use the same verified metadata collection threshold wit
 - A resource pack that replaces the sprite animation shader no longer affects still sprites on 1.21.11–26.4.1. Sprites and their images from packs are unaffected.
 - Generated lambda classes add one frame to a stack trace.
 - The median exceeded 2.5 seconds on 1.21.1. Reduced presentation time counts only toward the menu endpoint.
-- The data-fixer warmup can still overlap an early world load.
 - From 26.2, a signed-in player on a slow network may wait for account properties before the first reload. The removed reload start may have hidden that wait.
 
 #### M8.6 startup and legacy states
@@ -728,10 +732,11 @@ Counts are totals. Other values are medians of per-run measurements. Early cover
 A loader reads, remaps and transforms every class of the game at each Play, and it makes the same classes each time. Axial now lets the installed loader do this once, in the background after an install or a change of mods. Play then reads the finished classes. The first Play is as fast as any later one, and no game runs before it.
 
 1. **Link.** The [launcher](../core/app/src/launch/linking.rs) runs the original command in a private copy of the game folder with one [changed loader archive](../runtime/compiler/Loaders.java). The loader finds its mods, starts Mixin and stops where it would enter the game. [Link](../runtime/load/Link.java) gives every class in every archive to the loader's own transformers and records the bytes that they return. It defines no game class, opens no window and names no account.
-2. **Table.** [Linked](../runtime/compiler/Linked.java) turns that record into one mapped file and adds the lambda classes. [Table](../runtime/load/Table.java) serves it in the same changed loader. A class without an entry takes the loader's own path. The table also keeps what Forge and NeoForge otherwise learn from the archives at each start: the packages of each one, and the names, parents and annotations of the classes of each mod.
-3. **Class image.** For Java 17 and later, the game's own VM writes a static class archive for the finished classes, the libraries and the platform. The list comes from class files alone. Vanilla gets such an image as well. It is mapped at one fixed address, which took 261 MB off the memory of Fabric 26.4.1, because the VM otherwise copies the image to a random address. The VM also ignores an image that was made for another object layout, so ZGC and 32 GB of memory or more get their own, and one whose archives carry another time, so a replaced archive leads to a new image. Java 17 on Windows [refuses](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/cds/classListParser.cpp) every list that names a class of another loader. An image there holds only the platform and the class path, and the table serves the finished classes. Up to Java 21 the VM looks for a module, and for the archive of a class on the class path, under an address instead of a path. In that address Java 17 [leaves](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/classfile/classLoader.cpp) a space as `%20`, as in the usual folder on macOS. There the image leaves the modules out, which costs little, because the classes of the game, the loader and the mods come from elsewhere. For the class path, [Origins](../runtime/compiler/Origins.java) gives the same archives plain addresses during that one run, so vanilla keeps its classes.
+2. **Table.** [Linked](../runtime/compiler/Linked.java) turns that record into one mapped file and adds the lambda classes. [Table](../runtime/load/Table.java) serves it in the same changed loader. A class without an entry takes the loader's own path. The table also keeps what a loader otherwise [learns](../runtime/load/Learned.java) from the same files at each start: the packages of each archive and the annotations of each mod on Forge and NeoForge, what their core mod scripts and access files change, and the settings, names and patches that Fabric and Quilt read. An archive only [opens](../runtime/load/Unions.java) once something in it is needed.
+3. **Class image.** For Java 17 and later, the game's own VM writes a static class archive for the finished classes, the libraries and the platform. The list comes from class files alone. Vanilla gets such an image as well. It is mapped at one fixed address, which took 261 MB off the memory of Fabric 26.4.1, because the VM otherwise copies the image to a random address. The VM also ignores an image that was made for another object layout, so ZGC and 32 GB of memory or more get their own, and one whose archives carry another time, so a replaced archive leads to a new image. Java 17 on Windows [refuses](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/cds/classListParser.cpp) every list that names a class of another loader. A [second run](../runtime/load/Image.java) loads them there, without running any, and writes them on top of the first image. That one only holds what Java's own loader has, because the VM otherwise refuses to add to it as soon as the [entry point](../runtime/start/axial/start/Main.java) is among the classes of Java itself. Up to Java 21 the VM looks for a module, and for the archive of a class on the class path, under an address instead of a path. In that address Java 17 [leaves](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/classfile/classLoader.cpp) a space as `%20`, as in the usual folder on macOS. There the image leaves the modules out, which costs little, because the classes of the game, the loader and the mods come from elsewhere. For the class path, [Origins](../runtime/compiler/Origins.java) gives the same archives plain addresses during that one run, so vanilla keeps its classes.
 4. **Play.** [Admission](../core/app/src/launch/linking.rs) checks the instance, mods, installation, compiler, arguments and settings, and the revisions of all files. Any difference starts the original command. Right before the game starts, the process owner checks the code files and compares the mods once more. Sounds and textures are most of the files, and they are checked once per Play.
-5. **Loading.** The game runs most of its loading code once. Java's thorough compiler took half of the processor time of a slow computer there and was rarely done in time to help. [The entry point that Axial puts first](../runtime/start/axial/start/Main.java) keeps it back until no new classes arrive or a world starts. The launcher also reads the prepared files ahead while it checks the installation, because a cold start on a slow disk otherwise waits for each part of them.
+5. **Loading.** The game runs most of its loading code once. Java's thorough compiler took half of the processor time of a slow computer there and was rarely done in time to help. [The entry point that Axial puts first](../runtime/start/axial/start/Main.java) keeps it back until no new classes arrive or a world starts. With 13 mods this halves the processor time and starts the game 12 % sooner. A game with more than 40,000 classes gets it back early, because it loads for so long that thorough code pays off meanwhile: a pack with 268 mods took 26 s without it and 21 s with it. The entry point is one of Java's own classes, so the class path stays the one of the game. The launcher also reads the prepared files ahead while it checks the installation, because a cold start on a slow disk otherwise waits for each part of them.
+6. **Beside the first thread.** The table also knows the [order](../runtime/compiler/ClassOrder.java) in which the game reaches its classes, so [two threads](../runtime/load/Ahead.java) load them ahead without running any. The first reload gives the models and the images that they need [priority](../runtime/support/Order.java), and idle threads [bake the faces](../runtime/support/Quads.java) of the game's own models ahead of the thread that owns them. None of these threads [ends](../runtime/load/Threads.java) before the game has loaded. LWJGL 3.2.2 and 3.3.3 bring Windows down when any thread ends just as their library has loaded, which on a first start takes long.
 
 Every loader gets compiled game code except Forge up to 1.13.2. The compiled game code depends on the game, its loader and the compiler, not on the mods. A change of mods therefore only links again. If a game fails with compiled code, that code stays off for this set of mods.
 
@@ -838,6 +843,16 @@ Release builds of 24 December 2026 on GitHub's hosted x64 machines: 2 cores with
 The first Play of each new installation used the preparation and was as fast as the next one. In a vanilla 1.20.1 world, frame rates and tick times stayed within noise of the build before the compiler was kept back. Before the launcher read files ahead, an empty file cache cost vanilla 1.7 s on Windows and Fabric 3.6 s. No machine with a hard disk was measured. Forge 1.12.2 with 12 mods gets no compiled game code and gained little.
 
 An earlier build also installed and started from the folders `Game Files` and `Größe Spiele`, with Quilt as well. Minecraft 26.4.1 asks for an sRGB screen format, which the software graphics of these machines offer to X11 only through EGL. It ran there with `SDL_VIDEO_FORCE_EGL=1`, and also on Wayland, both with the libraries that Axial installs.
+
+A day later, the work above was compared with the build before it. Both took turns eight times on the same machine, from the start of Java to the last texture atlas. Three kinds of machine took part, so only times in the same row compare:
+
+| Windows, 25 December 2026 | Before | After | Processor time |
+| --- | --- | --- | --- |
+| Forge 1.16.5, 8 mods (EPYC 9V45) | 4.9 s | 2.7 s | 8.5 → 5.3 s |
+| Forge 1.18.2, 11 mods (EPYC 9V45) | 6.9 s | 3.2 s | 13.4 → 6.9 s |
+| Fabric 1.21.1, 13 mods (EPYC 9V74) | 4.5 s | 3.3 s | 8.2 → 8.9 s |
+| Forge 1.20.1, 12 mods (EPYC 7763) | 8.1 s | 5.0 s | 15.2 → 13.9 s |
+| NeoForge 1.21.1, 12 mods (EPYC 7763) | 7.1 s | 5.8 s | 13.8 → 16.1 s |
 
 #### A folder with a space
 

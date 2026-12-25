@@ -34,6 +34,35 @@ final class Glyphs {
             new JumpInsnNode(IFLT, other), new InsnNode(IRETURN), other, new InsnNode(POP));
     });
 
+    /** The older reader writes the name of a page for each of its 256 characters. The page keeps it. Points: the start and the return. */
+    static final Pass PAGES = new Edges("glyph_pages", ONE, p -> {
+        var sites = new ArrayList<Pass.Site>();
+        for (String type : p.facts().literal("%02x")) for (var method : p.code(type).methods) {
+            if ((method.access & ACC_STATIC) != 0 || !method.desc.matches("\\([CI]\\)L[^;]+;")) continue;
+            var code = Flow.code(method);
+            var last = code.get(code.size() - 1);
+            // The name depends on the number of the page and on state that never changes.
+            boolean page = code.stream().anyMatch(node -> node instanceof LdcInsnNode text && text.cst.equals("%02x"))
+                && code.stream().filter(node -> node instanceof VarInsnNode load && load.getOpcode() == ILOAD).allMatch(node ->
+                    node.getNext() instanceof IntInsnNode size && size.operand == 256 && size.getNext().getOpcode() == IDIV);
+            boolean plain = code.stream().noneMatch(node -> node instanceof JumpInsnNode || node.getOpcode() == PUTFIELD
+                || node instanceof FieldInsnNode field && !field.owner.equals("java/util/Locale") && p.code(field.owner).fields.stream().noneMatch(own -> own.name.equals(field.name) && (own.access & ACC_FINAL) != 0));
+            if (page && plain && last.getOpcode() == ARETURN)
+                sites.add(new Pass.Site(type, List.of(new Program.Point(type, method, Flow.entry(method)), new Program.Point(type, method, last)), List.of()));
+        }
+        return sites;
+    }, (site, e) -> {
+        var start = site.points().get(0);
+        var end = site.points().get(1);
+        String list = "[Ljava/lang/Object;", name = "Ljava/lang/Object;";
+        var pages = e.field("axial$pages", list);
+        var other = new LabelNode();
+        e.before(start, new VarInsnNode(ALOAD, 0), e.get(pages), e.parameter(start, 0), Edit.helper("Glyphs", "page", "(" + list + "I)" + name), new InsnNode(DUP),
+            new JumpInsnNode(IFNULL, other), new TypeInsnNode(CHECKCAST, Type.getReturnType(start.method().desc).getInternalName()), new InsnNode(ARETURN), other, new InsnNode(POP));
+        e.before(end, new InsnNode(DUP), new VarInsnNode(ALOAD, 0), new InsnNode(DUP_X1), e.get(pages), e.parameter(end, 0),
+            Edit.helper("Glyphs", "keep", "(" + name + list + "I)" + list), e.put(pages));
+    });
+
     /**
      * Points: the last list change before the game asks every provider for every glyph.
      * Symbols: the provider types that only look glyphs up, then the way from an entry to its provider.

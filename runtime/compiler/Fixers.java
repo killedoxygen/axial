@@ -29,7 +29,7 @@ final class Fixers {
         }
     });
 
-    // Both entry points submit optional rewrites after the rule table is complete.
+    // Both entry points only submit work that is optional.
     private static List<Pass.Site> rules(Program p) {
         var sites = new ArrayList<Pass.Site>();
         for (String name : List.of("build", "buildOptimized"))

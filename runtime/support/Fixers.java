@@ -12,12 +12,12 @@ public final class Fixers {
     private static final Deque<Task> deferred = new ArrayDeque<>();
     private static boolean started, working;
 
-    /** The library compiles each data conversion on first use. Its bulk warmup waits. */
+    /**
+     * The library compiles each conversion on first use. It would also compile all of them ahead, for every kind of
+     * data since the oldest version. That takes minutes of one core, and hardly anyone has a world that needs a part of it.
+     */
     public static Object build(Object builder, Executor executor, MethodHandle original) throws Throwable {
-        return original.invoke(builder, (Executor) task -> {
-            synchronized (deferred) { deferred.add(task::run); }
-            work();
-        });
+        return original.invoke(builder, (Executor) task -> { });
     }
 
     /** The rules for the list of worlds. A world that needs one before they are ready compiles it itself. */
@@ -36,9 +36,9 @@ public final class Fixers {
         });
     }
 
-    /** Something else that can wait. It comes before all conversions. */
+    /** Something else that can wait. */
     static void idle(Task task) {
-        synchronized (deferred) { deferred.addFirst(task); }
+        synchronized (deferred) { deferred.add(task); }
         work();
     }
 
@@ -48,10 +48,7 @@ public final class Fixers {
         work();
     }
 
-    /**
-     * One low-duty thread keeps cores free for the world that is likely to load next. It never waits
-     * for the game: a world that needs a conversion reuses whatever this thread finished.
-     */
+    /** A few short tasks, on one thread, before a world can open. */
     private static void work() {
         synchronized (deferred) {
             if (!started || working || deferred.isEmpty()) return;
@@ -59,14 +56,8 @@ public final class Fixers {
         }
         Thread worker = new Thread(() -> {
             for (Task task; (task = next()) != null;) {
-                long start = System.nanoTime();
                 try { task.run(); }
                 catch (Throwable unavailable) { /* Whoever needs it asks again and meets the same error. */ }
-                try {
-                    Thread.sleep(Math.min(100, (System.nanoTime() - start) / 1_000_000 + 1));
-                } catch (InterruptedException stopped) {
-                    return;
-                }
             }
         }, "Prepare data fixers");
         worker.setDaemon(true);

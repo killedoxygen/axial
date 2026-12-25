@@ -6,17 +6,17 @@ import static axial.Contracts.*;
 
 /** Every client resolves this one list. No entry knows a release number, a game name or a loader. */
 final class Families {
-    /** One capability. The first pass must apply. The others edit the same classes where they can. */
+    /** One capability. At least one pass must apply. All of them can edit the same classes. */
     record Family(String id, List<String> requires, List<Pass> passes) {
         String edit(Contracts contracts) {
             var applied = new ArrayList<String>();
             for (var pass : passes) {
                 var sites = pass.match(contracts.program);
                 if (pass.expects() == Pass.Cardinality.ONE && sites.size() > 1) throw new Refused(Reason.AMBIGUOUS, pass.id());
-                if (sites.isEmpty() && pass == passes.get(0)) throw new Refused(Reason.MISSING, pass.id());
                 for (var site : sites) pass.rewrite(site, contracts.edit(site));
                 if (!sites.isEmpty()) applied.add(pass.id());
             }
+            if (applied.isEmpty()) throw new Refused(Reason.MISSING, id);
             return String.join(" ", applied);
         }
     }
@@ -34,21 +34,29 @@ final class Families {
         shared(Edges.TEXTURE_IO, Edges.MIPMAP_GAMMA),
         edge(Edges.AUDIO_INIT),
         edge(Atlas.UPLOAD),
+        edge(Atlas.SLOTS),
         shared(Startup.DEFINITIONS, Startup.NATIVES, Startup.BRIDGE, Startup.REGISTRIES, Startup.REPORT, Startup.ACCOUNT,
             Fixers.TYPES, Fixers.CLIENT, Startup.IDLE),
+        edge(Startup.PROCESSOR),
         edge(Geometry.SHAPES),
         edge(Geometry.WALLS, "startup"),
         edge(Presentation.SPLASH),
         edge(Presentation.TITLE, "splash_exit"),
         shared(StateLink.CONSTRUCTION, StateLink.TRANSITIONS),
         edge(Reload.LIFETIME),
+        edge(Reload.ORDER, "first_reload"),
+        edge(Reload.FRAMES, "first_reload"),
+        edge(Reload.ALONE, "model_priority"),
         edge(Edges.PACK_LISTING, "first_reload"),
+        edge(Edges.PACK_READS),
         edge(Edges.CUTOUT_COVERAGE),
         edge(Edges.SHADER_STAGES, "first_reload"),
         edge(Glyphs.WARMUP),
         edge(Glyphs.DIGITS),
-        edge(Models.CONDITIONS, "first_reload"),
-        edge(Models.ROOTS),
+        edge(Glyphs.PAGES),
+        new Family("model_roots", List.of("first_reload"), List.of(Models.ROOTS, Models.CONDITIONS, Models.PARTS, Models.DEPENDENCIES,
+            Models.MATERIALS, Models.TURNED, Models.LOCATIONS, Models.VARIANTS, Models.COLOURS,
+            Quads.FACES, Quads.AREAS, Quads.MODELS, Quads.MISSES, Reload.IMAGES)),
         edge(Models.PARENTS),
         edge(Palettes.PACK)
     );

@@ -1068,6 +1068,7 @@ test('bootstrap waits only through an owner busy refusal, never on the status cl
   const attempt = harness.bootstrap.startApplicationBootstrap();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(harness.store.bootstrapFailure.value, 'busy');
+  assert.equal(harness.store.bootstrapError.value, JSON.parse(INSTANCE_BUSY.body).error);
   assert.equal(harness.store.bootstrapState.value, 'loading');
   await attempt;
   assert.equal(harness.store.bootstrapState.value, 'ready');

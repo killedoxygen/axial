@@ -21,6 +21,7 @@ use crate::storage::MetadataStore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::watch;
 use ts_rs::TS;
 
@@ -58,6 +59,9 @@ use crate::{
     settings::{EffectiveLaunchSettings, SettingsStore},
     tasks::{CancellationToken, ExclusionLease, TaskOwner},
 };
+
+/// How long a start gives a new skin to reach Mojang.
+const SKIN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct LaunchCoordinator {
@@ -595,8 +599,6 @@ impl LaunchCoordinator {
         if !capture.owns_minecraft_java() {
             return Err(LaunchError::OnlineAccountUnavailable);
         }
-        // One blob read per attempt: a refresh writes and reads back its own
-        // credentials; after the profile flush only the secure head is rechecked.
         let credentials = match self.auth.launch_credentials(&capture).await {
             Ok(credentials) => credentials,
             Err(_) => {
@@ -611,16 +613,10 @@ impl LaunchCoordinator {
                     .map_err(|_| LaunchError::OnlineAccountUnavailable)?
             }
         };
-        let account_id = capture.account_id().to_owned();
-        self.skins
-            .flush_account(&account_id)
-            .await
-            .map_err(|_| LaunchError::ProfileUnsettled)?;
-        let capture = capture_after_profile(&self.accounts, &capture)?;
-        self.auth
-            .revalidate_launch_credentials(&capture, &credentials)
-            .await
-            .map_err(|_| LaunchError::OnlineAccountUnavailable)?;
+        // The game shows a new skin that settles soon. It never waits for more:
+        // the change goes on beside it, and Skins shows how it went.
+        let settled = self.skins.flush_account(capture.account_id());
+        let _ = tokio::time::timeout(SKIN_WAIT, settled).await;
         let token = credentials.minecraft_access_token().to_owned();
         let auth = LaunchAuthContext {
             player_name: capture.display_name().into(),
@@ -642,29 +638,6 @@ impl LaunchCoordinator {
 /// Optional products cover the settings that Axial chooses itself.
 pub(super) fn optimizes(effective: &EffectiveLaunchSettings, options: &LaunchOptions) -> bool {
     effective.auto_optimize && effective.java_path.is_empty() && options.extra_jvm_args.is_empty()
-}
-
-fn capture_after_profile(
-    accounts: &AccountDirectory,
-    before: &CapturedAccount,
-) -> Result<CapturedAccount, LaunchError> {
-    // Profile publication advances the directory-wide revision itself.
-    // Preserve the actual selected login and credential incarnation across
-    // that expected change, then validate the fresh complete capture.
-    let current = accounts
-        .capture_selected()
-        .map_err(|_| LaunchError::AccountChanged)?;
-    if current.account_id() != before.account_id()
-        || current.launch_auth_mode() != LaunchAuthMode::Online
-        || current.login_id() != before.login_id()
-        || current.credential_revision() != before.credential_revision()
-    {
-        return Err(LaunchError::AccountChanged);
-    }
-    accounts
-        .validate_capture(&current)
-        .map_err(|_| LaunchError::AccountChanged)?;
-    Ok(current)
 }
 
 pub(super) fn launch_options(
