@@ -485,7 +485,7 @@ async fn publication_in_progress_refuses_scan_and_missing_versions_is_empty() {
     let writer = VersionBundlePublicationGuardForTest::acquire(authority.operation()).unwrap();
     assert!(matches!(
         installed_versions(authority.operation(), None).await,
-        Err(CatalogError::InstalledUnavailable)
+        Err(CatalogError::Busy)
     ));
     drop(writer);
     assert_eq!(

@@ -1,6 +1,6 @@
-use super::error::{ApiError, ApiResult};
+use super::error::ApiResult;
 use axial_app::catalog::{CatalogService, VersionsResponse};
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{Json, Router, extract::State, routing::get};
 
 pub fn router(catalog: CatalogService) -> Router {
     Router::new()
@@ -9,16 +9,5 @@ pub fn router(catalog: CatalogService) -> Router {
 }
 
 async fn installed(State(catalog): State<CatalogService>) -> ApiResult<VersionsResponse> {
-    catalog
-        .installed()
-        .await
-        .map(Json)
-        .map_err(|_| unavailable())
-}
-
-fn unavailable() -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Minecraft versions are unavailable.",
-    )
+    Ok(Json(catalog.installed().await?))
 }

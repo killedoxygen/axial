@@ -62,6 +62,8 @@ pub enum CatalogError {
     Cancelled,
     #[error("Could not verify installed versions. Check the library folder and try again.")]
     InstalledUnavailable,
+    #[error("Axial is still finishing an installation. Try again in a moment.")]
+    Busy,
 }
 
 impl CatalogError {
