@@ -2803,6 +2803,7 @@ mod tests {
             loaders: Vec::new(),
             dependencies: Vec::new(),
             title: None,
+            size: None,
         };
         let versions = HashMap::from([
             (
@@ -2843,6 +2844,7 @@ mod tests {
             loaders: Vec::new(),
             dependencies: Vec::new(),
             title: None,
+            size: None,
         };
         let dependencies = canonicalize_version_only_dependencies(
             &[dependency],

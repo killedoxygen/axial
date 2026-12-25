@@ -91,11 +91,12 @@
 /* Water: as far as the work is done, with waves running along its front. */
 .cp-status-water {
   position: absolute;
-  inset: 0;
+  inset: 0 7px 0 -7px;
   z-index: -1;
   background: currentColor;
   opacity: 0;
-  translate: calc((var(--level) - 1) * 100% - 7px) 0;
+  /* Percent only: WebKit on Linux crashes when a calc() that mixes percent and pixels moves. */
+  translate: calc((var(--level) - 1) * 100%) 0;
   transition:
     translate 700ms var(--ease-glide),
     opacity 320ms ease;

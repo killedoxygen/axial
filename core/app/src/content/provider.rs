@@ -707,6 +707,7 @@ pub(super) fn map_identity(version: dto::Version) -> ContentResult<VersionIdenti
         loaders,
         dependencies,
         title: Some(version.name),
+        size: None,
     })
 }
 

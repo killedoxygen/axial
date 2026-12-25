@@ -10,14 +10,17 @@ use super::{
     provider::MAX_PROVIDER_BATCH_ITEMS,
 };
 use crate::tasks::CancellationToken;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-async fn identities(
+/// What a provider published, by its hash.
+pub(crate) async fn identities(
     service: &ContentService,
-    hashes: &[String],
+    hashes: impl Iterator<Item = &str>,
     cancel: &CancellationToken,
 ) -> Result<HashMap<String, VersionIdentity>, MutationError> {
     let service = service.with_cancellation(cancel.clone());
+    let hashes = hashes.collect::<BTreeSet<_>>();
+    let hashes = hashes.into_iter().map(str::to_owned).collect::<Vec<_>>();
     let mut identities = HashMap::new();
     for hashes in hashes.chunks(MAX_PROVIDER_BATCH_ITEMS) {
         identities.extend(service.identify(hashes).await.map_err(|_| {
@@ -57,6 +60,10 @@ pub(crate) struct LocalFile {
 }
 
 impl LocalFile {
+    pub(crate) fn sha512(&self) -> &str {
+        &self.proof.sha512
+    }
+
     pub(crate) fn read(
         kind: ContentKind,
         filename: String,
@@ -77,6 +84,7 @@ impl LocalFile {
 pub(crate) async fn recognise(
     service: &ContentService,
     mut files: Vec<LocalFile>,
+    identities: &HashMap<String, VersionIdentity>,
     cancel: &CancellationToken,
 ) -> Result<ContentManifest, MutationError> {
     files.sort_by(|a, b| {
@@ -84,16 +92,6 @@ pub(crate) async fn recognise(
             .cmp(&a.enabled)
             .then_with(|| a.filename.cmp(&b.filename))
     });
-    let hashes = files
-        .iter()
-        .map(|file| file.proof.sha512.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    if hashes.is_empty() {
-        return Ok(ContentManifest::default());
-    }
-    let identities = identities(service, &hashes, cancel).await?;
     let id = |identity: &VersionIdentity| {
         CanonicalId::for_project(identity.provider, &identity.project_id)
     };
