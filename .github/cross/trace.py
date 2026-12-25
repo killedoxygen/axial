@@ -19,10 +19,10 @@ try:
 except Exception as e:emit('symbols',error=str(e),release=release)
 os.environ['_NT_SYMBOL_PATH']=f'{symbols};{home/"bin"};{home/"bin"/"server"};srv*{lab/"cache"}*https://msdl.microsoft.com/download/symbols'; os.environ['_NT_SYMCACHE_PATH']=str(lab/'symcache')
 for n in range(4):study.run(f'warm{n}',args,value['atlases'],out,emit)
-def record(tag,flags,stacks,actions):
+def record(tag,flags,stacks,actions,env=None):
     raw=lab/f'{tag}-raw.etl'; etl=lab/f'{tag}.etl'
     r=sp.run([xperf,'-on',flags,*(['-stackwalk',stacks] if stacks else []),'-BufferSize','1024','-MinBuffers','256','-MaxBuffers','1024','-f',raw],capture_output=True,text=True); emit('on',tag=tag,code=r.returncode,text=(r.stdout+r.stderr)[-400:])
-    study.run(tag,args,value['atlases'],out,emit)
+    study.run(tag,args,value['atlases'],out,emit,env=env)
     r=sp.run([xperf,'-d',etl],capture_output=True,text=True); emit('off',code=r.returncode,text=(r.stdout+r.stderr)[-300:],size=etl.stat().st_size>>20 if etl.exists() else 0)
     for name,action in actions.items():
         t=time.monotonic(); target=out/f'{tag}-{name}.txt'
@@ -36,6 +36,7 @@ def slim(name,keep):
     p.unlink()
 record('cpu','PROC_THREAD+LOADER+PROFILE+DPC+INTERRUPT',None,dict(dump=['dumper'],profile=['profile','-detail']))
 slim('cpu-dump.txt',r'(SampledProfile|T-|P-|Thread)')
-record('stack','PROC_THREAD+LOADER+PROFILE','Profile',dict(stack=['stack','-process','java.exe','-butterfly','1']))
+record('chip','PROC_THREAD+LOADER+PROFILE+DPC+INTERRUPT',None,dict(dump=['dumper']),env=dict(GALLIUM_NOOP='true'))
+slim('chip-dump.txt',r'(SampledProfile|T-|P-|Thread)')
 record('fault','PROC_THREAD+LOADER+ALL_FAULTS',None,dict(dump=['dumper']))
 slim('fault-dump.txt',r'(PageFault|HardFault|TransitionFault|DemandZero|CopyOnWrite|GuardPage|AccessV|T-)')

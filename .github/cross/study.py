@@ -9,11 +9,7 @@ if host.win:
 def command(pid):
     if not host.win:
         return [x.decode() for x in Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[:-1]]
-    # A start can die within a second.
-    k.OpenProcess.restype=w.HANDLE; h=w.HANDLE(k.OpenProcess(0x1000,False,pid)); size=c.c_ulong(); nt=c.WinDLL('ntdll').NtQueryInformationProcess
-    nt(h,60,None,0,c.byref(size)); buffer=c.create_string_buffer(size.value+64); state=nt(h,60,buffer,len(buffer),c.byref(size)); k.CloseHandle(h)
-    if state:raise OSError(hex(state&0xffffffff))
-    length=c.c_ushort.from_buffer(buffer).value; text=buffer.raw[16:16+length].decode('utf-16-le')
+    text=sp.check_output(['powershell','-NoProfile','-Command',f'[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']).decode('utf8').strip()
     n=c.c_int(); split=c.WinDLL('shell32').CommandLineToArgvW; split.restype=c.POINTER(w.LPWSTR); split.argtypes=[w.LPCWSTR,c.POINTER(c.c_int)]
     a=split(text,c.byref(n)); return [a[i] for i in range(n.value)]
 
@@ -56,9 +52,9 @@ class Usage:
         return r
 
 MARKS=dict(user='Setting user|--username|Loading Minecraft',backend='Backend library|LWJGL [Vv]ersion',reload='Reloading ResourceManager',sound='Sound engine started')
-def run(tag,args,atlases,out,emit,jcmd=None,limit=90,after=None):
+def run(tag,args,atlases,out,emit,jcmd=None,limit=90,after=None,env=None):
     cwd=args[args.index('--gameDir')+1]; began=time.monotonic(); lines=[]; seen={}; count=[0]; ready=threading.Event()
-    p=sp.Popen(args,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL)
+    p=sp.Popen(args,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=dict(os.environ,**(env or {})))
     use=Usage(p); base=use.now()
     def read():
         for raw in p.stdout:
@@ -153,11 +149,13 @@ def main():
         value=json.loads((lab/kind/'replay.json').read_text(encoding='utf8')); value['args'][0]=re.sub(r'^\\\\\?\\','',value['args'][0]); kinds[kind]=value
     for n in range(-1,8):
         for kind,value in kinds.items():run(f'{kind}{n}',value['args'],value['atlases'],out,emit)
+        # Mesa takes every drawing call and does nothing. A graphics chip leaves about as little for the processor.
+        run(f'chip{n}',kinds['two']['args'],kinds['two']['atlases'],out,emit,env=dict(GALLIUM_NOOP='true'))
     value=kinds['two']; args=value['args']
     run('classes',args[:1]+['-Xlog:class+load=info:file='+str(out/'classes.txt').replace('\\','/').replace('C:','').replace('D:','')+':uptime','-Xlog:cds=info,class+path=info:file='+str(out/'cds.txt').replace('\\','/').replace('C:','').replace('D:','')+':uptime']+args[1:],value['atlases'],out,emit)
-    a=list(args); i=next(n for n,v in enumerate(a) if v in('-cp','-classpath')); parts=a[i+1].split(os.pathsep); parts[-1:-1]=[str(Path(__file__).resolve().with_name('stacks.jar'))]; a[i+1]=os.pathsep.join(parts)
+    a=list(args); i=next(n for n,v in enumerate(a) if v in('-cp','-classpath')); parts=a[i+1].split(os.pathsep); parts.append(str(Path(__file__).resolve().with_name('stacks.jar'))); a[i+1]=os.pathsep.join(parts)
     m=a.index('axial.start.Main')+1; a[m:m]=['Stacks']
-    for n in range(6):run(f'stacks{n}',a[:1]+['-Dstacks='+str(out/f'stacks{n}.txt')]+a[1:],value['atlases'],out,emit)
+    for n in range(6):run(f'stacks{n}',a[:1]+['-Dstacks='+str(out/f'stacks{n}.txt')]+a[1:],value['atlases'],out,emit,env=dict(GALLIUM_NOOP='true') if n%2 else None)
 
 if __name__=='__main__':
     if sys.argv[1:]==['defender']:
