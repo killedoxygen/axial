@@ -36,6 +36,7 @@ public final class Look {
         }, "Look");
         observer.setDaemon(true);
         observer.start();
+        if (Integer.getInteger("look.hold") != null) Hold.begin();
         Class.forName(a[1]).getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(a, 2, a.length));
     }
 }

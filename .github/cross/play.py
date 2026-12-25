@@ -57,10 +57,14 @@ def crashes(d,tag,args):
     for n,file in enumerate(sorted(d.glob('replay_pid*.log'))):
         with gzip.open(out/f'{tag}.replay{n}.gz','wt',encoding='utf8') as f:f.write(text(file))
 
-def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},free=False):
-    value=kinds[kind]; a=list(value['args'])
-    # Without the entry point that holds the thorough compiler back.
-    if free:a.remove('axial.start.Main')
+def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},variant=()):
+    value=dict(kinds[kind]); a=list(value['args'])
+    # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.
+    if {'free','three'}&set(variant):a.remove('axial.start.Main')
+    if 'three' in variant:a[1:1]=['-Dlook.hold=3']
+    if 'newer' in variant:
+        # The original start on the Java that Axial would choose.
+        other=kinds['new']['args']; a[0]=other[0]; value['java']=kinds['new']['java']; a[1:1]=[x for x in other if x.startswith('--add-opens')]
     d=Path(a[a.index('--gameDir')+1]); a[0]=re.sub(r'^\\\\\?\\','',a[0])
     for name,source in saves.items():
         shutil.rmtree(d/'saves'/name,ignore_errors=True)
@@ -137,6 +141,29 @@ def world(folder,properties,commands,java):
     emit('world',exit=p.wait(),files=sum(1 for _ in (folder/'world').rglob('*')),log=[l[:160] for l in log[-6:]])
     return folder/'world'
 
+def compiled(tag,n):
+    """What Java compiled in each part of a stay. Code of level 2 has no profile, so a method that stays in use goes from there to 3 and then to 4."""
+    file=out/f'{tag}.jit'; row=re.compile(r'^\[([\d.]+)s\]\s*(\d+)\s+([%sbn! ]*)([1-4])\s+(\S+) (?:@ -?\d+ )?\((\d+) bytes\)(.*)$')
+    marks=next(r['marks'] for r in map(json.loads,reversed((out/'play.jsonl').read_text(encoding='utf8').splitlines())) if r['event']=='play' and r['tag']==tag)
+    when=lambda t:next((m[0]/1000 for m in marks if m[1].startswith(t)),None); trip=when('travel')
+    if trip is None:file.unlink(); return
+    parts=[('load',0),('title',when('title')),('join',when('open')),('first',when('playing'))]+[(f'trip {x}',trip+x) for x in range(0,60,5)]+[('stand',when('stand') or trip+60)]
+    had={}; table={k:dict(n=[0]*5,size=[0]*5,again=0,againsize=0,fresh=0,thrown=0) for k,_ in parts}; hot={}
+    for l in file.open(encoding='utf8',errors='replace'):
+        m=row.match(l)
+        if not m:continue
+        t=float(m[1]); level=int(m[4]); name=m[5]+('%' if '%' in m[3] else ''); size=int(m[6]); part=table[[k for k,b in parts if b<=t][-1]]
+        if 'made' in m[7]:part['thrown']+=1; continue
+        old=had.setdefault(name,set()); part['n'][level]+=1; part['size'][level]+=size
+        if level==3 and 2 in old and not old&{3,4}:part['again']+=1; part['againsize']+=size
+        if level==4 and trip<=t<trip+40 and 4 not in old:hot[name]=[round(t-trip,1),size,''.join(map(str,sorted(old)))]
+        old.add(level)
+    emit('jit',tag=tag,parts=table); 
+    with gzip.open(out/f'{tag}.hot.gz','wt',encoding='utf8') as f:f.write('\n'.join(f'{v[0]}\t{v[1]}\t{v[2]}\t{k}' for k,v in hot.items()))
+    if n==1:
+        with file.open('rb') as a,gzip.open(f'{file}.gz','wb') as b:shutil.copyfileobj(a,b)
+    file.unlink()
+
 HEIGHT={'1.16.5':'120'}.get(version,'150')
 AREA=['forceload add -256 -256 -1 -1','forceload add 0 -256 255 -1','forceload add -256 0 -1 255','forceload add 0 0 255 255','forceload remove all']
 def primed(source,commands,java):
@@ -161,7 +188,9 @@ def speed(order,rounds,java,plan,old=False):
         turn=order[n%len(order):]+order[:n%len(order)]
         for i,kind in enumerate(turn if n//len(order)%2==0 else turn[::-1]):
             base=kind.split(':')[0]; env=dict(LP_NO_RAST=None if ':full' in kind else 'true',GALLIUM_NOOP='true' if ':noop' in kind else None)
-            play(base,f'{kind.replace(":","-")}.{n}','speed',dict(studied=save),times,limit,env=env,free=':free' in kind)
+            extra=(['-XX:+UnlockExperimentalVMOptions','-XX:+TrustFinalNonStaticFields'] if ':trust' in kind else [])+(['-Xlog:jit+compilation=debug:file=OUT.jit:uptime:filecount=0'] if plan.get('jit') and (kinds[base]['java']>8 or 'newer' in kind) else []); tag=f'{kind.replace(":","-")}.{n}'
+            play(base,tag,'speed',dict(studied=save),times,limit,env=env,variant=kind.split(':')[1:],extra=extra)
+            if (out/f'{tag}.jit').exists():compiled(tag,n)
             shutil.rmtree(Path(kinds[base]['args'][kinds[base]['args'].index('--gameDir')+1])/'saves/studied',ignore_errors=True)
             if time.monotonic()-began>plan.get('budget',18000):emit('budget'); return
 

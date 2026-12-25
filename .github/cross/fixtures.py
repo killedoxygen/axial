@@ -1,5 +1,6 @@
 from pathlib import Path
 import gzip
+import os
 import json
 import hashlib
 import time
@@ -20,6 +21,7 @@ def download(url):
 
 def mods(case,folder,emit):
     pack=json.loads(Path(__file__).with_name('packs.json').read_text()).get(case,{})
+    pack={name:digest for name,digest in pack.items() if not any(part and part in name.lower() for part in os.environ.get('WITHOUT','').split(' '))}
     if not pack:return
     folder.mkdir()
     for name,digest in pack.items():
