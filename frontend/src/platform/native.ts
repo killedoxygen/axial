@@ -52,7 +52,7 @@ export type NativeDragDropType = 'enter' | 'over' | 'drop' | 'leave';
 export interface NativeDragDropPayload {
   type: NativeDragDropType;
   eligible: boolean;
-  token: string | null;
+  file: File | null;
   position: { x: number; y: number } | null;
   error: string | null;
 }
@@ -189,7 +189,7 @@ function nativeDragDropPayload(payload: unknown): NativeDragDropPayload | null {
   return {
     type,
     eligible: record.eligible === true,
-    token: typeof record.token === 'string' && record.token ? record.token : null,
+    file: record.file ? nativeSkinFileFromPayload(record.file) : null,
     position,
     error: typeof record.error === 'string' && record.error ? record.error : null,
   };
@@ -286,14 +286,15 @@ export async function pickNativeSkinFile(): Promise<File | null | undefined> {
   return payload === null ? null : nativeSkinFileFromPayload(payload);
 }
 
-export async function consumeNativeSkinDrop(token: string): Promise<File | undefined> {
+/** `undefined` outside the desktop app, `false` when the dialog was dismissed. */
+export async function saveNativeSkinPng(png: Blob, name: string): Promise<boolean | undefined> {
   const core = nativeCommands();
   if (!core) return undefined;
-
-  const payload = await core
-    .invoke('consume_skin_drop', { token })
-    .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Could not read skin file.'));
-  return nativeSkinFileFromPayload(payload);
+  const bytes = Array.from(new Uint8Array(await png.arrayBuffer()));
+  const saved = await core
+    .invoke('save_skin_png', { name, bytes })
+    .catch((reason: unknown) => rethrowNativeCommandError(reason, 'Could not save skin PNG.'));
+  return saved === true;
 }
 
 export async function openExternalURL(url: string): Promise<void> {

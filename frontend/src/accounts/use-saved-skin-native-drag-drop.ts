@@ -1,6 +1,6 @@
 import type { RefObject } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { consumeNativeSkinDrop, onNativeDragDrop, type NativeDragDropPayload } from '../platform/native';
+import { onNativeDragDrop, type NativeDragDropPayload } from '../platform/native';
 import { nativeDragPositionHitsElement, nativeDragTargetElement } from '../content/native-files';
 
 export function useSavedSkinNativeDragDrop({
@@ -11,7 +11,6 @@ export function useSavedSkinNativeDragDrop({
   setUploadDragActive,
   setEditReplacementDragActive,
   notifyError,
-  onReadError,
   stageUploadFile,
   stageEditReplacementFile,
 }: {
@@ -22,14 +21,12 @@ export function useSavedSkinNativeDragDrop({
   setUploadDragActive: (active: boolean) => void;
   setEditReplacementDragActive: (active: boolean) => void;
   notifyError: (text: string) => void;
-  onReadError: (error: unknown) => void;
   stageUploadFile: (file: File) => void;
   stageEditReplacementFile: (file: File) => void;
 }): void {
   const editKeyRef = useRef<string | null>(editKey);
   const uploadBusyRef = useRef(uploadBusy);
   const editBusyRef = useRef(editBusy);
-  const readErrorRef = useRef(onReadError);
   const stageUploadFileRef = useRef(stageUploadFile);
   const stageEditReplacementFileRef = useRef(stageEditReplacementFile);
 
@@ -37,7 +34,6 @@ export function useSavedSkinNativeDragDrop({
     editKeyRef.current = editKey;
     uploadBusyRef.current = uploadBusy;
     editBusyRef.current = editBusy;
-    readErrorRef.current = onReadError;
     stageUploadFileRef.current = stageUploadFile;
     stageEditReplacementFileRef.current = stageEditReplacementFile;
   });
@@ -83,41 +79,20 @@ export function useSavedSkinNativeDragDrop({
         notifyError(payload.error);
         return;
       }
-      if (!payload.token) return;
-      const token = payload.token;
+      if (!payload.file) return;
       if (overEditDropSurface) {
         if (editBusyRef.current) {
           notifyError('Wait for the current skin edit to finish.');
           return;
         }
-
-        void (async () => {
-          try {
-            const file = await consumeNativeSkinDrop(token);
-            if (!active || !file) return;
-            stageEditReplacementFileRef.current(file);
-          } catch (err) {
-            if (!active) return;
-            readErrorRef.current(err);
-          }
-        })();
+        stageEditReplacementFileRef.current(payload.file);
         return;
       }
       if (uploadBusyRef.current) {
         notifyError('Wait for the current skin action to finish.');
         return;
       }
-
-      void (async () => {
-        try {
-          const file = await consumeNativeSkinDrop(token);
-          if (!active || !file) return;
-          stageUploadFileRef.current(file);
-        } catch (err) {
-          if (!active) return;
-          readErrorRef.current(err);
-        }
-      })();
+      stageUploadFileRef.current(payload.file);
     };
 
     void onNativeDragDrop(handleNativeDragDrop).then((nextSubscription) => {

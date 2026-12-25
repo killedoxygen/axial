@@ -1,5 +1,4 @@
 use crate::bootstrap::DesktopBootstrap;
-use crate::native_skin::NativeSkinFiles;
 use crate::presence::Presence;
 use axial_api::{DesktopServices, ServerHandle};
 use axial_app::{skins::ProfileMedia, tasks::TaskOwner};
@@ -76,7 +75,6 @@ pub struct DesktopLifecycle {
     patience: Duration,
     exit_allowed: Arc<AtomicBool>,
     presence: Presence,
-    skin_files: NativeSkinFiles,
 }
 
 #[derive(Clone)]
@@ -86,11 +84,7 @@ struct LifecycleServices {
 }
 
 impl DesktopLifecycle {
-    pub fn new(
-        services: &DesktopServices,
-        presence: Presence,
-        skin_files: NativeSkinFiles,
-    ) -> Self {
+    pub fn new(services: &DesktopServices, presence: Presence) -> Self {
         Self {
             tasks: services.tasks.clone(),
             services: Arc::new(Mutex::new(Some(LifecycleServices {
@@ -105,7 +99,6 @@ impl DesktopLifecycle {
             patience: PATIENCE,
             exit_allowed: Arc::new(AtomicBool::new(false)),
             presence,
-            skin_files,
         }
     }
 
@@ -210,22 +203,13 @@ impl DesktopLifecycle {
 
     #[cfg(test)]
     pub fn for_test(services: &DesktopServices) -> Self {
-        let skin_files = NativeSkinFiles::new(
-            services.library.clone(),
-            services.tasks.clone(),
-            services.skins.library.clone(),
-        );
-        Self::new(services, Presence::disabled(), skin_files)
+        Self::new(services, Presence::disabled())
     }
 
     #[cfg(test)]
     pub fn without_interface_preferences_for_test(mut self) -> Self {
         self.preferences_disabled_for_test = true;
         self
-    }
-
-    fn close_native_admission(&self) {
-        self.skin_files.close();
     }
 
     /// Native terminal effects use this only after shutdown is prepared.
@@ -348,7 +332,6 @@ impl DesktopLifecycle {
             }
             state.admitted = true;
             state.preferences = None;
-            self.close_native_admission();
         }
         if intent == TerminalIntent::Reset {
             self.settle(&services, true).await?;
@@ -464,7 +447,6 @@ impl DesktopLifecycle {
             }
             changed.await;
         }
-        self.close_native_admission();
         self.settle_or_abandon(&services, true).await;
         let mut state = self.state();
         state.event_loop_settled = true;
@@ -483,15 +465,14 @@ impl DesktopLifecycle {
         }
     }
 
-    /// The one desktop shutdown order: accepted work, native skin effects,
-    /// presence, then the API owner, which stops domain services and HTTP.
+    /// The one desktop shutdown order: accepted work, presence,
+    /// then the API owner, which stops domain services and HTTP.
     async fn settle(&self, services: &LifecycleServices, stop_api: bool) -> TerminalResult {
         let settled = async {
             self.tasks
                 .shutdown(self.patience)
                 .await
                 .map_err(|_| SHUTDOWN_INCOMPLETE.to_string())?;
-            self.skin_files.drain().await?;
             self.presence.shutdown().await?;
             if stop_api && let Err(error) = services.server.shutdown().await {
                 if !services.server.is_shutdown_settled() {
@@ -699,7 +680,6 @@ mod tests {
     async fn service_release_requires_joined_exit_and_preserves_existing_strong_captures() {
         let (_directory, lifecycle, _) = fixture().await;
         let facade = lifecycle.clone();
-        let native_facade = lifecycle.skin_files.clone();
         let retained = lifecycle.retained_services().unwrap();
         let server = Arc::downgrade(&retained.server);
         let skins = Arc::downgrade(&retained.skins);
@@ -718,8 +698,6 @@ mod tests {
         assert!(server.upgrade().is_none());
         assert!(skins.upgrade().is_none());
         assert!(saved.upgrade().is_none());
-        native_facade.close();
-        drop(native_facade);
         facade.release_services_after_exit().unwrap();
     }
 

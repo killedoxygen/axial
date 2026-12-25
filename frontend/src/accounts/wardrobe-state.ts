@@ -12,13 +12,11 @@ import { toast } from '../app/toast';
 import { showConfirm } from '../ui/Dialog';
 import {
   applySavedSkinCommand,
-  boundedMessage,
   cancelPendingSkin,
   DEFAULT_SKIN_SOURCE,
   defaultSkinFile,
   deleteSavedSkinRecord,
   downloadBlob,
-  exportNativeSavedSkinPng,
   fetchSavedSkinPng,
   flushPendingSkin,
   listSavedSkins,
@@ -35,6 +33,7 @@ import type { AccountView } from '../generated/AccountView';
 import type { PendingSkinStatus } from '../generated/PendingSkinStatus';
 import type { SavedSkinRecord } from '../generated/SavedSkinRecord';
 import type { SkinVariant } from '../generated/SkinVariant';
+import { saveNativeSkinPng } from '../platform/native';
 import { refreshAccountsData } from './state';
 
 export type WardrobeSelection =
@@ -448,9 +447,11 @@ export async function deleteSavedSkin(skin: SavedSkinRecord): Promise<void> {
 
 export async function downloadSavedSkin(skin: SavedSkinRecord): Promise<void> {
   await wardrobeAction({ kind: 'download', key: skin.texture_key }, 'Could not download skin PNG.', async () => {
-    const native = await exportNativeSavedSkinPng(skin);
-    if (native === 'cancelled') return null;
-    if (native === undefined) downloadBlob(await fetchSavedSkinPng(skin), savedSkinDownloadFilename(skin));
+    const png = await fetchSavedSkinPng(skin);
+    const name = savedSkinDownloadFilename(skin);
+    const saved = await saveNativeSkinPng(png, name);
+    if (saved === false) return null;
+    if (saved === undefined) downloadBlob(png, name);
     return 'Skin PNG downloaded';
   });
 }
@@ -620,8 +621,4 @@ export function seedProfileSkin(): void {
 export function inferredProfileSavedSkin(): SavedSkinRecord | null {
   if (!currentProfileSeedCandidate() || !profileSavedKey.value) return null;
   return wardrobeData.value.skins.find((skin) => skin.texture_key === profileSavedKey.value) ?? null;
-}
-
-export function wardrobeErrorMessage(err: unknown, fallback: string): string {
-  return boundedMessage(err instanceof Error ? err.message : undefined, fallback);
 }

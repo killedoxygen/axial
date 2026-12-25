@@ -114,14 +114,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::other(message).into());
         }
     };
-    let skin_files = native_skin::NativeSkinFiles::new(
-        services.library.clone(),
-        services.tasks.clone(),
-        services.skins.library.clone(),
-    );
-    let content_files =
-        native_content::NativeContentFiles::new(services.library.clone(), services.tasks.clone());
-    let lifecycle = DesktopLifecycle::new(&services, presence, skin_files.clone());
+    let skin_files = native_skin::NativeSkinFiles::default();
+    let content_files = native_content::NativeContentFiles::default();
+    let lifecycle = DesktopLifecycle::new(&services, presence);
     #[cfg(debug_assertions)]
     let reset = reset::NativeReset::new(services.library.clone());
     let transport = services.server.bootstrap();
@@ -176,8 +171,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .invoke_handler(tauri::generate_handler![
             auth::microsoft_sign_in,
             native_skin::pick_skin_file,
-            native_skin::consume_skin_drop,
-            native_skin::export_saved_skin_png,
+            native_skin::save_skin_png,
             native_content::pick_content_files,
             native_content::take_content_file,
             native_import::choose_import_folder,

@@ -153,24 +153,6 @@ export async function fetchSavedSkinPng(skin: SavedSkinRecord): Promise<Blob> {
   return blob;
 }
 
-export async function exportNativeSavedSkinPng(skin: SavedSkinRecord): Promise<'published' | 'cancelled' | undefined> {
-  const tauri = typeof window === 'undefined' ? undefined : window.__TAURI__;
-  if (!tauri) return undefined;
-  const unknown = 'Skin PNG export outcome is unknown. Check the chosen destination before trying again.';
-  if (!tauri.core) throw new Error(unknown);
-  const payload = await tauri.core
-    .invoke('export_saved_skin_png', { expected: { ...skin } })
-    .catch((reason: unknown) => {
-      const refusal = reason as { status?: unknown; message?: unknown } | null;
-      if (refusal?.status === 'refused' && typeof refusal.message === 'string') {
-        throw new Error(refusal.message);
-      }
-      throw new Error(unknown);
-    });
-  if (payload !== 'published' && payload !== 'cancelled') throw new Error(unknown);
-  return payload;
-}
-
 export function downloadBlob(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

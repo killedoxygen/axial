@@ -21,7 +21,6 @@ import {
   setWardrobeNotice,
   wardrobeContext,
   wardrobeData,
-  wardrobeErrorMessage,
   wardrobeNotice,
   wardrobeOp,
   wardrobeSelection,
@@ -186,7 +185,6 @@ export function Wardrobe({ skinActionDisabledReason }: { skinActionDisabledReaso
     setUploadDragActive: upload.setUploadDragActive,
     setEditReplacementDragActive: edit.setEditReplacementDragActive,
     notifyError: setWardrobeNotice,
-    onReadError: (err) => setWardrobeNotice(wardrobeErrorMessage(err, 'Could not read dropped skin file.')),
     stageUploadFile: upload.stageUploadFile,
     stageEditReplacementFile: edit.stageEditReplacementFile,
   });

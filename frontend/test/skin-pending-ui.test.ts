@@ -73,11 +73,7 @@ function nodes(tree: unknown): ViewNode[] {
   return [node, ...nodes(node.props.children)];
 }
 
-function harness(
-  native = {
-    exportNativeSavedSkinPng: async (_skin: typeof skin): Promise<'published' | 'cancelled' | undefined> => undefined,
-  },
-) {
+function harness(saveNativeSkinPng = async (_png: Blob, _name: string): Promise<boolean | undefined> => undefined) {
   let nextTimer = 0;
   const timers = new Map<number, () => void>();
   const calls: [string, string][] = [];
@@ -139,7 +135,8 @@ function harness(
     {
       '@preact/signals': signals,
       'accounts/default-skins': defaults,
-      'accounts/api': { ...api, exportNativeSavedSkinPng: native.exportNativeSavedSkinPng },
+      'accounts/api': { ...api, fetchSavedSkinPng: async () => new Blob(['png']) },
+      'platform/native': { saveNativeSkinPng },
       'app/toast': { toast: (message: string) => notices.push(message) },
       'ui/Dialog': { showConfirm: () => confirm() },
       'accounts/state': {
@@ -249,13 +246,7 @@ function inlineErrors(h: ReturnType<typeof harness>): unknown[] {
 
 function nativeSkinBoundary(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
   const globals = { window: { __TAURI__: { core: { invoke } } }, File };
-  const native = loadSource<typeof import('../src/platform/native')>('platform/native.ts', {}, globals);
-  const api = loadSource<typeof import('../src/accounts/api')>(
-    'accounts/api.ts',
-    { 'platform/transport': {} },
-    globals,
-  );
-  return { ...native, exportNativeSavedSkinPng: api.exportNativeSavedSkinPng };
+  return loadSource<typeof import('../src/platform/native')>('platform/native.ts', {}, globals);
 }
 
 test('native picker validation failures reach the upload hook and wardrobe notice unchanged', async () => {
@@ -529,22 +520,6 @@ test('an edit replacement adopts only its current detected model and a closed ed
   assert.deepEqual(f.revoked, ['blob:first.png', 'blob:second.png', 'blob:third.png']);
 });
 
-test('native drop refusal becomes an Error usable by the wardrobe read-error consumer', async () => {
-  const message = 'Dropped skin file is no longer available. Drop it again.';
-  const token = 'a'.repeat(64);
-  const native = nativeSkinBoundary(async (command, args) => {
-    assert.equal(command, 'consume_skin_drop');
-    assert.equal(args?.token, token);
-    throw message;
-  });
-  const h = harness();
-  await assert.rejects(native.consumeNativeSkinDrop(token), (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.equal(h.machine.wardrobeErrorMessage(error, 'Could not read dropped skin file.'), message);
-    return true;
-  });
-});
-
 test('unexpected native skin rejection shapes use safe copy and later file reads still succeed', async () => {
   let reject = true;
   let reason: unknown;
@@ -564,20 +539,17 @@ test('unexpected native skin rejection shapes use safe copy and later file reads
     },
     null,
   ]) {
-    for (const read of [() => native.pickNativeSkinFile(), () => native.consumeNativeSkinDrop('a'.repeat(64))]) {
-      await assert.rejects(read(), (error: unknown) => {
-        assert.ok(error instanceof Error);
-        assert.equal(error.message, 'Could not read skin file.');
-        return true;
-      });
-    }
+    await assert.rejects(native.pickNativeSkinFile(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Could not read skin file.');
+      return true;
+    });
   }
   reject = false;
-  for (const file of [await native.pickNativeSkinFile(), await native.consumeNativeSkinDrop('a'.repeat(64))]) {
-    assert.ok(file instanceof File);
-    assert.equal(file.name, 'admitted.png');
-    assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [137, 80, 78, 71]);
-  }
+  const file = await native.pickNativeSkinFile();
+  assert.ok(file instanceof File);
+  assert.equal(file.name, 'admitted.png');
+  assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [137, 80, 78, 71]);
   assert.equal(await nativeSkinBoundary(async () => null).pickNativeSkinFile(), null);
 });
 
@@ -990,58 +962,23 @@ test('an acknowledged cancellation never rearms the old queue after a status rea
   assert.equal(h.timers.size, 0);
 });
 
-test('native Download PNG waits for settled publication and cannot replay or fetch a blob on an unknown response', async () => {
-  const result = deferred<unknown>();
-  const commands: string[] = [];
-  const native = nativeSkinBoundary(async (command, args) => {
-    commands.push(command);
-    assert.equal(JSON.stringify(args?.expected), JSON.stringify(skin));
-    return result.promise;
+test('Download PNG says how saving ended', async () => {
+  const saved = harness(async (png, name) => {
+    assert.equal(await png.text(), 'png');
+    return name === `${skin.name}.png`;
   });
-  const h = harness(native);
-  const download = h.machine.downloadSavedSkin(skin);
-  await settle();
-  assert.equal(h.machine.wardrobeOp.value?.kind, 'download');
-  assert.deepEqual(h.notices, []);
-  await h.machine.downloadSavedSkin(skin);
-  assert.deepEqual(commands, ['export_saved_skin_png']);
-  result.resolve('published');
-  await download;
-  assert.deepEqual(h.notices, ['Skin PNG downloaded']);
-  assert.deepEqual(h.calls, []);
+  await saved.machine.downloadSavedSkin(skin);
+  assert.deepEqual(saved.notices, ['Skin PNG downloaded']);
 
-  for (const payload of ['cancelled', 'unexpected']) {
-    const unknown = harness(nativeSkinBoundary(async () => payload));
-    await unknown.machine.downloadSavedSkin(skin);
-    assert.deepEqual(unknown.notices, []);
-    assert.deepEqual(unknown.calls, []);
-    if (payload === 'cancelled') assert.equal(unknown.machine.wardrobeNotice.value, null);
-    else assert.match(unknown.machine.wardrobeNotice.value ?? '', /outcome is unknown/);
-  }
-  let attempts = 0;
-  const lost = harness(
-    nativeSkinBoundary(async () => {
-      attempts += 1;
-      throw new Error('transport disappeared');
-    }),
-  );
-  await lost.machine.downloadSavedSkin(skin);
-  assert.equal(attempts, 1);
-  assert.deepEqual(lost.calls, []);
-  assert.deepEqual(lost.notices, []);
-  assert.match(lost.machine.wardrobeNotice.value ?? '', /outcome is unknown/);
-  const refused = harness(
-    nativeSkinBoundary(async () => {
-      throw { status: 'refused', message: 'A file already exists at that destination. Choose a new filename.' };
-    }),
-  );
+  const dismissed = harness(async () => false);
+  await dismissed.machine.downloadSavedSkin(skin);
+  assert.deepEqual(dismissed.notices, []);
+  assert.equal(dismissed.machine.wardrobeNotice.value, null);
+
+  const refused = harness(async () => {
+    throw new Error('The skin PNG destination is full. Free space and try again.');
+  });
   await refused.machine.downloadSavedSkin(skin);
-  assert.match(refused.machine.wardrobeNotice.value ?? '', /already exists/);
-  const transportString = harness(
-    nativeSkinBoundary(async () => {
-      throw 'channel closed';
-    }),
-  );
-  await transportString.machine.downloadSavedSkin(skin);
-  assert.match(transportString.machine.wardrobeNotice.value ?? '', /outcome is unknown/);
+  assert.deepEqual(refused.notices, []);
+  assert.match(refused.machine.wardrobeNotice.value ?? '', /destination is full/);
 });
