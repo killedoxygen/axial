@@ -7,6 +7,7 @@ use super::manifest::{
     component_manifest_proof_bytes,
 };
 use super::model::{JavaRuntimeLookupError, JavaRuntimeResult, RuntimeId, RuntimeOverride};
+use super::probe::JavaAnswers;
 use crate::launch::{JAVA_RUNTIMES, JavaVersion, java_component_for_major};
 use crate::portable_path::PortableRelativePath;
 use sha2::Digest as _;
@@ -321,10 +322,8 @@ impl ManagedRuntimeComponent {
         if !self.executable_ready() {
             return None;
         }
-        let store = self.known_file();
-        if let Some(known) = std::fs::read(&store)
-            .ok()
-            .and_then(|json| serde_json::from_slice::<Known>(&json).ok())
+        let known = self.known();
+        if let Some(known) = &known
             && known.stamps.iter().all(|(path, stamp)| {
                 axial_fs::Stamp::of(&self.root_path.join(path)).is_ok_and(|now| now == *stamp)
             })
@@ -341,15 +340,40 @@ impl ManagedRuntimeComponent {
             manifest: prepared.digest,
             entries: entries as u64,
             stamps: stamps.ok()?,
+            answers: known
+                .filter(|known| known.manifest == prepared.digest)
+                .and_then(|known| known.answers),
         };
-        // Without it, the next check reads the files again.
-        if let Err(error) = serde_json::to_vec(&known)
-            .map_err(std::io::Error::from)
-            .and_then(|json| std::fs::write(store, json))
-        {
-            tracing::debug!(kind = ?error.kind(), "What the disk says about Java could not be stored");
-        }
+        self.store(&known);
         Some((known.manifest, known.entries))
+    }
+
+    fn known(&self) -> Option<Known> {
+        let json = std::fs::read(self.known_file()).ok()?;
+        serde_json::from_slice(&json).ok()
+    }
+
+    /// Without it, the next check reads the files again and asks Java again.
+    fn store(&self, known: &Known) {
+        if let Err(error) = serde_json::to_vec(known)
+            .map_err(std::io::Error::from)
+            .and_then(|json| std::fs::write(self.known_file(), json))
+        {
+            tracing::debug!(kind = ?error.kind(), "What is known about Java could not be stored");
+        }
+    }
+
+    /// What this build of Java answered when it was asked first.
+    pub fn answers(&self, manifest: &[u8; 32]) -> Option<JavaAnswers> {
+        let known = self.known().filter(|known| known.manifest == *manifest)?;
+        known.answers
+    }
+
+    pub fn remember(&self, manifest: &[u8; 32], answers: JavaAnswers) {
+        if let Some(mut known) = self.known().filter(|known| known.manifest == *manifest) {
+            known.answers = Some(answers);
+            self.store(&known);
+        }
     }
 
     fn known_file(&self) -> PathBuf {
@@ -393,12 +417,14 @@ impl ManagedRuntimeComponent {
     }
 }
 
-/// What the disk said about a runtime before all of its files turned out right.
+/// What the disk said about a runtime before all of its files turned out right, and what
+/// that Java says about itself.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Known {
     manifest: [u8; 32],
     entries: u64,
     stamps: Vec<(PathBuf, axial_fs::Stamp)>,
+    answers: Option<JavaAnswers>,
 }
 
 pub(super) fn require_ready(
