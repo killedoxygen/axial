@@ -17,25 +17,35 @@ with zipfile.ZipFile(z) as f:
         if n.endswith('.pdb'):(symbols/Path(n).name).write_bytes(f.read(n)); (symbols/Path(n).name.replace('.dll.pdb','.pdb')).write_bytes(f.read(n))
 cdb=Path(r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'); emit('cdb',exists=cdb.exists())
 env=dict(os.environ,_NT_SYMBOL_PATH=f'{symbols};srv*{lab/"cache"}*https://msdl.microsoft.com/download/symbols')
-def read(dump,n):
-    if not cdb.exists():
-        shutil.copy(dump,out/dump.name); return
-    r=sp.run([cdb,'-z',dump,'-c','.symopt+0x40;.reload /f jvm.dll;.ecxr;r;kn 60;u @rip-30 L20;!analyze -v;~*kn 40;lmf;q'],capture_output=True,env=env,timeout=900); (out/f'dump{n}.txt').write_bytes(r.stdout[-3000000:])
-    text=r.stdout.decode(errors='replace'); emit('dump',n=n,size=dump.stat().st_size>>20,stack=[l[:140] for l in text.splitlines() if '!' in l][:40]); dump.unlink()
-end=time.monotonic()+float(os.environ.get('MINUTES','35'))*60; n=0; dead=0
-while time.monotonic()<end and dead<4:
-    n+=1; began=time.monotonic(); lines=[]; ready=threading.Event(); p=sp.Popen(args,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL)
-    def follow():
-        for raw in p.stdout:
-            l=raw.decode('utf8','replace').rstrip(); lines.append(f'{int(1000*(time.monotonic()-began)):6} {l[:300]}')
-            if re.search('Reloading ResourceManager',l):ready.set()
-    t=threading.Thread(target=follow,daemon=True); t.start()
-    while p.poll() is None and not ready.is_set() and time.monotonic()-began<60:ready.wait(.1)
-    code=p.poll(); took=round(time.monotonic()-began,2); p.kill(); p.wait(); t.join(5)
-    if code is not None or n%20==0:emit('start',n=n,code=code,seconds=took)
-    if code is not None:
-        dead+=1; (out/f'dead{n}.out').write_text('\n'.join(lines[-200:]),encoding='utf8')
-        for f in Path(cwd).glob('hs_err*'):shutil.move(f,out/f.name)
-        time.sleep(4)
-        for f in sorted(dumps.glob('*.dmp')):read(f,n)
-emit('end',starts=n,dead=dead)
+part=os.environ.get('PART','debug')
+def without(main):
+    a=list(args)
+    if main:
+        i=a.index('axial.start.Main'); del a[i]; c=a.index('-cp') if '-cp' in a else a.index('-classpath'); a[c+1]=a[c+1].rsplit(';',1)[0]
+    return a
+image=[a for a in args if not a.startswith('-XX:SharedArchiveFile')]
+kinds=dict(full=args,nostart=without(True),noimage=image) if part=='kinds' else dict(debug=args)
+script='.echo AXIAL-DEAD;.lastevent;r;.symopt+0x40;.reload /f jvm.dll;kn 80;ub @rip L12;u @rip L8;dps @rsp L120;!address @rip;~*kn 50;lmf;q'
+end=time.monotonic()+float(os.environ.get('MINUTES','30'))*60; n=0; dead=dict.fromkeys(kinds,0); ran=dict.fromkeys(kinds,0)
+while time.monotonic()<end and sum(dead.values())<(12 if part=='kinds' else 5):
+    for kind,command in kinds.items():
+        n+=1; ran[kind]+=1; began=time.monotonic(); lines=[]; ready=threading.Event(); broke=threading.Event()
+        if kind=='debug':command=[str(cdb),'-g','-G','-hd','-xd','av','-c',script]+command
+        p=sp.Popen(command,cwd=cwd,stdout=sp.PIPE,stderr=sp.STDOUT,stdin=sp.DEVNULL,env=env)
+        def follow():
+            for raw in p.stdout:
+                l=raw.decode('utf8','replace').rstrip(); lines.append(f'{int(1000*(time.monotonic()-began)):6} {l[:400]}')
+                if 'AXIAL-DEAD' in l:broke.set()
+                if re.search('Reloading ResourceManager',l):ready.set()
+        t=threading.Thread(target=follow,daemon=True); t.start()
+        while p.poll() is None and not ready.is_set() and time.monotonic()-began<60 and not broke.is_set():ready.wait(.1)
+        if broke.is_set():
+            try:p.wait(300)
+            except sp.TimeoutExpired:pass
+        code=p.poll(); took=round(time.monotonic()-began,2); p.kill(); p.wait(); t.join(5)
+        gone=broke.is_set() or code is not None
+        if gone:
+            dead[kind]+=1; (out/f'dead-{kind}-{n}.out').write_text('\n'.join(lines[-6000:]),encoding='utf8')
+            for f in Path(cwd).glob('hs_err*'):shutil.move(f,out/f.name)
+        if gone or n%30==0:emit('start',n=n,kind=kind,code=code,seconds=took,ready=ready.is_set())
+emit('end',ran=ran,dead=dead)

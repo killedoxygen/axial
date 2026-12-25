@@ -15,7 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        game: [fabric-1.21.1, neoforge-1.21.1, forge-1.20.1, forge-1.18.2, forge-1.16.5]
+        game: [forge-1.18.2]
+        part: [debug, debug2, kinds, kinds2]
+        include:
+          - {os: windows-2025, game: fabric-1.21.1, part: debug}
+          - {os: windows-2025, game: fabric-1.21.1, part: kinds}
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
@@ -23,6 +27,7 @@ jobs:
       GALLIUM_DRIVER: llvmpipe
       LP_NO_RAST: 'true'
       GAME: ${{ matrix.game }}
+      PART: ${{ startsWith(matrix.part, 'debug') && 'debug' || 'kinds' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,7 +47,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: sample-${{ matrix.os }}-${{ matrix.game }}
+          name: sample-${{ matrix.os }}-${{ matrix.game }}-${{ matrix.part }}
           path: results/
           retention-days: 5
           if-no-files-found: warn
