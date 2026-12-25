@@ -3,6 +3,7 @@
 
 use axial_app::{
     accounts::{credential_store::CredentialError, model::AccountError, session::AuthError},
+    catalog::CatalogError,
     content::install::MutationError,
     content::packs::PackError,
     import::ImportError,
@@ -105,6 +106,16 @@ pub(crate) fn json_rejection(error: JsonRejection) -> ApiError {
         _ => "Invalid JSON request.",
     };
     ApiError::new(status, message)
+}
+
+impl PublicError for CatalogError {
+    fn status(&self) -> StatusCode {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+
+    fn retry(&self) -> Option<Retry> {
+        matches!(self, Self::Busy).then_some(Retry::Busy)
+    }
 }
 
 impl PublicError for SettingsError {
@@ -486,6 +497,10 @@ mod tests {
             (body(InstanceError::Busy).await, StatusCode::CONFLICT),
             (body(InstallError::Busy).await, StatusCode::CONFLICT),
             (
+                body(CatalogError::Busy).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
                 body(InstallError::AtCapacity).await,
                 StatusCode::TOO_MANY_REQUESTS,
             ),
@@ -501,6 +516,10 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
             (body(InstallError::NotReady).await, StatusCode::CONFLICT),
+            (
+                body(CatalogError::InstalledUnavailable).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
             (
                 body(InstallError::StorageFull).await,
                 StatusCode::INSUFFICIENT_STORAGE,
