@@ -1,0 +1,1682 @@
+[
+ {
+  "id": "fabric-1.18.2-1",
+  "loader": "fabric",
+  "minecraft": "1.18.2",
+  "asked": 41,
+  "mods": [
+   {
+    "file": "fabric-api-0.77.0+1.18.2.jar",
+    "version": "0.77.0+1.18.2",
+    "sha1": "d312b2846af795ee5a99b1ec290f0e023fa48338",
+    "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/qk28POfr/fabric-api-0.77.0%2B1.18.2.jar",
+    "slug": "fabric-api",
+    "asked": true,
+    "ids": [
+     "fabric-api",
+     "fabric"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-api-lookup-api-v1",
+     "fabric-biome-api-v1",
+     "fabric-block-api-v1",
+     "fabric-blockrenderlayer-v1",
+     "fabric-command-api-v1",
+     "fabric-commands-v0",
+     "fabric-containers-v0",
+     "fabric-content-registries-v0",
+     "fabric-convention-tags-v1",
+     "fabric-crash-report-info-v1",
+     "fabric-data-generation-api-v1",
+     "fabric-dimensions-v1",
+     "fabric-entity-events-v1",
+     "fabric-events-interaction-v0",
+     "fabric-events-lifecycle-v0",
+     "fabric-game-rule-api-v1",
+     "fabric-item-api-v1",
+     "fabric-item-groups-v0",
+     "fabric-key-binding-api-v1",
+     "fabric-keybindings-v0",
+     "fabric-lifecycle-events-v1",
+     "fabric-loot-api-v2",
+     "fabric-loot-tables-v1",
+     "fabric-mining-level-api-v1",
+     "fabric-models-v0",
+     "fabric-networking-api-v1",
+     "fabric-networking-v0",
+     "fabric-object-builder-api-v1",
+     "fabric-particles-v1",
+     "fabric-registry-sync-v0",
+     "fabric-renderer-api-v1",
+     "fabric-renderer-indigo",
+     "fabric-renderer-registries-v1",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-rendering-v0",
+     "fabric-rendering-v1",
+     "fabric-resource-conditions-api-v1",
+     "fabric-resource-loader-v0",
+     "fabric-screen-api-v1",
+     "fabric-screen-handler-api-v1",
+     "fabric-textures-v0",
+     "fabric-transfer-api-v1",
+     "fabric-transitive-access-wideners-v1"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "sodium-fabric-mc1.18.2-0.4.1+build.15.jar",
+    "version": "mc1.18.2-0.4.1",
+    "sha1": "f839863a6be7014b8d80058ea1f361521148d049",
+    "url": "https://cdn.modrinth.com/data/AANobbMI/versions/mc1.18.2-0.4.1/sodium-fabric-mc1.18.2-0.4.1%2Bbuild.15.jar",
+    "slug": "sodium",
+    "asked": true,
+    "ids": [
+     "sodium"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-resource-loader-v0",
+     "org_joml_joml"
+    ],
+    "family": [
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "iris-mc1.18.2-1.6.11.jar",
+    "version": "1.6.11+1.18.2",
+    "sha1": "974ebb9ca30bf433d3533d385c461839e8adfbf2",
+    "url": "https://cdn.modrinth.com/data/YL57xq9U/versions/ogIRhnAJ/iris-mc1.18.2-1.6.11.jar",
+    "slug": "iris",
+    "asked": true,
+    "ids": [
+     "iris"
+    ],
+    "inner": [
+     "fabric-key-binding-api-v1",
+     "io_github_douira_glsl-transformer",
+     "org_anarres_jcpp",
+     "org_antlr_antlr4-runtime"
+    ],
+    "family": [
+     "iris-mc1.18.2-1.6.11.jar",
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "entityculling-fabric-1.6.1-mc1.18.2.jar",
+    "version": "1.6.1-1.18.2",
+    "sha1": "b0822232e9d7bdd5d084ebcf40e8ce9b37a96734",
+    "url": "https://cdn.modrinth.com/data/NNAgCjsB/versions/d3CbGntl/entityculling-fabric-1.6.1-mc1.18.2.jar",
+    "slug": "entityculling",
+    "asked": true,
+    "ids": [
+     "entityculling"
+    ],
+    "inner": [],
+    "family": [
+     "entityculling-fabric-1.6.1-mc1.18.2.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "cloth-config-6.5.102-fabric.jar",
+    "version": "6.5.102",
+    "sha1": "d8996df838204ebe2aa7314b0a95914d326b37e0",
+    "url": "https://cdn.modrinth.com/data/9s6osm5g/versions/BLMp2TRt/cloth-config-6.5.102-fabric.jar",
+    "slug": "cloth-config",
+    "asked": true,
+    "ids": [
+     "cloth-config",
+     "cloth-config2"
+    ],
+    "inner": [
+     "cloth-basic-math"
+    ],
+    "family": [
+     "cloth-config-6.5.102-fabric.jar"
+    ]
+   },
+   {
+    "file": "ferritecore-4.2.1-fabric.jar",
+    "version": "4.2.1-fabric",
+    "sha1": "d5d047374981d614c2a53422be751dc1491f9cd0",
+    "url": "https://cdn.modrinth.com/data/uXXizFIs/versions/4.2.1/ferritecore-4.2.1-fabric.jar",
+    "slug": "ferrite-core",
+    "asked": true,
+    "ids": [
+     "ferritecore"
+    ],
+    "inner": [],
+    "family": [
+     "ferritecore-4.2.1-fabric.jar"
+    ]
+   },
+   {
+    "file": "modmenu-3.2.5.jar",
+    "version": "3.2.5",
+    "sha1": "00ddc85a2bc6f58ca57b1a53bdd74ec5cbbaa21e",
+    "url": "https://cdn.modrinth.com/data/mOgUt4GM/versions/nVxObSbX/modmenu-3.2.5.jar",
+    "slug": "modmenu",
+    "asked": true,
+    "ids": [
+     "modmenu"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-key-binding-api-v1",
+     "fabric-lifecycle-events-v1",
+     "fabric-resource-loader-v0",
+     "fabric-screen-api-v1"
+    ],
+    "family": [
+     "modmenu-3.2.5.jar"
+    ]
+   },
+   {
+    "file": "lithium-fabric-mc1.18.2-0.10.3.jar",
+    "version": "mc1.18.2-0.10.3",
+    "sha1": "d47d223403bbc4d14748141cdddc4beeb451fe4e",
+    "url": "https://cdn.modrinth.com/data/gvQqBUqZ/versions/ALnv7Npy/lithium-fabric-mc1.18.2-0.10.3.jar",
+    "slug": "lithium",
+    "asked": true,
+    "ids": [
+     "lithium"
+    ],
+    "inner": [],
+    "family": [
+     "lithium-fabric-mc1.18.2-0.10.3.jar"
+    ]
+   },
+   {
+    "file": "ImmediatelyFast-1.1.12+1.18.2.jar",
+    "version": "1.1.12+1.18.2",
+    "sha1": "e0209c4fad9fd7fa167cd36166795c57a82ed981",
+    "url": "https://cdn.modrinth.com/data/5ZwdcRci/versions/D73h6MNI/ImmediatelyFast-1.1.12%2B1.18.2.jar",
+    "slug": "immediatelyfast",
+    "asked": true,
+    "ids": [
+     "immediatelyfast"
+    ],
+    "inner": [
+     "com_github_llamalad7_mixinextras",
+     "net_lenni0451_reflect"
+    ],
+    "family": [
+     "ImmediatelyFast-1.1.12+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar",
+    "version": "1.14.4+kotlin.2.5.0",
+    "sha1": "0f6486d270a42d8004139b593fee2367756a3b2b",
+    "url": "https://cdn.modrinth.com/data/Ha28R6CL/versions/5gm6MHc3/fabric-language-kotlin-1.14.4%2Bkotlin.2.5.0.jar",
+    "slug": "fabric-language-kotlin",
+    "asked": true,
+    "ids": [
+     "fabric-language-kotlin"
+    ],
+    "inner": [
+     "org_jetbrains_kotlin_kotlin-reflect",
+     "org_jetbrains_kotlin_kotlin-stdlib",
+     "org_jetbrains_kotlin_kotlin-stdlib-jdk7",
+     "org_jetbrains_kotlin_kotlin-stdlib-jdk8",
+     "org_jetbrains_kotlinx_atomicfu-jvm",
+     "org_jetbrains_kotlinx_kotlinx-coroutines-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-coroutines-jdk8",
+     "org_jetbrains_kotlinx_kotlinx-datetime-jvm",
+     "org_jetbrains_kotlinx_kotlinx-io-bytestring-jvm",
+     "org_jetbrains_kotlinx_kotlinx-io-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-cbor-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-json-jvm"
+    ],
+    "family": [
+     "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar"
+    ]
+   },
+   {
+    "file": "xaerominimap-fabric-1.18.2-26.6.0.jar",
+    "version": "fabric-1.18.2-26.6.0",
+    "sha1": "c6c154e8aae3554611991a562e24426d0d4c0e30",
+    "url": "https://cdn.modrinth.com/data/1bokaNcj/versions/6nvK2j78/xaerominimap-fabric-1.18.2-26.6.0.jar",
+    "slug": "xaeros-minimap",
+    "asked": true,
+    "ids": [
+     "xaerominimap"
+    ],
+    "inner": [
+     "xaerolib"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "xaerominimap-fabric-1.18.2-26.6.0.jar"
+    ]
+   },
+   {
+    "file": "entity_texture_features_fabric_1.18.2-6.0.1.jar",
+    "version": "6.0.1",
+    "sha1": "ca5fc25e9f8cd00bc54b6621d7bd22a5a7059c26",
+    "url": "https://cdn.modrinth.com/data/BVzZfTc1/versions/MbHYReOp/entity_texture_features_fabric_1.18.2-6.0.1.jar",
+    "slug": "entitytexturefeatures",
+    "asked": true,
+    "ids": [
+     "entity_texture_features"
+    ],
+    "inner": [
+     "org_apache_httpcomponents_httpmime"
+    ],
+    "family": [
+     "entity_texture_features_fabric_1.18.2-6.0.1.jar"
+    ]
+   },
+   {
+    "file": "architectury-4.12.94-fabric.jar",
+    "version": "4.12.94+fabric",
+    "sha1": "71d328e3564a9253400d725e152b2c03ab82eac2",
+    "url": "https://cdn.modrinth.com/data/lhGA9TYQ/versions/ql0OowZw/architectury-4.12.94-fabric.jar",
+    "slug": "architectury-api",
+    "asked": true,
+    "ids": [
+     "architectury"
+    ],
+    "inner": [],
+    "family": [
+     "architectury-4.12.94-fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "sodium-extra-0.4.18+mc1.18.2-build.98.jar",
+    "version": "mc1.18.2-0.4.18",
+    "sha1": "292d5feb1c14b75ee4d885d1c2a65734faa8c239",
+    "url": "https://cdn.modrinth.com/data/PtjYWJkn/versions/DwCPxThW/sodium-extra-0.4.18%2Bmc1.18.2-build.98.jar",
+    "slug": "sodium-extra",
+    "asked": true,
+    "ids": [
+     "sodium-extra"
+    ],
+    "inner": [
+     "caffeineconfig",
+     "crowdin-translate"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "sodium-extra-0.4.18+mc1.18.2-build.98.jar",
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "entity_model_features_fabric_1.18.2-2.0.2.jar",
+    "version": "2.0.2",
+    "sha1": "92995ba868ee524935b1d0752a879bfb94b9930a",
+    "url": "https://cdn.modrinth.com/data/4I1XuqiY/versions/BzcsKF0w/entity_model_features_fabric_1.18.2-2.0.2.jar",
+    "slug": "entity-model-features",
+    "asked": true,
+    "ids": [
+     "entity_model_features"
+    ],
+    "inner": [],
+    "family": [
+     "entity_model_features_fabric_1.18.2-2.0.2.jar",
+     "entity_texture_features_fabric_1.18.2-6.0.1.jar"
+    ]
+   },
+   {
+    "file": "xaeroworldmap-fabric-1.18.2-1.47.0.jar",
+    "version": "fabric-1.18.2-1.47.0",
+    "sha1": "cf422ee6d37ea58d45b3f16a129c6dbd27f830c4",
+    "url": "https://cdn.modrinth.com/data/NcUtCpym/versions/E6HuiLnZ/xaeroworldmap-fabric-1.18.2-1.47.0.jar",
+    "slug": "xaeros-world-map",
+    "asked": true,
+    "ids": [
+     "xaeroworldmap"
+    ],
+    "inner": [
+     "xaerolib"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "xaeroworldmap-fabric-1.18.2-1.47.0.jar"
+    ]
+   },
+   {
+    "file": "appleskin-fabric-mc1.18.2-2.5.1.jar",
+    "version": "2.5.1+mc1.18.2",
+    "sha1": "17d3aee48833b5bdd425554743bf5cb087c08589",
+    "url": "https://cdn.modrinth.com/data/EsAfCjCV/versions/3wbLqeIN/appleskin-fabric-mc1.18.2-2.5.1.jar",
+    "slug": "appleskin",
+    "asked": true,
+    "ids": [
+     "appleskin"
+    ],
+    "inner": [
+     "cloth-basic-math",
+     "cloth-config",
+     "cloth-config2"
+    ],
+    "family": [
+     "appleskin-fabric-mc1.18.2-2.5.1.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "notenoughanimations-fabric-1.12.8-mc1.18.2.jar",
+    "version": "1.12.8",
+    "sha1": "987b26c4bc1852bbe5bf211bb70dfe65d980eb83",
+    "url": "https://cdn.modrinth.com/data/MPCX6s5C/versions/Ck31OBlq/notenoughanimations-fabric-1.12.8-mc1.18.2.jar",
+    "slug": "not-enough-animations",
+    "asked": true,
+    "ids": [
+     "notenoughanimations"
+    ],
+    "inner": [
+     "transition",
+     "trender"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "notenoughanimations-fabric-1.12.8-mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "reeses_sodium_options-1.6.3+mc1.18.2-build.88.jar",
+    "version": "mc1.18.2-1.6.3",
+    "sha1": "7a172d2f014d5f910871a9e45c2020d3898abb90",
+    "url": "https://cdn.modrinth.com/data/Bh37bMuy/versions/BZU4WdR5/reeses_sodium_options-1.6.3%2Bmc1.18.2-build.88.jar",
+    "slug": "reeses-sodium-options",
+    "asked": true,
+    "ids": [
+     "reeses-sodium-options"
+    ],
+    "inner": [],
+    "family": [
+     "reeses_sodium_options-1.6.3+mc1.18.2-build.88.jar",
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "jei-1.18.2-fabric-10.2.1.1002.jar",
+    "version": "10.2.1.1002",
+    "sha1": "959fb2c5c9f88436115060986963950601760e20",
+    "url": "https://cdn.modrinth.com/data/u6dRKJwZ/versions/NVuQhfP5/jei-1.18.2-fabric-10.2.1.1002.jar",
+    "slug": "jei",
+    "asked": true,
+    "ids": [
+     "jei"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "jei-1.18.2-fabric-10.2.1.1002.jar"
+    ]
+   },
+   {
+    "file": "skinlayers3d-fabric-1.12.0-mc1.18.2.jar",
+    "version": "1.12.0",
+    "sha1": "e04d7620bc5ddfc01c32217f34f5d1187dc7daf7",
+    "url": "https://cdn.modrinth.com/data/zV5r3pPn/versions/uEVCIRHR/skinlayers3d-fabric-1.12.0-mc1.18.2.jar",
+    "slug": "3dskinlayers",
+    "asked": true,
+    "ids": [
+     "skinlayers3d"
+    ],
+    "inner": [
+     "transition",
+     "trender"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "skinlayers3d-fabric-1.12.0-mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "modernfix-fabric-5.18.0+mc1.18.2.jar",
+    "version": "5.18.0+mc1.18.2",
+    "sha1": "3a97f3dc533c93158dff93694be069977829f934",
+    "url": "https://cdn.modrinth.com/data/nmDcB62a/versions/LJ5N4YSl/modernfix-fabric-5.18.0%2Bmc1.18.2.jar",
+    "slug": "modernfix",
+    "asked": true,
+    "ids": [
+     "modernfix"
+    ],
+    "inner": [
+     "com_github_llamalad7_mixinextras",
+     "fabric-resource-loader-v0",
+     "mixinextras"
+    ],
+    "family": [
+     "modernfix-fabric-5.18.0+mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "continuity-2.0.2+1.18.2.jar",
+    "version": "2.0.2+1.18.2",
+    "sha1": "deac42ece8115f0f7e8c46dc4450bf2674d57331",
+    "url": "https://cdn.modrinth.com/data/1IjD5062/versions/YEKdScFW/continuity-2.0.2%2B1.18.2.jar",
+    "slug": "continuity",
+    "asked": true,
+    "ids": [
+     "continuity"
+    ],
+    "inner": [],
+    "family": [
+     "continuity-2.0.2+1.18.2.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "geckolib-fabric-1.18-3.0.80.jar",
+    "version": "3.0.80",
+    "sha1": "d19c464326497b9e34cfb1301df05f0311bdfa04",
+    "url": "https://cdn.modrinth.com/data/8BmcQJ2H/versions/Z7uH6V77/geckolib-fabric-1.18-3.0.80.jar",
+    "slug": "geckolib",
+    "asked": true,
+    "ids": [
+     "geckolib3"
+    ],
+    "inner": [
+     "com_eliotlash_mclib_mclib"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "geckolib-fabric-1.18-3.0.80.jar"
+    ]
+   },
+   {
+    "file": "placeholder-api-1.1.3+1.17.1.jar",
+    "version": "1.1.3+1.17.1",
+    "sha1": "a4c2d44306bf2ecd98db24be12993789696ec85f",
+    "url": "https://cdn.modrinth.com/data/eXts2L7r/versions/FplcrCus/placeholder-api-1.1.3%2B1.17.1.jar",
+    "slug": "placeholder-api",
+    "asked": true,
+    "ids": [
+     "placeholder-api"
+    ],
+    "inner": [],
+    "family": [
+     "placeholder-api-1.1.3+1.17.1.jar"
+    ]
+   },
+   {
+    "file": "voicechat-fabric-1.18.2-2.6.22.jar",
+    "version": "fabric-1.18.2-2.6.22",
+    "sha1": "6ff102a907c497266d25338f844a666e79e0c304",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/HowlWR8H/voicechat-fabric-1.18.2-2.6.22.jar",
+    "slug": "simple-voice-chat",
+    "asked": true,
+    "ids": [
+     "voicechat"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-command-api-v1",
+     "fabric-key-binding-api-v1",
+     "fabric-lifecycle-events-v1",
+     "fabric-networking-api-v1",
+     "fabric-resource-loader-v0",
+     "voicechat_api"
+    ],
+    "family": [
+     "voicechat-fabric-1.18.2-2.6.22.jar"
+    ]
+   },
+   {
+    "file": "moreculling-1.18.2-0.8.2.jar",
+    "version": "v0.8.2-1.18",
+    "sha1": "dea034de00f8faefe9a57b74e733f1210c99e333",
+    "url": "https://cdn.modrinth.com/data/51shyZVL/versions/v0.8.2-1.18/moreculling-1.18.2-0.8.2.jar",
+    "slug": "moreculling",
+    "asked": true,
+    "ids": [
+     "moreculling"
+    ],
+    "inner": [
+     "cloth-basic-math",
+     "cloth-config",
+     "cloth-config2",
+     "conditional-mixin"
+    ],
+    "family": [
+     "cloth-config-6.5.102-fabric.jar",
+     "moreculling-1.18.2-0.8.2.jar"
+    ]
+   },
+   {
+    "file": "Jade-1.18.2-fabric-5.100.0.jar",
+    "version": "5.100.0",
+    "sha1": "9f05dff14d41319000da7bcd53721d980a68d896",
+    "url": "https://cdn.modrinth.com/data/nvQzSEkH/versions/MSJGBHIo/Jade-1.18.2-fabric-5.100.0.jar",
+    "slug": "jade",
+    "asked": true,
+    "ids": [
+     "jade"
+    ],
+    "inner": [],
+    "family": [
+     "Jade-1.18.2-fabric-5.100.0.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "Zoomify-1.6.0+build.2.jar",
+    "version": "1.6.0+build.2",
+    "sha1": "6405f994d1760de132b8ee2c7697f8f60aa7cfe0",
+    "url": "https://cdn.modrinth.com/data/w7ThoJFB/versions/sC6H3PnU/Zoomify-1.6.0%2Bbuild.2.jar",
+    "slug": "zoomify",
+    "asked": true,
+    "ids": [
+     "zoomify"
+    ],
+    "inner": [
+     "com_github_llamalad7_mixinextras",
+     "dev_isxander_settxi_settxi-core",
+     "dev_isxander_settxi_settxi-gui",
+     "dev_isxander_settxi_settxi-kotlinx-serialization"
+    ],
+    "family": [
+     "Zoomify-1.6.0+build.2.jar",
+     "cloth-config-6.5.102-fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "dynamic-fps-3.11.4+minecraft-1.18.0-fabric.jar",
+    "version": "3.11.4",
+    "sha1": "f48daa087f39e32b2ecb52632303b7ced3d75c6a",
+    "url": "https://cdn.modrinth.com/data/LQ3K71Q1/versions/maKzAqnY/dynamic-fps-3.11.4%2Bminecraft-1.18.0-fabric.jar",
+    "slug": "dynamic-fps",
+    "asked": true,
+    "ids": [
+     "dynamic_fps"
+    ],
+    "inner": [
+     "net_lostluma_battery"
+    ],
+    "family": [
+     "dynamic-fps-3.11.4+minecraft-1.18.0-fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "ForgeConfigAPIPort-v3.2.4-1.18.2-Fabric.jar",
+    "version": "3.2.4",
+    "sha1": "3e040c22d7015a855360128cfcc23e194b9e3b19",
+    "url": "https://cdn.modrinth.com/data/ohNO6lps/versions/XGKEYlsw/ForgeConfigAPIPort-v3.2.4-1.18.2-Fabric.jar",
+    "slug": "forge-config-api-port",
+    "asked": true,
+    "ids": [
+     "forgeconfigapiport"
+    ],
+    "inner": [
+     "com_electronwill_night-config_core",
+     "com_electronwill_night-config_toml"
+    ],
+    "family": [
+     "ForgeConfigAPIPort-v3.2.4-1.18.2-Fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "collective-1.18.2-7.7.jar",
+    "version": "1.18.2-7.7-fabric+forge+neo",
+    "sha1": "2eedfbe66d21d7392bdcbdf9d41aab844410dc1f",
+    "url": "https://cdn.modrinth.com/data/e0M1UDsY/versions/sITn4lge/collective-1.18.2-7.7.jar",
+    "slug": "collective",
+    "asked": true,
+    "ids": [
+     "collective"
+    ],
+    "inner": [],
+    "family": [
+     "collective-1.18.2-7.7.jar"
+    ]
+   },
+   {
+    "file": "fancymenu_fabric_3.7.0_MC_1.18.2.jar",
+    "version": "3.7.0-1.18.2-fabric",
+    "sha1": "3e9789805aa20af0464ec299ed6b30dd05ff21e2",
+    "url": "https://cdn.modrinth.com/data/Wq5SjeWM/versions/MLK7D2vG/fancymenu_fabric_3.7.0_MC_1.18.2.jar",
+    "slug": "fancymenu",
+    "asked": true,
+    "ids": [
+     "fancymenu"
+    ],
+    "inner": [
+     "com_github_keksuccino_japng",
+     "com_github_llamalad7_mixinextras",
+     "com_github_rtyley_animated-gif-lib-for-java",
+     "mixinextras",
+     "org_joml_joml"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "fancymenu_fabric_3.7.0_MC_1.18.2.jar",
+     "konkrete_fabric_1.8.0_MC_1.18-1.18.2.jar",
+     "melody_fabric_1.0.1_MC_1.18.2.jar"
+    ]
+   },
+   {
+    "file": "PuzzlesLib-v3.5.10-1.18.2-Fabric.jar",
+    "version": "v3.5.10-1.18.2-Fabric",
+    "sha1": "9fbbf345dfd9de9d49260628c16559719ab0479e",
+    "url": "https://cdn.modrinth.com/data/QAGBst4M/versions/miLZT25C/PuzzlesLib-v3.5.10-1.18.2-Fabric.jar",
+    "slug": "puzzles-lib",
+    "asked": true,
+    "ids": [
+     "puzzleslib"
+    ],
+    "inner": [
+     "cardinal-components-base",
+     "cardinal-components-entity"
+    ],
+    "family": [
+     "ForgeConfigAPIPort-v3.2.4-1.18.2-Fabric.jar",
+     "PuzzlesLib-v3.5.10-1.18.2-Fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "konkrete_fabric_1.8.0_MC_1.18-1.18.2.jar",
+    "version": "1.8.0-1.18-1.18.2-fabric",
+    "sha1": "337bae40974361bf3598ba4fb4efc76fb65daed3",
+    "url": "https://cdn.modrinth.com/data/J81TRJWm/versions/ZtOyno2f/konkrete_fabric_1.8.0_MC_1.18-1.18.2.jar",
+    "slug": "konkrete",
+    "asked": true,
+    "ids": [
+     "konkrete"
+    ],
+    "inner": [
+     "com_github_llamalad7_mixinextras",
+     "mixinextras"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "konkrete_fabric_1.8.0_MC_1.18-1.18.2.jar"
+    ]
+   },
+   {
+    "file": "MouseTweaks-fabric-mc1.18-2.22.jar",
+    "version": "1.18-2.22-fabric",
+    "sha1": "204b054b2dd027014c8dd346e64c4cd2cc1db9b0",
+    "url": "https://cdn.modrinth.com/data/aC3cM3Vq/versions/1.18-2.22-fabric/MouseTweaks-fabric-mc1.18-2.22.jar",
+    "slug": "mouse-tweaks",
+    "asked": true,
+    "ids": [
+     "mousetweaks"
+    ],
+    "inner": [],
+    "family": [
+     "MouseTweaks-fabric-mc1.18-2.22.jar"
+    ]
+   },
+   {
+    "file": "balm-fabric-3.2.6.jar",
+    "version": "3.2.6+fabric-1.18.2",
+    "sha1": "14ac92558ba04fccb89b0388654f3bb10e541f1f",
+    "url": "https://cdn.modrinth.com/data/MBAkmtvl/versions/uATqqu4e/balm-fabric-3.2.6.jar",
+    "slug": "balm",
+    "asked": true,
+    "ids": [
+     "balm-fabric"
+    ],
+    "inner": [],
+    "family": [
+     "balm-fabric-3.2.6.jar",
+     "cloth-config-6.5.102-fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "lambdynamiclights-2.1.0+1.17.jar",
+    "version": "2.1.0+1.17",
+    "sha1": "5f1f59c0ff6d54fc7ec1d42eb347a2f6987d234c",
+    "url": "https://cdn.modrinth.com/data/yBW8D80W/versions/2.1.0%2B1.17/lambdynamiclights-2.1.0%2B1.17.jar",
+    "slug": "lambdynamiclights",
+    "asked": true,
+    "ids": [
+     "lambdynlights"
+    ],
+    "inner": [
+     "org_aperlambda_lambdajcommon",
+     "pride",
+     "spruceui"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "lambdynamiclights-2.1.0+1.17.jar"
+    ]
+   },
+   {
+    "file": "CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar",
+    "version": "2.6.12",
+    "sha1": "afa2b73dca108c2e1e4c8ee49785259fe9db7c24",
+    "url": "https://cdn.modrinth.com/data/OsZiaDHq/versions/GDD2swja/CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar",
+    "slug": "creativecore",
+    "asked": true,
+    "ids": [
+     "creativecore"
+    ],
+    "inner": [],
+    "family": [
+     "CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "chat_heads-0.6.0-fabric-1.18.1.jar",
+    "version": "0.6.0",
+    "sha1": "1eb9384863f5993fe075829f99d7e702b438af16",
+    "url": "https://cdn.modrinth.com/data/Wb5oqrBJ/versions/KQgJvEVc/chat_heads-0.6.0-fabric-1.18.1.jar",
+    "slug": "chat-heads",
+    "asked": true,
+    "ids": [
+     "chat_heads"
+    ],
+    "inner": [],
+    "family": [
+     "chat_heads-0.6.0-fabric-1.18.1.jar",
+     "cloth-config-6.5.102-fabric.jar"
+    ]
+   },
+   {
+    "file": "melody_fabric_1.0.1_MC_1.18.2.jar",
+    "version": "1.0.1-1.18.2-fabric",
+    "sha1": "f9ef7845c5407b1282eda873251fb26b9c969625",
+    "url": "https://cdn.modrinth.com/data/CVT4pFB2/versions/AUB6gMMU/melody_fabric_1.0.1_MC_1.18.2.jar",
+    "slug": "melody",
+    "asked": true,
+    "ids": [
+     "melody"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "melody_fabric_1.0.1_MC_1.18.2.jar"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "fabric-1.18.2-2",
+  "loader": "fabric",
+  "minecraft": "1.18.2",
+  "asked": 39,
+  "mods": [
+   {
+    "file": "fabric-api-0.77.0+1.18.2.jar",
+    "version": "0.77.0+1.18.2",
+    "sha1": "d312b2846af795ee5a99b1ec290f0e023fa48338",
+    "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/qk28POfr/fabric-api-0.77.0%2B1.18.2.jar",
+    "slug": "fabric-api",
+    "asked": false,
+    "ids": [
+     "fabric-api",
+     "fabric"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-api-lookup-api-v1",
+     "fabric-biome-api-v1",
+     "fabric-block-api-v1",
+     "fabric-blockrenderlayer-v1",
+     "fabric-command-api-v1",
+     "fabric-commands-v0",
+     "fabric-containers-v0",
+     "fabric-content-registries-v0",
+     "fabric-convention-tags-v1",
+     "fabric-crash-report-info-v1",
+     "fabric-data-generation-api-v1",
+     "fabric-dimensions-v1",
+     "fabric-entity-events-v1",
+     "fabric-events-interaction-v0",
+     "fabric-events-lifecycle-v0",
+     "fabric-game-rule-api-v1",
+     "fabric-item-api-v1",
+     "fabric-item-groups-v0",
+     "fabric-key-binding-api-v1",
+     "fabric-keybindings-v0",
+     "fabric-lifecycle-events-v1",
+     "fabric-loot-api-v2",
+     "fabric-loot-tables-v1",
+     "fabric-mining-level-api-v1",
+     "fabric-models-v0",
+     "fabric-networking-api-v1",
+     "fabric-networking-v0",
+     "fabric-object-builder-api-v1",
+     "fabric-particles-v1",
+     "fabric-registry-sync-v0",
+     "fabric-renderer-api-v1",
+     "fabric-renderer-indigo",
+     "fabric-renderer-registries-v1",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-rendering-v0",
+     "fabric-rendering-v1",
+     "fabric-resource-conditions-api-v1",
+     "fabric-resource-loader-v0",
+     "fabric-screen-api-v1",
+     "fabric-screen-handler-api-v1",
+     "fabric-textures-v0",
+     "fabric-transfer-api-v1",
+     "fabric-transitive-access-wideners-v1"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "sodium-fabric-mc1.18.2-0.4.1+build.15.jar",
+    "version": "mc1.18.2-0.4.1",
+    "sha1": "f839863a6be7014b8d80058ea1f361521148d049",
+    "url": "https://cdn.modrinth.com/data/AANobbMI/versions/mc1.18.2-0.4.1/sodium-fabric-mc1.18.2-0.4.1%2Bbuild.15.jar",
+    "slug": "sodium",
+    "asked": false,
+    "ids": [
+     "sodium"
+    ],
+    "inner": [
+     "fabric-api-base",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-resource-loader-v0",
+     "org_joml_joml"
+    ],
+    "family": [
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "cloth-config-6.5.102-fabric.jar",
+    "version": "6.5.102",
+    "sha1": "d8996df838204ebe2aa7314b0a95914d326b37e0",
+    "url": "https://cdn.modrinth.com/data/9s6osm5g/versions/BLMp2TRt/cloth-config-6.5.102-fabric.jar",
+    "slug": "cloth-config",
+    "asked": false,
+    "ids": [
+     "cloth-config",
+     "cloth-config2"
+    ],
+    "inner": [
+     "cloth-basic-math"
+    ],
+    "family": [
+     "cloth-config-6.5.102-fabric.jar"
+    ]
+   },
+   {
+    "file": "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar",
+    "version": "1.14.4+kotlin.2.5.0",
+    "sha1": "0f6486d270a42d8004139b593fee2367756a3b2b",
+    "url": "https://cdn.modrinth.com/data/Ha28R6CL/versions/5gm6MHc3/fabric-language-kotlin-1.14.4%2Bkotlin.2.5.0.jar",
+    "slug": "fabric-language-kotlin",
+    "asked": false,
+    "ids": [
+     "fabric-language-kotlin"
+    ],
+    "inner": [
+     "org_jetbrains_kotlin_kotlin-reflect",
+     "org_jetbrains_kotlin_kotlin-stdlib",
+     "org_jetbrains_kotlin_kotlin-stdlib-jdk7",
+     "org_jetbrains_kotlin_kotlin-stdlib-jdk8",
+     "org_jetbrains_kotlinx_atomicfu-jvm",
+     "org_jetbrains_kotlinx_kotlinx-coroutines-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-coroutines-jdk8",
+     "org_jetbrains_kotlinx_kotlinx-datetime-jvm",
+     "org_jetbrains_kotlinx_kotlinx-io-bytestring-jvm",
+     "org_jetbrains_kotlinx_kotlinx-io-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-cbor-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-core-jvm",
+     "org_jetbrains_kotlinx_kotlinx-serialization-json-jvm"
+    ],
+    "family": [
+     "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar"
+    ]
+   },
+   {
+    "file": "CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar",
+    "version": "2.6.12",
+    "sha1": "afa2b73dca108c2e1e4c8ee49785259fe9db7c24",
+    "url": "https://cdn.modrinth.com/data/OsZiaDHq/versions/GDD2swja/CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar",
+    "slug": "creativecore",
+    "asked": false,
+    "ids": [
+     "creativecore"
+    ],
+    "inner": [],
+    "family": [
+     "CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "owo-lib-0.7.2+1.18.jar",
+    "version": "0.7.2+1.18",
+    "sha1": "429d3ecf46e70d2c1f73364e772684656874f490",
+    "url": "https://cdn.modrinth.com/data/ccKDOlHs/versions/0.7.2%2B1.18/owo-lib-0.7.2%2B1.18.jar",
+    "slug": "owo-lib",
+    "asked": true,
+    "ids": [
+     "owo",
+     "owo-impl",
+     "owo-lib"
+    ],
+    "inner": [],
+    "family": [
+     "owo-lib-0.7.2+1.18.jar"
+    ]
+   },
+   {
+    "file": "Essential_1-5-3_fabric_1-18-2.jar",
+    "version": "1.5.3",
+    "sha1": "1fe83588f199278ab71c5edb2ba1ea278e86bb8c",
+    "url": "https://cdn.modrinth.com/data/k2ZPuTBm/versions/pBCNpmFq/Essential_1-5-3_fabric_1-18-2.jar",
+    "slug": "essential",
+    "asked": true,
+    "ids": [
+     "essential-container"
+    ],
+    "inner": [
+     "essential-loader"
+    ],
+    "family": [
+     "Essential_1-5-3_fabric_1-18-2.jar"
+    ]
+   },
+   {
+    "file": "Bookshelf-Fabric-1.18.2-13.3.56.jar",
+    "version": "13.3.56",
+    "sha1": "1983affba9d2b1b5c02cd0abf2bfdcb6a087fe3a",
+    "url": "https://cdn.modrinth.com/data/uy4Cnpcm/versions/PuPP4Blv/Bookshelf-Fabric-1.18.2-13.3.56.jar",
+    "slug": "bookshelf-lib",
+    "asked": true,
+    "ids": [
+     "bookshelf"
+    ],
+    "inner": [],
+    "family": [
+     "Bookshelf-Fabric-1.18.2-13.3.56.jar"
+    ]
+   },
+   {
+    "file": "krypton-0.1.9.jar",
+    "version": "0.1.9",
+    "sha1": "466a8a26949497a3b11886a788e6e156a8b03d24",
+    "url": "https://cdn.modrinth.com/data/fQEb0iXm/versions/0.1.9/krypton-0.1.9.jar",
+    "slug": "krypton",
+    "asked": true,
+    "ids": [
+     "krypton"
+    ],
+    "inner": [
+     "com_velocitypowered_velocity-native"
+    ],
+    "family": [
+     "krypton-0.1.9.jar"
+    ]
+   },
+   {
+    "file": "indium-1.0.7+mc1.18.2.jar",
+    "version": "1.0.7+mc1.18.2",
+    "sha1": "5f5e0910181572f844171ed4f2f11e23f3c68af6",
+    "url": "https://cdn.modrinth.com/data/Orvt0mRa/versions/1.0.7%2Bmc1.18.2/indium-1.0.7%2Bmc1.18.2.jar",
+    "slug": "indium",
+    "asked": true,
+    "ids": [
+     "indium"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "indium-1.0.7+mc1.18.2.jar",
+     "sodium-fabric-mc1.18.2-0.4.1+build.15.jar"
+    ]
+   },
+   {
+    "file": "language-reload-1.5.4+1.18.2.jar",
+    "version": "1.5.4+1.18.2",
+    "sha1": "028ef7e1abb2e28d861d269a1ebb2a74fed1f7ee",
+    "url": "https://cdn.modrinth.com/data/uLbm7CG6/versions/bA5bLV3c/language-reload-1.5.4%2B1.18.2.jar",
+    "slug": "language-reload",
+    "asked": true,
+    "ids": [
+     "languagereload"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "language-reload-1.5.4+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "TerraBlender-fabric-1.18.2-1.2.0.126.jar",
+    "version": "1.2.0.126",
+    "sha1": "d7a044b5e389f7a014ecaf873b250a7a5c31fb24",
+    "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/YIUL3PEn/TerraBlender-fabric-1.18.2-1.2.0.126.jar",
+    "slug": "terrablender",
+    "asked": true,
+    "ids": [
+     "terrablender"
+    ],
+    "inner": [
+     "com_electronwill_night-config_core",
+     "com_electronwill_night-config_toml"
+    ],
+    "family": [
+     "TerraBlender-fabric-1.18.2-1.2.0.126.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "Clumps-fabric-1.18.2-8.0.0+17.jar",
+    "version": "8.0.0+17",
+    "sha1": "ea1367e0c8db3a5d12a0d1a731a9a98b62999490",
+    "url": "https://cdn.modrinth.com/data/Wnxd13zP/versions/hwWceR4m/Clumps-fabric-1.18.2-8.0.0%2B17.jar",
+    "slug": "clumps",
+    "asked": true,
+    "ids": [
+     "clumps"
+    ],
+    "inner": [],
+    "family": [
+     "Clumps-fabric-1.18.2-8.0.0+17.jar"
+    ]
+   },
+   {
+    "file": "Searchables-fabric-1.18.2-1.0.1.jar",
+    "version": "1.0.1",
+    "sha1": "8f41c7ccbcaefb5d611302655df5d656ba915291",
+    "url": "https://cdn.modrinth.com/data/fuuu3xnx/versions/usRpLoA5/Searchables-fabric-1.18.2-1.0.1.jar",
+    "slug": "searchables",
+    "asked": true,
+    "ids": [
+     "searchables"
+    ],
+    "inner": [],
+    "family": [
+     "Searchables-fabric-1.18.2-1.0.1.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "Controlling-fabric-1.18.2-9.0+23.jar",
+    "version": "9.0+23",
+    "sha1": "7e3999de6ba0c9a34e6cde8e9da115fe882bf403",
+    "url": "https://cdn.modrinth.com/data/xv94TkTM/versions/dK5FXxsD/Controlling-fabric-1.18.2-9.0%2B23.jar",
+    "slug": "controlling",
+    "asked": true,
+    "ids": [
+     "controlling"
+    ],
+    "inner": [],
+    "family": [
+     "Controlling-fabric-1.18.2-9.0+23.jar"
+    ]
+   },
+   {
+    "file": "c2me-fabric-mc1.18.2-0.2.0+alpha.7.40.jar",
+    "version": "0.2.0+alpha.7.40+1.18.2",
+    "sha1": "f3c3598183d1ede703cb009b4853762db750746f",
+    "url": "https://cdn.modrinth.com/data/VSNURh3q/versions/uFhRzRj9/c2me-fabric-mc1.18.2-0.2.0%2Balpha.7.40.jar",
+    "slug": "c2me-fabric",
+    "asked": true,
+    "ids": [
+     "c2me"
+    ],
+    "inner": [
+     "c2me-base",
+     "c2me-client-uncapvd",
+     "c2me-fixes-chunkio-threading-issues",
+     "c2me-fixes-general-threading-issues",
+     "c2me-fixes-worldgen-threading-issues",
+     "c2me-fixes-worldgen-vanilla-bugs",
+     "c2me-notickvd",
+     "c2me-opts-allocs",
+     "c2me-opts-chunk-access",
+     "c2me-opts-chunkio",
+     "c2me-opts-math",
+     "c2me-opts-scheduling",
+     "c2me-opts-worldgen-general",
+     "c2me-opts-worldgen-vanilla",
+     "c2me-rewrites-chunkio",
+     "c2me-server-utils",
+     "c2me-threading-chunkio",
+     "c2me-threading-lighting",
+     "c2me-threading-scheduling",
+     "c2me-threading-worldgen",
+     "com_electronwill_night-config_core",
+     "com_electronwill_night-config_toml",
+     "com_ibm_async_asyncutil",
+     "org_threadly_threadly"
+    ],
+    "family": [
+     "c2me-fabric-mc1.18.2-0.2.0+alpha.7.40.jar"
+    ]
+   },
+   {
+    "file": "shulkerboxtooltip-fabric-3.4.6+1.18.2.jar",
+    "version": "3.4.6+1.18.2-fabric",
+    "sha1": "9afd38fcd8713c0e70f3d838e04b107fdd9444db",
+    "url": "https://cdn.modrinth.com/data/2M01OLQq/versions/qJ3IREvK/shulkerboxtooltip-fabric-3.4.6%2B1.18.2.jar",
+    "slug": "shulkerboxtooltip",
+    "asked": true,
+    "ids": [
+     "shulkerboxtooltip"
+    ],
+    "inner": [
+     "cloth-basic-math",
+     "cloth-config",
+     "cloth-config2"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "shulkerboxtooltip-fabric-3.4.6+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "InventoryProfilesNext-fabric-1.18.2-1.10.20.jar",
+    "version": "fabric-1.18.2-1.10.20",
+    "sha1": "435c1f069d59c2783fd1e251b757aee50dade604",
+    "url": "https://cdn.modrinth.com/data/O7RBXm3n/versions/KANxF896/InventoryProfilesNext-fabric-1.18.2-1.10.20.jar",
+    "slug": "inventory-profiles-next",
+    "asked": true,
+    "ids": [
+     "inventoryprofilesnext"
+    ],
+    "inner": [],
+    "family": [
+     "InventoryProfilesNext-fabric-1.18.2-1.10.20.jar",
+     "fabric-api-0.77.0+1.18.2.jar",
+     "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar",
+     "libIPN-fabric-1.18.2-4.0.2.jar"
+    ]
+   },
+   {
+    "file": "AmbientSounds_FABRIC_v5.0.16_mc1.18.2.jar",
+    "version": "5.0.16",
+    "sha1": "2db25d601fdcde7f1ded5b438e9f105f87b3046b",
+    "url": "https://cdn.modrinth.com/data/fM515JnW/versions/mDsLRr3N/AmbientSounds_FABRIC_v5.0.16_mc1.18.2.jar",
+    "slug": "ambientsounds",
+    "asked": true,
+    "ids": [
+     "ambientsounds"
+    ],
+    "inner": [],
+    "family": [
+     "AmbientSounds_FABRIC_v5.0.16_mc1.18.2.jar",
+     "CreativeCore_FABRIC_v2.6.12_mc1.18.2.jar"
+    ]
+   },
+   {
+    "file": "PresenceFootsteps-1.5.1.jar",
+    "version": "1.5.1",
+    "sha1": "cb2d3e9ec90597df161f90fb5c12bce47f99fce5",
+    "url": "https://cdn.modrinth.com/data/rcTfTZr3/versions/1.5.1/PresenceFootsteps-1.5.1.jar",
+    "slug": "presence-footsteps",
+    "asked": true,
+    "ids": [
+     "presencefootsteps"
+    ],
+    "inner": [
+     "kirin"
+    ],
+    "family": [
+     "PresenceFootsteps-1.5.1.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "debugify-1.11.0-fabric-1.18.2.jar",
+    "version": "1.11.0-fabric",
+    "sha1": "c1722e40c0592204e3664c482be3533fc185e578",
+    "url": "https://cdn.modrinth.com/data/QwxR6Gcd/versions/1.11.0-fabric/debugify-1.11.0-fabric-1.18.2.jar",
+    "slug": "debugify",
+    "asked": true,
+    "ids": [
+     "debugify"
+    ],
+    "inner": [
+     "com_github_llamalad7_mixinextras"
+    ],
+    "family": [
+     "debugify-1.11.0-fabric-1.18.2.jar"
+    ]
+   },
+   {
+    "file": "EnchantmentDescriptions-Fabric-1.18.2-10.0.12.jar",
+    "version": "10.0.12",
+    "sha1": "bc3dad71b4570f3a67e23dc2907764203aa2cad7",
+    "url": "https://cdn.modrinth.com/data/UVtY3ZAC/versions/Lmu4XQNT/EnchantmentDescriptions-Fabric-1.18.2-10.0.12.jar",
+    "slug": "enchantment-descriptions",
+    "asked": true,
+    "ids": [
+     "enchdesc"
+    ],
+    "inner": [],
+    "family": [
+     "Bookshelf-Fabric-1.18.2-13.3.56.jar",
+     "EnchantmentDescriptions-Fabric-1.18.2-10.0.12.jar"
+    ]
+   },
+   {
+    "file": "malilib-fabric-1.18.2-0.12.1.jar",
+    "version": "0.12.1",
+    "sha1": "a810cf1f28751ac2681ab94a1f00b58c49884649",
+    "url": "https://cdn.modrinth.com/data/GcWjdA9I/versions/V21ryIsV/malilib-fabric-1.18.2-0.12.1.jar",
+    "slug": "malilib",
+    "asked": true,
+    "ids": [
+     "malilib"
+    ],
+    "inner": [
+     "fabric-resource-loader-v0"
+    ],
+    "family": [
+     "malilib-fabric-1.18.2-0.12.1.jar"
+    ]
+   },
+   {
+    "file": "DistantHorizons-3.5.0-1.18.2-fabric-forge.jar",
+    "version": "3.5.0-1.18.2",
+    "sha1": "cc2886766687e8618b054a58649b4e779812fefa",
+    "url": "https://cdn.modrinth.com/data/uCdwusMi/versions/DiNop4BI/DistantHorizons-3.5.0-1.18.2-fabric-forge.jar",
+    "slug": "distanthorizons",
+    "asked": true,
+    "ids": [
+     "distanthorizons",
+     "lod"
+    ],
+    "inner": [
+     "fabric",
+     "fabric-api",
+     "fabric-api-base",
+     "fabric-api-lookup-api-v1",
+     "fabric-biome-api-v1",
+     "fabric-block-api-v1",
+     "fabric-blockrenderlayer-v1",
+     "fabric-command-api-v1",
+     "fabric-commands-v0",
+     "fabric-containers-v0",
+     "fabric-content-registries-v0",
+     "fabric-convention-tags-v1",
+     "fabric-crash-report-info-v1",
+     "fabric-data-generation-api-v1",
+     "fabric-dimensions-v1",
+     "fabric-entity-events-v1",
+     "fabric-events-interaction-v0",
+     "fabric-events-lifecycle-v0",
+     "fabric-game-rule-api-v1",
+     "fabric-item-api-v1",
+     "fabric-item-groups-v0",
+     "fabric-key-binding-api-v1",
+     "fabric-keybindings-v0",
+     "fabric-lifecycle-events-v1",
+     "fabric-loot-api-v2",
+     "fabric-loot-tables-v1",
+     "fabric-mining-level-api-v1",
+     "fabric-models-v0",
+     "fabric-networking-api-v1",
+     "fabric-networking-v0",
+     "fabric-object-builder-api-v1",
+     "fabric-particles-v1",
+     "fabric-registry-sync-v0",
+     "fabric-renderer-api-v1",
+     "fabric-renderer-indigo",
+     "fabric-renderer-registries-v1",
+     "fabric-rendering-data-attachment-v1",
+     "fabric-rendering-fluids-v1",
+     "fabric-rendering-v0",
+     "fabric-rendering-v1",
+     "fabric-resource-conditions-api-v1",
+     "fabric-resource-loader-v0",
+     "fabric-screen-api-v1",
+     "fabric-screen-handler-api-v1",
+     "fabric-textures-v0",
+     "fabric-transfer-api-v1",
+     "fabric-transitive-access-wideners-v1"
+    ],
+    "family": [
+     "DistantHorizons-3.5.0-1.18.2-fabric-forge.jar"
+    ]
+   },
+   {
+    "file": "memoryleakfix-fabric-1.17+-1.1.5.jar",
+    "version": "v1.1.5",
+    "sha1": "784bbbe9c64ac9d3d4ad19786c02291e607fcf4e",
+    "url": "https://cdn.modrinth.com/data/NRjRiSSD/versions/5xvCCRjJ/memoryleakfix-fabric-1.17%2B-1.1.5.jar",
+    "slug": "memoryleakfix",
+    "asked": true,
+    "ids": [
+     "memoryleakfix"
+    ],
+    "inner": [],
+    "family": [
+     "memoryleakfix-fabric-1.17+-1.1.5.jar"
+    ]
+   },
+   {
+    "file": "Iceberg-1.18.2-fabric-1.0.38.jar",
+    "version": "1.0.38",
+    "sha1": "a77c1d4af4f974ca331b330fdf6c6ddcc7c2ffdb",
+    "url": "https://cdn.modrinth.com/data/5faXoLqX/versions/bhT2LnaE/Iceberg-1.18.2-fabric-1.0.38.jar",
+    "slug": "iceberg",
+    "asked": true,
+    "ids": [
+     "iceberg"
+    ],
+    "inner": [],
+    "family": [
+     "Iceberg-1.18.2-fabric-1.0.38.jar"
+    ]
+   },
+   {
+    "file": "Patchouli-1.18.2-71.1-FABRIC.jar",
+    "version": "1.18.2-71.1-fabric",
+    "sha1": "8eebb3ac0ad3840e52c4acf45dab1853bd6313ce",
+    "url": "https://cdn.modrinth.com/data/nU0bVIaL/versions/1.18.2-71.1-fabric/Patchouli-1.18.2-71.1-FABRIC.jar",
+    "slug": "patchouli",
+    "asked": true,
+    "ids": [
+     "patchouli"
+    ],
+    "inner": [
+     "fiber"
+    ],
+    "family": [
+     "Patchouli-1.18.2-71.1-FABRIC.jar"
+    ]
+   },
+   {
+    "file": "YungsApi-1.18.2-Fabric-2.2.9.jar",
+    "version": "1.18.2-Fabric-2.2.9",
+    "sha1": "dc2c84d687d4602947e43888c3cd14187497babb",
+    "url": "https://cdn.modrinth.com/data/Ua7DFN59/versions/i0Z1vSK9/YungsApi-1.18.2-Fabric-2.2.9.jar",
+    "slug": "yungs-api",
+    "asked": true,
+    "ids": [
+     "yungsapi"
+    ],
+    "inner": [
+     "org_javassist_javassist",
+     "org_reflections_reflections"
+    ],
+    "family": [
+     "YungsApi-1.18.2-Fabric-2.2.9.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "libIPN-fabric-1.18.2-4.0.2.jar",
+    "version": "fabric-1.18.2-4.0.2",
+    "sha1": "a03c7e1f5968dae349b3cbc1af8e11638d14685f",
+    "url": "https://cdn.modrinth.com/data/onSQdWhM/versions/x3Inot0O/libIPN-fabric-1.18.2-4.0.2.jar",
+    "slug": "libipn",
+    "asked": true,
+    "ids": [
+     "libipn"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "fabric-language-kotlin-1.14.4+kotlin.2.5.0.jar",
+     "libIPN-fabric-1.18.2-4.0.2.jar"
+    ]
+   },
+   {
+    "file": "BetterF3-3.0.0-Fabric-1.18.2.jar",
+    "version": "3.0.0",
+    "sha1": "0d8813aaad005f8eddbd11643d44af306cca04e3",
+    "url": "https://cdn.modrinth.com/data/8shC1gFX/versions/qUyRV6XT/BetterF3-3.0.0-Fabric-1.18.2.jar",
+    "slug": "betterf3",
+    "asked": true,
+    "ids": [
+     "betterf3"
+    ],
+    "inner": [
+     "cloth-basic-math",
+     "cloth-config",
+     "cloth-config2",
+     "fabric-resource-loader-v0"
+    ],
+    "family": [
+     "BetterF3-3.0.0-Fabric-1.18.2.jar",
+     "cloth-config-6.5.102-fabric.jar"
+    ]
+   },
+   {
+    "file": "supermartijn642configlib-1.1.8.2-fabric-mc1.18.jar",
+    "version": "1.1.8.2-fabric-mc1.18",
+    "sha1": "abaf6833baebca5272533f7406a1289539dbf766",
+    "url": "https://cdn.modrinth.com/data/LN9BxssP/versions/we3mFe9s/supermartijn642configlib-1.1.8.2-fabric-mc1.18.jar",
+    "slug": "supermartijn642s-config-lib",
+    "asked": true,
+    "ids": [
+     "supermartijn642configlib"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "supermartijn642configlib-1.1.8.2-fabric-mc1.18.jar"
+    ]
+   },
+   {
+    "file": "cherishedworlds-fabric-2.0.2-1.18.jar",
+    "version": "2.0.2-1.18",
+    "sha1": "21ae78d808d468d810e0c8e6ca3970d5f99fe7f2",
+    "url": "https://cdn.modrinth.com/data/3azQ6p0W/versions/UN84WNHf/cherishedworlds-fabric-2.0.2-1.18.jar",
+    "slug": "cherished-worlds",
+    "asked": true,
+    "ids": [
+     "cherishedworlds"
+    ],
+    "inner": [
+     "fabric-resource-loader-v0"
+    ],
+    "family": [
+     "cherishedworlds-fabric-2.0.2-1.18.jar"
+    ]
+   },
+   {
+    "file": "modelfix-1.8-fabric (1).jar",
+    "version": "1.8",
+    "sha1": "2702ce386bb0e84ea7bc5cac86c314e38389fc89",
+    "url": "https://cdn.modrinth.com/data/QdG47OkI/versions/7ainrOrH/modelfix-1.8-fabric%20%281%29.jar",
+    "slug": "modelfix",
+    "asked": true,
+    "ids": [
+     "modelfix"
+    ],
+    "inner": [],
+    "family": [
+     "modelfix-1.8-fabric (1).jar"
+    ]
+   },
+   {
+    "file": "coroutil-fabric-1.18.2-1.3.6.jar",
+    "version": "1.18.2-1.3.6",
+    "sha1": "fa11ad566d8eb067ca8f92d93c530becc48c1d07",
+    "url": "https://cdn.modrinth.com/data/rLLJ1OZM/versions/YhdmNhJm/coroutil-fabric-1.18.2-1.3.6.jar",
+    "slug": "coroutil",
+    "asked": true,
+    "ids": [
+     "coroutil"
+    ],
+    "inner": [
+     "com_electronwill_night-config_core",
+     "com_electronwill_night-config_toml",
+     "fabric",
+     "fabric-api-base",
+     "fabric-command-api-v1",
+     "fabric-lifecycle-events-v1",
+     "fabric-networking-api-v1",
+     "forgeconfigapiport"
+    ],
+    "family": [
+     "coroutil-fabric-1.18.2-1.3.6.jar"
+    ]
+   },
+   {
+    "file": "midnightlib-0.4.4.jar",
+    "version": "0.4.4",
+    "sha1": "5dd23557e5417f4174f0750e73e2b6fc9c3c53e6",
+    "url": "https://cdn.modrinth.com/data/codAaoxh/versions/0.4.4/midnightlib-0.4.4.jar",
+    "slug": "midnightlib",
+    "asked": true,
+    "ids": [
+     "midnightlib"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "midnightlib-0.4.4.jar"
+    ]
+   },
+   {
+    "file": "packetfixer-3.3.2-1.18-1.20.4-merged.jar",
+    "version": "3.3.2",
+    "sha1": "79ebc5e66a5ee3ce92afb340e693d506e97361a0",
+    "url": "https://cdn.modrinth.com/data/c7m1mi73/versions/9F4NGhGR/packetfixer-3.3.2-1.18-1.20.4-merged.jar",
+    "slug": "packet-fixer",
+    "asked": true,
+    "ids": [
+     "packetfixer"
+    ],
+    "inner": [],
+    "family": [
+     "packetfixer-3.3.2-1.18-1.20.4-merged.jar"
+    ]
+   },
+   {
+    "file": "emi-0.7.3+1.18.2.jar",
+    "version": "0.7.3+1.18.2",
+    "sha1": "2eacd462aff75f8fc274cdec79200493762cef44",
+    "url": "https://cdn.modrinth.com/data/fRiHVvU7/versions/DDkCVTmY/emi-0.7.3%2B1.18.2.jar",
+    "slug": "emi",
+    "asked": true,
+    "ids": [
+     "emi"
+    ],
+    "inner": [],
+    "family": [
+     "emi-0.7.3+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "visuality-0.4.3.jar",
+    "version": "0.4.3",
+    "sha1": "718c440d5f3ad19348f5524b4953c655565b9619",
+    "url": "https://cdn.modrinth.com/data/rI0hvYcd/versions/cI5HA5nq/visuality-0.4.3.jar",
+    "slug": "visuality",
+    "asked": true,
+    "ids": [
+     "visuality"
+    ],
+    "inner": [
+     "goosik-config"
+    ],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "visuality-0.4.3.jar"
+    ]
+   },
+   {
+    "file": "cwb-5.0.1+1.18.2.fabric.jar",
+    "version": "5.0.1+1.18.2.fabric",
+    "sha1": "8df7acfc860730dc9dec2761bec12ba936c69bab",
+    "url": "https://cdn.modrinth.com/data/ETlrkaYF/versions/KUnlBf5D/cwb-5.0.1%2B1.18.2.fabric.jar",
+    "slug": "cubes-without-borders",
+    "asked": true,
+    "ids": [
+     "cwb"
+    ],
+    "inner": [],
+    "family": [
+     "cwb-5.0.1+1.18.2.fabric.jar"
+    ]
+   },
+   {
+    "file": "morechathistory-1.18-1.1.0.jar",
+    "version": "mc1.18-1.1.0",
+    "sha1": "378a6a5b02f45feff9d55b28be55d36474fca77f",
+    "url": "https://cdn.modrinth.com/data/8qkXwOnk/versions/mc1.18-1.1.0/morechathistory-1.18-1.1.0.jar",
+    "slug": "morechathistory",
+    "asked": true,
+    "ids": [
+     "morechathistory"
+    ],
+    "inner": [],
+    "family": [
+     "morechathistory-1.18-1.1.0.jar"
+    ]
+   },
+   {
+    "file": "EuphoriaPatcher-1.11.8-r5.10.1-fabric.jar",
+    "version": "1.11.8-r5.10.1-fabric",
+    "sha1": "91d60ded7697eff982fc1b9e7d8e4e6333fafc95",
+    "url": "https://cdn.modrinth.com/data/4H6sumDB/versions/EvJ02zHJ/EuphoriaPatcher-1.11.8-r5.10.1-fabric.jar",
+    "slug": "euphoria-patches",
+    "asked": true,
+    "ids": [
+     "euphoria_patcher"
+    ],
+    "inner": [],
+    "family": [
+     "EuphoriaPatcher-1.11.8-r5.10.1-fabric.jar"
+    ]
+   },
+   {
+    "file": "Rrls-1.18.2-3.1.0-fabric.jar",
+    "version": "1.18.2-3.1.0-fabric",
+    "sha1": "e2375f2cd32b13a3b76850b56892bb73c15c5331",
+    "url": "https://cdn.modrinth.com/data/ZP7xHXtw/versions/WrfRSfUG/Rrls-1.18.2-3.1.0-fabric.jar",
+    "slug": "rrls",
+    "asked": true,
+    "ids": [
+     "rrls"
+    ],
+    "inner": [],
+    "family": [
+     "Rrls-1.18.2-3.1.0-fabric.jar",
+     "cloth-config-6.5.102-fabric.jar",
+     "fabric-api-0.77.0+1.18.2.jar"
+    ]
+   },
+   {
+    "file": "litematica-fabric-1.18.2-0.11.7.jar",
+    "version": "0.11.7",
+    "sha1": "8580e965034a0a465198f26510219083059cc2f2",
+    "url": "https://cdn.modrinth.com/data/bEpr0Arc/versions/pF33JBAV/litematica-fabric-1.18.2-0.11.7.jar",
+    "slug": "litematica",
+    "asked": true,
+    "ids": [
+     "litematica"
+    ],
+    "inner": [],
+    "family": [
+     "litematica-fabric-1.18.2-0.11.7.jar",
+     "malilib-fabric-1.18.2-0.12.1.jar"
+    ]
+   },
+   {
+    "file": "player-animation-lib-fabric-1.0.2+1.18.jar",
+    "version": "1.0.2+1.18-fabric",
+    "sha1": "af84add8325986f212758d683d62fd6a155a4b2a",
+    "url": "https://cdn.modrinth.com/data/gedNE4y2/versions/VaUxPIjt/player-animation-lib-fabric-1.0.2%2B1.18.jar",
+    "slug": "playeranimator",
+    "asked": true,
+    "ids": [
+     "player-animator"
+    ],
+    "inner": [],
+    "family": [
+     "fabric-api-0.77.0+1.18.2.jar",
+     "player-animation-lib-fabric-1.0.2+1.18.jar"
+    ]
+   }
+  ]
+ }
+]

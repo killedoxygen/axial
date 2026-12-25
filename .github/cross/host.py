@@ -69,6 +69,21 @@ def inspect(pid):
     return dict(executable=str(exe),component=vm.name, version=versions,
                 mapped=sorted(n for n in names if n.lower().endswith(('.jsa','.tab','gallium_wgl.dll','opengl32.dll','swrast_dri.so'))))
 
+def stacks(pid,path):
+    """What each thread of a game does that doesn't get on: twice, so that a wait shows as one."""
+    tool=next(Path(os.environ[n])/'bin'/('jstack.exe' if win else 'jstack') for n in('JAVA_HOME_21_X64','JAVA_HOME_17_X64') if n in os.environ); said=[]
+    for turn in range(2):
+        if turn:time.sleep(6)
+        try:r=sp.run([str(tool),'-l',str(pid)],capture_output=True,timeout=60); said.append((r.stdout or r.stderr).decode(errors='replace'))
+        except (OSError,sp.TimeoutExpired) as e:said.append(repr(e))
+    Path(path).write_text('\n\n==== 6 seconds later ====\n\n'.join(said),encoding='utf8')
+    # The threads that wait for each other or for a lock, without the many that are idle.
+    rows=[]; name=''
+    for l in said[-1].splitlines():
+        if l.startswith('"'):name=l.split('"')[1]
+        if name in('Render thread','main','Server thread') and l.startswith('\tat ') or 'deadlock' in l.lower() or 'waiting to lock' in l:rows.append(f'{name}: {l.strip()}'[:200])
+    return rows[:40]
+
 def window(pid):
     found=[]
     @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)

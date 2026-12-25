@@ -97,7 +97,10 @@ def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,setting
             u=use.now(); m=memory(p.pid,getattr(p,'_handle',None))
             if u and m:samples.append([now(),*u,*m]+([use.threads()] if not host.win and len(samples)%5==0 else []))
             time.sleep(1)
-    threading.Thread(target=sample,daemon=True).start(); timer=threading.Timer(limit,p.kill); timer.start(); atlases=0; seen={}
+    threading.Thread(target=sample,daemon=True).start(); atlases=0; seen={}
+    def late_end():
+        emit('hang',tag=tag,after=limit,threads=host.stacks(p.pid,out/f'{tag}.stacks.txt')); p.kill()
+    timer=threading.Timer(limit,late_end); timer.start()
     def go():
         if 'go' in seen:return
         seen['go']=now(); go_file.touch()

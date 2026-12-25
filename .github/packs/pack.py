@@ -177,6 +177,7 @@ def play(label,world=False,change=False):
         if version in('1.7.10','1.8.9','1.12.2'):ready=seen.get('loaded')
         if ready:ready=min(max(ready,seen.get('grew',0)),ready+30000)
         if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+15000) or elapsed()>600000):
+            if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:
                 observe(pid,label)
                 try:emit('screenshot',label=label,size=host.shot(pid,out/(label+'.png')))

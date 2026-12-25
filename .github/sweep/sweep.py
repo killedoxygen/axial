@@ -7,7 +7,7 @@ here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross')
 import host, launcher, study
 
 name=sys.argv[1]; loader,version,_=name.rsplit('-',2)
-number=int(version.split('.')[1]) if version.startswith('1.') else 99; chosen=next(s for s in json.loads((here/f'{loader}-{version}.json').read_text()) if s['id']==name); gone=set(json.loads((here/'gone.json').read_text()).get(name,[])); chosen['mods']=[m for m in chosen['mods'] if m['file'] not in gone]; every={m['file']:m for m in chosen['mods']}
+number=int(version.split('.')[1]) if version.startswith('1.') else 99; chosen=next(s for s in json.loads((here/f'{"fabric" if loader=="quilt" else loader}-{version}.json').read_text()) if s['id']==name.replace('quilt','fabric',1)); told=json.loads((here/'gone.json').read_text()); gone=set(told['gone'].get(name.replace('quilt','fabric',1),[])+told['gone'].get(name,[])); chosen['mods']=[m for m in chosen['mods'] if m['file'] not in gone]; every={m['file']:m for m in chosen['mods']}
 out=Path('results').resolve(); out.mkdir(exist_ok=True); lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; root=lab/'game'; root.mkdir(parents=True); jars=lab/'jars'; jars.mkdir()
 exe=Path('bin-new').resolve()/('axial-api'+('.exe' if host.win else '')); start=monotonic(); BUDGET=float(os.environ.get('BUDGET','7200'))
 def emit(event,**details):
@@ -85,6 +85,7 @@ def settle(iid,mark,limit=1300):
         sleep(.25)
     return False
 REFUSED=r'Incompatible mods found|Incompatible mod set|Missing or unsupported mandatory dependencies|broken mod state|Mod [Ll]oading has failed|Loading errors encountered|LoadingFailedException|ModLoadingException'
+limit=[400]
 def play(iid,label,seconds=0):
     """One start through the launcher, to the title or for some time in the world."""
     game=root/'instances'/iid; log=game/'logs/latest.log'; before=log.stat().st_mtime_ns if log.is_file() else 0
@@ -107,7 +108,8 @@ def play(iid,label,seconds=0):
             if seen.get('refused') and now()>seen['refused']+4:ended='refused'
             elif seconds and seen.get('joined') and now()>seen['joined']+seconds:ended='came up'
             elif not seconds and calm:ended='came up'
-            elif now()>(420 if seconds else 360):ended='no title' if not seconds else 'no world'
+            elif now()>(420 if seconds else limit[0]):
+                ended='hung'; emit('hang',label=label,after=now(),seen=seen,threads=host.stacks(pid,out/f'{label}.stacks.txt'))
             if ended:
                 if number<20 and ended=='came up':
                     try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
@@ -115,7 +117,7 @@ def play(iid,label,seconds=0):
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 stopped=now(); app.api('launch/'+sid+'/kill','POST')
-        if now()>700:raise TimeoutError('session did not settle')
+        if now()>900:raise TimeoutError('session did not settle')
         sleep(.1); s=app.session(sid,iid)
         # The launcher may start a game once more by itself. The first one failed all the same.
         if s['session_id']!=sid or pid and s.get('pid') and s['pid']!=pid:again+=1; sid=s['session_id']; pid=s.get('pid')
@@ -132,10 +134,13 @@ def play(iid,label,seconds=0):
         if reports:said=reports[-1].read_text(encoding='utf8',errors='replace'); (out/f'{label}.crash.txt').write_text('\n'.join(l for l in said.splitlines() if not hide.search(l)),encoding='utf8')
         else:
             at=[m.start() for m in re.finditer(r'(?m)^.*(?:/ERROR\]|/FATAL\]|Exception)',text)]; said=text[at[0] if len(at)<40 else at[-40]:] if at else text[-20000:]
+    if ended=='hung':
+        # The threads that matter, as if it were a report.
+        blocks=re.split(r'\n(?=")',(out/f'{label}.stacks.txt').read_text(encoding='utf8')); said='\n'.join(b for b in blocks if re.match(r'"(Render thread|main|Server thread)"',b) or 'waiting to lock' in b or 'deadlock' in b)[:60000]
     if ended!='came up':(out/f'{label}.log').write_text('\n'.join(l[:500] for l in text.splitlines()[-6000:] if not hide.search(l)),encoding='utf8')
-    rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l) and not hide.search(l)]
+    rows=[l.strip()[:260] for l in said.splitlines() if (l.startswith('\tat ') if ended=='hung' else re.search('Exception|Error|Caused by|Description|Mixin apply|requires|incompatible|Requested by',l)) and not hide.search(l)]
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),again=again,**({} if ended=='came up' else dict(rows=rows[:12])))
-    return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows)
+    return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows,up=seen.get('last',0))
 
 kept={}; count=0; world=[]
 def visit(iid,label):
@@ -218,7 +223,7 @@ try:
     # First of all the game itself, so that the preparation of this machine doesn't count for the set.
     for n in range(12):
         r=trial(files,False,f'plain{n}',False)
-        if r['ended']=='came up':break
+        if r['ended']=='came up':limit[0]=max(100,3*r['up']); break
         away=refused(r['text'],files) if r['ended']=='refused' or 'ncompatible mods' in r['text'] else set()
         if not away:
             some=suspects(r['text'],files); away=dependants(some[0],files) if some else set()
@@ -226,8 +231,10 @@ try:
         if not away or n==11:result.update(plain=r['ended']); raise SystemExit
         files=[f for f in files if f not in away]
     result.update(plain='came up',repairs=n,used=len(files),taken_out=sorted(set(every)-set(files)))
-    pool=ThreadPoolExecutor(1); world.append(pool.submit(new_world))
-    if not world[0].result():emit('no_world')
+    # Some sets open no world by themselves, so only their start counts.
+    if name not in told['noworld']:
+        world.append(ThreadPoolExecutor(1).submit(new_world))
+        if not world[0].result():emit('no_world')
     if os.environ.get('ONLY')=='plain':result['plain_world']=trial(files,False,'plain',True)['ended']; raise SystemExit
     r=trial(files,True,'linked'); result.update(linked=r['ended'],was_linked=r['linked'],stage=r.get('stage','title')); found=[]
     if failed(r) and r.get('stage')=='world':

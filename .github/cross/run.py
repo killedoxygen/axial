@@ -124,7 +124,7 @@ def play(label,world=False,change=False):
     last_size=-1
     text=''
     mark=len(app.lines)
-    stopped=False
+    stopped=arrived=False
     early=[]
     warnings_at=0
     while not s['view_model']['terminal']:
@@ -148,11 +148,12 @@ def play(label,world=False,change=False):
                 if count>seen.get('atlases',0):seen.update(atlases=count,last=n)
         except OSError:pass
         ready=seen.get('joined') if world else seen.get('last')
-        if not world and not ready and 'boot' in seen:
+        if not world and not ready and 'boot' in seen and not heavy:
             if version=='1.6.4':ready=seen['boot']+5000
             elif 'sound' in seen:ready=seen['sound']+6500
             else:ready=seen['boot']+45000
         if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(400000 if heavy else 150000 if world else 120000)):
+            if pid and not ready:emit('hang',label=label,after=elapsed(),seen=seen,threads=host.stacks(pid,out/(label+'.stacks.txt')))
             if pid:
                 observe(pid,label)
                 if label!='first':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
@@ -168,7 +169,7 @@ def play(label,world=False,change=False):
                 emit('changed_live',old=old,during=files(),before_stop=app.session(sid)['process_alive'])
             mark=len(app.lines)
             emit('stop',label=label,elapsed=elapsed(),seen=seen)
-            stopped=True
+            stopped=True; arrived=bool(ready)
             try:call(session+'/kill','POST')
             except (ConnectionError,urllib.error.URLError) as e:
                 emit('stop_response_lost',error=str(e))
@@ -198,7 +199,7 @@ def play(label,world=False,change=False):
         again=app.quiet(iid); emit('crash',again=again,label=label,exit=s.get('exit_code'),report=reports[-1].name if reports else None,rows=rows[:14])
         (out/(label+'.crash.txt')).write_text('\n'.join(l for l in said.splitlines() if not re.search('JVM Flags|token|command|java.class.path|session|--username',l,re.I)),encoding='utf8')
     global linked
-    linked=(stages.get('runtime_selection') or ['?'])[0]!='original' and stopped
+    linked=(stages.get('runtime_selection') or ['?'])[0]!='original' and arrived
     if version=='1.6.4':assets(label)
     return mark
 
