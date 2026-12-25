@@ -201,12 +201,17 @@ final class Digest extends World {
             for (Method m : own) fact.add(attempt(() -> Deep.text(Deep.clean(String.valueOf(m.invoke(state))).replaceAll("@[0-9a-f]+", ""))));
             for (Object side : sides) for (Object support : supports) fact.add(attempt(() -> (boolean) sturdy.invoke(state, empty, zero, side, support) ? 1L : 0L));
             int turns = 0;
+            // The order of the properties can hang on where Java put the objects, so it stands for itself.
+            List<String> around = new ArrayList<>();
             for (Object property : (Collection<?>) properties.invoke(state)) for (Object v : (Collection<?>) values.invoke(property)) {
-                next.add((int) id.invoke(null, set.invoke(state, property, v)));
+                around.add(property + " " + id.invoke(null, set.invoke(state, property, v)));
                 turns++;
             }
-            next.add(String.valueOf(value.invoke(state)));
-            line(String.valueOf(state), id.invoke(null, state) + " " + shape + " " + fact + " " + next + " " + turns);
+            Deep.Hash order = new Deep.Hash();
+            order.add(around + " " + value.invoke(state));
+            Collections.sort(around);
+            next.add(String.valueOf(around));
+            line(String.valueOf(state), id.invoke(null, state) + " " + shape + " " + fact + " " + next + " " + turns + " " + order);
         }
     }
 

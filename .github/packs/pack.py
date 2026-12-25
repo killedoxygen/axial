@@ -241,11 +241,14 @@ try:
             for _ in range(1200):
                 if not javas() and not (root/'compiled/workspace').is_dir():break
                 sleep(.5)
+            if n and how!='original_prelinked':
+                # After a crash the launcher stays with the original start until something changed.
+                (game/'config').mkdir(exist_ok=True); (game/'config'/f'trial-{n}.txt').write_text('trial'); mark=len(app.lines); call('launch/prepare/'+iid,'POST'); settle(mark)
             _,ended=play(f'linked{n}'); how=json.loads((out/f'linked{n}.json').read_text(encoding='utf8')); how=next((x['result'] for x in how.get('stages',[]) if x['stage']=='runtime_selection'),None)
             ends[f'{how} {ended}']+=1; emit('count',n=n,ends=dict(ends),dumps=sorted(p.name for p in dumps.iterdir()))
             if ended=='came up' and n:
                 for f in out.glob(f'linked{n}.*'):f.unlink()
-            if monotonic()-start>5000:break
+            if monotonic()-start>5000 or ends['original_prelinked crashed']>=3:break
         emit('result',id=pack['id'],prepared=prepared,ends=dict(ends)); app.close(); sys.exit(0)
     mark,ended=play('linked')
     result=dict(prepared=prepared,linked=ended)

@@ -58,6 +58,14 @@ def crashes(d,tag,args):
     for n,file in enumerate(sorted(d.glob('replay_pid*.log'))):
         with gzip.open(out/f'{tag}.replay{n}.gz','wt',encoding='utf8') as f:f.write(text(file))
 
+def held(f):
+    """Windows can hold a file for a moment after the game is gone."""
+    import hashlib
+    for _ in range(20):
+        try:return hashlib.blake2b(f.read_bytes(),digest_size=8).hexdigest()
+        except OSError:time.sleep(.5)
+    return 'held'
+
 def play(kind,tag,mode,saves,plan,limit=900,distance=8,extra=(),env=None,settings={},variant=()):
     value=dict(kinds[kind]); a=list(value['args'])
     # Without the entry point that holds the thorough compiler back, or with a copy of it that stops at another level.

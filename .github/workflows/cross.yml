@@ -146,7 +146,7 @@ jobs:
           path: bin-new
           run-id: ${{ needs.plan.outputs.from || github.run_id }}
           github-token: ${{ github.token }}
-      - run: cp -r bin-new bin-off
+      - run: cp -r bin-new bin-off; cp -r bin-new bin-alt
       - if: runner.os == 'Linux'
         run: |
           sudo mkdir -p /etc/systemd/resolved.conf.d

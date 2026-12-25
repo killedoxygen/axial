@@ -21,7 +21,7 @@ def emit(kind,**details):
 
 emit('begin',case=case,unicode=unicode_path,host=sys.platform,freeMB=shutil.disk_usage(root).free>>20)
 
-loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
+PLAIN=('off','alt'); loader,version=case.split('-'); heavy=os.environ.get('WITHOUT','').startswith('pack=')
 source=dict(vanilla='vanilla',forge='net.minecraftforge',neoforge='net.neoforged',fabric='net.fabricmc.fabric-loader',quilt='org.quiltmc.quilt-loader')[loader]
 if not (root.parent/'verified').exists():fixtures.mods(case,root.parent/'verified',emit)
 def javas():return app.javas()
@@ -33,7 +33,7 @@ def patch(**settings):app.patch(iid,**settings)
 
 def create():
     global iid, game
-    iid=app.create(loader,version,auto_optimize=kind!='off',**({'max_memory_mb':6144} if heavy else {}))
+    iid=app.create(loader,version,auto_optimize=kind not in PLAIN,**({'max_memory_mb':6144} if heavy else {}))
     game=root/'instances'/iid
     game.mkdir(exist_ok=True,parents=True)
     mods=root.parent/'verified'
@@ -205,12 +205,12 @@ def play(label,world=False,change=False):
 try:
     app.open()
     create()
-    if kind!='off':settle(0)
+    if kind not in PLAIN:settle(0)
     mark=play('first')
-    if kind!='off':settle(mark,240)
+    if kind not in PLAIN:settle(mark,240)
     mark=play('second')
     # The first start with mods writes their settings, so the next one can still be on its way. The comparison needs a linked start.
-    for label in('third','fourth') if kind!='off' and not linked else ():
+    for label in('third','fourth') if kind not in PLAIN and not linked else ():
         sleep(5); settle(mark,300); mark=play(label)
         if linked:break
     app.close()

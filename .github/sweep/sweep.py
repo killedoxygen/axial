@@ -4,10 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib, io, json, os, re, shutil, subprocess as sp, sys, time, urllib.request, uuid, zipfile
 from time import sleep, monotonic
 here=Path(__file__).resolve().parent; sys.path.insert(0,str(here.parent/'cross'))
-import host, launcher
+import host, launcher, study
 
 name=sys.argv[1]; loader,version,_=name.rsplit('-',2)
-chosen=next(s for s in json.loads((here/f'{loader}-{version}.json').read_text()) if s['id']==name); every={m['file']:m for m in chosen['mods']}
+number=int(version.split('.')[1]) if version.startswith('1.') else 99; chosen=next(s for s in json.loads((here/f'{loader}-{version}.json').read_text()) if s['id']==name); every={m['file']:m for m in chosen['mods']}
 out=Path('results').resolve(); out.mkdir(exist_ok=True); lab=Path(os.environ['RUNNER_TEMP']).resolve()/'Lab'; root=lab/'game'; root.mkdir(parents=True); jars=lab/'jars'; jars.mkdir()
 exe=Path('bin-new').resolve()/('axial-api'+('.exe' if host.win else '')); start=monotonic(); BUDGET=float(os.environ.get('BUDGET','7200'))
 def emit(event,**details):
@@ -108,6 +108,9 @@ def play(iid,label,seconds=0):
             elif not seconds and calm:ended='came up'
             elif now()>(420 if seconds else 360):ended='no title' if not seconds else 'no world'
             if ended:
+                if number<20 and ended=='came up':
+                    try:kept[iid]=dict(args=study.keep(study.command(pid),lab/f'natives-{label}'),atlases=max(1,seen.get('atlases',1)))
+                    except Exception as e:emit('not_kept',error=str(e)[:200])
                 try:host.shot(pid,out/f'{label}.png'); (out/f'{label}.screen.png').unlink(missing_ok=True)
                 except Exception as e:emit('capture_error',message=str(e)[:160])
                 stopped=now(); app.api('launch/'+sid+'/kill','POST')
@@ -129,14 +132,26 @@ def play(iid,label,seconds=0):
     emit('play',label=label,ended=ended,linked=how.get('result')!='original',selection=[how.get('result'),how.get('fallback_reason')],seen=seen,exit=s.get('exit_code'),**({} if ended=='came up' else dict(rows=rows[:12])))
     return dict(ended=ended,linked=how.get('result')!='original',text=said,rows=rows)
 
-count=0; world=[]
+kept={}; count=0; world=[]
+def visit(iid,label):
+    """Older versions cannot open a world by themselves. An observer on the class path of the same start does it."""
+    os.environ.update(GAME=f'{loader}-{version}',MODE='before' if number<13 else 'scene',KINDS='run',ORDER='run'); first=not (lab/'run').exists(); (lab/'run').mkdir(exist_ok=True); (lab/'run/replay.json').write_text(json.dumps(kept[iid]),encoding='utf8')
+    import play as observer
+    if not first:observer.build=lambda:None
+    observer.prepare(); game=root/'instances'/iid; shutil.rmtree(game/'crash-reports',ignore_errors=True)
+    ok,_,lines=observer.play('run',label,os.environ['MODE'],dict(studied=world[0].result()),dict(steps='join studied;sleep 60;stop'),420); marks=[l for _,l in lines]; said='\n'.join(marks); reports=sorted(game.glob('crash-reports/*.txt')); ended='came up' if ok else 'no world'
+    if not ok and (reports or not any('WATCH' in l and 'playing' in l for l in marks[-400:])):ended='crashed' if reports or any(re.search('Exception in thread|Reported exception|Game crashed',l) for l in marks) else ended
+    if reports:said=reports[-1].read_text(encoding='utf8',errors='replace')
+    if not ok:(out/f'{label}.crash.txt').write_text('\n'.join(l[:500] for l in said.splitlines()[-4000:] if not hide.search(l)),encoding='utf8')
+    rows=[l.strip()[:260] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description',l) and not hide.search(l)]
+    linked=any('linked classes in use' in l for l in marks); emit('play',label=label,ended=ended,linked=linked,**({} if ok else dict(rows=rows[:12]))); return dict(ended=ended,linked=linked,text=said,rows=rows)
 def trial(files,linked,label,also_world=True):
     """A new instance as a player makes it: mods, no settings yet."""
     global count
     count+=1; iid=app.create(loader,version,auto_optimize=False,max_memory_mb=5120); app.install(iid,300); game=root/'instances'/iid; (game/'mods').mkdir(parents=True,exist_ok=True)
     try:
         for f in files:shutil.copyfile(jars/f,game/'mods'/f)
-        if int(version.split('.')[1])>12:(game/'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n')
+        if number>12:(game/'options.txt').write_text('onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\nrenderDistance:6\nsimulationDistance:5\nskipMultiplayerWarning:true\n')
         def ready():
             mark=len(app.lines); began=monotonic(); app.api('launch/prepare/'+iid,'POST'); done=settle(iid,mark)
             parts=sorted({m[1] for l in app.lines[mark:] for m in [re.search(r'part="?([^"]+)',l)] if m and 'keeps its own' in l})
@@ -148,9 +163,15 @@ def trial(files,linked,label,also_world=True):
         r=play(iid,label)
         if r['ended']!='came up' or not also_world:return r
         if world and world[0].result():
-            shutil.copytree(world[0].result(),game/'saves/trial')
+            if number>19:shutil.copytree(world[0].result(),game/'saves/trial')
             if linked:sleep(3); ready()
-            w=play(iid,label+'-world',60); w['stage']='world'; w['first']=r['linked']; return w
+            if number<20:
+                # The settings of the first start are written now, so this is the start that the visit repeats.
+                again=play(iid,label+'-again')
+                if again['ended']!='came up' or iid not in kept:return dict(again,stage='second start',first=r['linked'])
+                w=visit(iid,label+'-world')
+            else:w=play(iid,label+'-world',60)
+            w['stage']='world'; w['first']=r['linked']; return w
         return r
     finally:
         for f in (game/'mods').glob('*'):
@@ -164,7 +185,7 @@ def new_world():
     get=lambda u:urllib.request.urlopen(u,timeout=120).read(); row=next(v for v in json.loads(get('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))['versions'] if v['id']==version)
     folder=lab/'server'; folder.mkdir(); (folder/'server.jar').write_bytes(get(json.loads(get(row['url']))['downloads']['server']['url'])); (folder/'eula.txt').write_text('eula=true\n')
     (folder/'server.properties').write_text('online-mode=false\nserver-ip=127.0.0.1\nserver-port=25599\nmax-tick-time=-1\nview-distance=4\ngamemode=creative\nlevel-seed=22\n')
-    java=Path(os.environ['JAVA_HOME_21_X64' if int(version.split('.')[1])>16 else 'JAVA_HOME_8_X64'])/'bin'/('java.exe' if host.win else 'java')
+    java=Path(os.environ['JAVA_HOME_25_X64' if number>21 else 'JAVA_HOME_21_X64' if number>16 else 'JAVA_HOME_8_X64'])/'bin'/('java.exe' if host.win else 'java')
     p=sp.Popen([java,'-Xmx2G','-jar','server.jar','nogui'],cwd=folder,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT)
     for l in p.stdout:
         if b'Done (' in l:p.stdin.write(b'save-all flush\nstop\n'); p.stdin.flush()
