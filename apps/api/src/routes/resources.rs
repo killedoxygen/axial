@@ -6,10 +6,10 @@ use super::{
 };
 use axial_app::public::StatusResponse;
 use axial_app::{
-    instances::model::InstanceId,
+    instances::{create::InstanceService, model::InstanceId},
     resources::{
         ResourceCommand, ResourceError, ResourceService,
-        folders::{FolderError, FolderService},
+        folders::{self, FolderError},
         mods::{MOD_IMPORT_MAX_BYTES, ModImportError, ModImportResponse, UpdateModRequest},
         packs::PackFolder,
         screenshots::RenameScreenshotRequest,
@@ -247,7 +247,7 @@ async fn import_mod(
     ))
 }
 
-pub fn folders_router(state: Arc<FolderService>) -> Router {
+pub fn folders_router(state: Arc<InstanceService>) -> Router {
     Router::new()
         .route("/api/v1/instances/{id}/open-folder", post(open_folder))
         .with_state(state)
@@ -260,12 +260,17 @@ struct FolderQuery {
 }
 
 async fn open_folder(
-    State(state): State<Arc<FolderService>>,
+    State(state): State<Arc<InstanceService>>,
     Path(raw): Path<String>,
     query: Result<Query<FolderQuery>, QueryRejection>,
 ) -> ApiResult<StatusResponse> {
     let query = query.or_refuse(|| FolderError::InvalidFolder)?;
-    state.open(&id(&raw)?, query.sub.as_deref())?.wait().await?;
+    let id = id(&raw)?;
+    let folder =
+        tokio::task::spawn_blocking(move || folders::folder(&state, &id, query.sub.as_deref()))
+            .await
+            .map_err(|_| FolderError::Prepare(FileTrouble::Unknown))??;
+    crate::player_programs::open_folder(folder).await?;
     Ok(Json(StatusResponse::OK))
 }
 

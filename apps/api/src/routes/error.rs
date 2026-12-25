@@ -284,7 +284,6 @@ impl PublicError for FolderError {
             Self::InvalidFolder => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Busy | Self::Pending => StatusCode::CONFLICT,
-            Self::Capacity | Self::Closed => StatusCode::SERVICE_UNAVAILABLE,
             Self::Prepare(trouble) => files_status(*trouble),
             Self::Spawn => StatusCode::INTERNAL_SERVER_ERROR,
         }

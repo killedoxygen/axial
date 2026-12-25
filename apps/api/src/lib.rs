@@ -35,7 +35,7 @@ use axial_app::{
     network::{ClientConfig, ProviderClient},
     profile::{Profile, Recovery},
     public::APPLICATION_ID,
-    resources::{ResourceService, folders::FolderService},
+    resources::ResourceService,
     runtime::discovery::RuntimeDiscovery,
     settings::SettingsStore,
     skins::{ProfileMedia, library::SavedSkinLibrary, store::SavedSkinStore},
@@ -823,11 +823,6 @@ async fn start_profile_inner(
     );
     let catalogs =
         axial_app::catalog::CatalogService::new(library.clone(), catalog.clone(), tasks.clone());
-    let folders = Arc::new(FolderService::new(
-        instances.clone(),
-        tasks.clone(),
-        Arc::new(player_programs::PlatformFolderOpener),
-    ));
     let router = Router::new()
         .merge(routes::status_router(
             settings.clone(),
@@ -856,7 +851,7 @@ async fn start_profile_inner(
         .merge(routes::skin::router(skins.clone()))
         .merge(routes::content::router(content_routes))
         .merge(routes::resources::router(resources.clone()))
-        .merge(routes::resources::folders_router(folders))
+        .merge(routes::resources::folders_router(instances.clone()))
         .merge(routes::system::router())
         .merge(routes::music::router(music.clone()));
     let router = transport::protected_router(router, authority.clone());
