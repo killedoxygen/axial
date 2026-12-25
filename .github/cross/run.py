@@ -269,7 +269,7 @@ def play(label,world=False,change=False):
         if not stopped and s['stop_allowed'] and ((ready and elapsed()>=ready+(4000 if world else 6800)) or elapsed()>(400000 if heavy else 150000 if world else 120000)):
             if pid:
                 observe(pid,label)
-                if label=='second':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
+                if label!='first':replay.update(args=study.keep(study.command(pid),root.parent/'replay'),atlases=seen.get('atlases',1))
                 try:emit('screenshot',label=label,size=host.shot(pid,out/(label+'.png')))
                 except Exception as e:emit('capture_error',message=str(e)[:160])
             if change:
@@ -305,6 +305,14 @@ def play(label,world=False,change=False):
     (out/(label+'.json')).write_text(json.dumps(report,indent=2),encoding='utf8')
     stages={x['stage']:[x['result'],x['duration_ms'],x['fallback_reason']] for x in report.get('stages',[])}
     emit('play',label=label,seen=seen,selection=stages.get('runtime_selection'),game_files=stages.get('game_files'),exit=s.get('exit_code'),outcome=s.get('outcome'),tree=s.get('tree_settled'),drained=s.get('output_drained'),java=javas())
+    if not stopped:
+        # What the game wrote about its end, without anything of the account.
+        reports=sorted([*game.glob('crash-reports/*.txt'),*game.glob('hs_err*.log')],key=lambda f:f.stat().st_mtime); said=reports[-1].read_text(encoding='utf8',errors='replace') if reports else text
+        rows=[l.strip()[:300] for l in said.splitlines() if re.search('Exception|Error|Caused by|Description|Problematic|Mixin apply|requires',l) and not re.search('token|session|--username',l,re.I)]
+        emit('crash',label=label,exit=s.get('exit_code'),report=reports[-1].name if reports else None,rows=rows[:14])
+        (out/(label+'.crash.txt')).write_text('\n'.join(l for l in said.splitlines() if not re.search('JVM Flags|token|command|java.class.path|session|--username',l,re.I)),encoding='utf8')
+    global linked
+    linked=(stages.get('runtime_selection') or ['?'])[0]!='original' and stopped
     if version=='1.6.4':assets(label)
     return mark
 
@@ -314,7 +322,11 @@ try:
     if kind!='off':settle(0)
     mark=play('first')
     if kind!='off':settle(mark,240)
-    play('second')
+    mark=play('second')
+    # The first start with mods writes their settings, so the next one can still be on its way. The comparison needs a linked start.
+    for label in('third','fourth') if kind!='off' and not linked else ():
+        sleep(5); settle(mark,300); mark=play(label)
+        if linked:break
     app.close()
     (root.parent/'replay.json').write_text(json.dumps(replay),encoding='utf8')
 except Exception as e:

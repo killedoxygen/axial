@@ -1,2 +1,13 @@
-{"new": "7c39a9ac96c8bd83af174e9ea75e7c842b6676f0", "from": "", "rounds": 4, "seed": 22, "wait": 3, "first": 40, "travel": 60, "rest": 0, "stand": 0, "capped": 0, "parallel": 2, "visits": 40, "main": "51817066172", "crash": 180, "stay": 6, "stacks": 0, "jit": 0, "why": 0,
- "jobs": []}
+{"new": "7c39a9ac96c8bd83af174e9ea75e7c842b6676f0", "from": "51852042433", "rounds": 4, "seed": 22, "wait": 3, "first": 40, "travel": 60, "rest": 0, "stand": 0, "capped": 0, "parallel": 3, "visits": 40, "main": "51817066172", "crash": 180, "stay": 6, "stacks": 0, "jit": 0, "why": 0,
+ "jobs": [
+  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "scene", "tag": "c1", "kinds": "off new", "order": "off new off-b", "without": "pack=look-fabric"},
+  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "scene", "tag": "c1", "kinds": "off new", "order": "off new off-b", "without": "pack=core-forge"},
+  {"os": "windows-2025", "game": "forge-1.7.10", "mode": "before", "tag": "c1", "kinds": "off new", "order": "off new off-b", "without": "pack=mixin-1710"},
+  {"os": "windows-2025", "game": "forge-1.12.2", "mode": "before", "tag": "c1", "kinds": "off new", "order": "off new off-b", "without": "pack=mixin-1122"},
+  {"os": "windows-2025", "game": "neoforge-1.21.1", "mode": "scene", "tag": "c1", "kinds": "off new", "order": "off new off-b", "without": "pack=core-neo"},
+  {"os": "windows-2025", "game": "fabric-1.21.1", "mode": "parts", "tag": "c1", "kinds": "new", "order": "new", "without": "."},
+  {"os": "windows-2025", "game": "neoforge-1.21.1", "mode": "parts", "tag": "c1", "kinds": "new", "order": "new", "without": "."},
+  {"os": "windows-2025", "game": "forge-1.20.1", "mode": "parts", "tag": "c1", "kinds": "new", "order": "new", "without": "."},
+  {"os": "windows-2025", "game": "forge-1.12.2", "mode": "parts", "tag": "c1", "kinds": "new", "order": "new", "without": "."},
+  {"os": "windows-2025", "game": "forge-1.7.10", "mode": "parts", "tag": "c1", "kinds": "new", "order": "new", "without": "."}
+ ]}
