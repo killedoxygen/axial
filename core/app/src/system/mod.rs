@@ -27,27 +27,38 @@ impl HostResources {
     }
 }
 
-/// Whether a process that this user can see works in `folder`.
-pub(crate) fn process_works_in(folder: &Path) -> bool {
-    let Ok(folder) = std::fs::canonicalize(folder) else {
-        return false;
-    };
+/// A Java that this user can see, that works in `folder` and that started at
+/// `since` or later: its id and its start, both times in seconds.
+pub(crate) fn java_in(folder: &Path, since: u64) -> Option<(u32, u64)> {
+    let folder = std::fs::canonicalize(folder).ok()?;
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
             .without_tasks()
+            .with_exe(UpdateKind::Always)
             .with_cwd(UpdateKind::Always),
     );
+    let is_java = |process: &sysinfo::Process| {
+        let name = process.exe().and_then(Path::file_stem);
+        name.is_some_and(|name| name == "java" || name == "javaw")
+    };
     system
         .processes()
-        .values()
-        .filter_map(|process| process.cwd())
-        .any(|cwd| {
-            cwd.file_name() == folder.file_name()
-                && std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == folder)
+        .iter()
+        .filter(|(_, process)| {
+            // The system rounds this time.
+            process.start_time() + 1 >= since
+                && is_java(process)
+                && process.cwd().is_some_and(|cwd| {
+                    cwd.file_name() == folder.file_name()
+                        && std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == folder)
+                })
         })
+        // The game itself may have started another Java.
+        .min_by_key(|(_, process)| process.start_time())
+        .map(|(pid, process)| (pid.as_u32(), process.start_time()))
 }
 
 pub(crate) fn capture_host() -> HostResources {

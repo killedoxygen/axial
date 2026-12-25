@@ -2439,18 +2439,23 @@ impl InstallQueue {
         self.inner.natives.clone()
     }
 
-    /// Settles native directories an earlier run left behind, unless an
-    /// interrupted launch may still be running a game from them. Run once at
-    /// startup, before launches are admitted; blocking I/O.
+    /// Settles native directories an earlier run left behind, unless a game
+    /// from then still runs. Run once at startup, before launches are admitted;
+    /// blocking I/O.
     pub fn recover_native_directories(&self) -> Result<usize, InstallError> {
-        if self.inner.library.ensure_no_interrupted_launch().is_err() {
-            return Ok(0);
-        }
         let pin = self
             .inner
             .library
             .admit()
             .map_err(|_| InstallError::LibraryUnavailable)?;
+        let library = library_artifact(&pin.library_id().to_string());
+        let Ok(_nobody_plays) = self
+            .inner
+            .exclusions
+            .try_acquire(std::iter::empty::<String>(), [library])
+        else {
+            return Ok(0);
+        };
         let operation = pin
             .managed_library()
             .map_err(|_| InstallError::LibraryUnavailable)?;

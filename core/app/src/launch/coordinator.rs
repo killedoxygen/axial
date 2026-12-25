@@ -12,22 +12,13 @@ use error::*;
 pub use error::{LaunchError, LaunchErrorResponse};
 pub(super) use error::{install_read_error, physical_work_error};
 use installation::{Installation, Java, Preparing};
-#[cfg(all(test, unix))]
-pub(super) use intents::accepted_for_test;
-use intents::*;
-pub(super) use intents::{AcceptedIntent, IntentBinding, acknowledge_terminal};
-pub use intents::{
-    INTENT_MIGRATION, LaunchIntentStatus, LaunchIntentView, LaunchIntents, LaunchRequest,
-};
+use intents::LaunchIntents;
+pub use intents::{LaunchIntentView, LaunchRequest};
 pub use preflight::*;
 
 use crate::instances::model::{Instance, InstanceId};
-use crate::storage::{
-    MetadataStore, Migration, StorageError,
-    rusqlite::{OptionalExtension, params},
-};
+use crate::storage::MetadataStore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -79,7 +70,8 @@ pub struct LaunchCoordinator {
     skins: Arc<crate::skins::ProfileMedia>,
     sessions: SessionManager,
     pub(super) tasks: TaskOwner,
-    pub(super) intents: LaunchIntents,
+    pub(super) storage: Arc<MetadataStore>,
+    intents: LaunchIntents,
     pub(super) ahead: Arc<super::ahead::Ahead>,
     pub(crate) guard: Option<Guard>,
     telemetry: Option<Arc<crate::telemetry::Telemetry>>,
@@ -102,6 +94,7 @@ impl LaunchCoordinator {
         tasks: TaskOwner,
     ) -> Self {
         Self {
+            storage: instances.registry().shared_storage(),
             instances,
             accounts,
             settings,
@@ -111,7 +104,7 @@ impl LaunchCoordinator {
             skins,
             sessions,
             tasks,
-            intents: LaunchIntents::new(4096),
+            intents: LaunchIntents::default(),
             ahead: Arc::default(),
             guard: None,
             telemetry: None,
@@ -148,168 +141,104 @@ impl LaunchCoordinator {
         self
     }
 
-    /// Composition restores this same owner before other feature recovery.
-    pub fn with_intents(mut self, intents: LaunchIntents) -> Self {
-        self.intents = intents;
-        self
+    pub fn intent(&self, key: &str) -> Result<Option<LaunchIntentView>, LaunchError> {
+        Ok(self.intents.get(key)?.map(|status| self.latest(status)))
     }
 
-    pub fn intent(&self, key: &str) -> Result<Option<LaunchIntentStatus>, LaunchError> {
-        self.intents.snapshot(key)
-    }
-
-    pub fn intent_view(&self, key: &str) -> Result<Option<LaunchIntentView>, LaunchError> {
-        Ok(self.intent(key)?.map(|status| match status {
-            LaunchIntentStatus::Preparing => LaunchIntentView::Preparing,
-            LaunchIntentStatus::Accepted { session } => LaunchIntentView::Accepted {
+    fn latest(&self, status: LaunchIntentView) -> LaunchIntentView {
+        match status {
+            LaunchIntentView::Accepted { session } => LaunchIntentView::Accepted {
                 session: self
                     .sessions
                     .snapshot_by_session_id(&session.session_id)
                     .unwrap_or(session),
             },
-            LaunchIntentStatus::Rejected { error } => LaunchIntentView::Rejected {
-                error: error.error,
-                code: error.code,
-            },
-            LaunchIntentStatus::Interrupted { session_id } => LaunchIntentView::Interrupted {
-                session_id,
-                error: LaunchError::Interrupted.to_string(),
-                code: LaunchError::Interrupted,
-            },
-        }))
-    }
-
-    fn admit(&self, id: &InstanceId) -> Result<RegisteredInstance, LaunchError> {
-        let pin = self
-            .instances
-            .library()
-            .admit()
-            .map_err(|_| LaunchError::LibraryUnavailable)?;
-        let artifacts = [crate::install::queue::library_artifact(
-            &pin.library_id().to_string(),
-        )];
-        let lease = self
-            .instances
-            .exclusions()
-            .try_acquire_read_artifacts([id.as_str()], artifacts)
-            .map_err(|_| LaunchError::InstanceBusy)?;
-        let registry = self.instances.registry();
-        let record = registry.get_live(id).map_err(instance_error)?;
-        InstanceDirectories::admit_record(registry.clone(), record, pin, lease)
-            .map_err(instance_error)
+            status => status,
+        }
     }
 
     pub async fn launch(&self, request: LaunchRequest) -> Result<SessionSnapshot, LaunchError> {
         let clock = super::reports::LaunchClock::received(request.client_started_at_ms);
-        let reservation = self.intents.reserve(&request)?;
-        let mut receiver = match reservation {
-            ReservedIntent::Existing(receiver) => receiver,
-            ReservedIntent::New {
-                key,
-                session_id,
-                receiver,
-            } => {
-                let admitted = match self.admit(&request.instance_id) {
-                    Ok(admitted) => admitted,
-                    Err(error) => {
-                        self.intents.settle(&key, Err(error.clone()));
-                        return Err(error);
-                    }
-                };
-                // The task owner keeps the exact extraction even if a later
-                // preparation step panics before handing it to the session.
-                let native_retention = Arc::new(Mutex::new(None));
-                let library_retention = Arc::new(super::libraries::Retention::new(
-                    admitted.game_directory().clone(),
-                ));
-                let retained = (
-                    admitted.clone(),
-                    native_retention.clone(),
-                    library_retention.clone(),
-                );
-                let coordinator = self.clone();
-                let failure_key = key.clone();
-                if let Err(error) = self.tasks.try_spawn(retained, move |cancel| async move {
-                    let telemetry = super::session::LaunchAttemptTelemetry::begin(
-                        clock,
-                        coordinator.telemetry.clone(),
-                        &admitted.record().instance.loader_key,
-                    );
-                    let mut sentinel = PreparationSentinel {
-                        intents: coordinator.intents.clone(),
-                        key: key.clone(),
-                        settled: false,
-                        telemetry: telemetry.clone(),
-                    };
-                    let result = match coordinator
-                        .prepare(
-                            admitted,
-                            &request,
-                            &cancel,
-                            &native_retention,
-                            library_retention.clone(),
-                            telemetry.clone(),
-                        )
-                        .await
-                    {
-                        Ok(mut prepared) => {
-                            let natives = prepared.natives();
-                            // Durable acceptance precedes the first possible
-                            // process instruction. An interrupted acceptance
-                            // can never be retried as a new spawn.
-                            let began = std::time::Instant::now();
-                            let accepted = prepared
-                                .intent_binding()
-                                .and_then(|binding| coordinator.intents.accept(&key, binding));
-                            prepared.record(super::reports::since(
-                                "acceptance",
-                                "Launch record",
-                                began,
-                            ));
-                            let result = accepted.and_then(|acceptance| {
-                                coordinator
-                                    .sessions
-                                    .start_reserved(prepared, session_id, acceptance)
-                                    .map_err(session_error)
-                            });
-                            if result.is_err() {
-                                super::prepare::settle_natives(natives).await;
-                            }
-                            result
-                        }
-                        Err(error) => Err(error),
-                    };
-                    super::libraries::settle(library_retention).await;
-                    if result.is_err() {
-                        telemetry.failure(None);
-                    }
-                    coordinator.intents.settle(&key, result);
-                    sentinel.settled = true;
-                }) {
-                    let error = if matches!(error, crate::tasks::SpawnError::Closed) {
-                        LaunchError::Closed
-                    } else {
-                        LaunchError::AtCapacity
-                    };
-                    self.intents.settle(&failure_key, Err(error));
-                }
-                receiver
+        let (mut status, intent) = self.intents.reserve(&request)?;
+        if let Some(intent) = intent {
+            self.accept(request, clock, intent)?;
+        }
+        let settled = status
+            .wait_for(|status| !matches!(status, LaunchIntentView::Preparing))
+            .await
+            .map_err(|_| LaunchError::PreparationFailed)?
+            .clone();
+        match self.latest(settled) {
+            LaunchIntentView::Accepted { session } => Ok(session),
+            LaunchIntentView::Rejected { code, .. } => Err(code),
+            LaunchIntentView::Preparing => Err(LaunchError::PreparationFailed),
+        }
+    }
+
+    /// Prepares and starts the game as a task of its own, which goes on without
+    /// the request that asked for it.
+    fn accept(
+        &self,
+        request: LaunchRequest,
+        clock: super::reports::LaunchClock,
+        intent: intents::Intent,
+    ) -> Result<(), LaunchError> {
+        let admitted = match self.instances.admit_to_play(&request.instance_id) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                intent.settle(Err(instance_error(error)));
+                return Ok(());
             }
         };
-        loop {
-            match receiver.borrow_and_update().clone() {
-                LaunchIntentStatus::Preparing => {}
-                LaunchIntentStatus::Accepted { session } => {
-                    return Ok(self
+        // The task owner keeps the exact extraction even if a later
+        // preparation step panics before handing it to the session.
+        let native_retention = Arc::new(Mutex::new(None));
+        let library_retention = Arc::new(super::libraries::Retention::new(
+            admitted.game_directory().clone(),
+        ));
+        let retained = (
+            admitted.clone(),
+            native_retention.clone(),
+            library_retention.clone(),
+        );
+        let coordinator = self.clone();
+        let task = self.tasks.try_spawn(retained, move |cancel| async move {
+            let telemetry = super::session::LaunchAttemptTelemetry::begin(
+                clock,
+                coordinator.telemetry.clone(),
+                &admitted.record().instance.loader_key,
+            );
+            let prepared = coordinator
+                .prepare(
+                    admitted,
+                    &request,
+                    &cancel,
+                    &native_retention,
+                    library_retention.clone(),
+                    telemetry,
+                )
+                .await;
+            let result = match prepared {
+                Ok(prepared) => {
+                    let natives = prepared.natives();
+                    let started = coordinator
                         .sessions
-                        .snapshot_by_session_id(&session.session_id)
-                        .unwrap_or(session));
+                        .start(prepared, request.quick_play)
+                        .await;
+                    if started.is_err() {
+                        super::prepare::settle_natives(natives).await;
+                    }
+                    started.map_err(session_error)
                 }
-                LaunchIntentStatus::Rejected { error } => return Err(error.code),
-                LaunchIntentStatus::Interrupted { .. } => return Err(LaunchError::Interrupted),
-            }
-            receiver.changed().await.map_err(|_| LaunchError::Closed)?;
-        }
+                Err(error) => Err(error),
+            };
+            super::libraries::settle(library_retention).await;
+            intent.settle(result);
+        });
+        task.map(drop).map_err(|error| match error {
+            crate::tasks::SpawnError::Closed => LaunchError::Closed,
+            _ => LaunchError::AtCapacity,
+        })
     }
 
     pub(super) fn runtime_discovery(
@@ -549,9 +478,9 @@ impl LaunchCoordinator {
                         &command.installed.version().main_class,
                     );
                 }
-                if let Some(storage) = self.intents.storage.as_ref().filter(|_| linkable) {
+                if linkable {
                     command.linked = super::linking::lookup(
-                        storage,
+                        &self.storage,
                         &instance.id,
                         &command,
                         mods.as_ref(),
@@ -608,10 +537,9 @@ impl LaunchCoordinator {
         mods: Option<&ModSet>,
         cancellation: &CancellationToken,
     ) -> Option<NewerJava> {
-        let storage = self.intents.storage.as_ref()?;
         let find = NewerJava::find(
             &self.runtimes,
-            storage,
+            &self.storage,
             installed,
             instance,
             options,

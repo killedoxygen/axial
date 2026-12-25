@@ -142,8 +142,6 @@ pub enum LibraryError {
     InsideApplicationRoot,
     #[error("external library acquisition needs explicit reconciliation")]
     AdmissionUnresolved,
-    #[error("a previous game process has not been proven settled")]
-    UnsettledLaunch,
     #[error("filesystem authority check failed")]
     Files(#[source] io::Error),
     #[error("external root session could not be acquired")]
@@ -186,7 +184,6 @@ struct ApplicationRoot {
 
 struct State {
     admission: AdmissionState,
-    interrupted_launch: bool,
     revision: u64,
     current: Option<Arc<Generation>>,
     retiring: Vec<Arc<Generation>>,
@@ -961,7 +958,6 @@ impl LibraryLifecycle {
                 application,
                 state: Mutex::new(State {
                     admission: AdmissionState::Open,
-                    interrupted_launch: false,
                     revision: 1,
                     current: Some(current),
                     retiring: Vec::new(),
@@ -1144,12 +1140,8 @@ impl LibraryLifecycle {
     }
 
     pub fn begin_switch(&self) -> Result<LibrarySwitch, LibraryError> {
-        self.ensure_no_interrupted_launch()?;
         self.collect_retired();
         let mut state = lock(&self.inner.state);
-        if state.interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         match state.admission {
             AdmissionState::Open | AdmissionState::Unavailable => {}
             AdmissionState::Changing => return Err(LibraryError::Changing),
@@ -1191,13 +1183,7 @@ impl LibraryLifecycle {
     /// Makes progress only on generations with no escaped guards or receipts.
     /// A false result includes retained native filesystem recovery obligations.
     pub fn collect_retired(&self) -> bool {
-        let candidates = {
-            let state = lock(&self.inner.state);
-            if state.interrupted_launch {
-                return false;
-            }
-            state.retiring.clone()
-        };
+        let candidates = lock(&self.inner.state).retiring.clone();
         let retired: Vec<_> = candidates
             .iter()
             .filter(|generation| generation.retire())
@@ -1242,9 +1228,6 @@ impl LibraryLifecycle {
     /// the exact session here so the caller can retain and retry preservation.
     pub fn take_reset_session(&self) -> Result<RootSession, LibraryError> {
         let state = lock(&self.inner.state);
-        if state.interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         if state.admission != AdmissionState::Closed {
             return Err(LibraryError::Closed);
         }
@@ -1266,7 +1249,6 @@ impl LibraryLifecycle {
     }
 
     pub fn revoke_application_root(&self) -> Result<RootRevokeOutcome, LibraryError> {
-        self.ensure_no_interrupted_launch()?;
         if lock(&self.inner.state).admission != AdmissionState::Closed {
             return Err(LibraryError::Closed);
         }
@@ -1292,23 +1274,6 @@ impl LibraryLifecycle {
             root.settle()?;
         }
         drop(managed.take());
-        Ok(())
-    }
-
-    /// Set while a game of an earlier run may still use these files. Only
-    /// whoever knows that it ended may release it.
-    pub(crate) fn fence_interrupted_launch(&self) {
-        lock(&self.inner.state).interrupted_launch = true;
-    }
-
-    pub(crate) fn release_interrupted_launch(&self) {
-        lock(&self.inner.state).interrupted_launch = false;
-    }
-
-    pub fn ensure_no_interrupted_launch(&self) -> Result<(), LibraryError> {
-        if lock(&self.inner.state).interrupted_launch {
-            return Err(LibraryError::UnsettledLaunch);
-        }
         Ok(())
     }
 
@@ -1355,11 +1320,6 @@ impl LibraryLifecycle {
             if let Some(root) = lock(&root).as_ref() {
                 root.settle()?;
             }
-        }
-        // Startup failure may preserve this process's files and exit without
-        // asserting that an older game process stopped. Reset stays fenced.
-        if lock(&self.inner.state).interrupted_launch {
-            return Ok(());
         }
         // A retained generation is permitted here: its capabilities still own
         // the root. Only reset/revocation requires every pin to disappear.
@@ -2006,44 +1966,6 @@ mod tests {
         owner.try_preserve().unwrap();
         owner.try_preserve().unwrap();
         assert!(matches!(owner.admit(), Err(LibraryError::Closed)));
-        let reopened = open(application.path());
-        revoke(&reopened);
-    }
-
-    #[test]
-    fn interrupted_launch_fences_switch_reset_and_revoke_but_allows_preservation() {
-        let application = temporary();
-        std::fs::write(application.path().join("valuable.txt"), b"preserved").unwrap();
-        let owner = open(application.path());
-        let cache = owner.runtime_cache().unwrap();
-        owner.fence_interrupted_launch();
-        drop(owner.clone());
-        assert!(matches!(
-            owner.begin_switch(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        cache.settle().unwrap();
-        drop(cache);
-        owner.try_preserve().unwrap();
-        owner.try_preserve().unwrap();
-        assert!(!owner.collect_retired());
-        assert!(matches!(
-            owner.take_reset_session(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.revoke_application_root(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        assert!(matches!(
-            owner.ensure_no_interrupted_launch(),
-            Err(LibraryError::UnsettledLaunch)
-        ));
-        drop(owner);
-        assert_eq!(
-            std::fs::read(application.path().join("valuable.txt")).unwrap(),
-            b"preserved"
-        );
         let reopened = open(application.path());
         revoke(&reopened);
     }

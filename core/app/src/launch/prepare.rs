@@ -85,11 +85,6 @@ impl PreparedSession {
         &self.instance
     }
 
-    pub(super) fn intent_binding(&self) -> Result<super::coordinator::IntentBinding, PrepareError> {
-        self.validate_context()?;
-        super::coordinator::IntentBinding::capture(&self.instance)
-    }
-
     pub(super) fn version_id(&self) -> &str {
         &self.version_id
     }
@@ -665,26 +660,5 @@ pub(super) mod tests {
                 expected
             );
         }
-    }
-
-    #[tokio::test]
-    async fn acceptance_binding_uses_prepared_capabilities_and_rejects_replacement() {
-        let (root, prepared) = fixture().await;
-        let binding = prepared.intent_binding().unwrap();
-        let saved = serde_json::to_value(binding).unwrap();
-        assert_eq!(
-            saved["directory_name"],
-            prepared.instance.record().directory_name
-        );
-        let instance = root
-            .path()
-            .join("instances")
-            .join(&prepared.instance.record().directory_name);
-        std::fs::rename(&instance, root.path().join("displaced")).unwrap();
-        std::fs::create_dir(&instance).unwrap();
-        assert!(matches!(
-            prepared.intent_binding(),
-            Err(LaunchError::InstanceChanged)
-        ));
     }
 }
