@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, loadSource, requireDependency } from './source';
+import { apiModule, launchActions, loadSource, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 import * as installItems from '../src/install/item';
 import * as launchPresenters from '../src/launch/presenters';
@@ -247,6 +247,7 @@ function detailHarness(inst: EnrichedInstance) {
       'instances/state': instanceState,
       'launch/state': launchState,
       'app/route': { navigate: () => {}, resetViewScroll: () => {} },
+      'launch/action': launchActions(h.downloads.activeDownload),
       'launch/controller': { warmGame: () => undefined },
       'install/queue': {},
       'install/DownloadFailureNotice': { RetryInstall: 'RetryInstall' },

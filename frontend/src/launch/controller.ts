@@ -5,6 +5,7 @@ import { errMessage, showError } from '../app/toast';
 import { config } from '../settings/state';
 import { instances, selectedInstance, selectInstance, updateInstanceInList } from '../instances/state';
 import { flushEdits } from '../settings/autosave';
+import { launchActionOf } from './action';
 import { clearLaunchNotice, launchSessions, launchState, setLaunchNotice } from './state';
 import { launch, launchIntent, stopSession, warmLaunch } from './api';
 import type { EnrichedInstance } from '../generated/EnrichedInstance';
@@ -98,8 +99,9 @@ async function startGame(instanceId?: string, target?: QuickPlay): Promise<void>
   const started = globalThis.performance?.now();
   if (instanceId !== undefined) selectInstance(instanceId);
   const inst = selectedInstance.value;
-  const action = inst?.launch_action;
-  if (!inst || action?.primary_action !== 'launch' || (target && !action.quick_play)) return;
+  if (!inst) return;
+  const action = launchActionOf(inst);
+  if (action.primary_action !== 'launch' || (target && !action.quick_play)) return;
   const measure = (name: string): void => {
     if (started === undefined || !globalThis.performance?.measure) return;
     try {

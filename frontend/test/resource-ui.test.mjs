@@ -38,7 +38,7 @@ const boundaries = {
   'app/toast': `export const toast = (...args) => io.notices.push(args); export const showError = message => io.notices.push([message, 'err']); export const errMessage = error => error instanceof Error ? error.message : String(error);`,
   'ui/Dialog': `export const prompt = (...args) => io.prompt(...args); export const showChoice = (...args) => io.choice(...args); export const showConfirm = (...args) => io.confirm(...args);`,
   'content/api': `export const listInstanceContent = (...args) => io.list(...args); export const getInstanceContentArt = (...args) => io.art(...args); export const checkContentUpdates = (...args) => io.updates(...args); export const installContent = (...args) => io.install(...args); export const uninstallContents = (...args) => io.uninstall(...args); export const requiredRefusal = error => error && error.status === 409 && error.payload && 'required_by' in error.payload ? error.payload : null;`,
-  'install/queue': `export const showInstallNotice = () => {};`,
+  'install/queue': `export const showInstallNotice = () => {}; export const activeDownload = { value: null };`,
   'app/route': `export const route = {value:{name:'home'}}; export const navigate = (...args) => io.navigation.push(args);`,
   'instances/detail/instance-actions': `export const openInstanceFolder = (...args) => io.folders.push(args);`,
 };

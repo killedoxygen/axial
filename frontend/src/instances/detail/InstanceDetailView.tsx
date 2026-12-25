@@ -8,6 +8,7 @@ import { contentRevision } from '../../content/activity';
 import { instances, selectInstance } from '../state';
 import { launchNotices, launchSessions, launchState } from '../../launch/state';
 import { navigate, resetViewScroll } from '../../app/route';
+import { launchActionOf } from '../../launch/action';
 import { launchGame, killGame, warmGame } from '../../launch/controller';
 import { handleInstallClick } from '../../install/queue';
 import { PlayClock } from '../../launch/PlayClock';
@@ -110,7 +111,9 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   };
 
   const warmId =
-    inst?.launch_action.primary_action === 'launch' && !Object.keys(launchSessions.value).length ? inst.id : undefined;
+    inst && launchActionOf(inst).primary_action === 'launch' && !Object.keys(launchSessions.value).length
+      ? inst.id
+      : undefined;
   useEffect(() => warmGame(warmId), [warmId, inst?.version_id, inst?.revision]);
 
   // Setup and install hold the instance directory, so reread once the launch state settles.
@@ -159,14 +162,14 @@ function InstanceDetailContent({ id }: { id: string }): JSX.Element {
   const modTabs: Tab[] = ['mods', 'shaderpacks'];
   const activeTab: Tab = !showModsTab && modTabs.includes(currentTab) ? 'worlds' : currentTab;
   const visibleTabs = showModsTab ? TABS : TABS.filter((t) => !modTabs.includes(t.id));
-  const launchAction = inst.launch_action;
+  const launchAction = launchActionOf(inst);
   const installStatus = instanceInstallStatus(inst);
   const installTarget = installStatus.target;
   // Between an install ending and the instance being re-read, its readiness is from before the install: the
   // button keeps working rather than flashing that stale answer.
   const installProgress =
     installStatus.progress ??
-    (installStatus.settling && launchAction.primary_action !== 'launch' ? { pct: 0, label: 'Finishing up' } : null);
+    (installStatus.settling && launchAction.primary_action === 'install' ? { pct: 0, label: 'Finishing up' } : null);
   const installQueued = installStatus.state === 'queued';
   const installQueuedView = installStatus.queuedItem;
   const matchingInstallFailure = installStatus.state === 'failed' ? installStatus.failure : null;

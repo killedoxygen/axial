@@ -88,3 +88,10 @@ export function apiModule<T>(path: string, call: Call): T {
     },
   });
 }
+
+/** The real rule for what an instance offers, with the installation that is running. */
+export function launchActions(
+  activeDownload: { value: unknown } = { value: null },
+): typeof import('../src/launch/action') {
+  return loadSource('launch/action.ts', { 'install/queue': { activeDownload } });
+}

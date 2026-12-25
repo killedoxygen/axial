@@ -1,5 +1,5 @@
-import type { InstanceLaunchAction } from '../generated/InstanceLaunchAction';
 import type { SessionSnapshot } from '../generated/SessionSnapshot';
+import type { LaunchAction } from './action';
 import type { LaunchState } from './state';
 import type { IconName } from '../ui/Icons';
 
@@ -24,7 +24,7 @@ export function launchSessionActivityLabel(session: LaunchSessionPresentationInp
 }
 
 interface LaunchActionPresentationInput {
-  launchAction: InstanceLaunchAction;
+  launchAction: LaunchAction;
   installQueued: boolean;
   installQueuedView?: { title: string; summary: string };
   installProgress: { pct: number; label: string } | null;
@@ -55,8 +55,9 @@ export function launchActionPresentation({
       : null;
   const usesInstallAction = launchAction.primary_action === 'install';
   const label = progress?.label || (installQueued ? installQueuedView?.title || 'Queued' : launchAction.label);
-  const icon: IconName = progress || installQueued ? 'clock' : usesInstallAction ? 'download' : 'play';
+  const waits = launchAction.primary_action === 'wait';
+  const icon: IconName = progress || installQueued || waits ? 'clock' : usesInstallAction ? 'download' : 'play';
   const pct = progress?.determinate ? progress.pct : 0;
-  const disabled = Boolean(progress) || installQueued;
+  const disabled = Boolean(progress) || installQueued || waits;
   return { progress, usesInstallAction, label, icon, pct, disabled };
 }

@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { navigate } from '../app/route';
 import { instanceInstallStatus } from '../install/status';
+import { launchActionOf } from '../launch/action';
 import { launchGame } from '../launch/controller';
 import { launchSessions, launchState } from '../launch/state';
 import { Button } from '../ui/Atoms';
@@ -11,7 +12,7 @@ export function pendingInstall(inst: EnrichedInstance): string | null {
   const install = instanceInstallStatus(inst);
   if (install.state === 'queued') return install.queuedItem?.title || install.label;
   // Just after an install the row is still as it was before it; it stays busy until it is re-read.
-  return install.installing || (install.settling && inst.launch_action.primary_action !== 'launch')
+  return install.installing || (install.settling && inst.launch_action.primary_action === 'install')
     ? 'Installing'
     : null;
 }
@@ -20,11 +21,12 @@ export function pendingInstall(inst: EnrichedInstance): string | null {
 export function InstanceAction({ inst }: { inst: EnrichedInstance }): JSX.Element {
   const session = launchSessions.value[inst.id];
   const pending = pendingInstall(inst);
-  const action = inst.launch_action;
+  const action = launchActionOf(inst);
   const canPlay = action.primary_action === 'launch' && !session && !pending;
   const icons = {
     launch: session ? undefined : 'play',
     install: 'download',
+    wait: 'clock',
   } as const;
   return (
     <Button

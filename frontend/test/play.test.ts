@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiModule, isApiError, loadSource as source } from './source';
+import { apiModule, isApiError, launchActions, loadSource as source } from './source';
 import { configView, enrichedInstance } from './wire';
 import type { SessionSnapshot } from '../src/generated/SessionSnapshot';
 
@@ -84,6 +84,7 @@ function harness(answers: Record<string, (body: unknown) => unknown> = {}, saved
       'settings/state': settings,
       'instances/state': library,
       'settings/autosave': { flushEdits: async () => saved ?? true },
+      'launch/action': launchActions(),
       'launch/state': state,
       'launch/api': apiModule('launch/api.ts', async (method, path, body) => {
         calls.push(path);

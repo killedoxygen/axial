@@ -26,7 +26,7 @@ import test from 'node:test';
 /** @typedef {{ label: string, onSelect?: () => void }} MenuItem */
 /** @typedef {{ e: TestEvent, menu: MenuItem[] } | { e: TestEvent, inst: LibraryInstance }} MenuCall */
 
-import { loadSource as load, requireDependency } from './source';
+import { launchActions, loadSource as load, requireDependency } from './source';
 import { enrichedInstance } from './wire';
 
 const jsxRuntime = /** @type {typeof import('preact/jsx-runtime')} */ (requireDependency('preact/jsx-runtime'));
@@ -179,7 +179,9 @@ function libraryHarness(initialInstances = [], recent = []) {
   const launches = { selected: '', count: 0 };
   /** @type {Map<string, { state: string, installing: boolean, label?: string, queuedItem?: { title: string } }>} */
   const installs = new Map();
+  const running = { value: /** @type {unknown} */ (null) };
   const imports = {
+    'launch/action': launchActions(running),
     'preact/hooks': {
       /** @template T @param {() => T} fn */
       useMemo: (fn) => fn(),
@@ -231,6 +233,7 @@ function libraryHarness(initialInstances = [], recent = []) {
         'ui/SelectionActionTray': parts,
         'ui/selection': {},
         'app/route': {},
+        'launch/action': {},
         'launch/state': {},
         'install/status': {},
       }),
@@ -306,6 +309,7 @@ function libraryHarness(initialInstances = [], recent = []) {
     store,
     calls,
     installs,
+    running,
     launches,
     selectedIds,
     targets,
@@ -504,6 +508,19 @@ test('grid filtering preserves case-insensitive trimmed names, card selection an
   const menu = h.calls.menus[0];
   assert.ok('menu' in menu);
   assert.equal(menu.menu[menu.menu.length - 1].label, 'Backend menu for one');
+});
+
+test('Play waits for an installation of another version, but not for a change of another instance', () => {
+  const h = libraryHarness([instance('ready')]);
+  ofType(h.library(), parts.Segmented)[0].props.onChange('list');
+  const row = () => textOf(ownComponent(ownComponent(h.library(), 'ListRow'), 'InstanceAction'));
+  assert.equal(row(), 'Play');
+  h.running.value = { kind: 'vanilla', item: { version_id: 'another' } };
+  assert.equal(row(), 'Waiting');
+  h.running.value = { kind: 'content', item: { content: { instance_id: 'another' } } };
+  assert.equal(row(), 'Play');
+  h.running.value = { kind: 'content', item: { content: { instance_id: 'ready' } } };
+  assert.equal(row(), 'Waiting');
 });
 
 test('list rows preserve backend labels, keyboard access and independent selection/overflow clicks', () => {
