@@ -178,8 +178,12 @@ def create():
         body=dict(kind='loader',component_id=t['loader']['component_id'],build_id=t['loader']['build_id']) if t.get('loader') else dict(kind='vanilla',version_id=t['version_id'])
         call('install/queue','POST',body)
 
-def settle(mark,limit=1500):
-    start=monotonic()
+def stacks(n):
+    """What a preparation that does not end is doing."""
+    for pid in javas():
+        r=sp.run([str(Path(os.environ['JAVA_HOME_17_X64'])/'bin'/'jstack'),'-l',str(pid)],capture_output=True); (out/f'stack.{n}.{pid}.txt').write_bytes(r.stdout or r.stderr)
+def settle(mark,limit=700):
+    start=monotonic(); looked=0
     first_false=None
     while monotonic()-start<limit:
         for line in app.lines[mark:]:
@@ -189,6 +193,7 @@ def settle(mark,limit=1500):
                     emit('settled',prepared=True,files=len(files()))
                     return True
                 first_false=first_false or monotonic()
+        if monotonic()-start>(looked+1)*220 and javas():looked+=1; stacks(looked)
         if first_false and monotonic()-first_false>25 and not javas():break
         if not first_false and monotonic()-start>300 and not javas() and not (root/'compiled/workspace').is_dir():break
         sleep(.25)
