@@ -94,6 +94,12 @@ pub(crate) fn is_fatal(log: &str) -> bool {
     FATAL.is_match(log)
 }
 
+/// Whether a start is over with this line: the game has loaded, or it gives up.
+pub(super) fn ends_start(line: &str) -> bool {
+    // Before 1.7 the sound is the last sign on the way to the title.
+    Stage::shown(line) == Stage::Loaded || is_fatal(line) || line.trim() == "OpenAL initialized."
+}
+
 /// What one start gets.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Contents {

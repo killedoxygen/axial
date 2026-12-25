@@ -78,6 +78,8 @@ impl GlCheck {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchEvidence {
     pub boot_observed: bool,
+    /// The game has loaded, or told that it gives up.
+    pub(super) start_is_over: bool,
     pub failure_classes: Vec<FailureClass>,
     pub(super) graphics_api_unavailable: bool,
     pub(super) graphics_window_creation_failed: bool,
@@ -87,6 +89,7 @@ pub struct LaunchEvidence {
 impl LaunchEvidence {
     pub fn observe_line(&mut self, line: &str) {
         self.boot_observed |= boot_marker_detected(line);
+        self.start_is_over = self.start_is_over || super::bench::ends_start(line);
         self.observe_failure(classify_startup_failure_text(line));
         self.graphics_api_unavailable |= line.trim() == "[LWJGL] GLFW_API_UNAVAILABLE error";
         self.graphics_window_creation_failed |= is_uncaught_glfw_window_failure(line);

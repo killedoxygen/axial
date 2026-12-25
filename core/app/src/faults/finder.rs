@@ -46,8 +46,6 @@ pub(crate) const MIGRATION: Migration = Migration {
     ) STRICT;",
 };
 
-/// Without its title screen after this time, a game that the player stopped was stuck.
-const STUCK: Duration = Duration::from_secs(45);
 /// How often it looks whether the mods of a failed game were changed.
 const LOOKS: Duration = Duration::from_secs(2);
 
@@ -332,14 +330,12 @@ impl Finder {
         }
         let game = admitted.game_directory();
         let outcome = session.outcome.as_ref()?;
-        let mut has_failed = outcome.kind == SessionOutcomeKind::Failed;
+        let has_failed = outcome.kind == SessionOutcomeKind::Failed;
         if has_failed {
             self.put(id, Some(Record::new(id, FaultState::Reading)));
         }
-        let ran = SystemTime::now().duration_since(since).unwrap_or_default();
         let (log, report) = bench::left_in(game, since).ok()?;
         let stage = Stage::of(&log);
-        has_failed |= stage < Stage::Loaded && ran > STUCK;
         if !has_failed && !bench::is_fatal(&log) && report.is_empty() {
             if stage == Stage::Loaded {
                 self.remember(&admitted);
