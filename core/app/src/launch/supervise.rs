@@ -160,8 +160,7 @@ async fn start(
         let mut command = java(validated.program());
         command.args(args.iter()).current_dir(validated.cwd());
         let session = entry.current().session_id;
-        let output = Output::create(&validated.library_dir, &session, &mut command)
-            .map_err(SpawnError::BeforeSpawn)?;
+        let output = Output::create(&validated.library_dir, &session, &mut command);
         let mut process = OwnedProcess::start(command)?;
         process.outlive_owner();
         Ok(Started {
@@ -281,10 +280,13 @@ pub(super) async fn supervise(
         if !startup_observed {
             let deadline_passed = tokio::time::Instant::now() >= startup_deadline;
             match entry.startup_evidence() {
-                Some((boot, output))
-                    if entry
-                        .telemetry
-                        .observe_startup(boot, output, began.elapsed()) =>
+                // Without a log nobody knows better than that the game still runs.
+                Some((boot, printed))
+                    if entry.telemetry.observe_startup(
+                        boot,
+                        printed || output.is_lost(),
+                        began.elapsed(),
+                    ) =>
                 {
                     startup_observed = true;
                     record_recency(entry).await;
