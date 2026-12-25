@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.*;
 import org.objectweb.asm.*;
@@ -16,16 +17,21 @@ import org.objectweb.asm.tree.analysis.AnalyzerException;
 
 import static axial.load.Table.*;
 import static java.nio.file.StandardOpenOption.*;
-import static org.objectweb.asm.Opcodes.ASM9;
+import static org.objectweb.asm.Opcodes.*;
 
 /** Turns what a loader returned into the table that serves it, and into the inputs of a class image. */
 final class Linked {
+    /** The part of a name that Mixin chooses anew for each run. */
+    private static final Pattern RUN = Pattern.compile("md\\$?[0-9a-f]{6}\\$");
+
     private final TreeMap<String, byte[]> classes = new TreeMap<>();
     private final Set<String> plain = new HashSet<>(), signed = new HashSet<>();
     private final Map<String, Integer> origins = new HashMap<>();
     /** What the archives have for the classes of the game that something changed, or null where the loader does not say. */
     private final Map<String, byte[]> originals = new HashMap<>();
     private final Map<String, byte[]> facts = new TreeMap<>();
+    /** Classes that only fit each other as they are here, by what connects them. */
+    private final Map<String, Set<String>> groups = new HashMap<>();
     private byte[] decisions, answers;
 
     private Linked(Path record) throws IOException {
@@ -43,7 +49,9 @@ final class Linked {
                 // Some archives keep a class under another name. No loader can define it.
                 if (new ClassReader(bytes).getClassName().equals(name) && classes.putIfAbsent(name, bytes) != null) throw new IOException("INVALID_RECORD");
             }
+            accessors();
             for (int i = in.readInt(); i > 0; i--) classes.remove(in.readUTF().replace('.', '/'));
+            for (var group : groups.values()) if (!classes.keySet().containsAll(group)) classes.keySet().removeAll(group);
             decisions = in.readNBytes(in.readInt());
             answers = in.readNBytes(in.readInt());
             for (int left = in.readInt(); left > 0;) {
@@ -54,6 +62,31 @@ final class Linked {
             if (in.read() != -1 || classes.isEmpty()) throw new IOException("INVALID_RECORD");
         }
         if (!generated.isEmpty()) separate(generated);
+    }
+
+    /** An interface of Mixin can call a method that it added to a class of the game, under the name of that run. */
+    private void accessors() {
+        classes.forEach((name, bytes) -> {
+            var reader = new ClassReader(bytes);
+            if ((reader.getAccess() & ACC_INTERFACE) == 0 || plain.contains(name)) return;
+            var group = new TreeSet<>(Set.of(name));
+            reader.accept(new ClassVisitor(ASM9) {
+                @Override public MethodVisitor visitMethod(int access, String method, String desc, String signature, String[] thrown) {
+                    return new MethodVisitor(ASM9) {
+                        @Override public void visitMethodInsn(int opcode, String owner, String called, String type, boolean api) {
+                            if (RUN.matcher(called).find()) group.add(owner);
+                        }
+                    };
+                }
+            }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            if (group.size() > 1) join(name, group);
+        });
+    }
+
+    private void join(String id, Set<String> group) {
+        for (var other : List.copyOf(groups.values())) if (!Collections.disjoint(group, other)) group.addAll(other);
+        groups.put(id, group);
+        groups.replaceAll((known, other) -> Collections.disjoint(group, other) ? other : group);
     }
 
     /** A class that still meets Mixin during Play can bring generated classes with the same names and other contents. */
@@ -75,6 +108,7 @@ final class Linked {
         var edited = Library.edit(linked.classes, linked.plain);
         int java = Integer.getInteger("axial.java");
         linked.change(java, archives);
+        linked.learn("together", linked.groups.values().stream().distinct().filter(group -> group.size() > 1).map(group -> String.join(" ", group)).collect(Collectors.joining("\n")));
         if (!linked.classes.containsKey(GAME + "$axial$Assets")) linked.facts.remove(Found.FILES);
         if (java > 8) {
             linked.raise(new Program(new Inputs(java, linked.classes)));
@@ -121,18 +155,14 @@ final class Linked {
             new ClassReader(bytes).accept(new ClassRemapper(writer, names), 0);
             classes.put(helpers.getOrDefault(name, name), writer.toByteArray());
         });
-        // One change can rely on another one.
-        var groups = new HashMap<String, Set<String>>();
         for (var part : result.capabilities()) {
             System.out.println(part.id() + " " + (part.refusalReason() == null ? part.adapter() : part.refusalReason()));
             if (part.refusalReason() != null) continue;
+            // One change can rely on another one.
             var group = new TreeSet<>(part.ownedClasses());
             for (String id : part.requires()) group.addAll(groups.get(id));
-            for (var other : List.copyOf(groups.values())) if (!Collections.disjoint(group, other)) group.addAll(other);
-            groups.put(part.id(), group);
-            groups.replaceAll((id, other) -> Collections.disjoint(group, other) ? other : group);
+            join(part.id(), group);
         }
-        learn("together", groups.values().stream().distinct().filter(group -> group.size() > 1).map(group -> String.join(" ", group)).collect(Collectors.joining("\n")));
     }
 
     /** A class image holds no class older than Java 6. That format only adds what the platform otherwise infers at each start. */
